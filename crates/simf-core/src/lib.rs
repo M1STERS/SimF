@@ -2,7 +2,8 @@
 //!
 //! The SimF simulation engine. It builds circuit equations with Modified Nodal
 //! Analysis (MNA), solves them with a pluggable [`solver::LinearSolver`], and runs
-//! analyses: DC operating point, DC sweep and transient (AC comes later).
+//! analyses: DC operating point, DC sweep and transient (AC comes later), for linear
+//! and nonlinear circuits.
 //!
 //! ## How the pieces fit
 //!
@@ -15,8 +16,10 @@
 //!    as LTspice (`V(node)`, `I(device)`) so netlists and plots carry over.
 //!
 //! Ideal primitive elements (R, C, L, K, V, I and the controlled sources E/G/F/H) live
-//! in [`elements`]; source waveforms in [`waveform`]. Physical semiconductor models will
-//! live in their own crate.
+//! in [`elements`]; source waveforms in [`waveform`]. Semiconductor models live in the
+//! `simf-devices` crate and plug in through [`Device`]: nonlinear devices linearize
+//! themselves once per Newton iteration ([`Device::linearize`]), and DC solutions fall
+//! back on gmin and source stepping ([`DcStrategy`]).
 //!
 //! ## Transient analysis
 //!
@@ -39,11 +42,12 @@ pub mod solver;
 mod topology;
 pub mod waveform;
 
-pub use analysis::{DcSweep, Simulator, Transient};
+pub use analysis::{DcStrategy, DcSweep, Simulator, Transient};
 pub use circuit::{Circuit, NodeId};
 pub use dataset::{AnalysisKind, Dataset, Signal, SignalKind};
 pub use device::{
-    DcEdge, Device, IndependentSource, LoadContext, Mode, SetupContext, Slot, Solution, Stamper,
+    DcEdge, Device, IndependentSource, Iteration, LoadContext, Mode, SetupContext, Slot, Solution,
+    Stamper,
 };
 pub use error::SimError;
 pub use integration::{Integration, IntegrationMethod, StateHistory};

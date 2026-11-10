@@ -1,0 +1,12 @@
+* Full-wave bridge rectifier: 10 V 50 Hz floating source, bridge into 100 uF || 1k, three cycles
+V1 ac1 ac2 SIN(0 10 50 0 0 0)
+D1 ac1 out DPWR
+D2 ac2 out DPWR
+D3 0 ac1 DPWR
+D4 0 ac2 DPWR
+C1 out 0 100u
+R1 out 0 1k
+.model DPWR D(Is=10n N=1.9 Rs=0.03 Cjo=30p Vj=0.6 M=0.33 Fc=0.5 TT=4u)
+.tran 0 60m 0 20u
+.options reltol=1e-5
+.end

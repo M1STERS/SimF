@@ -1,0 +1,11 @@
+* Bridge rectifier operating point: 12 V DC through a diode bridge into 1k
+V1 ac1 ac2 12
+D1 ac1 out DPWR
+D2 ac2 out DPWR
+D3 0 ac1 DPWR
+D4 0 ac2 DPWR
+R1 out 0 1k
+.model DPWR D(Is=10n N=1.9 Rs=0.03 Cjo=30p Vj=0.6 M=0.33 Fc=0.5 TT=4u)
+.op
+.options reltol=1e-6
+.end

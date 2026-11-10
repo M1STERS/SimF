@@ -14,6 +14,7 @@ description = "An open-source mixed-signal electronics simulator with microcontr
 [workspace.dependencies]
 # Internal crates
 simf-core = { path = "crates/simf-core" }
+simf-devices = { path = "crates/simf-devices" }
 simf-io = { path = "crates/simf-io" }
 simf-netlist = { path = "crates/simf-netlist" }
 

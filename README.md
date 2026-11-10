@@ -8,15 +8,21 @@ components easy to create, use every CPU core and, optionally, the GPU. The mode
 follow the published equations and SPICE3 practice.
 
 > **Status: early development.** Phases 1 (linear DC analysis) and 2 (transient
-> analysis) are done. SimF solves DC operating points, DC sweeps and transients of
-> linear circuits. Diodes, transistors and AC analysis come next. See the
+> analysis) are done, and Phase 3a (Newton-Raphson for nonlinear devices, and the
+> diode). SimF solves DC operating points, DC sweeps and transients. Transistors,
+> switches, subcircuits and AC analysis come next. See the
 > [roadmap](docs/src/roadmap.md).
 
 ## What works today
 
 - Netlists in LTspice-flavored SPICE: `R`, `C`, `L` (with `Rser`), `K`, `V`, `I`, `E`,
-  `G`, `F`, `H`; `PULSE`, `SIN`, `EXP` and `PWL` sources; `.op`, `.dc`, `.tran` (with
-  `uic`), `.ic`, `.options`; SPICE number suffixes (`1k`, `4.7u`, `1Meg`...).
+  `G`, `F`, `H`, `D`; `PULSE`, `SIN`, `EXP` and `PWL` sources; `.model` (diodes),
+  `.op`, `.dc`, `.tran` (with `uic`), `.ic`, `.nodeset`, `.options`; SPICE number
+  suffixes (`1k`, `4.7u`, `1Meg`...).
+- The SPICE3 diode: saturation current, emission coefficient, series resistance,
+  junction and diffusion capacitance, reverse breakdown.
+- Newton-Raphson with SPICE3's junction limiting, and gmin and source stepping when a
+  DC solution does not converge on its own.
 - Transient analysis with the trapezoidal rule, Gear-2 or Backward Euler, step size
   set by the local truncation error, and source corners hit exactly. No trapezoidal
   ringing after corners.
@@ -61,6 +67,7 @@ cargo run --release -p simf-cli -- run tests/circuits/tran_rlc_underdamped/circu
 | Path | Contents |
 | --- | --- |
 | `crates/simf-core` | The engine: circuit model, MNA equations, solvers, analyses, ideal elements |
+| `crates/simf-devices` | Semiconductor models (the SPICE3 diode so far) |
 | `crates/simf-netlist` | SPICE netlist parser and runner |
 | `crates/simf-io` | `.raw` (LTspice/ngspice) reader and writer, CSV output |
 | `crates/simf-cli` | The `simf` command-line tool |

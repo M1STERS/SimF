@@ -6,9 +6,7 @@
 //! uses Backward Euler, which stops the trapezoidal rule from ringing after a corner.
 
 use super::{Point, Simulator};
-use crate::{
-    AnalysisKind, Dataset, Integration, LoadContext, Mode, Signal, SignalKind, SimError, Solution,
-};
+use crate::{AnalysisKind, Dataset, Integration, Iteration, Mode, Signal, SignalKind, SimError};
 
 /// A step whose truncation error asks for less than this fraction of it is rejected
 /// and retried with the smaller step.
@@ -128,9 +126,8 @@ impl Simulator {
         // The initial point.
         let initial = Point {
             mode: Mode::TransientOp { uic: spec.uic },
-            time: 0.0,
-            integration: None,
             forced: &forced,
+            ..Point::DC
         };
         if spec.uic {
             // Device `ic=` values apply only here, as in SPICE3.
@@ -141,12 +138,7 @@ impl Simulator {
                 device.apply_initial_conditions(&mut x);
             }
         } else {
-            self.solve(
-                &mut x,
-                &initial,
-                self.options.dc_max_iterations,
-                "transient initial operating point",
-            )?;
+            self.solve_dc(&mut x, &initial, "transient initial operating point")?;
             if spec.tstart <= 0.0 {
                 self.record_time(&x, 0.0, &initial, &mut dataset);
             }
@@ -197,13 +189,14 @@ impl Simulator {
                 mode: Mode::Transient,
                 time: new_t,
                 integration: Some(&integration),
-                forced: &[],
+                ..Point::DC
             };
             next.copy_from_slice(&x);
-            match self.solve(
+            match self.newton(
                 &mut next,
                 &point,
                 self.options.tran_max_iterations,
+                Iteration::FromSolution,
                 "transient",
             ) {
                 Ok(_) => {}
@@ -258,20 +251,6 @@ impl Simulator {
         Ok(dataset)
     }
 
-    /// Rows of the nodes named in `.ic`, with their voltages.
-    fn forced_rows(&self, initial: &[(String, f64)]) -> Result<Vec<(usize, f64)>, SimError> {
-        initial
-            .iter()
-            .map(|(name, volts)| {
-                self.circuit
-                    .find_node(name)
-                    .and_then(|node| node.row())
-                    .map(|row| (row, *volts))
-                    .ok_or_else(|| SimError::UnknownNode(name.clone()))
-            })
-            .collect()
-    }
-
     /// The first breakpoint more than `hmin` after `t`: a device corner, `tstart` or
     /// `tstop`.
     fn next_breakpoint(&self, t: f64, spec: &Transient, hmin: f64) -> f64 {
@@ -293,7 +272,7 @@ impl Simulator {
     }
 
     fn truncation_step(&self, x: &[f64], point: &Point<'_>) -> f64 {
-        let ctx = self.context(x, point);
+        let ctx = self.context(x, point, Iteration::Next);
         self.circuit
             .devices()
             .iter()
@@ -302,14 +281,7 @@ impl Simulator {
     }
 
     fn accept(&mut self, x: &[f64], point: &Point<'_>) {
-        let ctx = LoadContext {
-            x: Solution::new(x),
-            source_scale: 1.0,
-            gmin: self.options.gmin,
-            mode: point.mode,
-            time: point.time,
-            integration: point.integration,
-        };
+        let ctx = self.context(x, point, Iteration::Next);
         for device in self.circuit.devices_mut() {
             device.accept(&ctx);
         }

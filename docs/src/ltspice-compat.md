@@ -38,6 +38,17 @@ A "—" in the LTspice column means that this page does not describe its behavio
 | Inductor `ic=` (or `.ic I(L)=`) without `uic` | Used: a current source with 1.0001e-5 S in parallel during the operating point | Ignored, as in SPICE3, with a warning |
 | The t = 0 point under `uic` | All zeros, with `I(V1)` holding the source voltage | The vector the transient starts from: `.ic` node voltages and inductor `ic=` currents, 0 elsewhere |
 
+## Diodes
+
+| Situation | LTspice | SimF |
+| --- | --- | --- |
+| Thermal voltage at 27 °C | About a millionth larger than `k·T/q` with the SI-2019 constants, as with older CODATA values | `k·T/q` with the exact SI-2019 `k` and `q` at 300.15 K: 0.0258649258 V |
+| Reverse bias below `-3·N·Vt` | The plain exponential, `-IS·(1 - e^(V/(N·Vt)))` | SPICE3's cubic approximation, `-IS·(1 + (3·N·Vt/(e·V))³)` |
+| Breakdown (`BV`, `IBV`) | The same | SPICE3: the breakdown exponential is placed so the current at `-BV` is `IBV`, with `N·Vt` and area-scaled currents (as in ngspice) |
+| Reported device current | The current at the device's last linearization (the iterate before the final solve) | The model's current at the final solution |
+| PSpice/LTspice extensions (`Ikf`, `Isr`, `Nr`, `Nbv`, `Ron`, `Roff`, ...) | Supported | Rejected with an error: not SPICE3 diode parameters |
+| Model name `D` without a `.model` line | LTspice's built-in default diode | SPICE3's default parameters |
+
 ## Waveforms
 
 | Situation | LTspice | SimF (SPICE3) |
@@ -59,6 +70,7 @@ A "—" in the LTspice column means that this page does not describe its behavio
 | Ramp applied straight across a capacitor, default trapezoidal rule | Rings: `I(C1)` alternates between 0 and 2·C·dV/dt on the ramp and by ±C·dV/dt after it, forever. With `modtrap`, `I(C1)` is right but `I(V1)` still rings. | No ringing: the step after every corner uses Backward Euler |
 | Saved signals | `V(node)`, `I(device)` for R, C, L and sources, plus `L1:flux` (including the mutual flux of `K`) | `V(node)` and `I(device)`; flux is not reported |
 | `tstart` > 0 | The `.raw` times are relative to `tstart`, which goes in the header's `Offset:` line | Absolute times. `simf-io` adds `Offset` when reading. |
+| Step size where a current rises steeply (a rectifier diode turning on) | Smaller steps than SPICE3's truncation-error rule allows | SPICE3's truncation-error rule (`CKTterr`) |
 
 ## What is the same
 

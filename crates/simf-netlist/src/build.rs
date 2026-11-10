@@ -2,7 +2,10 @@ use simf_core::elements::{
     Capacitor, Cccs, Ccvs, CurrentSource, Inductor, MutualInductance, Resistor, Vccs, Vcvs,
     VoltageSource,
 };
+use std::collections::HashMap;
+
 use simf_core::{Circuit, Dataset, Device, IntegrationMethod, SimError, SimOptions, Simulator};
+use simf_devices::{Diode, DiodeModel};
 
 use crate::ast::{AnalysisCommand, ElementKind, InitialTarget, Netlist};
 use crate::value::parse_value;
@@ -65,9 +68,16 @@ impl Netlist {
     /// Creates the circuit described by the elements.
     pub fn build(&self) -> Result<Circuit, BuildError> {
         let defaults = self.waveform_defaults();
+        let models = self.diode_models()?;
         let mut circuit = Circuit::new();
         for element in &self.elements {
-            let device = self.build_device(&mut circuit, &element.name, &element.kind, defaults);
+            let device = self.build_device(
+                &mut circuit,
+                &element.name,
+                &element.kind,
+                defaults,
+                &models,
+            );
             device
                 .and_then(|d| circuit.add_boxed(d))
                 .map_err(|error| BuildError {
@@ -76,6 +86,37 @@ impl Netlist {
                 })?;
         }
         Ok(circuit)
+    }
+
+    /// The `.model`s of diodes, by lowercased name.
+    fn diode_models(&self) -> Result<HashMap<String, DiodeModel>, BuildError> {
+        let mut models = HashMap::new();
+        for def in self.models.iter().filter(|m| m.kind == "d") {
+            let error = |reason: String| BuildError {
+                line: def.line,
+                error: SimError::InvalidParameter {
+                    device: format!(".model {}", def.name),
+                    reason,
+                },
+            };
+            let mut model = DiodeModel::default();
+            for (key, value) in &def.parameters {
+                if is_model_part_information(key) {
+                    continue;
+                }
+                let number = parse_value(value)
+                    .ok_or_else(|| error(format!("`{key}` needs a number, found `{value}`")))?;
+                model.set(key, number).map_err(error)?;
+            }
+            model.validate().map_err(error)?;
+            if models
+                .insert(def.name.to_ascii_lowercase(), model)
+                .is_some()
+            {
+                return Err(error("is defined more than once".into()));
+            }
+        }
+        Ok(models)
     }
 
     /// The times SPICE3's waveform defaults come from: those of the first `.tran`.
@@ -162,6 +203,7 @@ impl Netlist {
         name: &str,
         kind: &ElementKind,
         defaults: WaveformDefaults,
+        diode_models: &HashMap<String, DiodeModel>,
     ) -> Result<Box<dyn Device>, SimError> {
         let mut node = |n: &str| circuit.node(n);
         Ok(match kind {
@@ -194,6 +236,28 @@ impl Netlist {
                     Some(i) => l.with_initial_current(i)?,
                     None => l,
                 })
+            }
+            ElementKind::Diode {
+                p,
+                n,
+                model,
+                area,
+                off,
+            } => {
+                let parameters = match diode_models.get(&model.to_ascii_lowercase()) {
+                    Some(parameters) => parameters.clone(),
+                    // A diode model named `D` without a `.model` line has every SPICE3
+                    // default, as schematics use it.
+                    None if model.eq_ignore_ascii_case("d") => DiodeModel::default(),
+                    None => {
+                        return Err(SimError::InvalidParameter {
+                            device: name.to_string(),
+                            reason: format!("there is no diode `.model {model}` in the netlist"),
+                        });
+                    }
+                };
+                let diode = Diode::new(name, node(p), node(n), parameters, *area)?;
+                Box::new(if *off { diode.off() } else { diode })
             }
             ElementKind::Coupling { inductors, k } => {
                 let resolved = inductors
@@ -313,6 +377,12 @@ impl Netlist {
     }
 }
 
+/// `.model` parameters that only describe the part (ratings, manufacturer) and do not
+/// affect the simulation.
+fn is_model_part_information(key: &str) -> bool {
+    matches!(key, "iave" | "vpk" | "ipk" | "irms" | "mfg" | "type" | "pn")
+}
+
 /// Builds the circuit and runs every analysis in file order.
 pub fn simulate(netlist: &Netlist) -> Result<Simulation, RunError> {
     let circuit = netlist.build()?;
@@ -322,6 +392,24 @@ pub fn simulate(netlist: &Netlist) -> Result<Simulation, RunError> {
     }
     let options = netlist.sim_options()?;
     let mut simulator = Simulator::with_options(circuit, options).map_err(RunError::Circuit)?;
+    let nodesets: Vec<(String, f64)> = netlist
+        .nodesets
+        .iter()
+        .filter_map(|n| match &n.target {
+            InitialTarget::Voltage(node) => Some((node.clone(), n.value)),
+            InitialTarget::Current(_) => None,
+        })
+        .collect();
+    simulator.set_nodesets(&nodesets).map_err(|error| {
+        let line = match &error {
+            SimError::UnknownNode(node) => netlist.nodesets.iter().find(
+                |n| matches!(&n.target, InitialTarget::Voltage(v) if v.eq_ignore_ascii_case(node)),
+            ),
+            _ => netlist.nodesets.first(),
+        }
+        .map_or(0, |n| n.line);
+        RunError::Build(BuildError { line, error })
+    })?;
     let initial_voltages: Vec<(String, f64)> = netlist
         .initial_conditions
         .iter()
@@ -537,6 +625,70 @@ mod tests {
             err.to_string().starts_with("line 2:") && err.to_string().contains("delay"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn diodes_use_their_model() {
+        // 5 V through 1 kΩ into a diode: about 4.3 mA, with V(a) at the diode drop.
+        let op = run(
+            "t\nV1 in 0 5\nR1 in a 1k\nD1 a 0 dmod\n.model dmod D(Is=2.52n N=1.752 Rs=0.568 mfg=\"On Semi\")\n.op\n",
+        )
+        .remove(0);
+        let (va, i) = (
+            op.signal("V(a)").unwrap().values[0],
+            op.signal("I(D1)").unwrap().values[0],
+        );
+        assert!(va > 0.5 && va < 0.8, "{va}");
+        assert!((i - (5.0 - va) / 1e3).abs() < 1e-6 * i, "{i}");
+        // Without a `.model`, `D` has SPICE3's defaults; area and `off` are accepted.
+        let op = run("t\nV1 a 0 0.6\nD1 a 0 D 2 off\n.op\n").remove(0);
+        // Area 2 doubles IS; gmin (1e-12 S) is across the junction.
+        let expected = 2.0 * 1e-14 * ((0.6 / simf_devices::constants::THERMAL_VOLTAGE).exp() - 1.0)
+            + 1e-12 * 0.6;
+        let i = op.signal("I(D1)").unwrap().values[0];
+        assert!((i - expected).abs() < 1e-9 * expected, "{i} vs {expected}");
+    }
+
+    #[test]
+    fn diode_model_errors_point_at_the_model() {
+        let error = |src: &str| simulate(&parse(src).unwrap()).unwrap_err().to_string();
+        let err = error("t\nV1 a 0 1\nD1 a 0 dmod\n.model dmod D(Is=1n Ikf=1)\n.op\n");
+        assert!(
+            err.starts_with("line 4:") && err.contains("`ikf` is not a SPICE3 diode parameter"),
+            "{err}"
+        );
+        let err = error("t\nV1 a 0 1\nD1 a 0 dmod\n.model dmod D(Is=-1n)\n.op\n");
+        assert!(
+            err.starts_with("line 4:") && err.contains("IS must be positive"),
+            "{err}"
+        );
+        let err = error("t\nV1 a 0 1\nD1 a 0 dmod\n.model dmod D(Is=big)\n.op\n");
+        assert!(err.contains("`is` needs a number"), "{err}");
+        let err = error("t\nV1 a 0 1\nD1 a 0 nomodel\n.op\n");
+        assert!(
+            err.starts_with("line 3:") && err.contains("no diode `.model nomodel`"),
+            "{err}"
+        );
+        let err = error("t\nV1 a 0 1\nD1 a 0 dmod\n.model dmod D\n.model DMOD D\n.op\n");
+        assert!(
+            err.starts_with("line 5:") && err.contains("more than once"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn nodesets_are_applied_and_checked() {
+        let src = "t\nV1 in 0 5\nR1 in a 1k\nD1 a 0 D\n.nodeset V(a)=0.65\n.op\n";
+        let op = run(src).remove(0);
+        let without = run("t\nV1 in 0 5\nR1 in a 1k\nD1 a 0 D\n.op\n").remove(0);
+        let (a, b) = (
+            op.signal("V(a)").unwrap().values[0],
+            without.signal("V(a)").unwrap().values[0],
+        );
+        assert!((a - b).abs() < 1e-9, "{a} vs {b}");
+        let err =
+            simulate(&parse("t\nV1 a 0 1\nR1 a 0 1\n.nodeset V(b)=1\n.op\n").unwrap()).unwrap_err();
+        assert_eq!(err.to_string(), "line 4: no node named `b` in the circuit");
     }
 
     #[test]

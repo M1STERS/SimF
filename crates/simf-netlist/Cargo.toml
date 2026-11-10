@@ -9,6 +9,7 @@ authors.workspace = true
 
 [dependencies]
 simf-core.workspace = true
+simf-devices.workspace = true
 thiserror.workspace = true
 
 [lints]

@@ -1,0 +1,8 @@
+* Reverse recovery: a +-5 V square wave through 1k into a diode with TT = 100 ns and Cjo = 10 pF
+V1 in 0 PULSE(-5 5 1u 10n 10n 2u 4u 2)
+R1 in a 1k
+D1 a 0 DSW
+.model DSW D(Is=1e-14 N=1 Rs=1 Cjo=10p Vj=0.75 M=0.5 Fc=0.5 TT=100n)
+.tran 0 9u 0 2n
+.options reltol=1e-5
+.end

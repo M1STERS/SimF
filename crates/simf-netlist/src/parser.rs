@@ -1,8 +1,8 @@
 use simf_core::{DcSweep, Transient};
 
 use crate::ast::{
-    Analysis, AnalysisCommand, Element, ElementKind, InitialCondition, InitialTarget, Netlist,
-    OptionEntry, SourceSpec, WaveformSpec,
+    Analysis, AnalysisCommand, Element, ElementKind, InitialCondition, InitialTarget, ModelDef,
+    Netlist, OptionEntry, SourceSpec, WaveformSpec,
 };
 use crate::value::parse_value;
 
@@ -70,6 +70,8 @@ pub fn parse(source: &str) -> Result<Netlist, ParseError> {
         analyses: Vec::new(),
         options: Vec::new(),
         initial_conditions: Vec::new(),
+        nodesets: Vec::new(),
+        models: Vec::new(),
     };
     for line in lines.iter().filter(|l| !l.tokens.is_empty()) {
         let first = line.tokens[0].to_ascii_lowercase();
@@ -85,12 +87,22 @@ pub fn parse(source: &str) -> Result<Netlist, ParseError> {
     Ok(netlist)
 }
 
-/// Splits on whitespace and commas, and makes `(`, `)` and `=` separate tokens.
+/// Splits on whitespace and commas, and makes `(`, `)` and `=` separate tokens. Text in
+/// double quotes is one token, without the quotes (such as `mfg="Central Semi"`).
 fn tokenize(text: &str) -> Vec<String> {
     let mut tokens = Vec::new();
     let mut current = String::new();
+    let mut quoted = false;
     for c in text.chars() {
-        if c.is_whitespace() || c == ',' {
+        if c == '"' {
+            // A closing quote ends a token even if it is empty (`mfg=""`).
+            if quoted || !current.is_empty() {
+                tokens.push(std::mem::take(&mut current));
+            }
+            quoted = !quoted;
+        } else if quoted {
+            current.push(c);
+        } else if c.is_whitespace() || c == ',' {
             if !current.is_empty() {
                 tokens.push(std::mem::take(&mut current));
             }
@@ -112,7 +124,7 @@ fn tokenize(text: &str) -> Vec<String> {
 fn number(line: &Line, token: &str, what: &str) -> Result<f64, ParseError> {
     parse_value(token).ok_or_else(|| {
         let hint = if token.starts_with('{') {
-            " (parameter expressions are not supported yet; they arrive with .param in Phase 3)"
+            " (parameter expressions are not supported yet; they arrive with .param in Phase 3c)"
         } else {
             ""
         };
@@ -370,14 +382,20 @@ fn parse_element(line: &Line) -> Result<Element, ParseError> {
                 }
             }
         }
-        'd' | 'q' | 'm' | 'j' | 'z' => {
+        'd' => parse_diode(line)?,
+        'q' | 'm' | 'j' | 'z' => {
             return Err(unsupported(
                 line,
-                "semiconductor devices arrive in Phase 3; they are",
+                "transistors arrive in Phase 3b; they are",
             ));
         }
-        's' | 'w' => return Err(unsupported(line, "switches arrive in Phase 3; they are")),
-        'x' => return Err(unsupported(line, "subcircuits arrive in Phase 3; they are")),
+        's' | 'w' => return Err(unsupported(line, "switches arrive in Phase 3b; they are")),
+        'x' => {
+            return Err(unsupported(
+                line,
+                "subcircuits arrive in Phase 3c; they are",
+            ));
+        }
         'b' => {
             return Err(unsupported(
                 line,
@@ -403,6 +421,137 @@ fn parse_element(line: &Line) -> Result<Element, ParseError> {
         name,
         kind,
     })
+}
+
+/// `Dname anode cathode model [area] [off]`, also with `area=value`.
+fn parse_diode(line: &Line) -> Result<ElementKind, ParseError> {
+    let t = &line.tokens;
+    if t.len() < 4 {
+        return Err(ParseError::new(
+            line.number,
+            "too few fields; expected `Dname anode cathode model [area] [off]`",
+        ));
+    }
+    let (mut area, mut off) = (None, false);
+    let mut rest = &t[4..];
+    while let Some(token) = rest.first() {
+        let key = token.to_ascii_lowercase();
+        let assigned = rest.get(1).is_some_and(|eq| eq == "=");
+        if key == "off" && !assigned {
+            off = true;
+            rest = &rest[1..];
+        } else if key == "area" && assigned {
+            let value = rest
+                .get(2)
+                .ok_or_else(|| ParseError::new(line.number, "`area=` needs a value"))?;
+            area = Some(number(line, value, "area")?);
+            rest = &rest[3..];
+        } else if assigned {
+            return Err(unsupported(line, &format!("diode parameter `{key}` is")));
+        } else if area.is_none() && parse_value(token).is_some() {
+            area = Some(number(line, token, "area")?);
+            rest = &rest[1..];
+        } else {
+            return Err(ParseError::new(
+                line.number,
+                format!("unexpected `{token}`; expected `Dname anode cathode model [area] [off]`"),
+            ));
+        }
+    }
+    Ok(ElementKind::Diode {
+        p: t[1].clone(),
+        n: t[2].clone(),
+        model: t[3].clone(),
+        area: area.unwrap_or(1.0),
+        off,
+    })
+}
+
+/// `.model name type(param=value ...)`, with or without the parentheses.
+fn parse_model(line: &Line) -> Result<ModelDef, ParseError> {
+    let t = &line.tokens;
+    let (Some(name), Some(kind)) = (t.get(1), t.get(2)) else {
+        return Err(ParseError::new(
+            line.number,
+            "expected `.model name type(parameters)`",
+        ));
+    };
+    let kind = kind.to_ascii_lowercase();
+    match kind.as_str() {
+        "d" => {}
+        "npn" | "pnp" | "nmos" | "pmos" | "sw" | "csw" => {
+            return Err(unsupported(
+                line,
+                &format!("`{kind}` models arrive in Phase 3b; they are"),
+            ));
+        }
+        _ => return Err(unsupported(line, &format!("`{kind}` models are"))),
+    }
+    let mut rest = &t[3..];
+    if rest.first().is_some_and(|open| open == "(") {
+        if rest.last().is_none_or(|close| close != ")") {
+            return Err(ParseError::new(
+                line.number,
+                format!("missing `)` after `.model {name} {kind}(`"),
+            ));
+        }
+        rest = &rest[1..rest.len() - 1];
+    }
+    Ok(ModelDef {
+        line: line.number,
+        name: name.clone(),
+        kind,
+        parameters: parameters(line, rest)?
+            .into_iter()
+            .map(|(key, value)| (key, value.to_string()))
+            .collect(),
+    })
+}
+
+/// `V(node)=value` (and, if `currents`, `I(Lname)=value`) entries of `.ic` or `.nodeset`.
+fn node_values(
+    line: &Line,
+    command: &str,
+    currents: bool,
+) -> Result<Vec<InitialCondition>, ParseError> {
+    let form = if currents {
+        "`V(node)=value` or `I(Lname)=value`"
+    } else {
+        "`V(node)=value`"
+    };
+    let mut out = Vec::new();
+    let mut rest = &line.tokens[1..];
+    while !rest.is_empty() {
+        let [kind, open, target, close, eq, value, tail @ ..] = rest else {
+            return Err(ParseError::new(
+                line.number,
+                format!("expected {form} after {command}"),
+            ));
+        };
+        if open != "(" || close != ")" || eq != "=" {
+            return Err(ParseError::new(
+                line.number,
+                format!("expected {form} after {command}"),
+            ));
+        }
+        let target = match kind.to_ascii_lowercase().as_str() {
+            "v" => InitialTarget::Voltage(target.clone()),
+            "i" if currents => InitialTarget::Current(target.clone()),
+            _ => {
+                return Err(ParseError::new(
+                    line.number,
+                    format!("`{command}` sets {form}, not `{kind}(...)`"),
+                ));
+            }
+        };
+        out.push(InitialCondition {
+            line: line.number,
+            target,
+            value: number(line, value, "voltage")?,
+        });
+        rest = tail;
+    }
+    Ok(out)
 }
 
 fn is_behavioral_keyword(token: &str) -> bool {
@@ -443,7 +592,7 @@ fn parse_source_value(line: &Line, tokens: &[String]) -> Result<SourceSpec, Pars
             "ac" => {
                 return Err(unsupported(
                     line,
-                    "AC source values arrive with AC analysis (Phase 3); they are",
+                    "AC source values arrive with AC analysis (Phase 3d); they are",
                 ));
             }
             _ if value.dc.is_none() && value.waveform.is_none() && parse_value(first).is_some() => {
@@ -625,39 +774,13 @@ fn parse_command(command: &str, line: &Line, netlist: &mut Netlist) -> Result<()
                 }),
             });
         }
-        ".ic" => {
-            let mut rest = &t[1..];
-            while !rest.is_empty() {
-                let [kind, open, target, close, eq, value, tail @ ..] = rest else {
-                    return Err(ParseError::new(
-                        line.number,
-                        "expected `V(node)=value` or `I(Lname)=value` after .ic",
-                    ));
-                };
-                if open != "(" || close != ")" || eq != "=" {
-                    return Err(ParseError::new(
-                        line.number,
-                        "expected `V(node)=value` or `I(Lname)=value` after .ic",
-                    ));
-                }
-                let target = match kind.to_ascii_lowercase().as_str() {
-                    "v" => InitialTarget::Voltage(target.clone()),
-                    "i" => InitialTarget::Current(target.clone()),
-                    _ => {
-                        return Err(ParseError::new(
-                            line.number,
-                            format!("`.ic` sets V(node) or I(inductor), not `{kind}(...)`"),
-                        ));
-                    }
-                };
-                netlist.initial_conditions.push(InitialCondition {
-                    line: line.number,
-                    target,
-                    value: number(line, value, "initial condition")?,
-                });
-                rest = tail;
-            }
-        }
+        ".ic" => netlist
+            .initial_conditions
+            .extend(node_values(line, ".ic", true)?),
+        ".nodeset" => netlist
+            .nodesets
+            .extend(node_values(line, ".nodeset", false)?),
+        ".model" => netlist.models.push(parse_model(line)?),
         ".options" | ".option" | ".opt" | ".opts" => {
             let mut rest = &t[1..];
             while let Some(name) = rest.first() {
@@ -687,23 +810,16 @@ fn parse_command(command: &str, line: &Line, netlist: &mut Netlist) -> Result<()
         ".title" => netlist.title = t[1..].join(" "),
         // LTspice writes this into netlists exported from schematics; it has no effect.
         ".backanno" => {}
-        ".nodeset" => {
-            return Err(unsupported(
-                line,
-                "`.nodeset` arrives with the nonlinear solver (Phase 3) and is",
-            ));
-        }
         ".ac" | ".noise" | ".tf" => {
             return Err(unsupported(
                 line,
-                &format!("`{command}` arrives with AC analysis (Phase 3) and is"),
+                &format!("`{command}` arrives with AC analysis (Phase 3d) and is"),
             ));
         }
-        ".model" | ".subckt" | ".ends" | ".param" | ".include" | ".inc" | ".lib" | ".func"
-        | ".global" => {
+        ".subckt" | ".ends" | ".param" | ".include" | ".inc" | ".lib" | ".func" | ".global" => {
             return Err(unsupported(
                 line,
-                &format!("`{command}` arrives in Phase 3 and is"),
+                &format!("`{command}` arrives in Phase 3c and is"),
             ));
         }
         ".step" | ".meas" | ".measure" | ".four" | ".temp" | ".save" => {
@@ -1019,7 +1135,7 @@ V3 d 0 PWL(0 0 1m 1 2m 1)
                 2,
                 "only one waveform",
             ),
-            ("t\nV1 a 0 AC 1\n", 2, "Phase 3"),
+            ("t\nV1 a 0 AC 1\n", 2, "Phase 3d"),
             ("t\nV1 a 0 1 Rser=1\n", 2, "source parameter `Rser`"),
             (
                 "t\nE1 a 0 value={V(b)*2}\n",
@@ -1032,7 +1148,15 @@ V3 d 0 PWL(0 0 1m 1 2m 1)
             ("t\n.tran 1m startup\n", 2, "`.tran startup`"),
             ("t\n.ic V(a)\n", 2, "expected `V(node)=value`"),
             ("t\n.ic Q(a)=1\n", 2, "not `Q(...)`"),
-            ("t\n.nodeset V(a)=1\n", 2, "Phase 3"),
+            ("t\n.nodeset I(L1)=1\n", 2, "not `I(...)`"),
+            ("t\nD1 a 0\n", 2, "too few fields"),
+            ("t\nD1 a 0 dmod 2 3\n", 2, "unexpected `3`"),
+            ("t\nD1 a 0 dmod ic=0.7\n", 2, "diode parameter `ic`"),
+            ("t\nQ1 c b e qmod\n", 2, "Phase 3b"),
+            ("t\n.model qmod npn(bf=100)\n", 2, "Phase 3b"),
+            ("t\n.model x ako:y\n", 2, "`ako:y` models"),
+            ("t\n.model d1 D(Is=1n\n", 2, "missing `)`"),
+            ("t\n.model\n", 2, "expected `.model name type"),
             ("t\n.dc V1 0 5\n", 2, "expected `.dc"),
             ("t\n.frobnicate\n", 2, "not a known command"),
             ("t\n+ 1k\n", 2, "no line to continue"),
@@ -1046,6 +1170,65 @@ V3 d 0 PWL(0 0 1m 1 2m 1)
                 "{src:?}: `{err}` should mention `{needle}`"
             );
         }
+    }
+
+    #[test]
+    fn diodes_models_and_nodesets() {
+        let n = parse(
+            "t\nD1 a k 1N4148\nD2 a 0 dmod 2.5 off\nD3 b 0 dmod area=3\n\
+             .model 1N4148 D(Is=2.52n Rs=.568 N=1.752 Cjo=4p M=.4 tt=20n Iave=200m Vpk=75 mfg=\"On Semi\" type=silicon)\n\
+             .model dmod d is=1e-15\n\
+             + n=1.2\n\
+             .nodeset V(a)=0.7 v(k)=0\n",
+        )
+        .unwrap();
+        assert_eq!(
+            element(&n, 0),
+            &ElementKind::Diode {
+                p: "a".into(),
+                n: "k".into(),
+                model: "1N4148".into(),
+                area: 1.0,
+                off: false
+            }
+        );
+        assert!(
+            matches!(element(&n, 1), ElementKind::Diode { area, off: true, .. } if *area == 2.5)
+        );
+        assert!(
+            matches!(element(&n, 2), ElementKind::Diode { area, off: false, .. } if *area == 3.0)
+        );
+        assert_eq!(n.models.len(), 2);
+        let model = &n.models[0];
+        assert_eq!((model.name.as_str(), model.kind.as_str()), ("1N4148", "d"));
+        assert_eq!(model.parameters[0], ("is".to_string(), "2.52n".to_string()));
+        assert!(
+            model
+                .parameters
+                .contains(&("mfg".to_string(), "On Semi".to_string()))
+        );
+        assert_eq!(
+            n.models[1].parameters,
+            vec![
+                ("is".to_string(), "1e-15".to_string()),
+                ("n".to_string(), "1.2".to_string())
+            ]
+        );
+        assert_eq!(
+            n.nodesets,
+            vec![
+                InitialCondition {
+                    line: 8,
+                    target: InitialTarget::Voltage("a".into()),
+                    value: 0.7
+                },
+                InitialCondition {
+                    line: 8,
+                    target: InitialTarget::Voltage("k".into()),
+                    value: 0.0
+                }
+            ]
+        );
     }
 
     #[test]

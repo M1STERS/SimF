@@ -1,0 +1,8 @@
+* Diode I-V through 100 Ohm, reverse to forward: a 1N4148-like model with every parameter written
+V1 in 0 0
+R1 in a 100
+D1 a 0 DSIG
+.model DSIG D(Is=2.52n N=1.752 Rs=0.568 Cjo=4p Vj=1 M=0.4 Fc=0.5 TT=20n)
+.dc V1 -2 1.5 0.01
+.options reltol=1e-6
+.end

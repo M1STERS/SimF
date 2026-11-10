@@ -13,6 +13,24 @@ pub struct Netlist {
     pub options: Vec<OptionEntry>,
     /// `.ic` entries in file order.
     pub initial_conditions: Vec<InitialCondition>,
+    /// `.nodeset` entries in file order (node voltages only).
+    pub nodesets: Vec<InitialCondition>,
+    /// `.model` definitions in file order.
+    pub models: Vec<ModelDef>,
+}
+
+/// A `.model` definition: `.model name type(param=value ...)`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModelDef {
+    /// Line where it appears.
+    pub line: usize,
+    /// The model name, as written.
+    pub name: String,
+    /// The device type, lowercased, such as `d`.
+    pub kind: String,
+    /// Parameters as written: lowercased name and value text. Values are read when the
+    /// model is used, because some (such as `mfg=`) are not numbers.
+    pub parameters: Vec<(String, String)>,
 }
 
 /// One entry of an `.ic` line.
@@ -92,6 +110,19 @@ pub enum ElementKind {
         ic: Option<f64>,
         /// Series resistance (`Rser=`), if given.
         rser: Option<f64>,
+    },
+    /// `Dname anode cathode model [area] [off]`
+    Diode {
+        /// Anode.
+        p: String,
+        /// Cathode.
+        n: String,
+        /// Name of the `.model`.
+        model: String,
+        /// Area factor (1 when not given).
+        area: f64,
+        /// `off`: start the DC solution with the junction at 0 V.
+        off: bool,
     },
     /// `Kname L1 L2 [L3...] k`
     Coupling {

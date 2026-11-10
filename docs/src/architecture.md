@@ -10,12 +10,15 @@
                         simf-core
           /             |              \             \
   simf-devices     simf-digital     simf-mcu      simf-gpu
-   (planned)        (planned)       (planned)     (planned)
+                    (planned)       (planned)     (planned)
 
   simf-io (.raw, CSV)
 ```
 
 - **simf-core**: the engine. It must not depend on file formats or user interfaces.
+  Its `elements` are the ideal primitives (R, C, L, K, sources).
+- **simf-devices**: semiconductor models (the diode so far), from their published
+  equations.
 - **simf-netlist**: turns SPICE text into a `Circuit` and runs its analyses.
 - **simf-io**: waveform file formats.
 - **simf-cli**: the `simf` command.
@@ -31,14 +34,17 @@ The engine writes the circuit as a linear system `A·x = b` (Modified Nodal Anal
   its voltage.
 
 Nonlinear devices are linearized around the current guess, and Newton-Raphson repeats
-the solve until the solution stops changing (SPICE's `reltol`/`vntol`/`abstol` test).
+the solve until the solution stops changing (see [Newton-Raphson](#newton-raphson)).
 Linear circuits need a single solve.
 
 ## Devices and matrix slots
 
 Every element implements the `Device` trait:
 
-1. `branch_count()` says how many branch-current unknowns it needs.
+1. `branch_count()` and `internal_node_count()` say how many extra unknowns it needs:
+   branch currents, and internal nodes such as the one between a diode's junction and
+   its series resistance. Internal nodes are numbered after the circuit's nodes and
+   are not reported in the results.
 2. `setup()` runs once. The device reserves the matrix entries it will write and gets
    back `Slot` handles. Entries in the ground row or column become `Slot::NONE`, and
    writes to them are ignored, so devices never special-case ground.
@@ -59,6 +65,18 @@ Devices with memory also implement the transient hooks:
 - `apply_initial_conditions()` writes `ic=` values into the unknowns before a
   transient starts.
 
+Nonlinear devices also implement:
+
+- `linearize()`, called once per Newton iteration before `load()`. The device reads
+  its controlling voltages from the iterate, limits their change, and stores the
+  operating point `load()` stamps. It takes `&mut self`, so `load()` stays read-only.
+  The limiting needs the voltage the device was *linearized* at last time (SPICE's
+  `state0`), which is not the previous iterate whenever limiting happened, so the
+  device keeps it.
+- `converged()`, SPICE's device convergence test: on the new iterate, the current its
+  linearization predicts must be within tolerance of the current it was linearized
+  at.
+
 Because the set of slots is fixed after setup, the matrix sparsity pattern never
 changes. A sparse solver can therefore analyze the pattern once and only refactor the
 numbers on each iteration.
@@ -69,8 +87,59 @@ Analyses only see the `LinearSolver` trait (`analyze`, `factor`, `solve`). Today
 implemented by `DenseLu` (faer's partial-pivoting LU), which is simple and robust for
 small circuits. A sparse LU will plug in behind the same trait for large circuits.
 
-A pivot that is tiny compared to the largest matrix entry is reported as a singular
-matrix and names the unknown where it happened.
+A pivot that is tiny compared to the largest entry of its column is reported as a
+singular matrix and names the unknown where it happened. The comparison is per column
+because MNA columns have very different scales: a capacitor at a tiny time step puts
+1e10 in its node columns while a voltage source's branch column holds ±1.
+
+## Newton-Raphson
+
+`LoadContext::iteration` tells nonlinear devices how to take their voltages:
+
+- `Junction`: the first iteration of a solve from scratch. Each junction starts at its
+  critical voltage instead of the all-zero guess (0 V if the device is `off`), as in
+  SPICE's `MODEINITJCT`. This iteration never counts as converged.
+- `FromSolution`: the first iteration from a solution (the previous time point, sweep
+  point or stepping stage). Voltages are taken as they are.
+- `Next`: every later iteration. The change of each junction voltage is limited with
+  SPICE3's `pnjlim`: above the critical voltage, a jump of more than `2·N·Vt` becomes a
+  logarithmic step that follows the exponential. An iteration in which anything was
+  limited is not converged.
+
+An iteration has converged when every unknown changed by less than
+`reltol·|x| + vntol` (voltages) or `+ abstol` (currents), nothing was limited, and every
+device's `converged()` agrees. A reported device current is the model's current at the
+final solution.
+
+A DC solution from scratch (`.op`, the first point of `.dc`, the start of a `.tran`)
+tries, in order, as SPICE does:
+
+1. **Newton** from the junction start, up to `itl1` iterations. Nodes with a `.nodeset`
+   are held at their voltages (their equation replaced) for a first solution, then
+   released for a second one.
+2. **gmin stepping**: a conductance from every node to ground, starting at 1e-2 S, makes
+   the circuit nearly linear. Each converged stage starts the next with a smaller
+   conductance (by up to 10×; less after a failure), until it is removed.
+3. **Source stepping**: every source starts at 0 and is raised to its full value in
+   steps that grow after quick successes and shrink after failures.
+
+`Simulator::last_dc_strategy()` says which one worked. The other points of a DC sweep
+start from the previous point, and a transient step from the previous time point (with
+`itl4` iterations; on failure the step is cut by 8).
+
+## Nonlinear charges
+
+A nonlinear device keeps one `StateHistory` per charge, as capacitors do. In a
+transient step, the integration formula writes the charging current at the new point
+as `a0·q + rest`. Around the operating point `v*`, this becomes a conductance
+`a0·dq/dv(v*)` plus a current source, added to the device's DC linearization:
+
+```text
+i(v) ≈ [cd(v*) + a0·q(v*) + rest] + [gd(v*) + a0·C(v*)]·(v - v*)
+```
+
+`accept()` commits `q` at the accepted solution, and `truncation_step()` estimates the
+truncation error of `q` like any capacitor's charge.
 
 ## Topology checks
 

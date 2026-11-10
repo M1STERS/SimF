@@ -1,0 +1,8 @@
+* Zener breakdown: V1 swept through 1k into a 5.1 V zener (BV and IBV written)
+V1 in 0 0
+R1 in a 1k
+D1 0 a DZ
+.model DZ D(Is=1e-14 N=1 Rs=0 Cjo=0 Vj=1 M=0.5 Fc=0.5 TT=0 BV=5.1 IBV=5m)
+.dc V1 -1 12 0.02
+.options reltol=1e-6
+.end

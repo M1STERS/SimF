@@ -44,12 +44,18 @@ pub enum DcEdge {
 /// An element that contributes equations to the circuit.
 ///
 /// The lifecycle is:
-/// 1. [`branch_count`](Device::branch_count): how many extra unknowns (branch currents)
-///    the device needs.
+/// 1. [`branch_count`](Device::branch_count) and
+///    [`internal_node_count`](Device::internal_node_count): how many extra unknowns
+///    (branch currents, internal nodes) the device needs.
 /// 2. [`setup`](Device::setup), called once: reserve matrix [`Slot`]s and remember the
 ///    rows of the device's nodes and branches.
 /// 3. [`load`](Device::load), called on every Newton iteration: add Jacobian entries
 ///    and right-hand-side values. It takes `&self`, so loads can run in parallel later.
+///
+/// Nonlinear devices also implement [`linearize`](Device::linearize), called before
+/// every `load`: it takes the device's controlling voltages from the iterate, limits
+/// their change (SPICE's `pnjlim`), and stores the operating point `load` stamps.
+/// [`converged`](Device::converged) then checks the device's own currents.
 ///
 /// Devices with memory (capacitors, inductors) also take part in transient analysis:
 /// they keep the history of their charge or flux, update it in
@@ -68,6 +74,13 @@ pub trait Device: fmt::Debug + Send + Sync {
         0
     }
 
+    /// Number of internal nodes this device adds, such as the node between a diode's
+    /// junction and its series resistance. They are unknowns like any node, but are not
+    /// reported in the results. [`SetupContext::internal_node`] gives their ids.
+    fn internal_node_count(&self) -> usize {
+        0
+    }
+
     /// Reserves matrix slots. Called once before any analysis.
     fn setup(&mut self, ctx: &mut SetupContext<'_>) -> Result<(), SimError>;
 
@@ -78,6 +91,22 @@ pub trait Device: fmt::Debug + Send + Sync {
     /// with a single factorization.
     fn is_nonlinear(&self) -> bool {
         false
+    }
+
+    /// Prepares a nonlinear device for the next [`load`](Device::load): reads its
+    /// controlling voltages from `ctx.x` (as [`LoadContext::iteration`] says), limits
+    /// their change since the previous iteration, and stores the operating point to
+    /// linearize around. Returns `true` if a voltage was limited; the iteration then
+    /// cannot count as converged. Called once per Newton iteration, before `load`.
+    fn linearize(&mut self, _ctx: &LoadContext<'_>) -> bool {
+        false
+    }
+
+    /// Whether the device's own currents have converged, for the new iterate in
+    /// `ctx.x`: the current its linearization predicts there is close enough to the one
+    /// at the operating point it was linearized around (SPICE's device convergence test).
+    fn converged(&self, _ctx: &LoadContext<'_>) -> bool {
+        true
     }
 
     /// Names of the currents this device reports, such as `I(R1)`.
@@ -131,6 +160,7 @@ pub trait IndependentSource {
 #[derive(Debug)]
 pub struct SetupContext<'a> {
     pub(crate) own_branches: Range<usize>,
+    pub(crate) own_nodes: Range<usize>,
     pub(crate) branch_lookup: &'a HashMap<String, usize>,
     pub(crate) pattern: &'a mut PatternBuilder,
 }
@@ -147,6 +177,19 @@ impl SetupContext<'_> {
             self.own_branches.len()
         );
         self.own_branches.start + k
+    }
+
+    /// Id of this device's `k`-th internal node.
+    ///
+    /// # Panics
+    /// If `k` is not below the device's [`Device::internal_node_count`].
+    pub fn internal_node(&self, k: usize) -> NodeId {
+        assert!(
+            k < self.own_nodes.len(),
+            "device asked for internal node {k} but declared only {}",
+            self.own_nodes.len()
+        );
+        NodeId::from_index(self.own_nodes.start + k)
     }
 
     /// Row of the first branch current of another device, such as the voltage source
@@ -218,15 +261,36 @@ pub enum Mode {
     Transient,
 }
 
+/// How a Newton iteration starts, which decides how nonlinear devices take their
+/// controlling voltages from [`LoadContext::x`] in [`Device::linearize`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Iteration {
+    /// The first iteration of a solve from scratch: the iterate holds no solution yet,
+    /// so each junction starts from its critical voltage instead (or 0 V if the device
+    /// is marked `off`), as in SPICE's `MODEINITJCT`.
+    Junction,
+    /// The first iteration from a solution (the previous time point, sweep point or
+    /// stepping stage): the voltages are taken from the iterate as they are.
+    FromSolution,
+    /// Any later iteration: the change since the previous iteration is limited.
+    Next,
+}
+
 /// Everything a device needs to compute its stamps.
 #[derive(Debug, Clone, Copy)]
 pub struct LoadContext<'a> {
     /// The current Newton iterate.
     pub x: Solution<'a>,
+    /// How this Newton iteration started.
+    pub iteration: Iteration,
     /// Multiplier for independent sources, below 1.0 during source stepping.
     pub source_scale: f64,
-    /// Minimum conductance added by nonlinear devices to help convergence.
+    /// Minimum conductance nonlinear devices add across their junctions, in siemens.
     pub gmin: f64,
+    /// Relative convergence tolerance, for devices' own convergence tests.
+    pub reltol: f64,
+    /// Absolute current tolerance in amperes, for devices' own convergence tests.
+    pub abstol: f64,
     /// What is being solved.
     pub mode: Mode,
     /// Simulation time in seconds: 0 outside transient steps.

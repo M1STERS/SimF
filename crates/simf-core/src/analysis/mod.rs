@@ -3,12 +3,14 @@ use std::collections::HashMap;
 use crate::matrix::{MnaSystem, PatternBuilder};
 use crate::solver::{DenseLu, LinearSolver, SolverError};
 use crate::{
-    AnalysisKind, Circuit, Dataset, Integration, LoadContext, Mode, NodeId, SetupContext, Signal,
-    SignalKind, SimError, SimOptions, Slot, Solution, topology,
+    AnalysisKind, Circuit, Dataset, Integration, Iteration, LoadContext, Mode, NodeId,
+    SetupContext, Signal, SignalKind, SimError, SimOptions, Slot, Solution, topology,
 };
 
+mod newton;
 mod transient;
 
+pub use newton::DcStrategy;
 pub use transient::Transient;
 
 /// Largest number of points a single DC sweep may have.
@@ -67,7 +69,8 @@ struct Unknown {
 }
 
 /// What one solve is about: the mode, the time, the integration formula of a transient
-/// step, and node voltages forced by `.ic`.
+/// step, node voltages forced by `.ic` or `.nodeset`, and the state of the convergence
+/// aids.
 #[derive(Debug, Clone, Copy)]
 struct Point<'a> {
     mode: Mode,
@@ -75,6 +78,11 @@ struct Point<'a> {
     integration: Option<&'a Integration>,
     /// `(row, volts)`: the node's equation is replaced by `V(node) = volts`.
     forced: &'a [(usize, f64)],
+    /// Multiplier for independent sources (and forced voltages): below 1 during source
+    /// stepping.
+    source_scale: f64,
+    /// Conductance from every node to ground during gmin stepping, in siemens.
+    diag_gmin: f64,
 }
 
 impl Point<'_> {
@@ -83,6 +91,8 @@ impl Point<'_> {
         time: 0.0,
         integration: None,
         forced: &[],
+        source_scale: 1.0,
+        diag_gmin: 0.0,
     };
 }
 
@@ -93,7 +103,9 @@ pub struct Simulator {
     circuit: Circuit,
     options: SimOptions,
     unknowns: Vec<Unknown>,
-    node_unknowns: usize,
+    /// Rows of the circuit's named nodes: the first unknowns, and the only voltages
+    /// reported.
+    named_nodes: usize,
     current_names: Vec<String>,
     system: MnaSystem,
     solver: Box<dyn LinearSolver>,
@@ -106,6 +118,10 @@ pub struct Simulator {
     no_dc_path: Vec<String>,
     /// The conductance `.options rshunt` puts from every node to ground.
     shunt: Option<f64>,
+    /// Node voltages from `.nodeset`: held during the first DC solution, then released.
+    nodesets: Vec<(usize, f64)>,
+    /// How the last DC solution from scratch was found.
+    last_dc_strategy: Option<DcStrategy>,
     /// The matrix values of the last successful factorization.
     factored: Option<Vec<f64>>,
 }
@@ -132,13 +148,30 @@ impl Simulator {
             .collect();
         let shunt = options.rshunt.map(|ohms| 1.0 / ohms);
 
-        let node_unknowns = circuit.node_count() - 1;
+        let named_nodes = circuit.node_count() - 1;
         let mut unknowns: Vec<Unknown> = (1..circuit.node_count())
             .map(|i| Unknown {
                 name: format!("V({})", circuit.node_name(NodeId::from_index(i))),
                 kind: SignalKind::Voltage,
             })
             .collect();
+
+        // Internal nodes come right after the named ones, so their ids continue the
+        // circuit's numbering.
+        let mut node_ranges = Vec::with_capacity(circuit.devices().len());
+        let mut next_node = circuit.node_count();
+        for device in circuit.devices() {
+            let count = device.internal_node_count();
+            for k in 0..count {
+                unknowns.push(Unknown {
+                    name: format!("V({}#{k})", device.name()),
+                    kind: SignalKind::Voltage,
+                });
+            }
+            node_ranges.push(next_node..next_node + count);
+            next_node += count;
+        }
+        let node_unknowns = unknowns.len();
 
         // Branch currents come after the node voltages.
         let mut branch_lookup = HashMap::new();
@@ -164,16 +197,22 @@ impl Simulator {
         }
 
         let mut pattern = PatternBuilder::default();
-        for (device, own_branches) in circuit.devices_mut().iter_mut().zip(branch_ranges) {
+        for ((device, own_branches), own_nodes) in circuit
+            .devices_mut()
+            .iter_mut()
+            .zip(branch_ranges)
+            .zip(node_ranges)
+        {
             let mut ctx = SetupContext {
                 own_branches,
+                own_nodes,
                 branch_lookup: &branch_lookup,
                 pattern: &mut pattern,
             };
             device.setup(&mut ctx)?;
         }
-        // Every node row gets a diagonal entry, for `rshunt` and for forcing node voltages
-        // with `.ic`.
+        // Every node row gets a diagonal entry, for `rshunt`, gmin stepping and forcing
+        // node voltages with `.ic` and `.nodeset`.
         let diagonal: Vec<Slot> = (0..node_unknowns)
             .map(|row| pattern.slot(Some(row), Some(row)))
             .collect();
@@ -201,7 +240,7 @@ impl Simulator {
             circuit,
             options,
             unknowns,
-            node_unknowns,
+            named_nodes,
             current_names,
             system,
             solver,
@@ -210,6 +249,8 @@ impl Simulator {
             row_entries,
             no_dc_path,
             shunt,
+            nodesets: Vec::new(),
+            last_dc_strategy: None,
             factored: None,
         })
     }
@@ -222,6 +263,40 @@ impl Simulator {
     /// The numerical options in use.
     pub fn options(&self) -> &SimOptions {
         &self.options
+    }
+
+    /// How the last DC solution from scratch (an operating point, the first point of a
+    /// sweep, the start of a transient) was found: `None` before the first one.
+    pub fn last_dc_strategy(&self) -> Option<DcStrategy> {
+        self.last_dc_strategy
+    }
+
+    /// Sets `.nodeset` voltages: initial guesses for the DC solutions that start from
+    /// scratch (`.op`, the first point of `.dc`, the initial point of `.tran`). The nodes
+    /// are held at these voltages for a first solution, then released, as in SPICE3.
+    pub fn set_nodesets(&mut self, nodesets: &[(String, f64)]) -> Result<(), SimError> {
+        self.nodesets = self.forced_rows(nodesets)?;
+        Ok(())
+    }
+
+    /// Rows of the named nodes, with their voltages.
+    fn forced_rows(&self, voltages: &[(String, f64)]) -> Result<Vec<(usize, f64)>, SimError> {
+        voltages
+            .iter()
+            .map(|(name, volts)| {
+                if !volts.is_finite() {
+                    return Err(SimError::InvalidParameter {
+                        device: format!("V({name})"),
+                        reason: format!("the voltage must be a finite number, got {volts}"),
+                    });
+                }
+                self.circuit
+                    .find_node(name)
+                    .and_then(|node| node.row())
+                    .map(|row| (row, *volts))
+                    .ok_or_else(|| SimError::UnknownNode(name.clone()))
+            })
+            .collect()
     }
 
     /// Fails if some nodes only capacitors connect, since they have no DC solution.
@@ -239,12 +314,7 @@ impl Simulator {
     pub fn op(&mut self) -> Result<Dataset, SimError> {
         self.require_dc_path()?;
         let mut x = vec![0.0; self.system.size];
-        self.solve(
-            &mut x,
-            &Point::DC,
-            self.options.dc_max_iterations,
-            "DC operating point",
-        )?;
+        self.solve_dc(&mut x, &Point::DC, "DC operating point")?;
         let mut dataset = self.empty_dataset(AnalysisKind::OperatingPoint, None);
         self.record(&x, &Point::DC, &mut dataset);
         Ok(dataset)
@@ -271,14 +341,15 @@ impl Simulator {
         let mut dataset = self.empty_dataset(AnalysisKind::DcSweep, Some(axis));
         let mut x = vec![0.0; self.system.size];
         let mut outcome = Ok(());
-        for value in values {
+        for (i, value) in values.into_iter().enumerate() {
             self.set_source_value(index, value);
-            if let Err(e) = self.solve(
-                &mut x,
-                &Point::DC,
-                self.options.dc_max_iterations,
-                "DC sweep",
-            ) {
+            // The first point starts from scratch, the others from the previous one.
+            let solved = if i == 0 {
+                self.solve_dc(&mut x, &Point::DC, "DC sweep")
+            } else {
+                self.solve_dc_from(&mut x, &Point::DC, "DC sweep")
+            };
+            if let Err(e) = solved {
                 outcome = Err(e);
                 break;
             }
@@ -297,36 +368,6 @@ impl Simulator {
         }
     }
 
-    /// Newton-Raphson on the equations of `point`, starting from `x` and leaving the
-    /// solution in it. A linear circuit needs a single solve.
-    fn solve(
-        &mut self,
-        x: &mut [f64],
-        point: &Point<'_>,
-        max_iterations: usize,
-        analysis: &str,
-    ) -> Result<usize, SimError> {
-        let max_iterations = if self.nonlinear { max_iterations } else { 1 };
-        let mut next = vec![0.0; x.len()];
-        for iteration in 1..=max_iterations {
-            self.load(x, point);
-            self.factor()?;
-            next.copy_from_slice(&self.system.rhs);
-            self.solver
-                .solve(&mut next)
-                .map_err(|e| self.solver_error(e))?;
-            let converged = !self.nonlinear || self.converged(x, &next);
-            x.copy_from_slice(&next);
-            if converged {
-                return Ok(iteration);
-            }
-        }
-        Err(SimError::NoConvergence {
-            analysis: analysis.to_string(),
-            iterations: max_iterations,
-        })
-    }
-
     /// Factors the matrix, unless it is identical to the one factored last time (a
     /// linear circuit at a constant time step, or a linear DC sweep).
     fn factor(&mut self) -> Result<(), SimError> {
@@ -341,25 +382,42 @@ impl Simulator {
         Ok(())
     }
 
-    fn context<'a>(&self, x: &'a [f64], point: &Point<'a>) -> LoadContext<'a> {
+    fn context<'a>(
+        &self,
+        x: &'a [f64],
+        point: &Point<'a>,
+        iteration: Iteration,
+    ) -> LoadContext<'a> {
         LoadContext {
             x: Solution::new(x),
-            source_scale: 1.0,
+            iteration,
+            source_scale: point.source_scale,
             gmin: self.options.gmin,
+            reltol: self.options.reltol,
+            abstol: self.options.abstol,
             mode: point.mode,
             time: point.time,
             integration: point.integration,
         }
     }
 
-    fn load(&mut self, x: &[f64], point: &Point<'_>) {
+    /// Builds the equations of `point` around the iterate `x`. Returns `true` if a
+    /// nonlinear device limited its voltages.
+    fn load(&mut self, x: &[f64], point: &Point<'_>, iteration: Iteration) -> bool {
+        let ctx = self.context(x, point, iteration);
+        let mut limited = false;
+        if self.nonlinear {
+            for device in self.circuit.devices_mut() {
+                limited |= device.linearize(&ctx);
+            }
+        }
         self.system.clear();
-        let ctx = self.context(x, point);
         let mut stamper = self.system.stamper();
         for device in self.circuit.devices() {
             device.load(&ctx, &mut stamper);
         }
-        if let Some(shunt) = self.shunt {
+        let shunt = self.shunt.unwrap_or(0.0) + point.diag_gmin;
+        if shunt > 0.0 {
             for &slot in &self.diagonal {
                 stamper.add(slot, shunt);
             }
@@ -371,8 +429,9 @@ impl Simulator {
             if let Some(diagonal) = self.diagonal[row].index() {
                 self.system.values[diagonal] = 1.0;
             }
-            self.system.rhs[row] = volts;
+            self.system.rhs[row] = volts * point.source_scale;
         }
+        limited
     }
 
     /// SPICE convergence test: every unknown changed by less than
@@ -404,7 +463,7 @@ impl Simulator {
     }
 
     fn empty_dataset(&self, analysis: AnalysisKind, axis: Option<Signal>) -> Dataset {
-        let voltages = self.unknowns[..self.node_unknowns]
+        let voltages = self.unknowns[..self.named_nodes]
             .iter()
             .map(|u| Signal::new(u.name.clone(), SignalKind::Voltage));
         let currents = self
@@ -420,11 +479,11 @@ impl Simulator {
 
     /// Appends one point: every node voltage, then every device current.
     fn record(&self, x: &[f64], point: &Point<'_>, dataset: &mut Dataset) {
-        let (voltages, currents) = dataset.signals.split_at_mut(self.node_unknowns);
+        let (voltages, currents) = dataset.signals.split_at_mut(self.named_nodes);
         for (signal, &value) in voltages.iter_mut().zip(x) {
             signal.values.push(value);
         }
-        let ctx = self.context(x, point);
+        let ctx = self.context(x, point, Iteration::Next);
         let mut values = Vec::with_capacity(currents.len());
         for device in self.circuit.devices() {
             device.currents(&ctx, &mut values);

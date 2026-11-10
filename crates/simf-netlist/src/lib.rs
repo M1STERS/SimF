@@ -19,8 +19,8 @@ mod value;
 mod waveform;
 
 pub use ast::{
-    Analysis, AnalysisCommand, Element, ElementKind, InitialCondition, InitialTarget, Netlist,
-    OptionEntry, SourceSpec, WaveformSpec,
+    Analysis, AnalysisCommand, Element, ElementKind, InitialCondition, InitialTarget, ModelDef,
+    Netlist, OptionEntry, SourceSpec, WaveformSpec,
 };
 pub use build::{BuildError, RunError, Simulation, simulate};
 pub use parser::{ParseError, parse};
