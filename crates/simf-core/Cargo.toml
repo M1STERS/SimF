@@ -1,0 +1,15 @@
+[package]
+name = "simf-core"
+description = "SimF simulation engine: modified nodal analysis, solvers and analyses"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+faer.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

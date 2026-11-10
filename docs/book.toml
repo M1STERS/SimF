@@ -1,0 +1,5 @@
+[book]
+title = "SimF Design Documentation"
+authors = ["SimF contributors"]
+language = "en"
+src = "src"

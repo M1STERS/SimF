@@ -1,0 +1,7 @@
+/target
+/docs/book
+
+# Simulation outputs. Test fixtures are tracked.
+*.raw
+!/crates/simf-io/tests/fixtures/*.raw
+*.log

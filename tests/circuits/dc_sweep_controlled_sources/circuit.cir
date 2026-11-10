@@ -1,0 +1,14 @@
+* DC sweep through all four kinds of controlled source
+V1 in 0 0
+R1 in s 1k
+Vs s 0 0
+E1 e 0 in 0 -2
+Re e 0 1k
+G1 0 g e 0 1m
+Rg g 0 2k
+F1 0 f Vs 3
+Rf f g 1k
+H1 h g Vs 500
+Rh h 0 4.7k
+.dc V1 -2 2 0.25
+.end

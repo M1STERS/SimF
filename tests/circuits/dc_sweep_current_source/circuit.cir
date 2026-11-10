@@ -1,0 +1,9 @@
+* DC sweep of a current source into a network with a VCVS buffer
+I1 0 a 0
+R1 a 0 1k
+R2 a b 2.2k
+R3 b 0 3.3k
+E1 buf 0 b 0 2
+RL buf 0 1k
+.dc I1 -10m 10m 1m
+.end

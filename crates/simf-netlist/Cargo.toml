@@ -1,0 +1,15 @@
+[package]
+name = "simf-netlist"
+description = "SPICE netlist parser for SimF (LTspice-flavored)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+simf-core.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

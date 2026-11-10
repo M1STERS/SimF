@@ -1,0 +1,16 @@
+* 4-bit R-2R ladder DAC with input code 1011 and a 1 Meg load
+Vb3 b3 0 5
+Vb2 b2 0 0
+Vb1 b1 0 5
+Vb0 b0 0 5
+Rterm n0 0 20k
+R2r0 b0 n0 20k
+R01 n0 n1 10k
+R2r1 b1 n1 20k
+R12 n1 n2 10k
+R2r2 b2 n2 20k
+R23 n2 out 10k
+R2r3 b3 out 20k
+Rload out 0 1Meg
+.op
+.end

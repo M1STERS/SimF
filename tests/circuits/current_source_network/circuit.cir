@@ -1,0 +1,9 @@
+* Current source driving a resistor network
+I1 0 a 2m
+R1 a b 1k
+R2 b 0 3.3k
+R3 a 0 4.7k
+R4 b c 2.2k
+R5 c 0 1k
+.op
+.end

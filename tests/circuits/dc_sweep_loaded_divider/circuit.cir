@@ -1,0 +1,8 @@
+* DC sweep of a loaded divider, through negative and positive inputs
+V1 in 0 0
+R1 in out 1k
+R2 out 0 3k
+R3 out load 470
+R4 load 0 2.2k
+.dc V1 -5 5 0.5
+.end

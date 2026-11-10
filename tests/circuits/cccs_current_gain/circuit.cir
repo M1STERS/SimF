@@ -1,0 +1,8 @@
+* CCCS with a current gain of 2, sensed through a 0 V source
+V1 a 0 5
+R1 a b 1k
+Vsense b 0 0
+F1 0 c Vsense 2
+R2 c 0 500
+.op
+.end

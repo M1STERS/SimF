@@ -1,0 +1,35 @@
+# Roadmap
+
+The project grows in phases. Each one ends with something that runs and an exit check
+that proves it works, so problems in the engine are found before the GUI or the
+microcontrollers depend on it.
+
+| Phase | Scope | Exit check | Status |
+| --- | --- | --- | --- |
+| 0 | Workspace, CI, LTspice `.raw` reader | CI green; `.raw` files read correctly | **Done** |
+| 1 | Linear DC core: MNA, dense LU, R/V/I/E/G/F/H, `.op`, `.dc`, netlist parser, CLI | DC circuits give their exact solutions; clear errors for floating nodes and source loops | **Done** |
+| 2 | Transient: C, L, K; BE, trapezoidal, Gear-2; LTE timestep control; PULSE/SIN/PWL/EXP | RC, RL, RLC, LC tank match analytic results | Next |
+| 3 | Newton-Raphson with limiting, gmin and source stepping; diode, BJT, MOSFET L1, switches; `.model`, `.param`, `.subckt`; `.ac` | Rectifiers, a BJT amplifier, a CMOS inverter and a vendor op-amp model run | |
+| 4 | Sparse LU (faer), structure-of-arrays devices, rayon; parallel `.step` and Monte Carlo; benchmarks | Benchmarks in CI; sweeps scale with core count | |
+| 5 | Component system: expressions with automatic differentiation, B-sources, TOML components | Thermistor, potentiometer, 555 and relay built without Rust | |
+| 6 | Event-driven digital engine, A↔D bridges | Logic, a ring oscillator and a PWM filter run | |
+| 7 | AVR ATmega328P emulator and co-simulation | Arduino sketches behave as the datasheet says | |
+| 8 | GUI with egui + wgpu: schematic editor, GPU waveform viewer, interactive parts | Arduino + LED + potentiometer circuit built and run in the GUI | |
+| 9 | ESP32-C3 (RISC-V) emulator | esp-hal examples run | |
+| 10 | Optional GPU compute for batched simulations | Measured speedup with automatic CPU fallback | |
+
+After the MVP: classic ESP32 (Xtensa), STM32 (Cortex-M), more AVRs, Verilog-A models
+through OSDI, noise and Fourier analysis, WASM component plugins, KiCad import.
+
+## Decisions so far
+
+- **Own engine, borrowed linear algebra.** SimF implements MNA, Newton-Raphson,
+  integration and the device models itself. LU factorization comes from `faer`, behind
+  the `LinearSolver` trait, so it can be replaced.
+- **GUI:** native Rust with egui and wgpu.
+- **Microcontrollers:** ATmega328P first, then ESP32-C3. The C3's RISC-V core is well
+  documented, unlike the classic ESP32's Xtensa core.
+- **GPU:** always used for rendering. Compute is opt-in and aimed at batched work such
+  as Monte Carlo, because circuit simulation needs f64, which many GPUs run slowly and
+  Metal does not support. The CPU path stays the reference.
+- **License:** GPL-3.0-or-later.

@@ -1,0 +1,22 @@
+[package]
+name = "simf-cli"
+description = "Command-line interface for the SimF electronics simulator"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "simf"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+simf-core.workspace = true
+simf-io.workspace = true
+simf-netlist.workspace = true
+
+[lints]
+workspace = true

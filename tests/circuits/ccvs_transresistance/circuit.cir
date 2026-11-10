@@ -1,0 +1,8 @@
+* CCVS transresistance amplifier
+I1 0 a 1m
+Vs a b 0
+Rb b 0 2k
+H1 out 0 Vs 1k
+RL out 0 10k
+.op
+.end

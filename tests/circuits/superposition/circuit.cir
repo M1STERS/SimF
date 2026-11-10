@@ -1,0 +1,10 @@
+* Several independent sources acting together
+V1 a 0 5
+V2 c 0 -3
+I1 b 0 1m
+R1 a b 1k
+R2 b c 2k
+R3 b 0 4.7k
+R4 a c 10k
+.op
+.end

@@ -1,0 +1,221 @@
+use std::collections::HashMap;
+use std::fmt;
+use std::ops::Range;
+
+use crate::matrix::PatternBuilder;
+use crate::{NodeId, SignalKind, SimError};
+
+/// A reserved entry of the MNA matrix, handed out once during setup.
+///
+/// Devices keep their slots and write into them on every [`Device::load`], so the
+/// sparsity pattern never changes during a simulation. Entries that involve ground are
+/// [`Slot::NONE`] and writes to them are ignored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Slot(u32);
+
+impl Slot {
+    /// A slot for an entry in a ground row or column, which does not exist in the system.
+    pub const NONE: Slot = Slot(u32::MAX);
+
+    pub(crate) fn from_index(index: usize) -> Self {
+        let raw = u32::try_from(index).expect("matrix slot index exceeds u32");
+        assert!(raw != u32::MAX, "matrix slot index exceeds u32");
+        Slot(raw)
+    }
+
+    pub(crate) fn index(self) -> Option<usize> {
+        (self != Self::NONE).then_some(self.0 as usize)
+    }
+}
+
+/// How a device connects two nodes at DC. Used to report bad topologies (floating
+/// nodes, loops of voltage sources) with clear messages before any matrix is solved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DcEdge {
+    /// A path with finite impedance, such as a resistor.
+    Conductive(NodeId, NodeId),
+    /// The voltage between the two nodes is imposed, as by a voltage source (or an
+    /// inductor, which is a short circuit at DC).
+    VoltageDefined(NodeId, NodeId),
+}
+
+/// An element that contributes equations to the circuit.
+///
+/// The lifecycle is:
+/// 1. [`branch_count`](Device::branch_count): how many extra unknowns (branch currents)
+///    the device needs.
+/// 2. [`setup`](Device::setup), called once: reserve matrix [`Slot`]s and remember the
+///    rows of the device's nodes and branches.
+/// 3. [`load`](Device::load), called on every Newton iteration: add Jacobian entries
+///    and right-hand-side values. It takes `&self`, so loads can run in parallel later.
+pub trait Device: fmt::Debug + Send + Sync {
+    /// The instance name as written in the netlist, such as `R1`.
+    fn name(&self) -> &str;
+
+    /// Reports how the device connects its terminals at DC.
+    fn dc_edges(&self, out: &mut Vec<DcEdge>);
+
+    /// Number of branch-current unknowns this device adds to the system.
+    fn branch_count(&self) -> usize {
+        0
+    }
+
+    /// Reserves matrix slots. Called once before any analysis.
+    fn setup(&mut self, ctx: &mut SetupContext<'_>) -> Result<(), SimError>;
+
+    /// Adds this device's contribution for the current Newton iterate.
+    fn load(&self, ctx: &LoadContext<'_>, stamper: &mut Stamper<'_>);
+
+    /// Whether the device's equations depend on the solution. Linear circuits are solved
+    /// with a single factorization.
+    fn is_nonlinear(&self) -> bool {
+        false
+    }
+
+    /// Names of the currents this device reports, such as `I(R1)`.
+    fn current_names(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// Pushes the values of the currents named by
+    /// [`current_names`](Device::current_names), in the same order.
+    fn currents(&self, _ctx: &LoadContext<'_>, _out: &mut Vec<f64>) {}
+
+    /// Gives access to an independent source's value, so a DC sweep can change it.
+    fn as_source_mut(&mut self) -> Option<&mut dyn IndependentSource> {
+        None
+    }
+}
+
+/// An independent voltage or current source whose DC value can be swept.
+pub trait IndependentSource {
+    /// The DC value in volts or amperes.
+    fn dc_value(&self) -> f64;
+    /// Replaces the DC value.
+    fn set_dc_value(&mut self, value: f64);
+    /// Whether the source imposes a voltage or a current.
+    fn quantity(&self) -> SignalKind;
+}
+
+/// What a device can see and reserve during [`Device::setup`].
+#[derive(Debug)]
+pub struct SetupContext<'a> {
+    pub(crate) own_branches: Range<usize>,
+    pub(crate) branch_lookup: &'a HashMap<String, usize>,
+    pub(crate) pattern: &'a mut PatternBuilder,
+}
+
+impl SetupContext<'_> {
+    /// Row of this device's `k`-th branch-current unknown.
+    ///
+    /// # Panics
+    /// If `k` is not below the device's [`Device::branch_count`].
+    pub fn branch(&self, k: usize) -> usize {
+        assert!(
+            k < self.own_branches.len(),
+            "device asked for branch {k} but declared only {}",
+            self.own_branches.len()
+        );
+        self.own_branches.start + k
+    }
+
+    /// Row of the first branch current of another device, such as the voltage source
+    /// that controls a current-controlled source. `None` if the device does not exist or
+    /// has no branch current.
+    pub fn branch_of(&self, device: &str) -> Option<usize> {
+        self.branch_lookup
+            .get(&device.to_ascii_lowercase())
+            .copied()
+    }
+
+    /// Reserves the matrix entry at (`row`, `col`). Returns [`Slot::NONE`] if either is
+    /// ground (`None`). Reserving the same entry twice returns the same slot.
+    pub fn slot(&mut self, row: Option<usize>, col: Option<usize>) -> Slot {
+        self.pattern.slot(row, col)
+    }
+
+    /// Reserves the four entries a conductance between `p` and `n` needs, in the order
+    /// expected by [`Stamper::conductance`]: (p,p), (p,n), (n,p), (n,n).
+    pub fn conductance_slots(&mut self, p: NodeId, n: NodeId) -> [Slot; 4] {
+        let (p, n) = (p.row(), n.row());
+        [
+            self.slot(p, p),
+            self.slot(p, n),
+            self.slot(n, p),
+            self.slot(n, n),
+        ]
+    }
+}
+
+/// Read-only view of the current values of all unknowns.
+#[derive(Debug, Clone, Copy)]
+pub struct Solution<'a> {
+    values: &'a [f64],
+}
+
+impl<'a> Solution<'a> {
+    /// Wraps a vector of unknowns: node voltages first, then branch currents.
+    pub fn new(values: &'a [f64]) -> Self {
+        Self { values }
+    }
+
+    /// Voltage of a node; ground is always 0 V.
+    pub fn voltage(&self, node: NodeId) -> f64 {
+        node.row().map_or(0.0, |r| self.values[r])
+    }
+
+    /// Value of the unknown in row `index`.
+    pub fn unknown(&self, index: usize) -> f64 {
+        self.values[index]
+    }
+}
+
+/// Everything a device needs to compute its stamps.
+#[derive(Debug, Clone, Copy)]
+pub struct LoadContext<'a> {
+    /// The current Newton iterate.
+    pub x: Solution<'a>,
+    /// Multiplier for independent sources, below 1.0 during source stepping.
+    pub source_scale: f64,
+    /// Minimum conductance added by nonlinear devices to help convergence.
+    pub gmin: f64,
+}
+
+/// Write access to the matrix values and right-hand side during [`Device::load`].
+#[derive(Debug)]
+pub struct Stamper<'a> {
+    values: &'a mut [f64],
+    rhs: &'a mut [f64],
+}
+
+impl<'a> Stamper<'a> {
+    pub(crate) fn new(values: &'a mut [f64], rhs: &'a mut [f64]) -> Self {
+        Self { values, rhs }
+    }
+
+    /// Adds `value` to a reserved matrix entry. Writes to [`Slot::NONE`] are ignored.
+    #[inline]
+    pub fn add(&mut self, slot: Slot, value: f64) {
+        if let Some(i) = slot.index() {
+            self.values[i] += value;
+        }
+    }
+
+    /// Adds `value` to the right-hand side of `row`. Ground (`None`) is ignored.
+    #[inline]
+    pub fn add_rhs(&mut self, row: Option<usize>, value: f64) {
+        if let Some(i) = row {
+            self.rhs[i] += value;
+        }
+    }
+
+    /// Stamps a conductance `g` between two nodes, using the slots from
+    /// [`SetupContext::conductance_slots`].
+    #[inline]
+    pub fn conductance(&mut self, slots: &[Slot; 4], g: f64) {
+        self.add(slots[0], g);
+        self.add(slots[1], -g);
+        self.add(slots[2], -g);
+        self.add(slots[3], g);
+    }
+}

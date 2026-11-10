@@ -1,0 +1,8 @@
+* Non-inverting amplifier: an ideal op-amp modeled as a high-gain VCVS
+V1 in 0 0.5
+E1 out 0 in inn 100k
+R1 inn 0 1k
+R2 out inn 9k
+RL out 0 2k
+.op
+.end

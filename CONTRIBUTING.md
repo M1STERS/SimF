@@ -1,0 +1,34 @@
+# Contributing to SimF
+
+Thanks for helping. This file covers the workflow; the design is described in
+[docs/src/architecture.md](docs/src/architecture.md).
+
+## Before you open a pull request
+
+Run the same checks as CI:
+
+```sh
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+## Ground rules
+
+- **Correctness first.** A feature is done when its results are right, not when it
+  compiles. New analyses and devices need a test against a closed-form solution, their
+  published equations or a datasheet, as well as unit tests.
+- **Follow SPICE conventions** for names and signs, so netlists and plots carry over between simulators: a device current is positive when it flows from the device's first node,
+  through the device, to its second node.
+- **Errors are for people.** Name the device, node or netlist line involved and say
+  what to change. Avoid bare "singular matrix" messages when a topology check can
+  explain the problem.
+- **No `unsafe`** (denied workspace-wide). If you think something needs it, open an
+  issue first.
+- Keep crates focused: the engine (`simf-core`) must not depend on file formats or user
+  interfaces.
+
+## Licensing of contributions
+
+SimF is licensed under GPL-3.0-or-later. By submitting a contribution you agree that it
+is distributed under the same license.

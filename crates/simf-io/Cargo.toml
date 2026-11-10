@@ -1,0 +1,16 @@
+[package]
+name = "simf-io"
+description = "Waveform file formats for SimF: LTspice/SPICE .raw and CSV"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+num-complex.workspace = true
+simf-core.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

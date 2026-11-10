@@ -1,0 +1,8 @@
+* VCCS transconductance stage; G2 controlled by its own terminals acts as a conductance
+V1 in 0 2
+Rs in 0 10k
+G1 0 out in 0 5m
+RL out 0 1k
+G2 out 0 out 0 0.25m
+.op
+.end
