@@ -4,7 +4,8 @@ An open-source electronics simulator written in Rust, with its own simulation en
 
 The goal is a mixed-signal simulator that can also run real microcontroller firmware
 (AVR ATmega328P first, then ESP32-C3) alongside the analog circuit. It should make new
-components easy to create, use every CPU core and, optionally, the GPU.
+components easy to create, use every CPU core and, optionally, the GPU. The models
+follow the published equations and SPICE3 practice.
 
 > **Status: early development.** Phases 1 (linear DC analysis) and 2 (transient
 > analysis) are done. SimF solves DC operating points, DC sweeps and transients of
@@ -19,11 +20,13 @@ components easy to create, use every CPU core and, optionally, the GPU.
 - Transient analysis with the trapezoidal rule, Gear-2 or Backward Euler, step size
   set by the local truncation error, and source corners hit exactly. No trapezoidal
   ringing after corners.
-- LTspice's conventions where they matter: the default 1 mΩ inductor resistance,
-  initial conditions, waveform defaults and floating capacitor nodes (see
-  [LTspice compatibility](docs/src/ltspice-compat.md)).
-- Clear errors for common mistakes, with line numbers: floating nodes, loops of voltage
-  sources (including ideal inductors), unknown control sources, duplicate names.
+- SPICE3 semantics: ideal inductors unless `Rser` is given, `ic=` applied with `uic`,
+  SPICE3 waveform defaults, and `.options rshunt` for circuits whose nodes have no DC
+  path. LTspice syntax is read, but its hidden defaults are not copied (see
+  [Differences from LTspice](docs/src/ltspice-compat.md)).
+- Clear errors for common mistakes, with line numbers: floating nodes, nodes only
+  capacitors connect (in DC analyses), loops of voltage sources (including ideal
+  inductors), unknown control sources, duplicate names.
 - Results printed to the terminal or saved as CSV or as LTspice-format `.raw` files.
 
 ## Quick start

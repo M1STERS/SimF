@@ -6,20 +6,17 @@ use simf_core::{Circuit, Dataset, Device, IntegrationMethod, SimError, SimOption
 
 use crate::ast::{AnalysisCommand, ElementKind, InitialTarget, Netlist};
 use crate::value::parse_value;
-
-/// Every inductor gets this series resistance unless the netlist sets `Rser`
-/// or the inductor is coupled by a `K` statement.
-pub const DEFAULT_INDUCTOR_RSER: f64 = 1e-3;
+use crate::waveform::WaveformDefaults;
 
 /// An element that parsed fine but is invalid, such as a zero-ohm resistor or a
 /// duplicate name.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
-#[error("line {line}: {source}")]
+#[error("line {line}: {error}")]
 pub struct BuildError {
     /// Line of the offending element.
     pub line: usize,
     /// What is wrong.
-    pub source: SimError,
+    pub error: SimError,
 }
 
 /// Why [`simulate`] failed.
@@ -45,12 +42,12 @@ pub enum RunError {
     #[error("{0}")]
     Circuit(SimError),
     /// An analysis failed.
-    #[error("line {line}: {source}")]
+    #[error("line {line}: {error}")]
     Analysis {
         /// Line of the analysis command.
         line: usize,
         /// Why it failed.
-        source: SimError,
+        error: SimError,
     },
 }
 
@@ -59,25 +56,37 @@ pub enum RunError {
 pub struct Simulation {
     /// One dataset per analysis, in file order.
     pub datasets: Vec<Dataset>,
-    /// Problems that did not stop the simulation, such as nodes that only capacitors
-    /// connect.
+    /// Things that did not stop the simulation but were probably not meant, such as an
+    /// `ic=` that does not apply because `.tran` has no `uic`.
     pub warnings: Vec<String>,
 }
 
 impl Netlist {
     /// Creates the circuit described by the elements.
     pub fn build(&self) -> Result<Circuit, BuildError> {
+        let defaults = self.waveform_defaults();
         let mut circuit = Circuit::new();
         for element in &self.elements {
-            let device = self.build_device(&mut circuit, &element.name, &element.kind);
+            let device = self.build_device(&mut circuit, &element.name, &element.kind, defaults);
             device
                 .and_then(|d| circuit.add_boxed(d))
-                .map_err(|source| BuildError {
+                .map_err(|error| BuildError {
                     line: element.line,
-                    source,
+                    error,
                 })?;
         }
         Ok(circuit)
+    }
+
+    /// The times SPICE3's waveform defaults come from: those of the first `.tran`.
+    pub fn waveform_defaults(&self) -> WaveformDefaults {
+        self.analyses
+            .iter()
+            .find_map(|a| match &a.command {
+                AnalysisCommand::Tran(spec) => Some(WaveformDefaults::from_transient(spec)),
+                _ => None,
+            })
+            .unwrap_or(WaveformDefaults::NO_TRANSIENT)
     }
 
     /// Numerical options set with `.options`. Options that only affect LTspice's output
@@ -107,10 +116,12 @@ impl Netlist {
                 "chgtol" => options.chgtol = value()?,
                 "itl1" => options.dc_max_iterations = value()?.round() as usize,
                 "itl4" => options.tran_max_iterations = value()?.round() as usize,
+                "rshunt" => options.rshunt = Some(value()?),
                 "method" => {
                     let method = entry.value.as_deref().unwrap_or_default();
                     options.method = match method.to_ascii_lowercase().as_str() {
-                        // The "modified trapezoidal" rule is closest to plain trapezoidal.
+                        // LTspice's own "modified trapezoidal" is accepted so shared
+                        // netlists run; it uses the trapezoidal rule, with a warning.
                         "trap" | "trapezoidal" | "modtrap" => IntegrationMethod::Trapezoidal,
                         "gear" => IntegrationMethod::Gear2,
                         "euler" | "be" => IntegrationMethod::BackwardEuler,
@@ -121,14 +132,6 @@ impl Netlist {
             }
         }
         Ok(options)
-    }
-
-    /// The `K` statement that couples `inductor`, if any.
-    fn is_coupled(&self, inductor: &str) -> bool {
-        self.elements.iter().any(|e| {
-            matches!(&e.kind, ElementKind::Coupling { inductors, .. }
-                if inductors.iter().any(|l| l.eq_ignore_ascii_case(inductor)))
-        })
     }
 
     /// The inductance of the inductor named `name`, if there is one.
@@ -158,6 +161,7 @@ impl Netlist {
         circuit: &mut Circuit,
         name: &str,
         kind: &ElementKind,
+        defaults: WaveformDefaults,
     ) -> Result<Box<dyn Device>, SimError> {
         let mut node = |n: &str| circuit.node(n);
         Ok(match kind {
@@ -183,13 +187,9 @@ impl Netlist {
                 ic,
                 rser,
             } => {
-                let rser = rser.unwrap_or(if self.is_coupled(name) {
-                    0.0
-                } else {
-                    DEFAULT_INDUCTOR_RSER
-                });
+                // Inductors are ideal unless the netlist gives a series resistance.
                 let l = Inductor::new(name, node(p), node(n), *inductance)?
-                    .with_series_resistance(rser)?;
+                    .with_series_resistance(rser.unwrap_or(0.0))?;
                 Box::new(match self.initial_current_of(name).or(*ic) {
                     Some(i) => l.with_initial_current(i)?,
                     None => l,
@@ -213,13 +213,13 @@ impl Netlist {
                 name,
                 node(p),
                 node(n),
-                value.clone(),
+                value.resolve(defaults),
             )?),
             ElementKind::CurrentSource { p, n, value } => Box::new(CurrentSource::with_value(
                 name,
                 node(p),
                 node(n),
-                value.clone(),
+                value.resolve(defaults),
             )?),
             ElementKind::Vcvs { p, n, cp, cn, gain } => Box::new(Vcvs::new(
                 name,
@@ -253,6 +253,47 @@ impl Netlist {
         })
     }
 
+    /// Things in the netlist that are valid but probably not what was meant.
+    fn warnings(&self) -> Vec<String> {
+        let mut warnings = Vec::new();
+        // As in SPICE3, device initial conditions only apply with `uic`.
+        let tran_without_uic = self
+            .analyses
+            .iter()
+            .any(|a| matches!(&a.command, AnalysisCommand::Tran(spec) if !spec.uic));
+        if tran_without_uic {
+            for element in &self.elements {
+                let what = match &element.kind {
+                    ElementKind::Capacitor { ic: Some(_), .. } => "ic=",
+                    ElementKind::Inductor { ic, .. }
+                        if ic.is_some() || self.initial_current_of(&element.name).is_some() =>
+                    {
+                        if ic.is_some() { "ic=" } else { "`.ic I(...)`" }
+                    }
+                    _ => continue,
+                };
+                warnings.push(format!(
+                    "`{}`: {what} only applies to a `.tran` with `uic`, so it is ignored and the transient starts from the operating point; use `.ic V(node)=...` or add `uic`",
+                    element.name
+                ));
+            }
+        }
+        for entry in &self.options {
+            if entry.name == "method"
+                && entry
+                    .value
+                    .as_deref()
+                    .is_some_and(|m| m.eq_ignore_ascii_case("modtrap"))
+            {
+                warnings.push(format!(
+                    "line {}: `method=modtrap` is LTspice's own integration method; SimF uses the trapezoidal rule",
+                    entry.line
+                ));
+            }
+        }
+        warnings
+    }
+
     /// Checks that every `.ic I(...)` names an inductor.
     fn check_initial_currents(&self) -> Result<(), BuildError> {
         for ic in &self.initial_conditions {
@@ -261,7 +302,7 @@ impl Netlist {
             {
                 return Err(BuildError {
                     line: ic.line,
-                    source: SimError::InvalidParameter {
+                    error: SimError::InvalidParameter {
                         device: l.clone(),
                         reason: "`.ic I(...)` can only set the current of an inductor".into(),
                     },
@@ -303,22 +344,22 @@ pub fn simulate(netlist: &Netlist) -> Result<Simulation, RunError> {
                     simulator.transient(&spec)
                 }
             };
-            result.map_err(|source| RunError::Analysis {
+            result.map_err(|error| RunError::Analysis {
                 line: analysis.line,
-                source,
+                error,
             })
         })
         .collect::<Result<_, _>>()?;
     Ok(Simulation {
         datasets,
-        warnings: simulator.warnings().to_vec(),
+        warnings: netlist.warnings(),
     })
 }
 
 #[cfg(test)]
 mod tests {
     use crate::{RunError, parse, simulate};
-    use simf_core::{Dataset, IntegrationMethod};
+    use simf_core::{Dataset, IntegrationMethod, SimError};
 
     fn run(source: &str) -> Vec<Dataset> {
         simulate(&parse(source).unwrap()).unwrap().datasets
@@ -405,19 +446,16 @@ mod tests {
     }
 
     #[test]
-    fn inductors_get_the_default_series_resistance() {
-        // 1 V across an inductor without Rser: the default 1 mΩ gives 1000 A.
-        let op = run("t\nV1 a 0 1\nL1 a 0 1m\n.op\n").remove(0);
+    fn inductors_are_ideal_unless_rser_is_given() {
+        // An ideal inductor is a short at DC, so one across a source is a voltage loop.
+        let err = simulate(&parse("t\nV1 a 0 1\nL1 a 0 1m\n.op\n").unwrap()).unwrap_err();
+        assert!(
+            matches!(err, RunError::Circuit(SimError::VoltageLoop { .. })),
+            "{err}"
+        );
+        // With a series resistance it is a resistor at DC: 1 V across 1 mΩ is 1000 A.
+        let op = run("t\nV1 a 0 1\nL1 a 0 1m Rser=1m\n.op\n").remove(0);
         assert!((op.signal("I(L1)").unwrap().values[0] - 1000.0).abs() < 1e-9);
-        // Rser=0 makes it ideal, and an ideal inductor across a source is a loop.
-        let err = simulate(&parse("t\nV1 a 0 1\nL1 a 0 1m Rser=0\n.op\n").unwrap()).unwrap_err();
-        assert!(matches!(err, RunError::Circuit(_)), "{err}");
-        // Coupled inductors have no default resistance either.
-        let err = simulate(
-            &parse("t\nV1 a 0 1\nL1 a 0 1m\nL2 b 0 1m\nR2 b 0 1k\nK1 L1 L2 0.5\n.op\n").unwrap(),
-        )
-        .unwrap_err();
-        assert!(matches!(err, RunError::Circuit(_)), "{err}");
     }
 
     #[test]
@@ -446,10 +484,70 @@ mod tests {
     }
 
     #[test]
-    fn capacitor_only_nodes_produce_a_warning() {
-        let sim =
-            simulate(&parse("t\nV1 in 0 10\nC1 in mid 1\nC2 mid 0 3\n.op\n").unwrap()).unwrap();
+    fn capacitor_only_nodes_need_uic_or_rshunt() {
+        let caps = "t\nV1 in 0 10\nC1 in mid 1\nC2 mid 0 3\n";
+        let err = simulate(&parse(&format!("{caps}.op\n")).unwrap()).unwrap_err();
+        assert!(
+            matches!(&err, RunError::Analysis { line: 5, error: SimError::NoDcPath { nodes } }
+                if nodes == &["mid"]),
+            "{err}"
+        );
+        // A transient with uic needs no DC solution.
+        let tran = run(&format!("{caps}.tran 0 1m 0 10u uic\n")).remove(0);
+        let mid = &tran.signal("V(mid)").unwrap().values;
+        assert!((mid.last().unwrap() - 2.5).abs() < 1e-9, "{mid:?}");
+        // rshunt ties every node to ground.
+        let op = run(&format!("{caps}.options rshunt=1g\n.op\n")).remove(0);
+        assert_eq!(op.signal("V(mid)").unwrap().values, vec![0.0]);
+        let err =
+            simulate(&parse(&format!("{caps}.options rshunt=0\n.op\n")).unwrap()).unwrap_err();
+        assert!(matches!(err, RunError::InvalidOption { .. }), "{err}");
+    }
+
+    #[test]
+    fn initial_conditions_without_uic_produce_warnings() {
+        let circuit = "t\nV1 in 0 5\nR1 in a 1k\nC1 a 0 1u ic=2\nL1 a b 1m ic=1m\nR2 b 0 1\nL2 a c 1m\nR3 c 0 1\n.ic I(L2)=1m\n";
+        let sim = simulate(&parse(&format!("{circuit}.tran 0 1m\n")).unwrap()).unwrap();
+        assert_eq!(sim.warnings.len(), 3, "{:?}", sim.warnings);
+        assert!(sim.warnings[0].starts_with("`C1`: ic= only applies"));
+        assert!(sim.warnings[1].starts_with("`L1`: ic= only applies"));
+        assert!(sim.warnings[2].starts_with("`L2`: `.ic I(...)` only applies"));
+        // With uic they apply, and there is nothing to warn about.
+        let sim = simulate(&parse(&format!("{circuit}.tran 0 1m uic\n")).unwrap()).unwrap();
+        assert!(sim.warnings.is_empty(), "{:?}", sim.warnings);
+    }
+
+    #[test]
+    fn waveform_defaults_come_from_the_tran_line() {
+        // PULSE(0 1): SPICE3 rises over tstep (10 µs) and stays up for tstop.
+        let tran = run("t\nV1 a 0 PULSE(0 1)\nR1 a 0 1\n.tran 10u 1m\n").remove(0);
+        let time = &tran.axis.as_ref().unwrap().values;
+        let v = &tran.signal("V(a)").unwrap().values;
+        let corner = time
+            .iter()
+            .position(|&t| t == 10e-6)
+            .expect("a step ends on TR");
+        assert_eq!(v[corner], 1.0);
+        assert!(v[..corner].iter().all(|&x| x < 1.0));
+        assert_eq!(*v.last().unwrap(), 1.0);
+        // Values that are still invalid point at the source's line.
+        let err = simulate(&parse("t\nV1 a 0 PULSE(0 1 -1m)\nR1 a 0 1\n.tran 1m\n").unwrap())
+            .unwrap_err();
+        assert!(
+            err.to_string().starts_with("line 2:") && err.to_string().contains("delay"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn modtrap_runs_the_trapezoidal_rule_with_a_warning() {
+        let netlist = parse("t\nV1 a 0 1\nR1 a 0 1\n.options method=modtrap\n.op\n").unwrap();
+        assert_eq!(
+            netlist.sim_options().unwrap().method,
+            IntegrationMethod::Trapezoidal
+        );
+        let sim = simulate(&netlist).unwrap();
         assert_eq!(sim.warnings.len(), 1);
-        assert!((sim.datasets[0].signal("V(mid)").unwrap().values[0] - 2.0).abs() < 1e-12);
+        assert!(sim.warnings[0].contains("modtrap"), "{:?}", sim.warnings);
     }
 }

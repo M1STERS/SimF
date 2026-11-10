@@ -1,8 +1,8 @@
 //! Time-dependent values of independent sources: PULSE, SIN, EXP and PWL.
 //!
-//! Every parameter is explicit here. The defaults a netlist may leave out (such as
-//! replacing a zero rise time by 10 % of the pulse width) are applied by the
-//! netlist parser, so the engine never has to guess.
+//! Every parameter is explicit here. The defaults a netlist may leave out (SPICE3's
+//! rules, such as a missing rise time being the `.tran` step) are applied when the
+//! netlist is built, so the engine never has to guess.
 //!
 //! Breakpoints (the corners of a waveform, where its derivative jumps) are produced
 //! lazily with [`Waveform::next_breakpoint`], so a fast periodic pulse never builds a
@@ -210,13 +210,6 @@ impl Waveform {
                 if p.period.is_nan() || p.period <= 0.0 {
                     return Err(format!("PULSE period must be positive, got {}", p.period));
                 }
-                if p.period.is_finite() && p.rise + p.width + p.fall > p.period {
-                    return Err(format!(
-                        "PULSE rise + width + fall ({}) is longer than the period ({})",
-                        p.rise + p.width + p.fall,
-                        p.period
-                    ));
-                }
                 Ok(())
             }
             Waveform::Sine(s) => {
@@ -307,19 +300,26 @@ impl Pulse {
         self.v1
     }
 
-    /// Corner times of cycle `k`, in order. Infinite corners are left out.
+    /// Corner times of cycle `k`, in order. Infinite corners are left out. A cycle
+    /// whose rise, width and fall do not fit in the period is cut off where the next
+    /// one starts (as in SPICE3), so that end is a corner too.
     fn corners(&self, k: f64) -> impl Iterator<Item = f64> + use<> {
-        let start = self.delay
-            + k * if self.period.is_finite() {
-                self.period
-            } else {
-                0.0
-            };
+        let (start, end) = if self.period.is_finite() {
+            let start = self.delay + k * self.period;
+            (start, start + self.period)
+        } else {
+            (self.delay, f64::INFINITY)
+        };
         let top = start + self.rise;
         let fall = top + self.width;
-        [start, top, fall, fall + self.fall]
+        let cut = if fall + self.fall > end {
+            end
+        } else {
+            f64::INFINITY
+        };
+        [start, top, fall, fall + self.fall, cut]
             .into_iter()
-            .filter(|t| t.is_finite())
+            .filter(move |&t| t.is_finite() && t <= end)
     }
 
     fn next_breakpoint(&self, time: f64) -> Option<f64> {
@@ -492,6 +492,39 @@ mod tests {
     }
 
     #[test]
+    fn a_pulse_longer_than_its_period_is_cut_off() {
+        // Rise + width + fall = 1.2 ms in a 0.5 ms period: each cycle stops where the
+        // next one starts, as in SPICE3.
+        let p = Pulse {
+            v1: 0.0,
+            v2: 1.0,
+            delay: 0.0,
+            rise: 1e-4,
+            fall: 1e-4,
+            width: 1e-3,
+            period: 5e-4,
+            cycles: None,
+        };
+        assert!(Waveform::Pulse(p.clone()).validate().is_ok());
+        let w = Waveform::Pulse(p.clone());
+        close(w.value(4e-4), 1.0);
+        close(w.value(5.5e-4), 0.5);
+        let bps = breakpoints(&w, 1.2e-3);
+        let expected = [0.0, 1e-4, 5e-4, 6e-4, 1e-3, 1.1e-3];
+        assert_eq!(bps.len(), expected.len(), "{bps:?}");
+        for (a, b) in bps.iter().zip(expected) {
+            close(*a, b);
+        }
+        // The last cycle ends with a jump back to v1, which is a corner too.
+        let once = Waveform::Pulse(Pulse {
+            cycles: Some(1),
+            ..p
+        });
+        close(once.value(6e-4), 0.0);
+        assert_eq!(breakpoints(&once, 1.0), vec![0.0, 1e-4, 5e-4]);
+    }
+
+    #[test]
     fn zero_rise_time_jumps() {
         let mut p = pulse();
         p.rise = 0.0;
@@ -576,7 +609,7 @@ mod tests {
                 .contains("rise time")
         );
         let mut p = pulse();
-        p.period = 1e-4;
+        p.period = 0.0;
         assert!(
             Waveform::Pulse(p)
                 .validate()

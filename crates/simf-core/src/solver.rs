@@ -100,19 +100,21 @@ impl LinearSolver for DenseLu {
             return Ok(());
         }
         // Only pattern entries can be non-zero, so overwriting them resets the matrix.
-        let mut max_abs = 0.0_f64;
+        let mut column_max = vec![0.0_f64; self.size];
         for (&(row, col), &value) in self.pattern.iter().zip(values) {
             self.matrix[(row, col)] = value;
-            max_abs = max_abs.max(value.abs());
+            column_max[col] = column_max[col].max(value.abs());
         }
         let lu = PartialPivLu::new(self.matrix.as_ref());
-        // A pivot this small relative to the largest entry means the equations are
-        // linearly dependent: rounding noise, not information.
-        let tolerance = max_abs * self.size as f64 * f64::EPSILON;
+        // A pivot this small relative to the largest entry of its column means the
+        // equations are linearly dependent: rounding noise, not information. Partial
+        // pivoting only exchanges rows, so column i of U belongs to unknown i. Comparing
+        // per column keeps the test independent of each unknown's scale: in MNA,
+        // conductance columns can be 1e10 while a branch-current column holds ±1.
         let u = lu.U();
-        for i in 0..self.size {
+        for (i, &max) in column_max.iter().enumerate() {
             let pivot = u[(i, i)];
-            if !pivot.is_finite() || pivot.abs() <= tolerance {
+            if !pivot.is_finite() || pivot.abs() <= max * self.size as f64 * f64::EPSILON {
                 return Err(SolverError::Singular { unknown: i });
             }
         }
@@ -185,6 +187,28 @@ mod tests {
         )
         .unwrap_err();
         assert!(matches!(err, SolverError::Singular { .. }), "{err:?}");
+    }
+
+    #[test]
+    fn badly_scaled_columns_are_not_singular() {
+        // A 1 V source driving 1 F + 3 F in series at a 1e-10 s step: conductances of
+        // 1e10 next to the source's ±1 entries. The last pivot is about 1e-10, which is
+        // legitimate for the branch-current column.
+        let (g1, g2) = (1e10, 3e10);
+        let x = solve(
+            3,
+            &[
+                ((0, 0), g1),
+                ((0, 1), -g1),
+                ((0, 2), 1.0),
+                ((1, 0), -g1),
+                ((1, 1), g1 + g2),
+                ((2, 0), 1.0),
+            ],
+            &[0.0, 0.0, 1.0],
+        )
+        .unwrap();
+        assert!((x[1] - 0.25).abs() < 1e-12, "{x:?}");
     }
 
     #[test]

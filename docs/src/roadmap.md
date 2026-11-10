@@ -33,11 +33,13 @@ through OSDI, noise and Fourier analysis, WASM component plugins, KiCad import.
   as Monte Carlo, because circuit simulation needs f64, which many GPUs run slowly and
   Metal does not support. The CPU path stays the reference.
 - **License:** GPL-3.0-or-later.
-- **LTspice conventions are followed** (see [LTspice compatibility](ltspice-compat.md)): the
-  default inductor series resistance, initial-condition handling, waveform defaults
-  and the treatment of nodes only capacitors connect. Netlist mistakes that LTspice
-  silently "solves" (nodes reached only through current sources, unconnected islands)
-  stay errors in SimF.
+- **Published models, no hidden defaults.** SimF follows the published
+  device equations and SPICE3 practice. It reads LTspice-flavored netlist syntax, so
+  the same file runs in both simulators, but it does not copy LTspice's hidden
+  defaults: inductors are ideal unless `Rser` is given, `ic=`
+  applies only with `uic`, waveform defaults are SPICE3's, and nodes without a DC path
+  are an error rather than silently tied to ground. The
+  differences are listed on [Differences from LTspice](ltspice-compat.md).
 - **Reactive state lives in the devices.** Each capacitor, inductor and coupling keeps
   the history of its charge or flux and updates it only when a time point is
   accepted, so rejected steps need no rollback and `load` stays read-only.

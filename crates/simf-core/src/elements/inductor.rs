@@ -3,19 +3,13 @@ use crate::{
     DcEdge, Device, LoadContext, Mode, NodeId, SetupContext, SimError, Slot, Stamper, StateHistory,
 };
 
-/// During the initial operating point of a transient, an inductor with `ic=` acts as a
-/// current source of that value with this conductance in parallel: 10 µS
-/// plus 1 nS across the inductor.
-const IC_PARALLEL_CONDUCTANCE: f64 = 1e-5 + 1e-9;
-
 /// A linear inductor (`L`) with an optional series resistance.
 ///
 /// It has a branch-current unknown and the branch equation
 /// `V(p) - V(n) = Rser·I + dΦ/dt`, with flux `Φ = L·I`. At DC it is a short circuit (or
 /// a resistor `Rser`). `I(L)` is positive from `p`, through the inductor, to `n`.
 ///
-/// This is the ideal element: the default series resistance of 1 mΩ is added by
-/// the netlist parser, not here.
+/// Without [`Inductor::with_series_resistance`] the inductor is ideal, as in SPICE3.
 #[derive(Debug, Clone)]
 pub struct Inductor {
     name: String,
@@ -71,7 +65,8 @@ impl Inductor {
         Ok(self)
     }
 
-    /// Sets the initial current (`ic=`) the transient starts from.
+    /// Sets the initial current (`ic=`) a transient with `uic` starts from. Without
+    /// `uic` it is ignored, as in SPICE3: the transient starts from the operating point.
     pub fn with_initial_current(mut self, amperes: f64) -> Result<Self, SimError> {
         self.initial_current = Some(finite(&self.name, "initial current", amperes)?);
         Ok(self)
@@ -123,21 +118,14 @@ impl Device for Inductor {
         // The branch current leaves p and enters n.
         s.add(pk, 1.0);
         s.add(nk, -1.0);
-        match (ctx.integration, ctx.mode, self.initial_current) {
-            (None, Mode::TransientOp, Some(ic)) => {
-                // I = ic + G·(V(p) - V(n))
-                s.add(kp, -IC_PARALLEL_CONDUCTANCE);
-                s.add(kn, IC_PARALLEL_CONDUCTANCE);
-                s.add(self.diagonal, 1.0);
-                s.add_rhs(k, ic);
-            }
-            (None, ..) => {
+        match ctx.integration {
+            None => {
                 // V(p) - V(n) - Rser·I = 0
                 s.add(kp, 1.0);
                 s.add(kn, -1.0);
                 s.add(self.diagonal, -self.series_resistance);
             }
-            (Some(integration), ..) => {
+            Some(integration) => {
                 // V(p) - V(n) - (Rser + a0·L)·I = rest
                 let (a0, rest) = self.flux.companion(integration);
                 s.add(kp, 1.0);
@@ -168,7 +156,7 @@ impl Device for Inductor {
     fn accept(&mut self, ctx: &LoadContext<'_>) {
         let flux = self.inductance * self.current(ctx);
         match (ctx.mode, ctx.integration) {
-            (Mode::TransientOp, _) => self.flux.reset(flux),
+            (Mode::TransientOp { .. }, _) => self.flux.reset(flux),
             (Mode::Transient, Some(integration)) => self.flux.accept(integration, flux),
             _ => {}
         }
@@ -197,10 +185,10 @@ struct CoupledPair {
     flux: [StateHistory; 2],
 }
 
-/// Magnetic coupling between inductors (`K`), every pair of the
-/// listed inductors is coupled with the same coefficient `k`, so the mutual inductance
-/// of a pair is `M = k·√(La·Lb)`. Both inductors' currents enter their first node at
-/// the dotted end.
+/// Magnetic coupling between inductors (`K`). SPICE3 couples two inductors per `K`;
+/// LTspice syntax lets one `K` list several, and then every pair is coupled with the
+/// same coefficient `k`. The mutual inductance of a pair is `M = k·√(La·Lb)`, and both
+/// inductors' currents enter their first node at the dotted end.
 ///
 /// Each inductor sees the extra flux `M·I(other)`. Because the integration formulas
 /// are linear, those fluxes are integrated here, separately from the inductors' own.
@@ -314,7 +302,7 @@ impl Device for MutualInductance {
                 let other = pair.rows[1 - side];
                 let flux = pair.mutual * ctx.x.unknown(other);
                 match (ctx.mode, ctx.integration) {
-                    (Mode::TransientOp, _) => pair.flux[side].reset(flux),
+                    (Mode::TransientOp { .. }, _) => pair.flux[side].reset(flux),
                     (Mode::Transient, Some(integration)) => {
                         pair.flux[side].accept(integration, flux);
                     }

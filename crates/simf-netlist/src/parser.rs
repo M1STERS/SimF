@@ -1,9 +1,8 @@
-use simf_core::waveform::{Exponential, PiecewiseLinear, Pulse, Sine, SourceValue, Waveform};
 use simf_core::{DcSweep, Transient};
 
 use crate::ast::{
     Analysis, AnalysisCommand, Element, ElementKind, InitialCondition, InitialTarget, Netlist,
-    OptionEntry,
+    OptionEntry, SourceSpec, WaveformSpec,
 };
 use crate::value::parse_value;
 
@@ -414,8 +413,8 @@ fn is_behavioral_keyword(token: &str) -> bool {
 
 /// Source values: an optional DC value (`value` or `DC value`) and an optional waveform
 /// (`PULSE`, `SIN`, `EXP`, `PWL`), with or without parentheses.
-fn parse_source_value(line: &Line, tokens: &[String]) -> Result<SourceValue, ParseError> {
-    let mut value = SourceValue::default();
+fn parse_source_value(line: &Line, tokens: &[String]) -> Result<SourceSpec, ParseError> {
+    let mut value = SourceSpec::default();
     let mut rest = tokens;
     while let Some(first) = rest.first() {
         let lower = first.to_ascii_lowercase();
@@ -435,12 +434,7 @@ fn parse_source_value(line: &Line, tokens: &[String]) -> Result<SourceValue, Par
                     ));
                 }
                 let (args, tail) = function_arguments(line, &lower, &rest[1..])?;
-                value.waveform = Some(match lower.as_str() {
-                    "pulse" => pulse(line, &args)?,
-                    "sin" => sine(line, &args)?,
-                    "exp" => exponential(line, &args)?,
-                    _ => piecewise_linear(line, &args)?,
-                });
+                value.waveform = Some(waveform(line, &lower, args)?);
                 rest = tail;
             }
             "sffm" | "am" | "wavefile" => {
@@ -505,100 +499,48 @@ fn function_arguments<'a>(
     Ok((args, tail))
 }
 
-/// `PULSE(V1 V2 Tdelay Trise [Tfall [Ton [Tperiod [Ncycles]]]])`, with LTspice's
-/// defaults: without `Tfall` the pulse never falls, a missing `Ton` is 0, a missing
-/// `Tperiod` gives a single pulse, and a zero rise or fall time becomes 10 % of `Ton`.
-fn pulse(line: &Line, args: &[f64]) -> Result<Waveform, ParseError> {
-    if !(4..=8).contains(&args.len()) {
-        return Err(ParseError::new(
-            line.number,
-            format!(
-                "PULSE needs 4 to 8 values (V1 V2 Tdelay Trise [Tfall Ton Tperiod Ncycles]), found {}",
-                args.len()
-            ),
-        ));
-    }
-    let get = |i: usize| args.get(i).copied();
-    let (fall, width) = match get(4) {
-        None => (0.0, f64::INFINITY),
-        Some(fall) => (fall, get(5).unwrap_or(0.0)),
-    };
-    let mut pulse = Pulse {
-        v1: args[0],
-        v2: args[1],
-        delay: args[2],
-        rise: args[3],
-        fall,
-        width,
-        period: get(6).filter(|&p| p > 0.0).unwrap_or(f64::INFINITY),
-        cycles: get(7).filter(|&n| n > 0.0).map(|n| n.round() as u64),
-    };
-    if pulse.width.is_finite() && pulse.width > 0.0 {
-        if pulse.rise == 0.0 {
-            pulse.rise = 0.1 * pulse.width;
+/// Checks how many values a waveform has. Values left out get SPICE3's defaults when
+/// the circuit is built (see [`crate::waveform`]).
+fn waveform(line: &Line, function: &str, args: Vec<f64>) -> Result<WaveformSpec, ParseError> {
+    let count = |range: std::ops::RangeInclusive<usize>, form: &str| {
+        if range.contains(&args.len()) {
+            Ok(())
+        } else {
+            Err(ParseError::new(
+                line.number,
+                format!(
+                    "{} needs {} to {} values ({form}), found {}",
+                    function.to_ascii_uppercase(),
+                    range.start(),
+                    range.end(),
+                    args.len()
+                ),
+            ))
         }
-        if pulse.fall == 0.0 {
-            pulse.fall = 0.1 * pulse.width;
-        }
-    }
-    Ok(Waveform::Pulse(pulse))
-}
-
-/// `SIN(Voffset Vamp Freq [Td [Theta [Phi [Ncycles]]]])`.
-fn sine(line: &Line, args: &[f64]) -> Result<Waveform, ParseError> {
-    if !(3..=7).contains(&args.len()) {
-        return Err(ParseError::new(
-            line.number,
-            format!(
-                "SIN needs 3 to 7 values (Voffset Vamp Freq [Td Theta Phi Ncycles]), found {}",
-                args.len()
-            ),
-        ));
-    }
-    let get = |i: usize| args.get(i).copied().unwrap_or(0.0);
-    Ok(Waveform::Sine(Sine {
-        offset: args[0],
-        amplitude: args[1],
-        frequency: args[2],
-        delay: get(3),
-        damping: get(4),
-        phase: get(5),
-        cycles: args.get(6).copied().filter(|&n| n > 0.0),
-    }))
-}
-
-/// `EXP(V1 V2 Td1 Tau1 Td2 Tau2)`.
-fn exponential(line: &Line, args: &[f64]) -> Result<Waveform, ParseError> {
-    let [v1, v2, delay1, tau1, delay2, tau2] = args else {
-        return Err(ParseError::new(
-            line.number,
-            format!(
-                "EXP needs 6 values (V1 V2 Td1 Tau1 Td2 Tau2), found {}",
-                args.len()
-            ),
-        ));
     };
-    Ok(Waveform::Exponential(Exponential {
-        v1: *v1,
-        v2: *v2,
-        delay1: *delay1,
-        tau1: *tau1,
-        delay2: *delay2,
-        tau2: *tau2,
-    }))
-}
-
-/// `PWL(t1 v1 t2 v2 ...)`.
-fn piecewise_linear(line: &Line, args: &[f64]) -> Result<Waveform, ParseError> {
-    if args.is_empty() || args.len() % 2 != 0 {
-        return Err(ParseError::new(
-            line.number,
-            format!("PWL needs (time, value) pairs, found {} values", args.len()),
-        ));
-    }
-    Ok(Waveform::PiecewiseLinear(PiecewiseLinear {
-        points: args.chunks_exact(2).map(|p| (p[0], p[1])).collect(),
-    }))
+    Ok(match function {
+        "pulse" => {
+            count(2..=8, "V1 V2 [Td Tr Tf Ton Tperiod Ncycles]")?;
+            WaveformSpec::Pulse(args)
+        }
+        "sin" => {
+            count(2..=7, "Voffset Vamp [Freq Td Theta Phi Ncycles]")?;
+            WaveformSpec::Sine(args)
+        }
+        "exp" => {
+            count(2..=6, "V1 V2 [Td1 Tau1 Td2 Tau2]")?;
+            WaveformSpec::Exponential(args)
+        }
+        _ => {
+            if args.is_empty() || args.len() % 2 != 0 {
+                return Err(ParseError::new(
+                    line.number,
+                    format!("PWL needs (time, value) pairs, found {} values", args.len()),
+                ));
+            }
+            WaveformSpec::PiecewiseLinear(args.chunks_exact(2).map(|p| (p[0], p[1])).collect())
+        }
+    })
 }
 
 fn parse_command(command: &str, line: &Line, netlist: &mut Netlist) -> Result<(), ParseError> {
@@ -785,7 +727,7 @@ mod tests {
         &netlist.elements[i].kind
     }
 
-    fn waveform(netlist: &Netlist, i: usize) -> &Waveform {
+    fn waveform(netlist: &Netlist, i: usize) -> &WaveformSpec {
         match element(netlist, i) {
             ElementKind::VoltageSource { value, .. } | ElementKind::CurrentSource { value, .. } => {
                 value.waveform.as_ref().expect("a waveform")
@@ -814,7 +756,7 @@ mod tests {
             &ElementKind::VoltageSource {
                 p: "in".into(),
                 n: "0".into(),
-                value: SourceValue::dc(10.0)
+                value: SourceSpec::dc(10.0)
             }
         );
         assert_eq!(
@@ -871,7 +813,7 @@ mod tests {
             &ElementKind::VoltageSource {
                 p: "a".into(),
                 n: "0".into(),
-                value: SourceValue::default()
+                value: SourceSpec::default()
             }
         );
         assert_eq!(
@@ -879,7 +821,7 @@ mod tests {
             &ElementKind::CurrentSource {
                 p: "0".into(),
                 n: "a".into(),
-                value: SourceValue::dc(2e-3)
+                value: SourceSpec::dc(2e-3)
             }
         );
     }
@@ -934,68 +876,76 @@ mod tests {
     }
 
     #[test]
-    fn pulse_follows_the_defaults() {
+    fn waveforms_keep_the_values_as_written() {
         let n = parse(
-            "t\nV1 a 0 PULSE(0 1 1m 1u 2u 3m 10m 4)\nV2 b 0 PULSE 0 5 1m 1u\nV3 c 0 DC 2 PULSE(0 1 1m 0 0 1m)\nV4 d 0 pulse(0 1 0 1n 1n)\n",
+            "t
+V1 a 0 PULSE(0 1 1m 1u 2u 3m 10m 4)
+V2 b 0 PULSE 0 5
+V3 c 0 DC 2 PULSE(0 1 1m 0 0 1m)
+",
         )
         .unwrap();
         assert_eq!(
             waveform(&n, 0),
-            &Waveform::Pulse(Pulse {
-                v1: 0.0,
-                v2: 1.0,
-                delay: 1e-3,
-                rise: 1e-6,
-                fall: 2e-6,
-                width: 3e-3,
-                period: 10e-3,
-                cycles: Some(4)
-            })
+            &WaveformSpec::Pulse(vec![0.0, 1.0, 1e-3, 1e-6, 2e-6, 3e-3, 10e-3, 4.0])
         );
-        // Without a fall time the pulse never falls.
-        let Waveform::Pulse(step) = waveform(&n, 1) else {
-            panic!()
-        };
-        assert_eq!((step.width, step.period), (f64::INFINITY, f64::INFINITY));
-        // Zero edges become 10 % of the on time.
-        let Waveform::Pulse(fast) = waveform(&n, 2) else {
-            panic!()
-        };
-        assert!((fast.rise - 1e-4).abs() < 1e-18 && (fast.fall - 1e-4).abs() < 1e-18);
+        // Missing values are filled in when the circuit is built.
+        assert_eq!(waveform(&n, 1), &WaveformSpec::Pulse(vec![0.0, 5.0]));
         let ElementKind::VoltageSource { value, .. } = element(&n, 2) else {
             panic!()
         };
         assert_eq!(value.dc, Some(2.0));
-        // A missing on time is 0.
-        let Waveform::Pulse(blip) = waveform(&n, 3) else {
-            panic!()
-        };
-        assert_eq!(blip.width, 0.0);
+        assert_eq!(
+            value.waveform,
+            Some(WaveformSpec::Pulse(vec![0.0, 1.0, 1e-3, 0.0, 0.0, 1e-3]))
+        );
+    }
+
+    #[test]
+    fn waveforms_need_the_right_number_of_values() {
+        for (source, message) in [
+            ("V1 a 0 PULSE(1)", "PULSE needs 2 to 8 values"),
+            (
+                "V1 a 0 PULSE(1 2 3 4 5 6 7 8 9)",
+                "PULSE needs 2 to 8 values",
+            ),
+            ("V1 a 0 SIN(1)", "SIN needs 2 to 7 values"),
+            ("V1 a 0 EXP(1 2 3 4 5 6 7)", "EXP needs 2 to 6 values"),
+            ("V1 a 0 PWL(0 1 2)", "PWL needs (time, value) pairs"),
+        ] {
+            let err = parse(&format!(
+                "t
+{source}
+"
+            ))
+            .unwrap_err();
+            assert!(err.to_string().contains(message), "{source}: {err}");
+        }
     }
 
     #[test]
     fn sin_exp_and_pwl() {
         let n = parse(
-            "t\nV1 a 0 SIN(1 2 1k)\nV2 b 0 SIN(1 2 1k 1m 100 30 2)\nI1 0 c EXP(0 1 1m 0.2m 2m 0.5m)\nV3 d 0 PWL(0 0 1m 1 2m 1)\n",
+            "t
+V1 a 0 SIN(1 2 1k)
+V2 b 0 SIN(1 2 1k 1m 100 30 2)
+I1 0 c EXP(0 1 1m 0.2m 2m 0.5m)
+V3 d 0 PWL(0 0 1m 1 2m 1)
+",
         )
         .unwrap();
-        assert!(matches!(
-            waveform(&n, 0),
-            Waveform::Sine(Sine { frequency, delay, cycles: None, .. }) if *frequency == 1e3 && *delay == 0.0
-        ));
-        assert!(matches!(
+        assert_eq!(waveform(&n, 0), &WaveformSpec::Sine(vec![1.0, 2.0, 1e3]));
+        assert_eq!(
             waveform(&n, 1),
-            Waveform::Sine(Sine { phase, cycles: Some(c), .. }) if *phase == 30.0 && *c == 2.0
-        ));
-        assert!(matches!(
+            &WaveformSpec::Sine(vec![1.0, 2.0, 1e3, 1e-3, 100.0, 30.0, 2.0])
+        );
+        assert_eq!(
             waveform(&n, 2),
-            Waveform::Exponential(Exponential { tau2, .. }) if *tau2 == 0.5e-3
-        ));
+            &WaveformSpec::Exponential(vec![0.0, 1.0, 1e-3, 0.2e-3, 2e-3, 0.5e-3])
+        );
         assert_eq!(
             waveform(&n, 3),
-            &Waveform::PiecewiseLinear(PiecewiseLinear {
-                points: vec![(0.0, 0.0), (1e-3, 1.0), (2e-3, 1.0)]
-            })
+            &WaveformSpec::PiecewiseLinear(vec![(0.0, 0.0), (1e-3, 1.0), (2e-3, 1.0)])
         );
     }
 
@@ -1056,10 +1006,10 @@ mod tests {
             ("t\nL1 a 0 1u Rpar=1k\n", 2, "inductor parameter `rpar`"),
             ("t\nC1 a 0 1u 5\n", 2, "expected `name=value`"),
             ("t\nK1 L1 R2 1\n", 2, "not an inductor name"),
-            ("t\nV1 a 0 PULSE(0 1 1m)\n", 2, "PULSE needs 4 to 8 values"),
+            ("t\nV1 a 0 PULSE(0)\n", 2, "PULSE needs 2 to 8 values"),
             ("t\nV1 a 0 PULSE(0 1 1m 1u\n", 2, "missing `)`"),
-            ("t\nV1 a 0 SIN(0 1)\n", 2, "SIN needs"),
-            ("t\nV1 a 0 EXP(0 1 1m)\n", 2, "EXP needs 6 values"),
+            ("t\nV1 a 0 SIN(0)\n", 2, "SIN needs"),
+            ("t\nV1 a 0 EXP(0)\n", 2, "EXP needs 2 to 6 values"),
             ("t\nV1 a 0 PWL(0 0 1m)\n", 2, "PWL needs"),
             ("t\nV1 a 0 PWL(0 0 +1m 1)\n", 2, "relative PWL times"),
             ("t\nV1 a 0 PWL file=x.txt\n", 2, "PWL needs"),

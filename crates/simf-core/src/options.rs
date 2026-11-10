@@ -1,6 +1,6 @@
 use crate::IntegrationMethod;
 
-/// Numerical settings. The defaults are SPICE's.
+/// Numerical settings. The defaults are SPICE3's.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SimOptions {
     /// Relative convergence tolerance.
@@ -23,6 +23,10 @@ pub struct SimOptions {
     /// Charge tolerance used by the truncation-error estimate, in coulombs (SPICE
     /// `chgtol`).
     pub chgtol: f64,
+    /// A resistor of this many ohms from every node to ground, in every analysis
+    /// (ngspice's `rshunt`). Off by default; it gives a DC solution to circuits with
+    /// nodes that only capacitors connect.
+    pub rshunt: Option<f64>,
 }
 
 impl Default for SimOptions {
@@ -37,6 +41,7 @@ impl Default for SimOptions {
             method: IntegrationMethod::Trapezoidal,
             trtol: 7.0,
             chgtol: 1e-14,
+            rshunt: None,
         }
     }
 }

@@ -7,7 +7,8 @@ use simf_core::elements::{
 };
 use simf_core::waveform::{Pulse, Sine, SourceValue, Waveform};
 use simf_core::{
-    Circuit, Dataset, IntegrationMethod, NodeId, SimError, SimOptions, Simulator, Transient,
+    Circuit, Dataset, DcSweep, IntegrationMethod, NodeId, SimError, SimOptions, Simulator,
+    Transient,
 };
 
 const GND: NodeId = NodeId::GROUND;
@@ -353,8 +354,8 @@ fn dc_treats_capacitors_as_open_and_inductors_as_shorts() {
     assert!((v("V(out)") - 5.0).abs() < 1e-9);
     assert!(v("V(b)").abs() < 1e-12);
     assert!((v("I(L2)") - 5e-3).abs() < 1e-12);
-    // The capacitor's leakage at DC: C · 1e-12 S.
-    assert!((v("I(C1)") - 5.0 * 1e-18).abs() < 1e-24);
+    // A capacitor is open at DC: no current at all.
+    assert_eq!(v("I(C1)"), 0.0);
 }
 
 #[test]
@@ -372,9 +373,9 @@ fn ideal_inductors_in_parallel_are_a_voltage_loop() {
     ));
 }
 
-#[test]
-fn nodes_only_capacitors_reach_get_a_shunt() {
-    // 10 V across 1 F and 3 F in series give exactly 2 V at the midpoint.
+/// 10 V across 1 F and 3 F in series: the node `mid` between them only capacitors
+/// connect.
+fn series_capacitors() -> Circuit {
     let mut circuit = Circuit::new();
     let (input, mid) = (circuit.node("in"), circuit.node("mid"));
     circuit
@@ -386,12 +387,66 @@ fn nodes_only_capacitors_reach_get_a_shunt() {
     circuit
         .add_device(Capacitor::new("C2", mid, GND, 3.0).unwrap())
         .unwrap();
-    let mut sim = Simulator::new(circuit).unwrap();
-    assert_eq!(sim.warnings().len(), 1);
-    assert!(sim.warnings()[0].contains("`mid`"));
-    let op = sim.op().unwrap();
-    assert!((signal(&op, "V(mid)")[0] - 2.0).abs() < 1e-12);
-    assert!((signal(&op, "I(C1)")[0] - 8e-12).abs() < 1e-24);
+    circuit
+}
+
+#[test]
+fn nodes_only_capacitors_reach_have_no_dc_solution() {
+    let mut sim = Simulator::new(series_capacitors()).unwrap();
+    let no_dc_path = |result: Result<Dataset, SimError>| matches!(result, Err(SimError::NoDcPath { nodes }) if nodes == ["mid"]);
+    assert!(no_dc_path(sim.op()));
+    assert!(no_dc_path(sim.dc_sweep(&DcSweep {
+        source: "V1".into(),
+        start: 0.0,
+        stop: 1.0,
+        step: 1.0,
+    })));
+    // The operating point that starts a transient is a DC solution too.
+    assert!(no_dc_path(sim.transient(&Transient::new(0.0, 1e-3))));
+    let message = SimError::NoDcPath {
+        nodes: vec!["mid".into()],
+    }
+    .to_string();
+    assert!(
+        message.contains("`mid`") && message.contains("uic"),
+        "{message}"
+    );
+}
+
+#[test]
+fn nodes_only_capacitors_reach_work_with_uic() {
+    // Both capacitors start empty, so they take the same charge: V(mid) = 10·C1/(C1+C2).
+    let mut sim = Simulator::new(series_capacitors()).unwrap();
+    let ds = sim.transient(&uic(1e-3, 10e-6)).unwrap();
+    for &v in &signal(&ds, "V(mid)")[1..] {
+        assert!((v - 2.5).abs() < 1e-9, "V(mid) = {v}");
+    }
+}
+
+#[test]
+fn rshunt_ties_every_node_to_ground() {
+    let options = SimOptions {
+        rshunt: Some(1e9),
+        ..SimOptions::default()
+    };
+    let op = Simulator::with_options(series_capacitors(), options)
+        .unwrap()
+        .op()
+        .unwrap();
+    assert_eq!(signal(&op, "V(mid)")[0], 0.0);
+    // The source drives 10 V into the 1 GΩ shunt at `in`.
+    assert!((signal(&op, "I(V1)")[0] + 1e-8).abs() < 1e-20);
+
+    for ohms in [0.0, -1.0, f64::NAN] {
+        let options = SimOptions {
+            rshunt: Some(ohms),
+            ..SimOptions::default()
+        };
+        assert!(matches!(
+            Simulator::with_options(series_capacitors(), options),
+            Err(SimError::InvalidOption { .. })
+        ));
+    }
 }
 
 #[test]
@@ -424,7 +479,7 @@ fn dot_ic_holds_the_node_during_the_operating_point() {
 }
 
 #[test]
-fn capacitor_ic_without_uic_acts_as_a_source_with_one_milliohm() {
+fn capacitor_ic_applies_only_with_uic() {
     let mut circuit = Circuit::new();
     let (input, out) = (circuit.node("in"), circuit.node("out"));
     circuit
@@ -442,27 +497,28 @@ fn capacitor_ic_without_uic_acts_as_a_source_with_one_milliohm() {
         )
         .unwrap();
     let mut sim = Simulator::new(circuit).unwrap();
+
+    // Without uic, ic= is ignored: the transient starts from the operating point.
     let ds = sim
         .transient(&Transient {
             tmax: Some(5e-6),
             ..Transient::new(0.0, 5e-3)
         })
         .unwrap();
-    // The values at t = 0.
-    assert!((signal(&ds, "V(out)")[0] - 2.000002999997).abs() < 1e-12);
-    assert!((signal(&ds, "I(R1)")[0] - 2.999997000003e-3).abs() < 1e-15);
-    // The transient itself starts from exactly 2 V.
-    let error = max_error(&ds, "V(out)", |t| 5.0 - 3.0 * (-t / 1e-3).exp());
-    let after_start = time(&ds)
+    for &v in signal(&ds, "V(out)") {
+        assert!((v - 5.0).abs() < 1e-12, "V(out) = {v}");
+    }
+
+    // With uic it starts from 2 V. The t = 0 point is the start vector, where only `.ic`
+    // sets node voltages, so it is skipped.
+    let ds = sim.transient(&uic(5e-3, 5e-6)).unwrap();
+    let error = time(&ds)
         .iter()
         .zip(signal(&ds, "V(out)"))
         .skip(1)
         .map(|(&t, &v)| (v - (5.0 - 3.0 * (-t / 1e-3).exp())).abs())
         .fold(0.0, f64::max);
-    assert!(
-        after_start < 1e-4,
-        "max error after t = 0: {after_start} ({error})"
-    );
+    assert!(error < 1e-4, "max error after t = 0: {error}");
 }
 
 #[test]
@@ -488,27 +544,22 @@ fn inductor_initial_current() {
             .unwrap();
         circuit
     };
+    let mut sim = Simulator::new(build()).unwrap();
+    let ds = sim.transient(&uic(5e-6, 10e-9)).unwrap();
+    assert_eq!(signal(&ds, "I(L1)")[0], 1e-3);
     let expected = |t: f64| 5e-3 - 4e-3 * (-t / 1e-6).exp();
-    for uic in [false, true] {
-        let mut sim = Simulator::new(build()).unwrap();
-        let ds = sim
-            .transient(&Transient {
-                tmax: Some(10e-9),
-                uic,
-                ..Transient::new(0.0, 5e-6)
-            })
-            .unwrap();
-        let after_start = time(&ds)
-            .iter()
-            .zip(signal(&ds, "I(L1)"))
-            .skip(1)
-            .map(|(&t, &i)| (i - expected(t)).abs())
-            .fold(0.0, f64::max);
-        assert!(after_start < 5e-6, "uic {uic}: max error {after_start}");
-        if !uic {
-            // During the operating point, 1 mA in parallel with 100 kΩ.
-            assert!((signal(&ds, "I(L1)")[0] - 1.039607881576e-3).abs() < 1e-14);
-        }
+    let error = max_error(&ds, "I(L1)", expected);
+    assert!(error < 5e-6, "max error {error}");
+
+    // Without uic, ic= is ignored: the operating point gives 5 mA, which stays.
+    let ds = sim
+        .transient(&Transient {
+            tmax: Some(10e-9),
+            ..Transient::new(0.0, 5e-6)
+        })
+        .unwrap();
+    for &i in signal(&ds, "I(L1)") {
+        assert!((i - 5e-3).abs() < 1e-15, "I(L1) = {i}");
     }
 }
 

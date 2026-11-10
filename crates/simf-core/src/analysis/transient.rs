@@ -20,7 +20,10 @@ const MAX_GROWTH: f64 = 2.0;
 const AFTER_BREAKPOINT: f64 = 0.1;
 /// When Newton fails at a time point, the step is divided by this factor.
 const NEWTON_CUT: f64 = 8.0;
-/// The first step, as a fraction of the maximum step (1e-5).
+/// The first step, as a fraction of the maximum step. The first step has no history, so
+/// its truncation error cannot be estimated and it is accepted unchecked; starting this
+/// small keeps that unchecked error negligible, and doubling reaches the maximum step
+/// in about 17 steps.
 const FIRST_STEP: f64 = 1e-5;
 
 /// A transient analysis: `.tran tstep tstop [tstart [tmax]] [uic]`.
@@ -105,6 +108,10 @@ impl Simulator {
     /// `tstart` to `tstop`.
     pub fn transient(&mut self, spec: &Transient) -> Result<Dataset, SimError> {
         spec.validate()?;
+        if !spec.uic {
+            // The initial operating point is a DC solution.
+            self.require_dc_path()?;
+        }
         let forced = self.forced_rows(&spec.initial_voltages)?;
         let tmax = spec.max_step();
         // Below this, steps are no longer meaningful (SPICE uses 1e-11·tmax); the
@@ -120,14 +127,18 @@ impl Simulator {
 
         // The initial point.
         let initial = Point {
-            mode: Mode::TransientOp,
+            mode: Mode::TransientOp { uic: spec.uic },
             time: 0.0,
             integration: None,
             forced: &forced,
         };
         if spec.uic {
+            // Device `ic=` values apply only here, as in SPICE3.
             for &(row, volts) in &forced {
                 x[row] = volts;
+            }
+            for device in self.circuit.devices() {
+                device.apply_initial_conditions(&mut x);
             }
         } else {
             self.solve(
@@ -139,9 +150,6 @@ impl Simulator {
             if spec.tstart <= 0.0 {
                 self.record_time(&x, 0.0, &initial, &mut dataset);
             }
-        }
-        for device in self.circuit.devices() {
-            device.apply_initial_conditions(&mut x);
         }
         self.accept(&x, &initial);
         if spec.uic && spec.tstart <= 0.0 {
@@ -162,8 +170,8 @@ impl Simulator {
         let mut h = if spec.fixed_step {
             tmax
         } else {
-            // Start tiny and let the step double, as is usual: initial conditions
-            // can make currents jump right after t = 0, and this resolves the jump.
+            // Start tiny and let the step double (see FIRST_STEP). This also resolves
+            // jumps just after t = 0, such as source nodes that start at 0 under uic.
             (FIRST_STEP * tmax).min(AFTER_BREAKPOINT * first_gap)
         };
         let mut first_step = true;

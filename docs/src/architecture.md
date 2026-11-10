@@ -91,17 +91,23 @@ Union-find passes then catch the most common netlist mistakes with a clear messa
   undefined.
 
 Nodes that reach ground only through capacitors (the middle of two series
-capacitors) are not an error. The simulator ties each of them to ground
-with 1 TΩ in every analysis and returns a warning.
+capacitors, a capacitor fed by a current source) have no DC solution. The circuit is
+still accepted, because a transient with `uic` needs no DC solution, but `.op`, `.dc`
+and `.tran` without `uic` fail with `NoDcPath`, naming the nodes. Nothing is added to
+the circuit behind the user's back. To get a DC solution anyway, the netlist can add a
+resistor, or set `.options rshunt=<ohms>` (as in ngspice), which puts that resistor
+from every node to ground in every analysis.
 
 ## Transient analysis
 
 `Simulator::transient` follows SPICE:
 
 1. **Initial point.** A DC solution in `Mode::TransientOp`: sources take their
-   waveform's value at t = 0, nodes named in `.ic` are held at their values, and
-   capacitors and inductors with `ic=` act as sources. With `uic` this solve is
-   skipped and the transient starts from the initial conditions.
+   waveform's value at t = 0, and nodes named in `.ic` are held exactly at their
+   values (their equation is replaced). With `uic` this solve is skipped and the
+   transient starts from the initial conditions: `.ic` node voltages, and the `ic=`
+   of capacitors and inductors, 0 elsewhere. As in SPICE3, `ic=` applies only with
+   `uic`; without it the netlist layer warns that it is ignored.
 2. **Companion models.** Each capacitor charge and inductor flux is integrated with
    the trapezoidal rule (default), Gear-2 or Backward Euler. Every method writes the
    derivative at the new point as `a0·q + rest`, so a capacitor becomes a conductance
@@ -112,15 +118,18 @@ with 1 TΩ in every analysis and returns a warning.
    truncation error from divided differences of its history (SPICE's `CKTterr`). A
    step whose estimate asks for less than 90 % of it is rejected and redone; otherwise
    the next step is the estimate, at most twice the last step and at most `tmax`. The
-   first step is `1e-5·tmax`, so jumps caused by initial conditions are
-   resolved.
+   first step has no history, so its error cannot be estimated and it is accepted
+   unchecked. It is therefore tiny, `1e-5·tmax`, which makes that unchecked error
+   negligible; doubling reaches `tmax` in about 17 steps. It also resolves jumps right
+   after t = 0, such as source nodes that start at 0 under `uic`.
 4. **Breakpoints.** Steps end exactly on every source corner, on `tstart` and on
    `tstop`. The step after a breakpoint uses Backward Euler and is at most a tenth of
    the previous step and of the gap to the next breakpoint. That one damped step is what
    stops the trapezoidal rule from ringing after a corner: without it, a ramp applied
    across a capacitor leaves a current that alternates between ±C·dV/dt forever.
    
-5. **Output.** Every accepted point from `tstart` on is saved; nothing is interpolated onto `tstep`.
+5. **Output.** Every accepted point from `tstart` on is saved; nothing is
+   interpolated onto `tstep`.
 
 A linear circuit needs one solve per step, and the factorization is reused whenever
 the matrix is unchanged (a constant step, or every point of a linear DC sweep).

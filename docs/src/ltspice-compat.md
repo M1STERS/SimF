@@ -19,69 +19,62 @@ A "—" in the LTspice column means that this page does not describe its behavio
 
 | Situation | LTspice | SimF |
 | --- | --- | --- |
-| `L1 a b 1m` (no `Rser`) | Series resistance of 1 mΩ. A 1 V source across it gives 1000 A in `.op`. | Same: `simf-netlist` adds `Rser=1m`. |
-| `Rser=0` written explicitly | Ideal inductor | Ideal inductor |
-| Inductor named in a `K` statement, no `Rser` | Ideal (no default resistance) | Same |
-| V source across an ideal inductor, or ideal inductors in parallel | Error: "...paralleled making an over-defined circuit matrix", even with `uic` | `VoltageLoop` error, in every analysis |
-| `Rpar`, `Cpar` | No hidden parallel elements: an ideal LC tank keeps its energy to 1e-5 over 100 cycles | No parallel elements (`Rpar`/`Cpar` are not supported yet) |
-| Inductor with `Rser` | A conductance of 1e-9 S across it, included in `I(L)`, independent of `gmin` (1 V across `Rser=1` gives 1.000000001 A) | Left out: it changes results by about 1e-9 relative |
-
-An ideal inductor is a short circuit at DC, so for the topology check it counts as a
-voltage-defining element, like a voltage source. With a series resistance it counts as
-a resistor.
+| `L1 a b 1m` without `Rser` | Adds a 1 mΩ series resistance, or none when a `K` statement couples the inductor. A 1 V source across it gives 1000 A in `.op`. | Ideal, as in SPICE3. An ideal inductor is a short at DC, so one across a voltage source, or two in parallel, is a `VoltageLoop` error (LTspice also rejects these when `Rser=0`). |
+| Inductor with `Rser` | Adds 1e-9 S across the inductor, included in `I(L)` (1 V across `Rser=1` gives 1.000000001 A) | No parallel conductance |
 
 ## Nodes without a DC path to ground
 
 | Situation | LTspice | SimF |
 | --- | --- | --- |
-| Node connected only through capacitors (series capacitors, a capacitor fed by a current source) | `WARNING: Node mid is floating.` Adds a fixed 1e-12 S (1 TΩ) to ground at that node, in every analysis. The `gmin` option does not change it. | Same shunt, and the same warning |
-| Node connected only through current sources | `ERROR: Node b is floating...` but still solves with the 1e-12 S shunt (1 µA gives 1e6 V) | `FloatingNodes` error (SimF treats this as a netlist mistake) |
-| Island of resistors not connected to ground | Silently solved, at 0 V | `FloatingNodes` error |
-
-In every DC solve, including a transient's initial operating point, LTspice also puts
-a conductance of C × 1e-12 S across each capacitor: in an RC circuit, `I(C1)` is
-1e-17 A at 10 V instead of 0. This conductance decides the DC voltage of nodes that
-only capacitors connect: 10 V across 1 F and 3 F in series gives exactly 2 V at the
-midpoint. SimF copies this. LTspice does not use the conductance in transient steps.
-
-## Sources
-
-| Situation | LTspice | SimF |
-| --- | --- | --- |
-| `.op` with `PULSE(1 5 ...)` and no DC value | Uses the value at t = 0 (1 V) | Same |
-| `.op` with `DC 2 PULSE(1 5 ...)` | Uses the DC value (2 V) | Same |
-| Transient initial point with `DC 2 PULSE(1 5 ...)` | Uses the waveform at t = 0 (1 V) | Same |
-| PULSE with fewer than 4 values | Error | Error |
-| `PULSE(V1 V2 Td Tr)` | Rises to V2 and stays there | Same |
-| Missing `Ton` | 0 | 0 |
-| Missing `Tperiod` | A single pulse | Same |
-| `Ncycles` | Number of pulses, then stays at V1 | Same |
-| `Trise` or `Tfall` = 0 | Replaced by 10 % of `Ton` (100 µs for `Ton` = 1 ms, regardless of `Tperiod`, `tstep` or `tstop`) | Same |
-| SIN before `Td` | `Voff + Vamp·sin(phase)` | Same |
-| SIN after `Ncycles` | Stays at the value reached at the end of the last cycle | Same |
-| SIN damping `Theta` and phase `Phi` (degrees) | `Voff + Vamp·e^(-(t-Td)·Theta)·sin(2π·f·(t-Td) + Phi)` | Same |
-| EXP | Standard SPICE formula | Same |
-| PWL before the first point / after the last | Holds the first / last value | Same |
+| Node that only capacitors connect (series capacitors, a capacitor fed by a current source) | A warning. Adds 1e-12 S to ground at that node in every analysis, plus C × 1e-12 S across every capacitor at DC: 10 V across 1 F and 3 F in series gives 2 V at the midpoint. | `.op`, `.dc` and `.tran` without `uic` fail with a `NoDcPath` error naming the nodes. `.tran ... uic` runs, and charge is shared exactly (2.5 V at that midpoint). `.options rshunt=<ohms>` (from ngspice) puts a resistor from every node to ground. At DC a capacitor carries exactly 0 A. |
+| Node reached only through current sources | Reports an error, but still solves with the 1e-12 S shunt (1 µA gives 1e6 V) | `FloatingNodes` error (or solved with `rshunt`) |
+| Island of resistors not connected to ground | Silently solved at 0 V | `FloatingNodes` error (or solved with `rshunt`) |
 
 ## Initial conditions
 
 | Situation | LTspice | SimF |
 | --- | --- | --- |
-| `.ic V(out)=2` without `uic` | The node is held at exactly 2 V while the initial operating point is computed, then released | Same (the node's equation is replaced by `V(out) = 2`) |
-| Capacitor `ic=2` without `uic` | During the initial operating point the capacitor acts as a 2 V source with 1 mΩ in series (V(out) = 2.000003 V with 3 mA flowing). The transient then starts from exactly 2 V. | Same |
-| Inductor `ic=1m` without `uic` | During the initial operating point the inductor acts as a 1 mA source with 1.0001e-5 S (about 100 kΩ) in parallel. The transient starts from exactly 1 mA. | Same |
-| `uic` | Skips the operating point. Capacitors start at their `ic=`, or at the voltage given by `.ic`, or at 0. Inductors start at their `ic=` or 0. | Same |
-| The t = 0 point under `uic` | Not a real solution: all zeros, and `I(V1)` holds the source voltage | The initial-condition vector: `.ic` node voltages and inductor `ic=` currents, 0 elsewhere. |
+| Capacitor `ic=` without `uic` | Used: during the initial operating point the capacitor is a source at that voltage with 1 mΩ in series, then the transient starts from exactly that voltage | Ignored, as in SPICE3, and the netlist layer warns. The transient starts from the operating point. |
+| Inductor `ic=` (or `.ic I(L)=`) without `uic` | Used: a current source with 1.0001e-5 S in parallel during the operating point | Ignored, as in SPICE3, with a warning |
+| The t = 0 point under `uic` | All zeros, with `I(V1)` holding the source voltage | The vector the transient starts from: `.ic` node voltages and inductor `ic=` currents, 0 elsewhere |
 
-## Transient analysis
+## Waveforms
+
+| Situation | LTspice | SimF (SPICE3) |
+| --- | --- | --- |
+| PULSE with fewer than 4 values | Error | `PULSE(V1 V2)` is enough |
+| PULSE `Trise` or `Tfall` missing or 0 | 10 % of `Ton`. Without `Tfall` the pulse never falls. | The `.tran` step, or the maximum step when the step is 0 |
+| PULSE `Ton` missing or 0 | 0 | `tstop` |
+| PULSE `Tperiod` missing or 0 | A single pulse | A single pulse within the analysis (SPICE3's period is `tstop`) |
+| Rise + width + fall longer than `Tperiod` | Not measured | Each cycle is cut off where the next starts, as in SPICE3 |
+| SIN with fewer than 3 values, EXP with fewer than 6 | Not measured | SPICE3 defaults: SIN frequency `1/tstop`; EXP `Tau1` = `Tau2` = step, `Td2` = `Td1` + step |
+
+## Integration and output
 
 | Situation | LTspice | SimF |
 | --- | --- | --- |
-| `tstart` > 0 | Saves points from `tstart` on. In the `.raw` file the times are relative to `tstart`, and the header's `Offset:` line holds `tstart`. | Saves the points with t ≥ `tstart` at their absolute times. A step always ends exactly on `tstart`. `simf-io` adds `Offset` to the time axis when reading. |
-| `.options method=trap` / `trapezoidal` | Trapezoidal | Trapezoidal |
-| `.options method=modtrap` | LTspice's "modified trapezoidal" | Trapezoidal |
+| `.options method=modtrap` | LTspice's own "modified trapezoidal" rule | The trapezoidal rule, with a warning |
 | `.options method=gear` | Gear | Gear-2 (second-order BDF) |
 | `.options method=euler` | "Unknown integration method" | Backward Euler (a SimF extension) |
-| Saved signals | `V(node)`, `I(device)` for R, C, L and sources, plus `L1:flux` (including the mutual flux of `K`); no signal for `K` | `V(node)` and `I(device)`. Flux is not reported. |
-| First time step | `1e-5·tmax`, then doubling (5e-11 s for `tmax` = 5 µs) | Same |
-| Ramp applied straight across a capacitor | The default trapezoidal rule rings: `I(C1)` alternates between 0 and 2·C·dV/dt on the ramp and by ±C·dV/dt after it, forever. With `method=modtrap`, `I(C1)` is right, but `I(V1)` still rings and no longer equals `-I(C1)`. | No ringing with the trapezoidal rule: the step after every corner uses Backward Euler |
+| Ramp applied straight across a capacitor, default trapezoidal rule | Rings: `I(C1)` alternates between 0 and 2·C·dV/dt on the ramp and by ±C·dV/dt after it, forever. With `modtrap`, `I(C1)` is right but `I(V1)` still rings. | No ringing: the step after every corner uses Backward Euler |
+| Saved signals | `V(node)`, `I(device)` for R, C, L and sources, plus `L1:flux` (including the mutual flux of `K`) | `V(node)` and `I(device)`; flux is not reported |
+| `tstart` > 0 | The `.raw` times are relative to `tstart`, which goes in the header's `Offset:` line | Absolute times. `simf-io` adds `Offset` when reading. |
+
+## What is the same
+
+- A waveform source in `.op` uses its DC value if one is given, and its value at t = 0
+  otherwise. The operating point that starts a transient always uses the value at
+  t = 0.
+- `.ic V(node)=` without `uic` holds the node at exactly that voltage during the
+  initial operating point, then releases it.
+- Under `uic`, capacitors start at their `ic=`, else at the voltage the `.ic` node
+  voltages give them, else at 0; inductors at their `ic=`, else at 0.
+- An ideal LC tank keeps its energy: neither simulator hides parallel elements on L or C.
+- `Ncycles` on PULSE and SIN (LTspice syntax): after the last pulse the value is `V1`.
+  After the last sine cycle it holds the value it had at the end of that cycle.
+- SIN before `Td` is `Voff + Vamp·sin(Phi)`, and after it
+  `Voff + Vamp·e^(-(t-Td)·Theta)·sin(2π·f·(t-Td) + Phi)`. EXP follows the SPICE
+  formula. PWL holds its first value before the first point and its last value after
+  the last point.
+- Both start a transient with a step of `1e-5·tmax` and let it double. SimF has its
+  own reason for this (see [Architecture](architecture.md)).

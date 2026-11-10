@@ -16,11 +16,13 @@ mod ast;
 mod build;
 mod parser;
 mod value;
+mod waveform;
 
 pub use ast::{
     Analysis, AnalysisCommand, Element, ElementKind, InitialCondition, InitialTarget, Netlist,
-    OptionEntry,
+    OptionEntry, SourceSpec, WaveformSpec,
 };
-pub use build::{BuildError, DEFAULT_INDUCTOR_RSER, RunError, Simulation, simulate};
+pub use build::{BuildError, RunError, Simulation, simulate};
 pub use parser::{ParseError, parse};
 pub use value::parse_value;
+pub use waveform::WaveformDefaults;

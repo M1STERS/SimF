@@ -1,4 +1,3 @@
-use simf_core::waveform::SourceValue;
 use simf_core::{DcSweep, Transient};
 
 /// A parsed netlist, before it becomes a [`simf_core::Circuit`].
@@ -108,7 +107,7 @@ pub enum ElementKind {
         /// Negative node.
         n: String,
         /// DC value and/or waveform, in volts.
-        value: SourceValue,
+        value: SourceSpec,
     },
     /// `Iname p n [[DC] value] [waveform]`
     CurrentSource {
@@ -117,7 +116,7 @@ pub enum ElementKind {
         /// Node the current enters.
         n: String,
         /// DC value and/or waveform, in amperes.
-        value: SourceValue,
+        value: SourceSpec,
     },
     /// `Ename p n cp cn gain`
     Vcvs {
@@ -187,4 +186,39 @@ pub enum AnalysisCommand {
     Dc(DcSweep),
     /// `.tran [tstep] tstop [tstart [tmax]] [uic]`
     Tran(Transient),
+}
+
+/// The value of an independent source as written: an optional DC value and an optional
+/// waveform.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SourceSpec {
+    /// The DC value (`value` or `DC value`), if given.
+    pub dc: Option<f64>,
+    /// The waveform, if given.
+    pub waveform: Option<WaveformSpec>,
+}
+
+impl SourceSpec {
+    /// A source with only a DC value.
+    pub fn dc(value: f64) -> Self {
+        Self {
+            dc: Some(value),
+            waveform: None,
+        }
+    }
+}
+
+/// A waveform with its values exactly as written. Values left out (or written as 0
+/// where SPICE3 treats 0 as "not given") get SPICE3's defaults when the circuit is
+/// built, because those defaults depend on the `.tran` line.
+#[derive(Debug, Clone, PartialEq)]
+pub enum WaveformSpec {
+    /// `PULSE(V1 V2 [TD [TR [TF [PW [PER [Ncycles]]]]]])`
+    Pulse(Vec<f64>),
+    /// `SIN(VO VA [FREQ [TD [THETA [PHASE [Ncycles]]]]])`
+    Sine(Vec<f64>),
+    /// `EXP(V1 V2 [TD1 [TAU1 [TD2 [TAU2]]]])`
+    Exponential(Vec<f64>),
+    /// `PWL(t1 v1 t2 v2 ...)`
+    PiecewiseLinear(Vec<(f64, f64)>),
 }

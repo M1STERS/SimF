@@ -152,18 +152,39 @@ fn saves_transients_as_raw_and_csv() {
 }
 
 #[test]
-fn prints_warnings_for_capacitor_only_nodes() {
+fn prints_warnings() {
     let dir = scratch_dir("warning");
+    let netlist = write(
+        &dir,
+        "ic.cir",
+        "ic\nV1 in 0 5\nR1 in out 1k\nC1 out 0 1u ic=2\n.tran 0 1m\n",
+    );
+    let out = simf(&["run", &netlist]);
+    assert!(out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("warning: `C1`: ic= only applies"),
+        "{stderr}"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn capacitor_only_nodes_are_a_clear_error() {
+    let dir = scratch_dir("no-dc-path");
     let netlist = write(
         &dir,
         "caps.cir",
         "caps\nV1 in 0 10\nC1 in mid 1\nC2 mid 0 3\n.op\n",
     );
     let out = simf(&["run", &netlist]);
-    assert!(out.status.success());
+    assert!(!out.status.success());
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("warning: node `mid`"), "{stderr}");
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("V(mid)  2 V"), "{stdout}");
+    assert!(
+        stderr.contains("line 5:") && stderr.contains("`mid`") && stderr.contains("rshunt"),
+        "{stderr}"
+    );
+    // The message is printed once, not repeated as its own cause.
+    assert_eq!(stderr.matches("no DC path").count(), 1, "{stderr}");
     let _ = std::fs::remove_dir_all(dir);
 }

@@ -9,7 +9,7 @@ use crate::{
 fn present_value(value: &SourceValue, ctx: &LoadContext<'_>) -> f64 {
     let v = match ctx.mode {
         Mode::Dc => value.dc_value(),
-        Mode::TransientOp | Mode::Transient => value.transient_value(ctx.time),
+        Mode::TransientOp { .. } | Mode::Transient => value.transient_value(ctx.time),
     };
     v * ctx.source_scale
 }

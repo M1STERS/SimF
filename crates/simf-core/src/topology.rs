@@ -37,10 +37,10 @@ impl DisjointSets {
 /// Rejects circuits with nodes that have no path to ground at all, and loops made only
 /// of voltage-defining elements (which includes ideal inductors).
 ///
-/// Returns the nodes that reach ground only through capacitors. Their DC voltage is
-/// undefined, so the simulator ties each of them to ground with a very
-/// large resistor.
-pub(crate) fn check(circuit: &Circuit) -> Result<Vec<NodeId>, SimError> {
+/// Returns the nodes that reach ground only through capacitors. They have no DC
+/// solution, so analyses that need one reject the circuit, while a transient with
+/// `uic` runs. With `rshunt`, a resistor ties every node to ground, so no node floats.
+pub(crate) fn check(circuit: &Circuit, rshunt: bool) -> Result<Vec<NodeId>, SimError> {
     let count = circuit.node_count();
     // Connected through anything, including capacitors.
     let mut connected = DisjointSets::new(count);
@@ -48,6 +48,12 @@ pub(crate) fn check(circuit: &Circuit) -> Result<Vec<NodeId>, SimError> {
     let mut dc_connected = DisjointSets::new(count);
     let mut voltage_defined = DisjointSets::new(count);
     let mut edges = Vec::new();
+    if rshunt {
+        for i in 1..count {
+            connected.union(NodeId::GROUND.index(), i);
+            dc_connected.union(NodeId::GROUND.index(), i);
+        }
+    }
 
     for device in circuit.devices() {
         edges.clear();

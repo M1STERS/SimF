@@ -14,11 +14,6 @@ pub use transient::Transient;
 /// Largest number of points a single DC sweep may have.
 const MAX_SWEEP_POINTS: usize = 10_000_000;
 
-/// Conductance to ground added at nodes that only capacitors connect, in every
-/// analysis. It is 1 TΩ; it gives those nodes a defined DC voltage
-/// without measurably loading them.
-const FLOATING_NODE_CONDUCTANCE: f64 = 1e-12;
-
 /// A linear DC sweep of one independent source (`.dc SRC start stop step`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct DcSweep {
@@ -107,11 +102,12 @@ pub struct Simulator {
     diagonal: Vec<Slot>,
     /// For every node row, the indices of its matrix entries.
     row_entries: Vec<Vec<usize>>,
-    /// Node rows that only capacitors connect; they get [`FLOATING_NODE_CONDUCTANCE`].
-    floating_rows: Vec<usize>,
+    /// Nodes that only capacitors connect: they have no DC solution.
+    no_dc_path: Vec<String>,
+    /// The conductance `.options rshunt` puts from every node to ground.
+    shunt: Option<f64>,
     /// The matrix values of the last successful factorization.
     factored: Option<Vec<f64>>,
-    warnings: Vec<String>,
 }
 
 impl Simulator {
@@ -122,16 +118,19 @@ impl Simulator {
 
     /// Prepares `circuit` with the given options.
     pub fn with_options(mut circuit: Circuit, options: SimOptions) -> Result<Self, SimError> {
-        let floating = topology::check(&circuit)?;
-        let warnings = floating
-            .iter()
-            .map(|&node| {
-                format!(
-                    "node `{}` has no DC path to ground (only capacitors connect it); it is tied to ground with 1 TΩ, as is usual",
-                    circuit.node_name(node)
-                )
-            })
+        if let Some(ohms) = options.rshunt
+            && !(ohms.is_finite() && ohms > 0.0)
+        {
+            return Err(SimError::InvalidOption {
+                name: "rshunt".into(),
+                reason: format!("the resistance must be positive, got {ohms}"),
+            });
+        }
+        let no_dc_path = topology::check(&circuit, options.rshunt.is_some())?
+            .into_iter()
+            .map(|node| circuit.node_name(node).to_string())
             .collect();
+        let shunt = options.rshunt.map(|ohms| 1.0 / ohms);
 
         let node_unknowns = circuit.node_count() - 1;
         let mut unknowns: Vec<Unknown> = (1..circuit.node_count())
@@ -173,8 +172,8 @@ impl Simulator {
             };
             device.setup(&mut ctx)?;
         }
-        // Every node row gets a diagonal entry, for the floating-node conductance and for
-        // forcing node voltages with `.ic`.
+        // Every node row gets a diagonal entry, for `rshunt` and for forcing node voltages
+        // with `.ic`.
         let diagonal: Vec<Slot> = (0..node_unknowns)
             .map(|row| pattern.slot(Some(row), Some(row)))
             .collect();
@@ -197,7 +196,6 @@ impl Simulator {
             .iter()
             .flat_map(|d| d.current_names())
             .collect();
-        let floating_rows = floating.iter().filter_map(|n| n.row()).collect();
 
         Ok(Self {
             circuit,
@@ -210,9 +208,9 @@ impl Simulator {
             nonlinear,
             diagonal,
             row_entries,
-            floating_rows,
+            no_dc_path,
+            shunt,
             factored: None,
-            warnings,
         })
     }
 
@@ -226,14 +224,20 @@ impl Simulator {
         &self.options
     }
 
-    /// Problems found while preparing the circuit that did not stop the simulation,
-    /// such as nodes that only capacitors connect.
-    pub fn warnings(&self) -> &[String] {
-        &self.warnings
+    /// Fails if some nodes only capacitors connect, since they have no DC solution.
+    fn require_dc_path(&self) -> Result<(), SimError> {
+        if self.no_dc_path.is_empty() {
+            Ok(())
+        } else {
+            Err(SimError::NoDcPath {
+                nodes: self.no_dc_path.clone(),
+            })
+        }
     }
 
     /// Computes the DC operating point (`.op`).
     pub fn op(&mut self) -> Result<Dataset, SimError> {
+        self.require_dc_path()?;
         let mut x = vec![0.0; self.system.size];
         self.solve(
             &mut x,
@@ -249,6 +253,7 @@ impl Simulator {
     /// Runs a DC sweep (`.dc`). The source gets its original value back afterwards, even
     /// if the sweep fails.
     pub fn dc_sweep(&mut self, sweep: &DcSweep) -> Result<Dataset, SimError> {
+        self.require_dc_path()?;
         let index = self
             .circuit
             .device_index(&sweep.source)
@@ -354,8 +359,10 @@ impl Simulator {
         for device in self.circuit.devices() {
             device.load(&ctx, &mut stamper);
         }
-        for &row in &self.floating_rows {
-            stamper.add(self.diagonal[row], FLOATING_NODE_CONDUCTANCE);
+        if let Some(shunt) = self.shunt {
+            for &slot in &self.diagonal {
+                stamper.add(slot, shunt);
+            }
         }
         for &(row, volts) in point.forced {
             for &entry in &self.row_entries[row] {

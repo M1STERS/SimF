@@ -95,7 +95,8 @@ pub trait Device: fmt::Debug + Send + Sync {
     }
 
     /// Writes this device's initial conditions into the unknowns before a transient
-    /// starts, such as an inductor's `ic=` current into its branch current.
+    /// with `uic` starts, such as an inductor's `ic=` current into its branch current.
+    /// Not called without `uic`, where `ic=` values do not apply (as in SPICE3).
     fn apply_initial_conditions(&self, _x: &mut [f64]) {}
 
     /// Commits a time point. Called once with the initial point of a transient
@@ -205,9 +206,14 @@ pub enum Mode {
     /// A DC analysis (`.op`, `.dc`): capacitors are open, inductors short, sources use
     /// their DC value.
     Dc,
-    /// The DC operating point that starts a transient. Like [`Mode::Dc`], but sources
-    /// use their waveform at t = 0 and initial conditions apply.
-    TransientOp,
+    /// The initial point of a transient. Without `uic` it is a DC solution like
+    /// [`Mode::Dc`], but sources use their waveform at t = 0 and `.ic` node voltages are
+    /// held. With `uic` nothing is solved: the transient starts from the initial
+    /// conditions, including the devices' `ic=` values, which apply only then.
+    TransientOp {
+        /// Whether the transient uses initial conditions (`uic`) instead of a solve.
+        uic: bool,
+    },
     /// A time step of a transient analysis.
     Transient,
 }

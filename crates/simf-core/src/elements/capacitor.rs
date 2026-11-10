@@ -3,18 +3,9 @@ use crate::{
     DcEdge, Device, LoadContext, Mode, NodeId, SetupContext, SimError, Slot, Stamper, StateHistory,
 };
 
-/// At DC every capacitor conducts `C × 1e-12` siemens. It makes no
-/// measurable difference in normal circuits, but it decides the DC voltage of nodes
-/// that only capacitors connect (series capacitors share the voltage by capacitance).
-const DC_CONDUCTANCE_PER_FARAD: f64 = 1e-12;
-
-/// During the initial operating point of a transient, a capacitor with `ic=` acts as a
-/// voltage source of that value with this series resistance.
-const IC_SERIES_RESISTANCE: f64 = 1e-3;
-
 /// An ideal linear capacitor (`C`).
 ///
-/// At DC it is (almost) open; in a transient it integrates its charge `q = C·v` with
+/// At DC it is open; in a transient it integrates its charge `q = C·v` with
 /// the analysis' integration method. `I(C)` is positive from `p`, through the
 /// capacitor, to `n`.
 #[derive(Debug, Clone)]
@@ -55,7 +46,8 @@ impl Capacitor {
         })
     }
 
-    /// Sets the initial voltage (`ic=`) the transient starts from.
+    /// Sets the initial voltage (`ic=`) a transient with `uic` starts from. Without
+    /// `uic` it is ignored, as in SPICE3: the transient starts from the operating point.
     pub fn with_initial_voltage(mut self, volts: f64) -> Result<Self, SimError> {
         self.initial_voltage = Some(finite(&self.name, "initial voltage", volts)?);
         Ok(self)
@@ -68,17 +60,6 @@ impl Capacitor {
 
     fn voltage(&self, ctx: &LoadContext<'_>) -> f64 {
         ctx.x.voltage(self.p) - ctx.x.voltage(self.n)
-    }
-
-    /// The current the DC model draws: the leakage, plus the `ic=` source
-    /// during a transient's initial operating point.
-    fn dc_current(&self, ctx: &LoadContext<'_>) -> f64 {
-        let v = self.voltage(ctx);
-        let mut i = self.capacitance * DC_CONDUCTANCE_PER_FARAD * v;
-        if let (Mode::TransientOp, Some(ic)) = (ctx.mode, self.initial_voltage) {
-            i += (v - ic) / IC_SERIES_RESISTANCE;
-        }
-        i
     }
 }
 
@@ -97,23 +78,13 @@ impl Device for Capacitor {
     }
 
     fn load(&self, ctx: &LoadContext<'_>, s: &mut Stamper<'_>) {
-        match ctx.integration {
-            None => {
-                s.conductance(&self.slots, self.capacitance * DC_CONDUCTANCE_PER_FARAD);
-                if let (Mode::TransientOp, Some(ic)) = (ctx.mode, self.initial_voltage) {
-                    let g = 1.0 / IC_SERIES_RESISTANCE;
-                    s.conductance(&self.slots, g);
-                    s.add_rhs(self.p.row(), g * ic);
-                    s.add_rhs(self.n.row(), -g * ic);
-                }
-            }
-            Some(integration) => {
-                // i = a0·C·v + rest: a conductance plus a current from p to n.
-                let (a0, rest) = self.charge.companion(integration);
-                s.conductance(&self.slots, a0 * self.capacitance);
-                s.add_rhs(self.p.row(), -rest);
-                s.add_rhs(self.n.row(), rest);
-            }
+        // Open at DC: nothing to stamp.
+        if let Some(integration) = ctx.integration {
+            // i = a0·C·v + rest: a conductance plus a current from p to n.
+            let (a0, rest) = self.charge.companion(integration);
+            s.conductance(&self.slots, a0 * self.capacitance);
+            s.add_rhs(self.p.row(), -rest);
+            s.add_rhs(self.n.row(), rest);
         }
     }
 
@@ -124,15 +95,18 @@ impl Device for Capacitor {
     fn currents(&self, ctx: &LoadContext<'_>, out: &mut Vec<f64>) {
         out.push(match ctx.mode {
             Mode::Transient => self.charge.rate(),
-            Mode::Dc | Mode::TransientOp => self.dc_current(ctx),
+            Mode::Dc | Mode::TransientOp { .. } => 0.0,
         });
     }
 
     fn accept(&mut self, ctx: &LoadContext<'_>) {
         let q = self.capacitance * self.voltage(ctx);
         match (ctx.mode, ctx.integration) {
-            (Mode::TransientOp, _) => {
-                let v = self.initial_voltage.unwrap_or_else(|| self.voltage(ctx));
+            (Mode::TransientOp { uic }, _) => {
+                let v = match self.initial_voltage {
+                    Some(ic) if uic => ic,
+                    _ => self.voltage(ctx),
+                };
                 self.charge.reset(self.capacitance * v);
             }
             (Mode::Transient, Some(integration)) => self.charge.accept(integration, q),

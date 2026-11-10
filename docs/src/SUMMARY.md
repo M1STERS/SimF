@@ -3,5 +3,5 @@
 [Introduction](introduction.md)
 
 - [Architecture](architecture.md)
-- [LTspice compatibility](ltspice-compat.md)
+- [Differences from LTspice](ltspice-compat.md)
 - [Roadmap](roadmap.md)

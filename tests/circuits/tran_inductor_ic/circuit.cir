@@ -1,6 +1,6 @@
-* Inductor ic= without uic: a 1 mA source in parallel with about 100 kOhm during the operating point
+* Inductor ic= with uic: L1 starts at 1 mA and rises to 5 mA, I(L1) = 5 mA - 4 mA exp(-t / 1 us)
 V1 in 0 5
 R1 in a 1k
 L1 a 0 1m Rser=0 ic=1m
-.tran 0 5u 0 5n
+.tran 0 5u 0 5n uic
 .end
