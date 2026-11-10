@@ -8,8 +8,8 @@ microcontrollers depend on it.
 | --- | --- | --- | --- |
 | 0 | Workspace, CI, LTspice `.raw` reader | CI green; `.raw` files read correctly | **Done** |
 | 1 | Linear DC core: MNA, dense LU, R/V/I/E/G/F/H, `.op`, `.dc`, netlist parser, CLI | DC circuits give their exact solutions; clear errors for floating nodes and source loops | **Done** |
-| 2 | Transient: C, L, K; BE, trapezoidal, Gear-2; LTE timestep control; PULSE/SIN/PWL/EXP | RC, RL, RLC, LC tank match analytic results | Next |
-| 3 | Newton-Raphson with limiting, gmin and source stepping; diode, BJT, MOSFET L1, switches; `.model`, `.param`, `.subckt`; `.ac` | Rectifiers, a BJT amplifier, a CMOS inverter and a vendor op-amp model run | |
+| 2 | Transient: C, L, K; BE, trapezoidal, Gear-2; LTE timestep control; PULSE/SIN/PWL/EXP | RC, RL, RLC, LC tank match analytic results | **Done** (within 1e-4 of the closed forms) |
+| 3 | Newton-Raphson with limiting, gmin and source stepping; diode, BJT, MOSFET L1, switches; `.model`, `.param`, `.subckt`; `.ac` | Rectifiers, a BJT amplifier, a CMOS inverter and a vendor op-amp model run | Next |
 | 4 | Sparse LU (faer), structure-of-arrays devices, rayon; parallel `.step` and Monte Carlo; benchmarks | Benchmarks in CI; sweeps scale with core count | |
 | 5 | Component system: expressions with automatic differentiation, B-sources, TOML components | Thermistor, potentiometer, 555 and relay built without Rust | |
 | 6 | Event-driven digital engine, A↔D bridges | Logic, a ring oscillator and a PWM filter run | |
@@ -33,3 +33,11 @@ through OSDI, noise and Fourier analysis, WASM component plugins, KiCad import.
   as Monte Carlo, because circuit simulation needs f64, which many GPUs run slowly and
   Metal does not support. The CPU path stays the reference.
 - **License:** GPL-3.0-or-later.
+- **LTspice conventions are followed** (see [LTspice compatibility](ltspice-compat.md)): the
+  default inductor series resistance, initial-condition handling, waveform defaults
+  and the treatment of nodes only capacitors connect. Netlist mistakes that LTspice
+  silently "solves" (nodes reached only through current sources, unconnected islands)
+  stay errors in SimF.
+- **Reactive state lives in the devices.** Each capacitor, inductor and coupling keeps
+  the history of its charge or flux and updates it only when a time point is
+  accepted, so rejected steps need no rollback and `load` stays read-only.

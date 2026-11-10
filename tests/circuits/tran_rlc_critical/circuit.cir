@@ -1,0 +1,7 @@
+* Series RLC, critically damped: R = 2 sqrt(L/C)
+V1 in 0 PULSE(0 1 1u 1n 1n 1 2)
+R1 in a 63.24555320336759
+L1 a b 1m Rser=0
+C1 b 0 1u
+.tran 0 1m 0 0.2u
+.end

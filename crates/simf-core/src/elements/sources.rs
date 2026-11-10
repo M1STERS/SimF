@@ -1,8 +1,28 @@
-use super::{VoltageBranch, finite};
+use super::VoltageBranch;
+use crate::waveform::SourceValue;
 use crate::{
-    DcEdge, Device, IndependentSource, LoadContext, NodeId, SetupContext, SignalKind, SimError,
-    Stamper,
+    DcEdge, Device, IndependentSource, LoadContext, Mode, NodeId, SetupContext, SignalKind,
+    SimError, Stamper,
 };
+
+/// The value a source imposes in the current solve, including source stepping.
+fn present_value(value: &SourceValue, ctx: &LoadContext<'_>) -> f64 {
+    let v = match ctx.mode {
+        Mode::Dc => value.dc_value(),
+        Mode::TransientOp | Mode::Transient => value.transient_value(ctx.time),
+    };
+    v * ctx.source_scale
+}
+
+fn checked(name: &str, value: SourceValue) -> Result<SourceValue, SimError> {
+    value
+        .validate()
+        .map(|()| value)
+        .map_err(|reason| SimError::InvalidParameter {
+            device: name.to_string(),
+            reason,
+        })
+}
 
 /// An ideal independent voltage source (`V`): `V(p) - V(n) = value`.
 #[derive(Debug, Clone)]
@@ -10,20 +30,30 @@ pub struct VoltageSource {
     name: String,
     p: NodeId,
     n: NodeId,
-    dc: f64,
+    value: SourceValue,
     branch: VoltageBranch,
 }
 
 impl VoltageSource {
     /// Creates a DC voltage source of `dc` volts.
     pub fn new(name: impl Into<String>, p: NodeId, n: NodeId, dc: f64) -> Result<Self, SimError> {
+        Self::with_value(name, p, n, SourceValue::dc(dc))
+    }
+
+    /// Creates a voltage source with a DC value and/or a waveform.
+    pub fn with_value(
+        name: impl Into<String>,
+        p: NodeId,
+        n: NodeId,
+        value: SourceValue,
+    ) -> Result<Self, SimError> {
         let name = name.into();
-        let dc = finite(&name, "voltage", dc)?;
+        let value = checked(&name, value)?;
         Ok(Self {
             name,
             p,
             n,
-            dc,
+            value,
             branch: VoltageBranch::UNSET,
         })
     }
@@ -49,7 +79,7 @@ impl Device for VoltageSource {
 
     fn load(&self, ctx: &LoadContext<'_>, s: &mut Stamper<'_>) {
         self.branch.stamp(s);
-        s.add_rhs(Some(self.branch.k), self.dc * ctx.source_scale);
+        s.add_rhs(Some(self.branch.k), present_value(&self.value, ctx));
     }
 
     fn current_names(&self) -> Vec<String> {
@@ -63,15 +93,19 @@ impl Device for VoltageSource {
     fn as_source_mut(&mut self) -> Option<&mut dyn IndependentSource> {
         Some(self)
     }
+
+    fn next_breakpoint(&self, time: f64) -> Option<f64> {
+        self.value.waveform.as_ref()?.next_breakpoint(time)
+    }
 }
 
 impl IndependentSource for VoltageSource {
     fn dc_value(&self) -> f64 {
-        self.dc
+        self.value.dc_value()
     }
 
     fn set_dc_value(&mut self, value: f64) {
-        self.dc = value;
+        self.value.dc = Some(value);
     }
 
     fn quantity(&self) -> SignalKind {
@@ -86,15 +120,25 @@ pub struct CurrentSource {
     name: String,
     p: NodeId,
     n: NodeId,
-    dc: f64,
+    value: SourceValue,
 }
 
 impl CurrentSource {
     /// Creates a DC current source of `dc` amperes.
     pub fn new(name: impl Into<String>, p: NodeId, n: NodeId, dc: f64) -> Result<Self, SimError> {
+        Self::with_value(name, p, n, SourceValue::dc(dc))
+    }
+
+    /// Creates a current source with a DC value and/or a waveform.
+    pub fn with_value(
+        name: impl Into<String>,
+        p: NodeId,
+        n: NodeId,
+        value: SourceValue,
+    ) -> Result<Self, SimError> {
         let name = name.into();
-        let dc = finite(&name, "current", dc)?;
-        Ok(Self { name, p, n, dc })
+        let value = checked(&name, value)?;
+        Ok(Self { name, p, n, value })
     }
 }
 
@@ -112,7 +156,7 @@ impl Device for CurrentSource {
     }
 
     fn load(&self, ctx: &LoadContext<'_>, s: &mut Stamper<'_>) {
-        let i = self.dc * ctx.source_scale;
+        let i = present_value(&self.value, ctx);
         s.add_rhs(self.p.row(), -i);
         s.add_rhs(self.n.row(), i);
     }
@@ -122,21 +166,25 @@ impl Device for CurrentSource {
     }
 
     fn currents(&self, ctx: &LoadContext<'_>, out: &mut Vec<f64>) {
-        out.push(self.dc * ctx.source_scale);
+        out.push(present_value(&self.value, ctx));
     }
 
     fn as_source_mut(&mut self) -> Option<&mut dyn IndependentSource> {
         Some(self)
     }
+
+    fn next_breakpoint(&self, time: f64) -> Option<f64> {
+        self.value.waveform.as_ref()?.next_breakpoint(time)
+    }
 }
 
 impl IndependentSource for CurrentSource {
     fn dc_value(&self) -> f64 {
-        self.dc
+        self.value.dc_value()
     }
 
     fn set_dc_value(&mut self, value: f64) {
-        self.dc = value;
+        self.value.dc = Some(value);
     }
 
     fn quantity(&self) -> SignalKind {

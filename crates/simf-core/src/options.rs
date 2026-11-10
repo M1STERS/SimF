@@ -1,3 +1,5 @@
+use crate::IntegrationMethod;
+
 /// Numerical settings. The defaults are SPICE's.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SimOptions {
@@ -11,6 +13,16 @@ pub struct SimOptions {
     pub gmin: f64,
     /// Maximum Newton iterations for a DC solution (SPICE `itl1`).
     pub dc_max_iterations: usize,
+    /// Maximum Newton iterations per transient time point (SPICE `itl4`).
+    pub tran_max_iterations: usize,
+    /// Integration method for transient analysis (`.options method=`).
+    pub method: IntegrationMethod,
+    /// Truncation-error overestimation factor: larger values allow larger time steps
+    /// (SPICE `trtol`).
+    pub trtol: f64,
+    /// Charge tolerance used by the truncation-error estimate, in coulombs (SPICE
+    /// `chgtol`).
+    pub chgtol: f64,
 }
 
 impl Default for SimOptions {
@@ -21,6 +33,10 @@ impl Default for SimOptions {
             abstol: 1e-12,
             gmin: 1e-12,
             dc_max_iterations: 100,
+            tran_max_iterations: 10,
+            method: IntegrationMethod::Trapezoidal,
+            trtol: 7.0,
+            chgtol: 1e-14,
         }
     }
 }

@@ -1,0 +1,7 @@
+* .ic without uic: V(out) is held at 2 V for the operating point, then relaxes to 5 V
+V1 in 0 5
+R1 in out 1k
+C1 out 0 1u
+.ic V(out)=2
+.tran 0 5m 0 5u
+.end

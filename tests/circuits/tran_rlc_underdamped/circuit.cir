@@ -1,0 +1,7 @@
+* Series RLC, underdamped (R = 10, zeta = 0.158): ringing step response across C
+V1 in 0 PULSE(0 1 1u 1n 1n 1 2)
+R1 in a 10
+L1 a b 1m Rser=0
+C1 b 0 1u
+.tran 0 2m 0 0.2u
+.end

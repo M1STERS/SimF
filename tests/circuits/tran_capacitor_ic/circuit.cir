@@ -1,0 +1,6 @@
+* Capacitor ic= without uic: a 2 V source with 1 mOhm during the operating point
+V1 in 0 5
+R1 in out 1k
+C1 out 0 1u ic=2
+.tran 0 5m 0 5u
+.end

@@ -85,6 +85,25 @@ pub enum SimError {
     #[error("invalid DC sweep: {0}")]
     InvalidSweep(String),
 
+    /// The transient analysis parameters are invalid.
+    #[error("invalid transient analysis: {0}")]
+    InvalidTransient(String),
+
+    /// The time step needed to meet the accuracy target became too small.
+    #[error(
+        "time step too small at t = {time:e} s (step {step:e} s); the circuit may have a discontinuity the simulator cannot resolve"
+    )]
+    TimestepTooSmall {
+        /// Simulation time where it happened, in seconds.
+        time: f64,
+        /// The rejected step, in seconds.
+        step: f64,
+    },
+
+    /// An analysis refers to a node that does not exist.
+    #[error("no node named `{0}` in the circuit")]
+    UnknownNode(String),
+
     /// An internal solver failure that is not a singular matrix.
     #[error("linear solver failed: {0}")]
     Solver(String),

@@ -1,6 +1,10 @@
-use simf_core::DcSweep;
+use simf_core::waveform::{Exponential, PiecewiseLinear, Pulse, Sine, SourceValue, Waveform};
+use simf_core::{DcSweep, Transient};
 
-use crate::ast::{Analysis, AnalysisCommand, Element, ElementKind, Netlist, OptionEntry};
+use crate::ast::{
+    Analysis, AnalysisCommand, Element, ElementKind, InitialCondition, InitialTarget, Netlist,
+    OptionEntry,
+};
 use crate::value::parse_value;
 
 /// A syntax error, or a feature the parser does not support yet.
@@ -66,6 +70,7 @@ pub fn parse(source: &str) -> Result<Netlist, ParseError> {
         elements: Vec::new(),
         analyses: Vec::new(),
         options: Vec::new(),
+        initial_conditions: Vec::new(),
     };
     for line in lines.iter().filter(|l| !l.tokens.is_empty()) {
         let first = line.tokens[0].to_ascii_lowercase();
@@ -141,6 +146,38 @@ fn expect_tokens(line: &Line, count: usize, form: &str) -> Result<(), ParseError
     }
 }
 
+/// Reads `key=value` pairs. Keys are lowercased.
+fn parameters<'a>(line: &Line, tokens: &'a [String]) -> Result<Vec<(String, &'a str)>, ParseError> {
+    let mut out = Vec::new();
+    let mut rest = tokens;
+    while !rest.is_empty() {
+        match rest {
+            [key, eq, value, tail @ ..] if eq == "=" => {
+                out.push((key.to_ascii_lowercase(), value.as_str()));
+                rest = tail;
+            }
+            [other, ..] => {
+                return Err(ParseError::new(
+                    line.number,
+                    format!("expected `name=value`, found `{other}`"),
+                ));
+            }
+            [] => unreachable!(),
+        }
+    }
+    Ok(out)
+}
+
+/// Device parameters that only describe the part (ratings, manufacturer, part number)
+/// and do not affect the simulation in LTspice either.
+fn is_part_information(key: &str) -> bool {
+    matches!(key, "v" | "irms" | "ipk" | "mfg" | "pn" | "type")
+}
+
+fn is_zero(value: &str) -> bool {
+    parse_value(value) == Some(0.0)
+}
+
 fn parse_element(line: &Line) -> Result<Element, ParseError> {
     let t = &line.tokens;
     let name = t[0].clone();
@@ -176,6 +213,85 @@ fn parse_element(line: &Line) -> Result<Element, ParseError> {
                 resistance: number(line, value, "resistance")?,
             }
         }
+        'c' => {
+            if t.len() < 4 {
+                return Err(ParseError::new(
+                    line.number,
+                    "too few fields; expected `Cname n+ n- value [ic=v]`",
+                ));
+            }
+            let capacitance = number(line, &t[3], "capacitance")?;
+            let mut ic = None;
+            for (key, value) in parameters(line, &t[4..])? {
+                match key.as_str() {
+                    "ic" => ic = Some(number(line, value, "initial voltage")?),
+                    "rser" | "lser" | "cpar" if is_zero(value) => {}
+                    k if is_part_information(k) => {}
+                    _ => {
+                        return Err(unsupported(
+                            line,
+                            &format!("capacitor parameter `{key}` is"),
+                        ));
+                    }
+                }
+            }
+            ElementKind::Capacitor {
+                p: node(1),
+                n: node(2),
+                capacitance,
+                ic,
+            }
+        }
+        'l' => {
+            if t.len() < 4 {
+                return Err(ParseError::new(
+                    line.number,
+                    "too few fields; expected `Lname n+ n- value [ic=i] [Rser=r]`",
+                ));
+            }
+            let inductance = number(line, &t[3], "inductance")?;
+            let (mut ic, mut rser) = (None, None);
+            for (key, value) in parameters(line, &t[4..])? {
+                match key.as_str() {
+                    "ic" => ic = Some(number(line, value, "initial current")?),
+                    "rser" => rser = Some(number(line, value, "series resistance")?),
+                    "cpar" if is_zero(value) => {}
+                    k if is_part_information(k) => {}
+                    _ => {
+                        return Err(unsupported(line, &format!("inductor parameter `{key}` is")));
+                    }
+                }
+            }
+            ElementKind::Inductor {
+                p: node(1),
+                n: node(2),
+                inductance,
+                ic,
+                rser,
+            }
+        }
+        'k' => {
+            if t.len() < 4 {
+                return Err(ParseError::new(
+                    line.number,
+                    "too few fields; expected `Kname L1 L2 [L3...] coefficient`",
+                ));
+            }
+            let inductors = t[1..t.len() - 1].to_vec();
+            if let Some(other) = inductors
+                .iter()
+                .find(|n| !n.to_ascii_lowercase().starts_with('l'))
+            {
+                return Err(ParseError::new(
+                    line.number,
+                    format!("`{other}` is not an inductor name; K couples inductors (L...)"),
+                ));
+            }
+            ElementKind::Coupling {
+                inductors,
+                k: number(line, &t[t.len() - 1], "coupling coefficient")?,
+            }
+        }
         'v' | 'i' => {
             if t.len() < 3 {
                 return Err(ParseError::new(
@@ -186,18 +302,18 @@ fn parse_element(line: &Line) -> Result<Element, ParseError> {
                     ),
                 ));
             }
-            let dc = parse_source_value(line, &t[3..])?;
+            let value = parse_source_value(line, &t[3..])?;
             if letter == 'v' {
                 ElementKind::VoltageSource {
                     p: node(1),
                     n: node(2),
-                    dc,
+                    value,
                 }
             } else {
                 ElementKind::CurrentSource {
                     p: node(1),
                     n: node(2),
-                    dc,
+                    value,
                 }
             }
         }
@@ -255,12 +371,6 @@ fn parse_element(line: &Line) -> Result<Element, ParseError> {
                 }
             }
         }
-        'c' | 'l' | 'k' => {
-            return Err(unsupported(
-                line,
-                "capacitors, inductors and coupled inductors arrive with transient analysis (Phase 2); they are",
-            ));
-        }
         'd' | 'q' | 'm' | 'j' | 'z' => {
             return Err(unsupported(
                 line,
@@ -302,30 +412,193 @@ fn is_behavioral_keyword(token: &str) -> bool {
         .any(|k| token.eq_ignore_ascii_case(k))
 }
 
-/// Source values: nothing (0), `value`, or `DC value`.
-fn parse_source_value(line: &Line, rest: &[String]) -> Result<f64, ParseError> {
-    let rest = match rest.first() {
-        Some(first) if first.eq_ignore_ascii_case("dc") => &rest[1..],
-        _ => rest,
-    };
-    let (dc, rest) = match rest.first() {
-        Some(token) if parse_value(token).is_some() => {
-            (number(line, token, "source value")?, &rest[1..])
-        }
-        _ => (0.0, rest),
-    };
-    if let Some(next) = rest.first() {
-        let lower = next.to_ascii_lowercase();
-        let what = match lower.as_str() {
-            "pulse" | "sin" | "exp" | "pwl" | "sffm" => {
-                format!("`{next}` waveforms arrive with transient analysis (Phase 2); they are")
+/// Source values: an optional DC value (`value` or `DC value`) and an optional waveform
+/// (`PULSE`, `SIN`, `EXP`, `PWL`), with or without parentheses.
+fn parse_source_value(line: &Line, tokens: &[String]) -> Result<SourceValue, ParseError> {
+    let mut value = SourceValue::default();
+    let mut rest = tokens;
+    while let Some(first) = rest.first() {
+        let lower = first.to_ascii_lowercase();
+        match lower.as_str() {
+            "dc" => {
+                let token = rest.get(1).ok_or_else(|| {
+                    ParseError::new(line.number, "`DC` must be followed by a value")
+                })?;
+                value.dc = Some(number(line, token, "DC value")?);
+                rest = &rest[2..];
             }
-            "ac" => "AC source values arrive with AC analysis (Phase 3); they are".to_string(),
-            _ => format!("source parameter `{next}` is"),
-        };
-        return Err(unsupported(line, &what));
+            "pulse" | "sin" | "exp" | "pwl" => {
+                if value.waveform.is_some() {
+                    return Err(ParseError::new(
+                        line.number,
+                        "a source can have only one waveform",
+                    ));
+                }
+                let (args, tail) = function_arguments(line, &lower, &rest[1..])?;
+                value.waveform = Some(match lower.as_str() {
+                    "pulse" => pulse(line, &args)?,
+                    "sin" => sine(line, &args)?,
+                    "exp" => exponential(line, &args)?,
+                    _ => piecewise_linear(line, &args)?,
+                });
+                rest = tail;
+            }
+            "sffm" | "am" | "wavefile" => {
+                return Err(unsupported(line, &format!("`{first}` waveforms are")));
+            }
+            "ac" => {
+                return Err(unsupported(
+                    line,
+                    "AC source values arrive with AC analysis (Phase 3); they are",
+                ));
+            }
+            _ if value.dc.is_none() && value.waveform.is_none() && parse_value(first).is_some() => {
+                value.dc = Some(number(line, first, "source value")?);
+                rest = &rest[1..];
+            }
+            _ => {
+                return Err(unsupported(line, &format!("source parameter `{first}` is")));
+            }
+        }
     }
-    Ok(dc)
+    Ok(value)
+}
+
+/// The numbers of a waveform function, in `(a b c)` or `a b c` form, and the tokens
+/// after it.
+fn function_arguments<'a>(
+    line: &Line,
+    function: &str,
+    tokens: &'a [String],
+) -> Result<(Vec<f64>, &'a [String]), ParseError> {
+    let (inside, tail) = if tokens.first().is_some_and(|t| t == "(") {
+        let close = tokens.iter().position(|t| t == ")").ok_or_else(|| {
+            ParseError::new(
+                line.number,
+                format!("missing `)` after {}(", function.to_ascii_uppercase()),
+            )
+        })?;
+        (&tokens[1..close], &tokens[close + 1..])
+    } else {
+        let end = tokens
+            .iter()
+            .position(|t| parse_value(t).is_none())
+            .unwrap_or(tokens.len());
+        (&tokens[..end], &tokens[end..])
+    };
+    let mut args = Vec::with_capacity(inside.len());
+    for token in inside {
+        if function == "pwl" {
+            if token.starts_with('+') {
+                return Err(unsupported(line, "relative PWL times (`+t`) are"));
+            }
+            if parse_value(token).is_none() {
+                return Err(unsupported(line, &format!("PWL option `{token}` is")));
+            }
+        }
+        args.push(number(
+            line,
+            token,
+            &format!("{} parameter", function.to_ascii_uppercase()),
+        )?);
+    }
+    Ok((args, tail))
+}
+
+/// `PULSE(V1 V2 Tdelay Trise [Tfall [Ton [Tperiod [Ncycles]]]])`, with LTspice's
+/// defaults: without `Tfall` the pulse never falls, a missing `Ton` is 0, a missing
+/// `Tperiod` gives a single pulse, and a zero rise or fall time becomes 10 % of `Ton`.
+fn pulse(line: &Line, args: &[f64]) -> Result<Waveform, ParseError> {
+    if !(4..=8).contains(&args.len()) {
+        return Err(ParseError::new(
+            line.number,
+            format!(
+                "PULSE needs 4 to 8 values (V1 V2 Tdelay Trise [Tfall Ton Tperiod Ncycles]), found {}",
+                args.len()
+            ),
+        ));
+    }
+    let get = |i: usize| args.get(i).copied();
+    let (fall, width) = match get(4) {
+        None => (0.0, f64::INFINITY),
+        Some(fall) => (fall, get(5).unwrap_or(0.0)),
+    };
+    let mut pulse = Pulse {
+        v1: args[0],
+        v2: args[1],
+        delay: args[2],
+        rise: args[3],
+        fall,
+        width,
+        period: get(6).filter(|&p| p > 0.0).unwrap_or(f64::INFINITY),
+        cycles: get(7).filter(|&n| n > 0.0).map(|n| n.round() as u64),
+    };
+    if pulse.width.is_finite() && pulse.width > 0.0 {
+        if pulse.rise == 0.0 {
+            pulse.rise = 0.1 * pulse.width;
+        }
+        if pulse.fall == 0.0 {
+            pulse.fall = 0.1 * pulse.width;
+        }
+    }
+    Ok(Waveform::Pulse(pulse))
+}
+
+/// `SIN(Voffset Vamp Freq [Td [Theta [Phi [Ncycles]]]])`.
+fn sine(line: &Line, args: &[f64]) -> Result<Waveform, ParseError> {
+    if !(3..=7).contains(&args.len()) {
+        return Err(ParseError::new(
+            line.number,
+            format!(
+                "SIN needs 3 to 7 values (Voffset Vamp Freq [Td Theta Phi Ncycles]), found {}",
+                args.len()
+            ),
+        ));
+    }
+    let get = |i: usize| args.get(i).copied().unwrap_or(0.0);
+    Ok(Waveform::Sine(Sine {
+        offset: args[0],
+        amplitude: args[1],
+        frequency: args[2],
+        delay: get(3),
+        damping: get(4),
+        phase: get(5),
+        cycles: args.get(6).copied().filter(|&n| n > 0.0),
+    }))
+}
+
+/// `EXP(V1 V2 Td1 Tau1 Td2 Tau2)`.
+fn exponential(line: &Line, args: &[f64]) -> Result<Waveform, ParseError> {
+    let [v1, v2, delay1, tau1, delay2, tau2] = args else {
+        return Err(ParseError::new(
+            line.number,
+            format!(
+                "EXP needs 6 values (V1 V2 Td1 Tau1 Td2 Tau2), found {}",
+                args.len()
+            ),
+        ));
+    };
+    Ok(Waveform::Exponential(Exponential {
+        v1: *v1,
+        v2: *v2,
+        delay1: *delay1,
+        tau1: *tau1,
+        delay2: *delay2,
+        tau2: *tau2,
+    }))
+}
+
+/// `PWL(t1 v1 t2 v2 ...)`.
+fn piecewise_linear(line: &Line, args: &[f64]) -> Result<Waveform, ParseError> {
+    if args.is_empty() || args.len() % 2 != 0 {
+        return Err(ParseError::new(
+            line.number,
+            format!("PWL needs (time, value) pairs, found {} values", args.len()),
+        ));
+    }
+    Ok(Waveform::PiecewiseLinear(PiecewiseLinear {
+        points: args.chunks_exact(2).map(|p| (p[0], p[1])).collect(),
+    }))
 }
 
 fn parse_command(command: &str, line: &Line, netlist: &mut Netlist) -> Result<(), ParseError> {
@@ -374,6 +647,75 @@ fn parse_command(command: &str, line: &Line, netlist: &mut Netlist) -> Result<()
                 }),
             });
         }
+        ".tran" => {
+            let mut times = Vec::new();
+            let mut uic = false;
+            for token in &t[1..] {
+                match token.to_ascii_lowercase().as_str() {
+                    "uic" => uic = true,
+                    "startup" | "steady" | "nodiscard" | "step" => {
+                        return Err(unsupported(line, &format!("`.tran {token}` is")));
+                    }
+                    _ => times.push(number(line, token, "transient time")?),
+                }
+            }
+            let (tstep, tstop, tstart, tmax) = match times[..] {
+                [tstop] => (0.0, tstop, 0.0, None),
+                [tstep, tstop] => (tstep, tstop, 0.0, None),
+                [tstep, tstop, tstart] => (tstep, tstop, tstart, None),
+                [tstep, tstop, tstart, tmax] => {
+                    (tstep, tstop, tstart, (tmax > 0.0).then_some(tmax))
+                }
+                _ => {
+                    return Err(ParseError::new(
+                        line.number,
+                        "expected `.tran [Tstep] Tstop [Tstart [Tmax]] [uic]`",
+                    ));
+                }
+            };
+            netlist.analyses.push(Analysis {
+                line: line.number,
+                command: AnalysisCommand::Tran(Transient {
+                    tstart,
+                    tmax,
+                    uic,
+                    ..Transient::new(tstep, tstop)
+                }),
+            });
+        }
+        ".ic" => {
+            let mut rest = &t[1..];
+            while !rest.is_empty() {
+                let [kind, open, target, close, eq, value, tail @ ..] = rest else {
+                    return Err(ParseError::new(
+                        line.number,
+                        "expected `V(node)=value` or `I(Lname)=value` after .ic",
+                    ));
+                };
+                if open != "(" || close != ")" || eq != "=" {
+                    return Err(ParseError::new(
+                        line.number,
+                        "expected `V(node)=value` or `I(Lname)=value` after .ic",
+                    ));
+                }
+                let target = match kind.to_ascii_lowercase().as_str() {
+                    "v" => InitialTarget::Voltage(target.clone()),
+                    "i" => InitialTarget::Current(target.clone()),
+                    _ => {
+                        return Err(ParseError::new(
+                            line.number,
+                            format!("`.ic` sets V(node) or I(inductor), not `{kind}(...)`"),
+                        ));
+                    }
+                };
+                netlist.initial_conditions.push(InitialCondition {
+                    line: line.number,
+                    target,
+                    value: number(line, value, "initial condition")?,
+                });
+                rest = tail;
+            }
+        }
         ".options" | ".option" | ".opt" | ".opts" => {
             let mut rest = &t[1..];
             while let Some(name) = rest.first() {
@@ -403,10 +745,10 @@ fn parse_command(command: &str, line: &Line, netlist: &mut Netlist) -> Result<()
         ".title" => netlist.title = t[1..].join(" "),
         // LTspice writes this into netlists exported from schematics; it has no effect.
         ".backanno" => {}
-        ".tran" | ".ic" | ".nodeset" => {
+        ".nodeset" => {
             return Err(unsupported(
                 line,
-                &format!("`{command}` arrives with transient analysis (Phase 2) and is"),
+                "`.nodeset` arrives with the nonlinear solver (Phase 3) and is",
             ));
         }
         ".ac" | ".noise" | ".tf" => {
@@ -443,6 +785,15 @@ mod tests {
         &netlist.elements[i].kind
     }
 
+    fn waveform(netlist: &Netlist, i: usize) -> &Waveform {
+        match element(netlist, i) {
+            ElementKind::VoltageSource { value, .. } | ElementKind::CurrentSource { value, .. } => {
+                value.waveform.as_ref().expect("a waveform")
+            }
+            other => panic!("not a source: {other:?}"),
+        }
+    }
+
     #[test]
     fn divider_with_comments_and_continuations() {
         let src = "Voltage divider\n\
@@ -463,7 +814,7 @@ mod tests {
             &ElementKind::VoltageSource {
                 p: "in".into(),
                 n: "0".into(),
-                dc: 10.0
+                value: SourceValue::dc(10.0)
             }
         );
         assert_eq!(
@@ -520,7 +871,7 @@ mod tests {
             &ElementKind::VoltageSource {
                 p: "a".into(),
                 n: "0".into(),
-                dc: 0.0
+                value: SourceValue::default()
             }
         );
         assert_eq!(
@@ -528,7 +879,7 @@ mod tests {
             &ElementKind::CurrentSource {
                 p: "0".into(),
                 n: "a".into(),
-                dc: 2e-3
+                value: SourceValue::dc(2e-3)
             }
         );
     }
@@ -541,6 +892,139 @@ mod tests {
         assert!(matches!(element(&n, 2), ElementKind::Cccs { control, .. } if control == "Vs"));
         assert!(
             matches!(element(&n, 3), ElementKind::Ccvs { transresistance, .. } if *transresistance == 1e3)
+        );
+    }
+
+    #[test]
+    fn reactive_elements() {
+        let n = parse(
+            "t\nC1 a 0 1u ic=2\nL1 a b 1m Rser=0 ic=5m Ipk=1 mfg=\"Coilcraft\"\nC2 b 0 10n V=50 Rser=0\nK1 L1 L2 l3 0.99\n",
+        )
+        .unwrap();
+        assert_eq!(
+            element(&n, 0),
+            &ElementKind::Capacitor {
+                p: "a".into(),
+                n: "0".into(),
+                capacitance: 1e-6,
+                ic: Some(2.0)
+            }
+        );
+        assert_eq!(
+            element(&n, 1),
+            &ElementKind::Inductor {
+                p: "a".into(),
+                n: "b".into(),
+                inductance: 1e-3,
+                ic: Some(5e-3),
+                rser: Some(0.0)
+            }
+        );
+        assert!(matches!(
+            element(&n, 2),
+            ElementKind::Capacitor { ic: None, .. }
+        ));
+        assert_eq!(
+            element(&n, 3),
+            &ElementKind::Coupling {
+                inductors: vec!["L1".into(), "L2".into(), "l3".into()],
+                k: 0.99
+            }
+        );
+    }
+
+    #[test]
+    fn pulse_follows_the_defaults() {
+        let n = parse(
+            "t\nV1 a 0 PULSE(0 1 1m 1u 2u 3m 10m 4)\nV2 b 0 PULSE 0 5 1m 1u\nV3 c 0 DC 2 PULSE(0 1 1m 0 0 1m)\nV4 d 0 pulse(0 1 0 1n 1n)\n",
+        )
+        .unwrap();
+        assert_eq!(
+            waveform(&n, 0),
+            &Waveform::Pulse(Pulse {
+                v1: 0.0,
+                v2: 1.0,
+                delay: 1e-3,
+                rise: 1e-6,
+                fall: 2e-6,
+                width: 3e-3,
+                period: 10e-3,
+                cycles: Some(4)
+            })
+        );
+        // Without a fall time the pulse never falls.
+        let Waveform::Pulse(step) = waveform(&n, 1) else {
+            panic!()
+        };
+        assert_eq!((step.width, step.period), (f64::INFINITY, f64::INFINITY));
+        // Zero edges become 10 % of the on time.
+        let Waveform::Pulse(fast) = waveform(&n, 2) else {
+            panic!()
+        };
+        assert!((fast.rise - 1e-4).abs() < 1e-18 && (fast.fall - 1e-4).abs() < 1e-18);
+        let ElementKind::VoltageSource { value, .. } = element(&n, 2) else {
+            panic!()
+        };
+        assert_eq!(value.dc, Some(2.0));
+        // A missing on time is 0.
+        let Waveform::Pulse(blip) = waveform(&n, 3) else {
+            panic!()
+        };
+        assert_eq!(blip.width, 0.0);
+    }
+
+    #[test]
+    fn sin_exp_and_pwl() {
+        let n = parse(
+            "t\nV1 a 0 SIN(1 2 1k)\nV2 b 0 SIN(1 2 1k 1m 100 30 2)\nI1 0 c EXP(0 1 1m 0.2m 2m 0.5m)\nV3 d 0 PWL(0 0 1m 1 2m 1)\n",
+        )
+        .unwrap();
+        assert!(matches!(
+            waveform(&n, 0),
+            Waveform::Sine(Sine { frequency, delay, cycles: None, .. }) if *frequency == 1e3 && *delay == 0.0
+        ));
+        assert!(matches!(
+            waveform(&n, 1),
+            Waveform::Sine(Sine { phase, cycles: Some(c), .. }) if *phase == 30.0 && *c == 2.0
+        ));
+        assert!(matches!(
+            waveform(&n, 2),
+            Waveform::Exponential(Exponential { tau2, .. }) if *tau2 == 0.5e-3
+        ));
+        assert_eq!(
+            waveform(&n, 3),
+            &Waveform::PiecewiseLinear(PiecewiseLinear {
+                points: vec![(0.0, 0.0), (1e-3, 1.0), (2e-3, 1.0)]
+            })
+        );
+    }
+
+    #[test]
+    fn transient_commands() {
+        let n = parse("t\n.tran 10m\n.tran 1u 5m\n.tran 0 5m 1m 10u UIC\n.ic V(out)=2 I(L1)=1m\n")
+            .unwrap();
+        let tran = |i: usize| match &n.analyses[i].command {
+            AnalysisCommand::Tran(t) => t.clone(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(tran(0), Transient::new(0.0, 10e-3));
+        assert_eq!(tran(1), Transient::new(1e-6, 5e-3));
+        let t = tran(2);
+        assert_eq!((t.tstart, t.tmax, t.uic), (1e-3, Some(10e-6), true));
+        assert_eq!(
+            n.initial_conditions,
+            vec![
+                InitialCondition {
+                    line: 5,
+                    target: InitialTarget::Voltage("out".into()),
+                    value: 2.0
+                },
+                InitialCondition {
+                    line: 5,
+                    target: InitialTarget::Current("L1".into()),
+                    value: 1e-3
+                },
+            ]
         );
     }
 
@@ -568,9 +1052,25 @@ mod tests {
             ("t\nR1 a 0 abc\n", 2, "expected a number"),
             ("t\n\nR1 a 0 {R}\n", 3, "parameter expressions"),
             ("t\nR1 a 0 1k tc1=0.1\n", 2, "resistor parameters"),
-            ("t\nC1 a 0 1u\n", 2, "Phase 2"),
-            ("t\nV1 a 0 PULSE(0 1 0 1n 1n 1 2)\n", 2, "Phase 2"),
+            ("t\nC1 a 0 1u Rser=1\n", 2, "capacitor parameter `rser`"),
+            ("t\nL1 a 0 1u Rpar=1k\n", 2, "inductor parameter `rpar`"),
+            ("t\nC1 a 0 1u 5\n", 2, "expected `name=value`"),
+            ("t\nK1 L1 R2 1\n", 2, "not an inductor name"),
+            ("t\nV1 a 0 PULSE(0 1 1m)\n", 2, "PULSE needs 4 to 8 values"),
+            ("t\nV1 a 0 PULSE(0 1 1m 1u\n", 2, "missing `)`"),
+            ("t\nV1 a 0 SIN(0 1)\n", 2, "SIN needs"),
+            ("t\nV1 a 0 EXP(0 1 1m)\n", 2, "EXP needs 6 values"),
+            ("t\nV1 a 0 PWL(0 0 1m)\n", 2, "PWL needs"),
+            ("t\nV1 a 0 PWL(0 0 +1m 1)\n", 2, "relative PWL times"),
+            ("t\nV1 a 0 PWL file=x.txt\n", 2, "PWL needs"),
+            ("t\nV1 a 0 SFFM(0 1 1k 5 10)\n", 2, "`SFFM` waveforms"),
+            (
+                "t\nV1 a 0 SIN(0 1 1k) PULSE(0 1 0 1n)\n",
+                2,
+                "only one waveform",
+            ),
             ("t\nV1 a 0 AC 1\n", 2, "Phase 3"),
+            ("t\nV1 a 0 1 Rser=1\n", 2, "source parameter `Rser`"),
             (
                 "t\nE1 a 0 value={V(b)*2}\n",
                 2,
@@ -578,7 +1078,11 @@ mod tests {
             ),
             ("t\nE1 a 0 b 0\n", 2, "too few fields"),
             ("t\nE1 a 0 b 0 1 2\n", 2, "unexpected `2`"),
-            ("t\n.tran 1m\n", 2, "Phase 2"),
+            ("t\n.tran 1 2 3 4 5\n", 2, "expected `.tran"),
+            ("t\n.tran 1m startup\n", 2, "`.tran startup`"),
+            ("t\n.ic V(a)\n", 2, "expected `V(node)=value`"),
+            ("t\n.ic Q(a)=1\n", 2, "not `Q(...)`"),
+            ("t\n.nodeset V(a)=1\n", 2, "Phase 3"),
             ("t\n.dc V1 0 5\n", 2, "expected `.dc"),
             ("t\n.frobnicate\n", 2, "not a known command"),
             ("t\n+ 1k\n", 2, "no line to continue"),

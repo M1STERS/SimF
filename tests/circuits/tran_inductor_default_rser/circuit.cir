@@ -1,0 +1,7 @@
+* RL step without Rser: the default 1 mOhm series resistance applies
+V1 in 0 PULSE(0 1 1u 1n 1n 1 2)
+R1 in a 10
+L1 a 0 1m
+.tran 0 1m 0 0.5u
+.options plotwinsize=0 numdgt=15
+.end

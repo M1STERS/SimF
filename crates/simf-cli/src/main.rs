@@ -62,7 +62,12 @@ fn run(path: &Path, raw: Option<&Path>, csv: Option<&Path>, quiet: bool) -> Resu
     let source =
         std::fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?;
     let netlist = simf_netlist::parse(&source).with_context(|| path.display().to_string())?;
-    let datasets = simf_netlist::simulate(&netlist).with_context(|| path.display().to_string())?;
+    let simulation =
+        simf_netlist::simulate(&netlist).with_context(|| path.display().to_string())?;
+    for warning in &simulation.warnings {
+        eprintln!("warning: {warning}");
+    }
+    let datasets = simulation.datasets;
 
     let title = path.file_name().map_or_else(
         || path.display().to_string(),

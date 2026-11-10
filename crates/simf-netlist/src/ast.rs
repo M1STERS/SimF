@@ -1,4 +1,5 @@
-use simf_core::DcSweep;
+use simf_core::waveform::SourceValue;
+use simf_core::{DcSweep, Transient};
 
 /// A parsed netlist, before it becomes a [`simf_core::Circuit`].
 #[derive(Debug, Clone, PartialEq)]
@@ -11,6 +12,28 @@ pub struct Netlist {
     pub analyses: Vec<Analysis>,
     /// `.options` entries: name (lowercase) and optional value.
     pub options: Vec<OptionEntry>,
+    /// `.ic` entries in file order.
+    pub initial_conditions: Vec<InitialCondition>,
+}
+
+/// One entry of an `.ic` line.
+#[derive(Debug, Clone, PartialEq)]
+pub struct InitialCondition {
+    /// Line where it appears.
+    pub line: usize,
+    /// What it sets.
+    pub target: InitialTarget,
+    /// The value in volts or amperes.
+    pub value: f64,
+}
+
+/// What an `.ic` entry sets.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InitialTarget {
+    /// `V(node)`: a node voltage.
+    Voltage(String),
+    /// `I(Lname)`: an inductor current.
+    Current(String),
 }
 
 /// One `.options` entry.
@@ -47,23 +70,54 @@ pub enum ElementKind {
         /// Ohms.
         resistance: f64,
     },
-    /// `Vname p n [DC] value`
+    /// `Cname p n value [ic=v]`
+    Capacitor {
+        /// First node.
+        p: String,
+        /// Second node.
+        n: String,
+        /// Farads.
+        capacitance: f64,
+        /// Initial voltage (`ic=`), if given.
+        ic: Option<f64>,
+    },
+    /// `Lname p n value [ic=i] [Rser=r]`
+    Inductor {
+        /// First node.
+        p: String,
+        /// Second node.
+        n: String,
+        /// Henries.
+        inductance: f64,
+        /// Initial current (`ic=`), if given.
+        ic: Option<f64>,
+        /// Series resistance (`Rser=`), if given.
+        rser: Option<f64>,
+    },
+    /// `Kname L1 L2 [L3...] k`
+    Coupling {
+        /// The coupled inductors.
+        inductors: Vec<String>,
+        /// Coupling coefficient.
+        k: f64,
+    },
+    /// `Vname p n [[DC] value] [waveform]`
     VoltageSource {
         /// Positive node.
         p: String,
         /// Negative node.
         n: String,
-        /// Volts.
-        dc: f64,
+        /// DC value and/or waveform, in volts.
+        value: SourceValue,
     },
-    /// `Iname p n [DC] value`
+    /// `Iname p n [[DC] value] [waveform]`
     CurrentSource {
         /// Node the current leaves.
         p: String,
         /// Node the current enters.
         n: String,
-        /// Amperes.
-        dc: f64,
+        /// DC value and/or waveform, in amperes.
+        value: SourceValue,
     },
     /// `Ename p n cp cn gain`
     Vcvs {
@@ -131,4 +185,6 @@ pub enum AnalysisCommand {
     Op,
     /// `.dc SRC start stop step`
     Dc(DcSweep),
+    /// `.tran [tstep] tstop [tstart [tmax]] [uic]`
+    Tran(Transient),
 }

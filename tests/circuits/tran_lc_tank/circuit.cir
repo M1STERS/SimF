@@ -1,0 +1,6 @@
+* Ideal LC tank started at 1 V with uic: V(a) = cos(t / sqrt(LC)), 10 periods
+C1 a 0 1u
+L1 a 0 1m Rser=0
+.ic V(a)=1
+.tran 0 2m 0 0.1u uic
+.end

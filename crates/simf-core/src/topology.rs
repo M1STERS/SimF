@@ -34,11 +34,18 @@ impl DisjointSets {
     }
 }
 
-/// Rejects circuits with nodes that have no DC path to ground, and loops made only of
-/// voltage-defining elements.
-pub(crate) fn check(circuit: &Circuit) -> Result<(), SimError> {
+/// Rejects circuits with nodes that have no path to ground at all, and loops made only
+/// of voltage-defining elements (which includes ideal inductors).
+///
+/// Returns the nodes that reach ground only through capacitors. Their DC voltage is
+/// undefined, so the simulator ties each of them to ground with a very
+/// large resistor.
+pub(crate) fn check(circuit: &Circuit) -> Result<Vec<NodeId>, SimError> {
     let count = circuit.node_count();
+    // Connected through anything, including capacitors.
     let mut connected = DisjointSets::new(count);
+    // Connected at DC, with capacitors open.
+    let mut dc_connected = DisjointSets::new(count);
     let mut voltage_defined = DisjointSets::new(count);
     let mut edges = Vec::new();
 
@@ -49,6 +56,7 @@ pub(crate) fn check(circuit: &Circuit) -> Result<(), SimError> {
             match edge {
                 DcEdge::Conductive(a, b) => {
                     connected.union(a.index(), b.index());
+                    dc_connected.union(a.index(), b.index());
                 }
                 DcEdge::VoltageDefined(a, b) => {
                     if !voltage_defined.union(a.index(), b.index()) {
@@ -58,6 +66,10 @@ pub(crate) fn check(circuit: &Circuit) -> Result<(), SimError> {
                             b: circuit.node_name(b).to_string(),
                         });
                     }
+                    connected.union(a.index(), b.index());
+                    dc_connected.union(a.index(), b.index());
+                }
+                DcEdge::Capacitive(a, b) => {
                     connected.union(a.index(), b.index());
                 }
             }
@@ -69,9 +81,12 @@ pub(crate) fn check(circuit: &Circuit) -> Result<(), SimError> {
         .filter(|&i| connected.find(i) != ground)
         .map(|i| circuit.node_name(NodeId::from_index(i)).to_string())
         .collect();
-    if floating.is_empty() {
-        Ok(())
-    } else {
-        Err(SimError::FloatingNodes { nodes: floating })
+    if !floating.is_empty() {
+        return Err(SimError::FloatingNodes { nodes: floating });
     }
+    let dc_ground = dc_connected.find(NodeId::GROUND.index());
+    Ok((1..count)
+        .filter(|&i| dc_connected.find(i) != dc_ground)
+        .map(NodeId::from_index)
+        .collect())
 }

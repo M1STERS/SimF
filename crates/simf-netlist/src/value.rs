@@ -30,49 +30,66 @@ pub fn parse_value(token: &str) -> Option<f64> {
     if integer + fraction == 0 {
         return None;
     }
+    let mantissa_end = end;
+    let mut exponent: i32 = 0;
     if matches!(bytes.get(end), Some(b'e' | b'E')) {
         let mut k = end + 1;
         if matches!(bytes.get(k), Some(b'+' | b'-')) {
             k += 1;
         }
-        let exponent = digits(k);
-        if exponent > 0 {
-            end = k + exponent;
+        let count = digits(k);
+        if count > 0 {
+            exponent = token[end + 1..k + count].parse().ok()?;
+            end = k + count;
         }
     }
-    let number: f64 = token[..end].parse().ok()?;
 
     let rest = &token[end..];
     let lower = rest.to_ascii_lowercase();
-    let (scale, suffix_len) = if lower.starts_with("meg") {
-        (1e6, 3)
+    // Scale suffixes are powers of ten, except `mil`.
+    let (power, factor, suffix_len) = if lower.starts_with("meg") {
+        (6, 1.0, 3)
     } else if lower.starts_with("mil") {
-        (25.4e-6, 3)
+        (-6, 25.4, 3)
     } else {
         match lower.chars().next() {
-            None => (1.0, 0),
-            Some('t') => (1e12, 1),
-            Some('g') => (1e9, 1),
-            Some('k') => (1e3, 1),
-            Some('m') => (1e-3, 1),
-            Some('u') => (1e-6, 1),
-            Some(c @ ('µ' | 'μ')) => (1e-6, c.len_utf8()),
-            Some('n') => (1e-9, 1),
-            Some('p') => (1e-12, 1),
-            Some('f') => (1e-15, 1),
-            Some(_) => (1.0, 0),
+            None => (0, 1.0, 0),
+            Some('t') => (12, 1.0, 1),
+            Some('g') => (9, 1.0, 1),
+            Some('k') => (3, 1.0, 1),
+            Some('m') => (-3, 1.0, 1),
+            Some('u') => (-6, 1.0, 1),
+            Some(c @ ('µ' | 'μ')) => (-6, 1.0, c.len_utf8()),
+            Some('n') => (-9, 1.0, 1),
+            Some('p') => (-12, 1.0, 1),
+            Some('f') => (-15, 1.0, 1),
+            Some(_) => (0, 1.0, 0),
         }
     };
     // Whatever follows the suffix is a unit name: letters only.
     if !rest[suffix_len..].chars().all(char::is_alphabetic) {
         return None;
     }
-    Some(number * scale)
+    // Apply the suffix as a decimal exponent, so `10u` is exactly the double nearest to
+    // 1e-5 rather than 10 × 1e-6.
+    let number: f64 = format!("{}e{}", &token[..mantissa_end], exponent + power)
+        .parse()
+        .ok()?;
+    Some(number * factor)
 }
 
 #[cfg(test)]
 mod tests {
     use super::parse_value;
+
+    #[test]
+    fn suffixes_are_exact_decimal_exponents() {
+        assert_eq!(parse_value("10u"), Some(1e-5));
+        assert_eq!(parse_value("4.7u"), Some(4.7e-6));
+        assert_eq!(parse_value("0.2m"), Some(2e-4));
+        assert_eq!(parse_value("1.5e3k"), Some(1.5e6));
+        assert_eq!(parse_value("-2.2Meg"), Some(-2.2e6));
+    }
 
     fn close(token: &str, expected: f64) {
         let v = parse_value(token).unwrap_or_else(|| panic!("`{token}` did not parse"));

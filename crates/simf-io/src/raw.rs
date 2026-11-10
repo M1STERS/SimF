@@ -258,6 +258,7 @@ fn read_plot(bytes: &[u8], start: usize) -> Result<(RawPlot, usize), RawError> {
         data: RawData::Real(Vec::new()),
     };
     let mut variable_count: Option<usize> = None;
+    let mut offset = 0.0;
     let mut point_count: Option<usize> = None;
 
     let format = loop {
@@ -284,6 +285,11 @@ fn read_plot(bytes: &[u8], start: usize) -> Result<(RawPlot, usize), RawError> {
             }
             "no. variables" => variable_count = Some(parse_count(value, "No. Variables")?),
             "no. points" => point_count = Some(parse_count(value, "No. Points")?),
+            "offset" => {
+                offset = value
+                    .parse()
+                    .map_err(|_| format_error(format!("`Offset` is not a number: `{value}`")))?;
+            }
             "variables" => {
                 let count = variable_count
                     .ok_or_else(|| format_error("`Variables:` comes before `No. Variables:`"))?;
@@ -307,7 +313,7 @@ fn read_plot(bytes: &[u8], start: usize) -> Result<(RawPlot, usize), RawError> {
             }
             "binary" => break DataFormat::Binary,
             "values" => break DataFormat::Ascii,
-            // Offset, Backannotation and other informational lines.
+            // Backannotation and other informational lines.
             _ => {}
         }
     };
@@ -337,15 +343,16 @@ fn read_plot(bytes: &[u8], start: usize) -> Result<(RawPlot, usize), RawError> {
     };
 
     // LTspice uses the sign bit of time values as a flag; the time itself is positive.
-    if let RawData::Real(columns) = &mut plot.data {
-        if plot
+    // With a `tstart`, LTspice stores times relative to it and puts `tstart` in the
+    // `Offset:` line; times are returned absolute here.
+    if let RawData::Real(columns) = &mut plot.data
+        && plot
             .variables
             .first()
             .is_some_and(|v| v.kind.eq_ignore_ascii_case("time"))
-        {
-            for t in &mut columns[0] {
-                *t = t.abs();
-            }
+    {
+        for t in &mut columns[0] {
+            *t = t.abs() + offset;
         }
     }
     Ok((plot, end))
@@ -658,6 +665,30 @@ mod tests {
         let plot = read_raw(&bytes).unwrap().remove(0);
         assert_eq!(plot.real("time").unwrap(), &[0.0, 1e-3]); // sign bit cleared
         assert_eq!(plot.real("v(OUT)").unwrap(), &[0.5, 0.25]);
+    }
+
+    #[test]
+    fn time_offset_is_added_back() {
+        // With `.tran ... tstart`, LTspice stores times relative to tstart.
+        let mut bytes = utf16(
+            "Title: t
+Plotname: Transient Analysis
+Flags: real double forward
+             No. Variables: 2
+No. Points: 2
+Offset:    2.0000000000000000e-03
+             Command: Linear Technology Corporation LTspice
+             Variables:
+	0	time	time
+	1	V(out)	voltage
+Binary:
+",
+        );
+        for x in [0.0f64, 0.5, 1e-3, 0.25] {
+            bytes.extend_from_slice(&x.to_le_bytes());
+        }
+        let plot = read_raw(&bytes).unwrap().remove(0);
+        assert_eq!(plot.real("time").unwrap(), &[2e-3, 3e-3]);
     }
 
     #[test]

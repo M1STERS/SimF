@@ -1,0 +1,14 @@
+* PULSE (with cycles and zero edges), SIN, EXP and PWL sources into loads
+V1 p 0 PULSE(0 1 0.5m 10u 20u 1m 2m 2)
+R1 p 0 1k
+V2 s 0 SIN(1 2 1k 1m 100 30 2)
+R2 s 0 1k
+V3 e 0 EXP(0 1 1m 0.2m 2m 0.5m)
+R3 e 0 1k
+V4 w 0 PWL(1m 1 2m 2 3m -1)
+R4 w 0 1k
+I1 0 f PULSE(0 1m 0.5m 0 0 1m)
+R5 f 0 1k
+C5 f 0 100n
+.tran 0 5m 0 1u
+.end

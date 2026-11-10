@@ -106,3 +106,64 @@ fn reports_errors_with_line_numbers() {
     );
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn saves_transients_as_raw_and_csv() {
+    let dir = scratch_dir("tran");
+    let netlist = write(
+        &dir,
+        "rc.cir",
+        "rc\nV1 in 0 PULSE(0 1 0 1u 1u 1 2)\nR1 in out 1k\nC1 out 0 1u\n.tran 0 5m 0 10u\n",
+    );
+    let raw = dir.join("rc.raw");
+    let csv = dir.join("rc.csv");
+    let out = simf(&[
+        "run",
+        &netlist,
+        "--raw",
+        raw.to_str().unwrap(),
+        "--csv",
+        csv.to_str().unwrap(),
+    ]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("Transient Analysis ("), "{stdout}");
+
+    let plot = simf_io::read_raw_file(&raw).unwrap().remove(0);
+    assert_eq!(plot.plotname, "Transient Analysis");
+    let time = plot.real("time").unwrap();
+    assert_eq!(time[0], 0.0);
+    assert_eq!(*time.last().unwrap(), 5e-3);
+    let v_out = plot.real("V(out)").unwrap();
+    let expected = 1.0 - (-(5e-3 - 0.5e-6) / 1e-3f64).exp();
+    assert!((v_out.last().unwrap() - expected).abs() < 1e-3);
+
+    let csv = std::fs::read_to_string(&csv).unwrap();
+    assert!(
+        csv.starts_with("time,V(in),V(out),I(V1),I(R1),I(C1)\n"),
+        "{csv}"
+    );
+    assert_eq!(csv.lines().count(), time.len() + 1);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn prints_warnings_for_capacitor_only_nodes() {
+    let dir = scratch_dir("warning");
+    let netlist = write(
+        &dir,
+        "caps.cir",
+        "caps\nV1 in 0 10\nC1 in mid 1\nC2 mid 0 3\n.op\n",
+    );
+    let out = simf(&["run", &netlist]);
+    assert!(out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("warning: node `mid`"), "{stderr}");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("V(mid)  2 V"), "{stdout}");
+    let _ = std::fs::remove_dir_all(dir);
+}

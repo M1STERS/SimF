@@ -1,0 +1,6 @@
+* RL step response with an ideal inductor. Analytic: I(L1) = 10m (1 - exp(-t'/tau)), tau = L/R = 100 us
+V1 in 0 PULSE(0 1 1u 1n 1n 1 2)
+R1 in a 100
+L1 a 0 10m Rser=0
+.tran 0 1m 0 0.5u
+.end

@@ -7,7 +7,7 @@
 //! ```
 //! let netlist = simf_netlist::parse("divider\nV1 in 0 10\nR1 in out 1k\nR2 out 0 2k\n.op\n")?;
 //! let results = simf_netlist::simulate(&netlist)?;
-//! let v_out = results[0].signal("V(out)").unwrap().values[0];
+//! let v_out = results.datasets[0].signal("V(out)").unwrap().values[0];
 //! assert!((v_out - 20.0 / 3.0).abs() < 1e-12);
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
@@ -17,7 +17,10 @@ mod build;
 mod parser;
 mod value;
 
-pub use ast::{Analysis, AnalysisCommand, Element, ElementKind, Netlist, OptionEntry};
-pub use build::{BuildError, RunError, simulate};
+pub use ast::{
+    Analysis, AnalysisCommand, Element, ElementKind, InitialCondition, InitialTarget, Netlist,
+    OptionEntry,
+};
+pub use build::{BuildError, DEFAULT_INDUCTOR_RSER, RunError, Simulation, simulate};
 pub use parser::{ParseError, parse};
 pub use value::parse_value;

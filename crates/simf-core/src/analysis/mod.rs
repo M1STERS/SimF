@@ -3,12 +3,21 @@ use std::collections::HashMap;
 use crate::matrix::{MnaSystem, PatternBuilder};
 use crate::solver::{DenseLu, LinearSolver, SolverError};
 use crate::{
-    AnalysisKind, Circuit, Dataset, LoadContext, NodeId, SetupContext, Signal, SignalKind,
-    SimError, SimOptions, Solution, topology,
+    AnalysisKind, Circuit, Dataset, Integration, LoadContext, Mode, NodeId, SetupContext, Signal,
+    SignalKind, SimError, SimOptions, Slot, Solution, topology,
 };
+
+mod transient;
+
+pub use transient::Transient;
 
 /// Largest number of points a single DC sweep may have.
 const MAX_SWEEP_POINTS: usize = 10_000_000;
+
+/// Conductance to ground added at nodes that only capacitors connect, in every
+/// analysis. It is 1 TΩ; it gives those nodes a defined DC voltage
+/// without measurably loading them.
+const FLOATING_NODE_CONDUCTANCE: f64 = 1e-12;
 
 /// A linear DC sweep of one independent source (`.dc SRC start stop step`).
 #[derive(Debug, Clone, PartialEq)]
@@ -62,6 +71,26 @@ struct Unknown {
     kind: SignalKind,
 }
 
+/// What one solve is about: the mode, the time, the integration formula of a transient
+/// step, and node voltages forced by `.ic`.
+#[derive(Debug, Clone, Copy)]
+struct Point<'a> {
+    mode: Mode,
+    time: f64,
+    integration: Option<&'a Integration>,
+    /// `(row, volts)`: the node's equation is replaced by `V(node) = volts`.
+    forced: &'a [(usize, f64)],
+}
+
+impl Point<'_> {
+    const DC: Point<'static> = Point {
+        mode: Mode::Dc,
+        time: 0.0,
+        integration: None,
+        forced: &[],
+    };
+}
+
 /// A circuit prepared for simulation: topology checked, unknowns numbered and matrix
 /// entries reserved. Runs any number of analyses.
 #[derive(Debug)]
@@ -74,6 +103,15 @@ pub struct Simulator {
     system: MnaSystem,
     solver: Box<dyn LinearSolver>,
     nonlinear: bool,
+    /// The diagonal entry of every node row.
+    diagonal: Vec<Slot>,
+    /// For every node row, the indices of its matrix entries.
+    row_entries: Vec<Vec<usize>>,
+    /// Node rows that only capacitors connect; they get [`FLOATING_NODE_CONDUCTANCE`].
+    floating_rows: Vec<usize>,
+    /// The matrix values of the last successful factorization.
+    factored: Option<Vec<f64>>,
+    warnings: Vec<String>,
 }
 
 impl Simulator {
@@ -84,7 +122,16 @@ impl Simulator {
 
     /// Prepares `circuit` with the given options.
     pub fn with_options(mut circuit: Circuit, options: SimOptions) -> Result<Self, SimError> {
-        topology::check(&circuit)?;
+        let floating = topology::check(&circuit)?;
+        let warnings = floating
+            .iter()
+            .map(|&node| {
+                format!(
+                    "node `{}` has no DC path to ground (only capacitors connect it); it is tied to ground with 1 TΩ, as is usual",
+                    circuit.node_name(node)
+                )
+            })
+            .collect();
 
         let node_unknowns = circuit.node_count() - 1;
         let mut unknowns: Vec<Unknown> = (1..circuit.node_count())
@@ -126,8 +173,19 @@ impl Simulator {
             };
             device.setup(&mut ctx)?;
         }
+        // Every node row gets a diagonal entry, for the floating-node conductance and for
+        // forcing node voltages with `.ic`.
+        let diagonal: Vec<Slot> = (0..node_unknowns)
+            .map(|row| pattern.slot(Some(row), Some(row)))
+            .collect();
 
         let system = MnaSystem::new(unknowns.len(), pattern.into_entries());
+        let mut row_entries = vec![Vec::new(); node_unknowns];
+        for (index, &(row, _)) in system.pattern.iter().enumerate() {
+            if row < node_unknowns {
+                row_entries[row].push(index);
+            }
+        }
         let mut solver: Box<dyn LinearSolver> = Box::new(DenseLu::new());
         solver
             .analyze(system.size, &system.pattern)
@@ -139,6 +197,7 @@ impl Simulator {
             .iter()
             .flat_map(|d| d.current_names())
             .collect();
+        let floating_rows = floating.iter().filter_map(|n| n.row()).collect();
 
         Ok(Self {
             circuit,
@@ -149,6 +208,11 @@ impl Simulator {
             system,
             solver,
             nonlinear,
+            diagonal,
+            row_entries,
+            floating_rows,
+            factored: None,
+            warnings,
         })
     }
 
@@ -162,12 +226,23 @@ impl Simulator {
         &self.options
     }
 
+    /// Problems found while preparing the circuit that did not stop the simulation,
+    /// such as nodes that only capacitors connect.
+    pub fn warnings(&self) -> &[String] {
+        &self.warnings
+    }
+
     /// Computes the DC operating point (`.op`).
     pub fn op(&mut self) -> Result<Dataset, SimError> {
         let mut x = vec![0.0; self.system.size];
-        self.solve_dc(&mut x, "DC operating point")?;
+        self.solve(
+            &mut x,
+            &Point::DC,
+            self.options.dc_max_iterations,
+            "DC operating point",
+        )?;
         let mut dataset = self.empty_dataset(AnalysisKind::OperatingPoint, None);
-        self.record(&x, &mut dataset);
+        self.record(&x, &Point::DC, &mut dataset);
         Ok(dataset)
     }
 
@@ -193,14 +268,19 @@ impl Simulator {
         let mut outcome = Ok(());
         for value in values {
             self.set_source_value(index, value);
-            if let Err(e) = self.solve_dc(&mut x, "DC sweep") {
+            if let Err(e) = self.solve(
+                &mut x,
+                &Point::DC,
+                self.options.dc_max_iterations,
+                "DC sweep",
+            ) {
                 outcome = Err(e);
                 break;
             }
             if let Some(axis) = dataset.axis.as_mut() {
                 axis.values.push(value);
             }
-            self.record(&x, &mut dataset);
+            self.record(&x, &Point::DC, &mut dataset);
         }
         self.set_source_value(index, original);
         outcome.map(|()| dataset)
@@ -212,20 +292,20 @@ impl Simulator {
         }
     }
 
-    /// Newton-Raphson on the DC equations, starting from `x` and leaving the solution in
-    /// it. A linear circuit needs a single solve.
-    fn solve_dc(&mut self, x: &mut [f64], analysis: &str) -> Result<usize, SimError> {
-        let max_iterations = if self.nonlinear {
-            self.options.dc_max_iterations
-        } else {
-            1
-        };
+    /// Newton-Raphson on the equations of `point`, starting from `x` and leaving the
+    /// solution in it. A linear circuit needs a single solve.
+    fn solve(
+        &mut self,
+        x: &mut [f64],
+        point: &Point<'_>,
+        max_iterations: usize,
+        analysis: &str,
+    ) -> Result<usize, SimError> {
+        let max_iterations = if self.nonlinear { max_iterations } else { 1 };
         let mut next = vec![0.0; x.len()];
         for iteration in 1..=max_iterations {
-            self.load(x, 1.0);
-            self.solver
-                .factor(&self.system.values)
-                .map_err(|e| self.solver_error(e))?;
+            self.load(x, point);
+            self.factor()?;
             next.copy_from_slice(&self.system.rhs);
             self.solver
                 .solve(&mut next)
@@ -242,16 +322,49 @@ impl Simulator {
         })
     }
 
-    fn load(&mut self, x: &[f64], source_scale: f64) {
-        self.system.clear();
-        let ctx = LoadContext {
+    /// Factors the matrix, unless it is identical to the one factored last time (a
+    /// linear circuit at a constant time step, or a linear DC sweep).
+    fn factor(&mut self) -> Result<(), SimError> {
+        if self.factored.as_deref() == Some(self.system.values.as_slice()) {
+            return Ok(());
+        }
+        self.factored = None;
+        self.solver
+            .factor(&self.system.values)
+            .map_err(|e| self.solver_error(e))?;
+        self.factored = Some(self.system.values.clone());
+        Ok(())
+    }
+
+    fn context<'a>(&self, x: &'a [f64], point: &Point<'a>) -> LoadContext<'a> {
+        LoadContext {
             x: Solution::new(x),
-            source_scale,
+            source_scale: 1.0,
             gmin: self.options.gmin,
-        };
+            mode: point.mode,
+            time: point.time,
+            integration: point.integration,
+        }
+    }
+
+    fn load(&mut self, x: &[f64], point: &Point<'_>) {
+        self.system.clear();
+        let ctx = self.context(x, point);
         let mut stamper = self.system.stamper();
         for device in self.circuit.devices() {
             device.load(&ctx, &mut stamper);
+        }
+        for &row in &self.floating_rows {
+            stamper.add(self.diagonal[row], FLOATING_NODE_CONDUCTANCE);
+        }
+        for &(row, volts) in point.forced {
+            for &entry in &self.row_entries[row] {
+                self.system.values[entry] = 0.0;
+            }
+            if let Some(diagonal) = self.diagonal[row].index() {
+                self.system.values[diagonal] = 1.0;
+            }
+            self.system.rhs[row] = volts;
         }
     }
 
@@ -299,16 +412,12 @@ impl Simulator {
     }
 
     /// Appends one point: every node voltage, then every device current.
-    fn record(&self, x: &[f64], dataset: &mut Dataset) {
+    fn record(&self, x: &[f64], point: &Point<'_>, dataset: &mut Dataset) {
         let (voltages, currents) = dataset.signals.split_at_mut(self.node_unknowns);
         for (signal, &value) in voltages.iter_mut().zip(x) {
             signal.values.push(value);
         }
-        let ctx = LoadContext {
-            x: Solution::new(x),
-            source_scale: 1.0,
-            gmin: self.options.gmin,
-        };
+        let ctx = self.context(x, point);
         let mut values = Vec::with_capacity(currents.len());
         for device in self.circuit.devices() {
             device.currents(&ctx, &mut values);

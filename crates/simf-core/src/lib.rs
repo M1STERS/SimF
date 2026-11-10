@@ -2,7 +2,7 @@
 //!
 //! The SimF simulation engine. It builds circuit equations with Modified Nodal
 //! Analysis (MNA), solves them with a pluggable [`solver::LinearSolver`], and runs
-//! analyses (DC operating point and DC sweep in this phase; transient and AC later).
+//! analyses: DC operating point, DC sweep and transient (AC comes later).
 //!
 //! ## How the pieces fit
 //!
@@ -14,8 +14,17 @@
 //! 4. Results come back as a [`Dataset`] of named [`Signal`]s, using the same naming
 //!    as LTspice (`V(node)`, `I(device)`) so netlists and plots carry over.
 //!
-//! Ideal primitive elements (R, V, I and the controlled sources E/G/F/H) live in
-//! [`elements`]. Physical semiconductor models will live in their own crate.
+//! Ideal primitive elements (R, C, L, K, V, I and the controlled sources E/G/F/H) live
+//! in [`elements`]; source waveforms in [`waveform`]. Physical semiconductor models will
+//! live in their own crate.
+//!
+//! ## Transient analysis
+//!
+//! [`Simulator::transient`] integrates the circuit in time with the trapezoidal rule
+//! (default), Gear-2 or Backward Euler ([`IntegrationMethod`]). Each reactive device
+//! keeps the history of its charge or flux ([`StateHistory`]) and estimates its local
+//! truncation error, which sets the step size; source corners are hit exactly as
+//! breakpoints.
 
 mod analysis;
 mod circuit;
@@ -23,16 +32,19 @@ mod dataset;
 mod device;
 pub mod elements;
 mod error;
+mod integration;
 mod matrix;
 mod options;
 pub mod solver;
 mod topology;
+pub mod waveform;
 
-pub use analysis::{DcSweep, Simulator};
+pub use analysis::{DcSweep, Simulator, Transient};
 pub use circuit::{Circuit, NodeId};
 pub use dataset::{AnalysisKind, Dataset, Signal, SignalKind};
 pub use device::{
-    DcEdge, Device, IndependentSource, LoadContext, SetupContext, Slot, Solution, Stamper,
+    DcEdge, Device, IndependentSource, LoadContext, Mode, SetupContext, Slot, Solution, Stamper,
 };
 pub use error::SimError;
+pub use integration::{Integration, IntegrationMethod, StateHistory};
 pub use options::SimOptions;

@@ -3,7 +3,7 @@ use std::fmt;
 use std::ops::Range;
 
 use crate::matrix::PatternBuilder;
-use crate::{NodeId, SignalKind, SimError};
+use crate::{Integration, NodeId, SignalKind, SimError};
 
 /// A reserved entry of the MNA matrix, handed out once during setup.
 ///
@@ -28,15 +28,17 @@ impl Slot {
     }
 }
 
-/// How a device connects two nodes at DC. Used to report bad topologies (floating
-/// nodes, loops of voltage sources) with clear messages before any matrix is solved.
+/// How a device connects two nodes. Used to report bad topologies (floating nodes,
+/// loops of voltage sources) with clear messages before any matrix is solved.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DcEdge {
     /// A path with finite impedance, such as a resistor.
     Conductive(NodeId, NodeId),
     /// The voltage between the two nodes is imposed, as by a voltage source (or an
-    /// inductor, which is a short circuit at DC).
+    /// ideal inductor, which is a short circuit at DC).
     VoltageDefined(NodeId, NodeId),
+    /// A capacitor: open at DC, but a finite impedance during a transient.
+    Capacitive(NodeId, NodeId),
 }
 
 /// An element that contributes equations to the circuit.
@@ -48,6 +50,12 @@ pub enum DcEdge {
 ///    rows of the device's nodes and branches.
 /// 3. [`load`](Device::load), called on every Newton iteration: add Jacobian entries
 ///    and right-hand-side values. It takes `&self`, so loads can run in parallel later.
+///
+/// Devices with memory (capacitors, inductors) also take part in transient analysis:
+/// they keep the history of their charge or flux, update it in
+/// [`accept`](Device::accept) when a time point is accepted, and limit the time step
+/// through [`truncation_step`](Device::truncation_step). Sources with waveforms report
+/// their corners through [`next_breakpoint`](Device::next_breakpoint).
 pub trait Device: fmt::Debug + Send + Sync {
     /// The instance name as written in the netlist, such as `R1`.
     fn name(&self) -> &str;
@@ -83,6 +91,27 @@ pub trait Device: fmt::Debug + Send + Sync {
 
     /// Gives access to an independent source's value, so a DC sweep can change it.
     fn as_source_mut(&mut self) -> Option<&mut dyn IndependentSource> {
+        None
+    }
+
+    /// Writes this device's initial conditions into the unknowns before a transient
+    /// starts, such as an inductor's `ic=` current into its branch current.
+    fn apply_initial_conditions(&self, _x: &mut [f64]) {}
+
+    /// Commits a time point. Called once with the initial point of a transient
+    /// ([`Mode::TransientOp`]) and then after every accepted step ([`Mode::Transient`]).
+    fn accept(&mut self, _ctx: &LoadContext<'_>) {}
+
+    /// The largest next time step, in seconds, that keeps this device's local truncation
+    /// error within tolerance, given the step just solved in `ctx`. Only called in
+    /// [`Mode::Transient`].
+    fn truncation_step(&self, _ctx: &LoadContext<'_>) -> f64 {
+        f64::INFINITY
+    }
+
+    /// The first time strictly after `time` where the device's stimulus has a corner,
+    /// so a time step can end exactly there.
+    fn next_breakpoint(&self, _time: f64) -> Option<f64> {
         None
     }
 }
@@ -170,6 +199,19 @@ impl<'a> Solution<'a> {
     }
 }
 
+/// Which kind of solution is being computed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// A DC analysis (`.op`, `.dc`): capacitors are open, inductors short, sources use
+    /// their DC value.
+    Dc,
+    /// The DC operating point that starts a transient. Like [`Mode::Dc`], but sources
+    /// use their waveform at t = 0 and initial conditions apply.
+    TransientOp,
+    /// A time step of a transient analysis.
+    Transient,
+}
+
 /// Everything a device needs to compute its stamps.
 #[derive(Debug, Clone, Copy)]
 pub struct LoadContext<'a> {
@@ -179,6 +221,12 @@ pub struct LoadContext<'a> {
     pub source_scale: f64,
     /// Minimum conductance added by nonlinear devices to help convergence.
     pub gmin: f64,
+    /// What is being solved.
+    pub mode: Mode,
+    /// Simulation time in seconds: 0 outside transient steps.
+    pub time: f64,
+    /// The integration formula of the current step; `Some` only in [`Mode::Transient`].
+    pub integration: Option<&'a Integration>,
 }
 
 /// Write access to the matrix values and right-hand side during [`Device::load`].

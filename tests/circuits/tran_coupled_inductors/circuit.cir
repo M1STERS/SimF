@@ -1,0 +1,9 @@
+* Transformer: K couples L1 and L2 (no default Rser on coupled inductors)
+V1 in 0 SIN(0 1 1k)
+R1 in a 10
+L1 a 0 1m
+L2 b 0 4m
+R2 b 0 1k
+K1 L1 L2 0.9
+.tran 0 3m 0 0.5u
+.end

@@ -1,5 +1,5 @@
-//! Ideal primitive elements: resistor, independent sources and the four linear
-//! controlled sources.
+//! Ideal primitive elements: resistor, capacitor, inductor and coupling, independent
+//! sources and the four linear controlled sources.
 //!
 //! Sign conventions follow SPICE:
 //! - Element currents are positive when they flow from the first node, through the
@@ -7,11 +7,15 @@
 //!   reports a negative current.
 //! - A positive current source value pushes current out of its second node.
 
+mod capacitor;
 mod controlled;
+mod inductor;
 mod resistor;
 mod sources;
 
+pub use capacitor::Capacitor;
 pub use controlled::{Cccs, Ccvs, Vccs, Vcvs};
+pub use inductor::{Inductor, MutualInductance};
 pub use resistor::Resistor;
 pub use sources::{CurrentSource, VoltageSource};
 
