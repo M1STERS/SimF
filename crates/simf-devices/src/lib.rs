@@ -6,16 +6,29 @@
 //!
 //! - [`Diode`] with its [`DiodeModel`]: the SPICE3 junction diode, with series
 //!   resistance, junction and diffusion capacitance, and reverse breakdown.
+//! - [`Bjt`] with its [`BjtModel`]: the SPICE3 Gummel-Poon bipolar transistor.
+//! - [`Mosfet`] with its [`MosModel`] and [`MosGeometry`]: the SPICE3 level-1 MOSFET
+//!   (Shichman-Hodges) with Meyer's gate capacitance.
+//! - [`Switch`] with its [`SwitchModel`]: the SPICE3 voltage- and current-controlled
+//!   switches, with hysteresis.
 //! - [`limit`]: the voltage limiting that keeps Newton-Raphson stable on exponential
 //!   junctions.
 //!
 //! Devices are simulated at 27 °C, the default nominal temperature, where every
 //! temperature-dependent parameter has its nominal value.
 
+mod bjt;
+mod branch;
 mod diode;
+mod junction;
 pub mod limit;
+mod mosfet;
+mod switch;
 
+pub use bjt::{Bjt, BjtModel, BjtPolarity};
 pub use diode::{Diode, DiodeModel};
+pub use mosfet::{DEFAULT_LENGTH, DEFAULT_WIDTH, MosGeometry, MosModel, MosPolarity, Mosfet};
+pub use switch::{Switch, SwitchKind, SwitchModel};
 
 /// Physical constants (exact SI values since 2019).
 pub mod constants {

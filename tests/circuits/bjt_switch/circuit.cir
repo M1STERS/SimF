@@ -1,0 +1,11 @@
+* Saturating NPN switch: turn-on, storage time and turn-off (junction, diffusion and substrate charges)
+VCC cc 0 5
+VIN in 0 PULSE(0 5 100n 2n 2n 400n 1u 2)
+RB in b 2.2k
+RC cc c 1k
+CL c 0 10p
+Q1 c b 0 0 QS
+.model QS NPN(IS=1e-14 BF=150 NF=1 VAF=80 IKF=0.1 ISE=2e-14 NE=1.5 BR=4 NR=1 VAR=20 IKR=0.05 ISC=1e-13 NC=2 RB=50 IRB=0 RBM=10 RE=0.5 RC=2 CJE=10p VJE=0.75 MJE=0.33 TF=0.4n XTF=3 VTF=2 ITF=0.5 PTF=0 CJC=4p VJC=0.75 MJC=0.33 XCJC=0.8 TR=50n CJS=3p VJS=0.7 MJS=0.4 FC=0.5)
+.tran 0 2u 0 0.2n
+.options reltol=1e-5
+.end

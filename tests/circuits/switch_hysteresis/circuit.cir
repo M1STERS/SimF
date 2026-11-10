@@ -1,0 +1,15 @@
+* Switches with hysteresis: the control steps through the band (on above 3 V or 3 mA, off below 2 V or 2 mA)
+V1 ctl 0 PWL(0 0 1m 2.8 2m 2.8 2.00001m 3.2 3m 3.2 3.00001m 2.2 4m 2.2 4.00001m 1.8 5m 1.8 5.00001m 2.8)
+R2 ctl sense 1k
+Vsense sense 0 0
+V2 in 0 5
+R1 in out 1k
+C1 out 0 100n
+S1 out 0 ctl 0 SMOD
+R3 in out2 1k
+C2 out2 0 100n
+W1 out2 0 Vsense WMOD
+.model SMOD SW(Ron=1k Roff=1Meg Vt=2.5 Vh=0.5)
+.model WMOD CSW(Ron=1k Roff=1Meg It=2.5m Ih=0.5m)
+.tran 0 6m 0 2u
+.end

@@ -9,7 +9,7 @@ microcontrollers depend on it.
 | 0 | Workspace, CI, LTspice `.raw` reader | CI green; `.raw` files read correctly | **Done** |
 | 1 | Linear DC core: MNA, dense LU, R/V/I/E/G/F/H, `.op`, `.dc`, netlist parser, CLI | DC circuits give their exact solutions; clear errors for floating nodes and source loops | **Done** |
 | 2 | Transient: C, L, K; BE, trapezoidal, Gear-2; LTE timestep control; PULSE/SIN/PWL/EXP | RC, RL, RLC, LC tank match analytic results | **Done** (within 1e-4 of the closed forms) |
-| 3 | Newton-Raphson with limiting, gmin and source stepping; diode, BJT, MOSFET L1, switches; `.model`, `.param`, `.subckt`; `.ac` | Rectifiers, a BJT amplifier, a CMOS inverter and a vendor op-amp model run | **3a done** (Newton with limiting, gmin/source stepping, `.nodeset`, SPICE3 diode; 6 diode cases). Next: 3b switches, BJT, MOSFET |
+| 3 | Newton-Raphson with limiting, gmin and source stepping; diode, BJT, MOSFET L1, switches; `.model`, `.param`, `.subckt`; `.ac` | Rectifiers, a BJT amplifier, a CMOS inverter and a vendor op-amp model run | **3a, 3b done** (Newton with limiting, gmin/source stepping, `.nodeset`; SPICE3 diode, switches, Gummel-Poon BJT, level-1 MOSFET; 16 nonlinear cases). Next: 3c `.param`, `.subckt`, `.include`/`.lib` and a vendor op-amp model |
 | 4 | Sparse LU (faer), structure-of-arrays devices, rayon; parallel `.step` and Monte Carlo; benchmarks | Benchmarks in CI; sweeps scale with core count | |
 | 5 | Component system: expressions with automatic differentiation, B-sources, TOML components | Thermistor, potentiometer, 555 and relay built without Rust | |
 | 6 | Event-driven digital engine, A↔D bridges | Logic, a ring oscillator and a PWM filter run | |
@@ -20,6 +20,18 @@ microcontrollers depend on it.
 
 After the MVP: classic ESP32 (Xtensa), STM32 (Cortex-M), more AVRs, Verilog-A models
 through OSDI, noise and Fourier analysis, WASM component plugins, KiCad import.
+
+Planned additions that do not belong to a phase yet:
+
+- **A stricter time-step control option.** By default SimF sizes transient steps with
+  SPICE3's truncation-error rule. Where a current rises steeply (a rectifier diode
+  turning on) that rule allows larger steps, and so larger local errors. An opt-in option will tighten the steps there; the
+  default stays SPICE3's.
+- **Transients with a maximum step below about 0.5 ps.** The first step is 1e-5 of
+  the maximum step. At 1e-18 s a 100 fF capacitance looks like a 1e5 S conductance,
+  and rounding in the source currents exceeds `abstol`, so Newton never converges
+  ("time step too small"). Raising `abstol` works around it; the first step needs a
+  floor tied to the circuit's time scale.
 
 ## Decisions so far
 

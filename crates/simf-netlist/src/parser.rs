@@ -2,7 +2,7 @@ use simf_core::{DcSweep, Transient};
 
 use crate::ast::{
     Analysis, AnalysisCommand, Element, ElementKind, InitialCondition, InitialTarget, ModelDef,
-    Netlist, OptionEntry, SourceSpec, WaveformSpec,
+    Netlist, OptionEntry, SourceSpec, SwitchControl, WaveformSpec,
 };
 use crate::value::parse_value;
 
@@ -383,13 +383,10 @@ fn parse_element(line: &Line) -> Result<Element, ParseError> {
             }
         }
         'd' => parse_diode(line)?,
-        'q' | 'm' | 'j' | 'z' => {
-            return Err(unsupported(
-                line,
-                "transistors arrive in Phase 3b; they are",
-            ));
-        }
-        's' | 'w' => return Err(unsupported(line, "switches arrive in Phase 3b; they are")),
+        'q' => parse_bjt(line)?,
+        'm' => parse_mosfet(line)?,
+        'j' | 'z' => return Err(unsupported(line, "JFETs and MESFETs are")),
+        's' | 'w' => parse_switch(line, letter == 'w')?,
         'x' => {
             return Err(unsupported(
                 line,
@@ -467,6 +464,129 @@ fn parse_diode(line: &Line) -> Result<ElementKind, ParseError> {
     })
 }
 
+/// `Sname p n cp cn model [on|off]` or (`current`) `Wname p n Vcontrol model [on|off]`.
+fn parse_switch(line: &Line, current: bool) -> Result<ElementKind, ParseError> {
+    let t = &line.tokens;
+    let (nodes, form) = if current {
+        (3, "Wname n+ n- Vcontrol model [on|off]")
+    } else {
+        (4, "Sname n+ n- nc+ nc- model [on|off]")
+    };
+    if t.len() < nodes + 2 || t.len() > nodes + 3 {
+        return Err(ParseError::new(line.number, format!("expected `{form}`")));
+    }
+    let on = match t.get(nodes + 2).map(|s| s.to_ascii_lowercase()).as_deref() {
+        None | Some("off") => false,
+        Some("on") => true,
+        Some(other) => {
+            return Err(ParseError::new(
+                line.number,
+                format!("unexpected `{other}`; expected `{form}`"),
+            ));
+        }
+    };
+    let control = if current {
+        SwitchControl::Current(t[3].clone())
+    } else {
+        SwitchControl::Voltage {
+            p: t[3].clone(),
+            n: t[4].clone(),
+        }
+    };
+    Ok(ElementKind::Switch {
+        p: t[1].clone(),
+        n: t[2].clone(),
+        control,
+        model: t[nodes + 1].clone(),
+        on,
+    })
+}
+
+/// `Qname c b e [s] model [area] [off]`, also with `area=value`.
+fn parse_bjt(line: &Line) -> Result<ElementKind, ParseError> {
+    const FORM: &str = "Qname c b e [substrate] model [area] [off]";
+    let mut fields = Vec::new();
+    let (mut area, mut off) = (None, false);
+    let mut rest = &line.tokens[1..];
+    while let Some(token) = rest.first() {
+        let key = token.to_ascii_lowercase();
+        let assigned = rest.get(1).is_some_and(|eq| eq == "=");
+        if assigned {
+            let value = rest
+                .get(2)
+                .ok_or_else(|| ParseError::new(line.number, format!("`{key}=` needs a value")))?;
+            match key.as_str() {
+                "area" => area = Some(number(line, value, "area")?),
+                "ic" => {
+                    return Err(ParseError::new(
+                        line.number,
+                        "transistor `ic=` is not supported yet; use `.ic V(node)=...`",
+                    ));
+                }
+                _ => return Err(unsupported(line, &format!("BJT parameter `{key}` is"))),
+            }
+            rest = &rest[3..];
+        } else if key == "off" {
+            off = true;
+            rest = &rest[1..];
+        } else {
+            fields.push(token.clone());
+            rest = &rest[1..];
+        }
+    }
+    if !(4..=6).contains(&fields.len()) {
+        return Err(ParseError::new(line.number, format!("expected `{FORM}`")));
+    }
+    Ok(ElementKind::Bjt { fields, area, off })
+}
+
+/// `Mname d g s b model [L=] [W=] [AD=] [AS=] [PD=] [PS=] [NRD=] [NRS=] [off]`.
+fn parse_mosfet(line: &Line) -> Result<ElementKind, ParseError> {
+    const FORM: &str = "Mname d g s b model [L=] [W=] [AD=] [AS=] [PD=] [PS=] [NRD=] [NRS=] [off]";
+    let t = &line.tokens;
+    if t.len() < 6 || t[1..6].iter().any(|f| f == "=") {
+        return Err(ParseError::new(line.number, format!("expected `{FORM}`")));
+    }
+    let mut geometry = Vec::new();
+    let mut off = false;
+    let mut rest = &t[6..];
+    while let Some(token) = rest.first() {
+        let key = token.to_ascii_lowercase();
+        if rest.get(1).is_some_and(|eq| eq == "=") {
+            let value = rest
+                .get(2)
+                .ok_or_else(|| ParseError::new(line.number, format!("`{key}=` needs a value")))?;
+            match key.as_str() {
+                "l" | "w" | "ad" | "as" | "pd" | "ps" | "nrd" | "nrs" => {
+                    geometry.push((key.clone(), number(line, value, &key)?));
+                }
+                "ic" => {
+                    return Err(ParseError::new(
+                        line.number,
+                        "transistor `ic=` is not supported yet; use `.ic V(node)=...`",
+                    ));
+                }
+                _ => return Err(unsupported(line, &format!("MOSFET parameter `{key}` is"))),
+            }
+            rest = &rest[3..];
+        } else if key == "off" {
+            off = true;
+            rest = &rest[1..];
+        } else {
+            return Err(ParseError::new(
+                line.number,
+                format!("unexpected `{token}`; expected `{FORM}`"),
+            ));
+        }
+    }
+    Ok(ElementKind::Mosfet {
+        nodes: [t[1].clone(), t[2].clone(), t[3].clone(), t[4].clone()],
+        model: t[5].clone(),
+        geometry,
+        off,
+    })
+}
+
 /// `.model name type(param=value ...)`, with or without the parentheses.
 fn parse_model(line: &Line) -> Result<ModelDef, ParseError> {
     let t = &line.tokens;
@@ -478,13 +598,7 @@ fn parse_model(line: &Line) -> Result<ModelDef, ParseError> {
     };
     let kind = kind.to_ascii_lowercase();
     match kind.as_str() {
-        "d" => {}
-        "npn" | "pnp" | "nmos" | "pmos" | "sw" | "csw" => {
-            return Err(unsupported(
-                line,
-                &format!("`{kind}` models arrive in Phase 3b; they are"),
-            ));
-        }
+        "d" | "sw" | "csw" | "npn" | "pnp" | "nmos" | "pmos" => {}
         _ => return Err(unsupported(line, &format!("`{kind}` models are"))),
     }
     let mut rest = &t[3..];
@@ -1152,8 +1266,16 @@ V3 d 0 PWL(0 0 1m 1 2m 1)
             ("t\nD1 a 0\n", 2, "too few fields"),
             ("t\nD1 a 0 dmod 2 3\n", 2, "unexpected `3`"),
             ("t\nD1 a 0 dmod ic=0.7\n", 2, "diode parameter `ic`"),
-            ("t\nQ1 c b e qmod\n", 2, "Phase 3b"),
-            ("t\n.model qmod npn(bf=100)\n", 2, "Phase 3b"),
+            ("t\nQ1 c b qmod\n", 2, "expected `Qname"),
+            ("t\nQ1 c b e qmod 1 2 3\n", 2, "expected `Qname"),
+            ("t\nQ1 c b e qmod m=2\n", 2, "BJT parameter `m`"),
+            ("t\nQ1 c b e qmod ic=0.6,5\n", 2, "`.ic V(node)"),
+            ("t\nM1 d g s nmod\n", 2, "expected `Mname"),
+            ("t\nM1 d g s b nmod M=2\n", 2, "MOSFET parameter `m`"),
+            ("t\nM1 d g s b nmod L=1u 7\n", 2, "unexpected `7`"),
+            ("t\n.model v vdmos(kp=1)\n", 2, "`vdmos` models"),
+            ("t\nS1 a b c smod\n", 2, "expected `Sname"),
+            ("t\nW1 a b V1 wmod sideways\n", 2, "unexpected `sideways`"),
             ("t\n.model x ako:y\n", 2, "`ako:y` models"),
             ("t\n.model d1 D(Is=1n\n", 2, "missing `)`"),
             ("t\n.model\n", 2, "expected `.model name type"),
@@ -1170,6 +1292,76 @@ V3 d 0 PWL(0 0 1m 1 2m 1)
                 "{src:?}: `{err}` should mention `{needle}`"
             );
         }
+    }
+
+    #[test]
+    fn bipolar_transistors() {
+        let n = parse("t\nQ1 c b e qmod\nQ2 c b e s qmod 2 off\nQ3 c b e qmod area=3\n").unwrap();
+        assert_eq!(
+            element(&n, 0),
+            &ElementKind::Bjt {
+                fields: vec!["c".into(), "b".into(), "e".into(), "qmod".into()],
+                area: None,
+                off: false
+            }
+        );
+        assert!(
+            matches!(element(&n, 1), ElementKind::Bjt { fields, off: true, .. } if fields.len() == 6)
+        );
+        assert!(matches!(element(&n, 2), ElementKind::Bjt { area: Some(a), .. } if *a == 3.0));
+    }
+
+    #[test]
+    fn mosfets() {
+        let n = parse("t\nM1 d g s b nmod L=2u W=20u AD=40p off\nM2 d g s s pmod\n").unwrap();
+        assert_eq!(
+            element(&n, 0),
+            &ElementKind::Mosfet {
+                nodes: ["d".into(), "g".into(), "s".into(), "b".into()],
+                model: "nmod".into(),
+                geometry: vec![
+                    ("l".into(), 2e-6),
+                    ("w".into(), 20e-6),
+                    ("ad".into(), 40e-12)
+                ],
+                off: true,
+            }
+        );
+        assert!(
+            matches!(element(&n, 1), ElementKind::Mosfet { geometry, off: false, .. } if geometry.is_empty())
+        );
+    }
+
+    #[test]
+    fn switches() {
+        let n = parse(
+            "t\nS1 a b c 0 smod\nS2 a b c d smod ON\nW1 a 0 Vsense wmod off\n\
+             .model smod SW(Ron=1 Roff=1Meg Vt=2.5 Vh=0.5)\n.model wmod csw it=1m\n",
+        )
+        .unwrap();
+        assert_eq!(
+            element(&n, 0),
+            &ElementKind::Switch {
+                p: "a".into(),
+                n: "b".into(),
+                control: SwitchControl::Voltage {
+                    p: "c".into(),
+                    n: "0".into()
+                },
+                model: "smod".into(),
+                on: false,
+            }
+        );
+        assert!(matches!(
+            element(&n, 1),
+            ElementKind::Switch { on: true, .. }
+        ));
+        assert!(matches!(
+            element(&n, 2),
+            ElementKind::Switch { control: SwitchControl::Current(v), on: false, .. } if v == "Vsense"
+        ));
+        let kinds: Vec<&str> = n.models.iter().map(|m| m.kind.as_str()).collect();
+        assert_eq!(kinds, ["sw", "csw"]);
     }
 
     #[test]

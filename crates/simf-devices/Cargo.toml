@@ -1,6 +1,6 @@
 [package]
 name = "simf-devices"
-description = "Semiconductor device models for SimF (SPICE3 diode, and more to come)"
+description = "Semiconductor device models for SimF (SPICE3 diode, BJT, level-1 MOSFET, switches)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

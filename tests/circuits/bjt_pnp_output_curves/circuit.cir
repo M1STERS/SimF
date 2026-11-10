@@ -1,0 +1,8 @@
+* PNP output characteristic: Ic against Vce at a fixed base current
+IB b 0 10u
+VCE c 0 0
+Q1 c b 0 QP
+.model QP PNP(IS=5e-15 BF=120 NF=1.01 VAF=60 IKF=0.08 ISE=1e-14 NE=1.6 BR=3 NR=1.02 VAR=15 IKR=0.03 ISC=5e-14 NC=1.8 RB=80 IRB=0 RBM=80 RE=1 RC=3 CJE=0 VJE=0.75 MJE=0.33 TF=0 XTF=0 VTF=0 ITF=0 PTF=0 CJC=0 VJC=0.75 MJC=0.33 XCJC=1 TR=0 CJS=0 VJS=0.75 MJS=0 FC=0.5)
+.dc VCE 0 -10 -0.05
+.options reltol=1e-6
+.end

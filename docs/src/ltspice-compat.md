@@ -49,6 +49,43 @@ A "—" in the LTspice column means that this page does not describe its behavio
 | PSpice/LTspice extensions (`Ikf`, `Isr`, `Nr`, `Nbv`, `Ron`, `Roff`, ...) | Supported | Rejected with an error: not SPICE3 diode parameters |
 | Model name `D` without a `.model` line | LTspice's built-in default diode | SPICE3's default parameters |
 
+## Switches
+
+| Situation | LTspice | SimF (SPICE3) |
+| --- | --- | --- |
+| Sign of `I(S1)` | From the second node to the first: the opposite of its own `I(W1)` | From the first node to the second, for `S` and `W` |
+| Conductance across a voltage-controlled switch | A hidden gmin (1e-12 S) in parallel with `S` switches, not with `W` | None |
+| Negative `VH` | A smooth transition between `ROFF` and `RON` | Rejected: not a SPICE3 switch |
+| `Lser`, `Vser`, `Ilimit`, `level` | Supported | Rejected |
+| Instant of switching | Both switch at the first time point past a trip point; neither (nor SPICE3) places a time point at the crossing | Same |
+| Trip points with `VH` > 0 | `VT ± VH` | `VT ± VH` |
+
+## Bipolar transistors
+
+| Situation | LTspice | SimF |
+| --- | --- | --- |
+| Where gmin goes | Across each junction | Across each junction, as part of the base current. SPICE3f5 added `gmin·v` inside the ideal junction currents, so the transport current carried it to the collector (3.6 % of `Ic` at 26 pA); ngspice moved it too. |
+| Thermal voltage | See [Diodes](#diodes) | |
+| Junctions below `-5·N·Vt` | Not measurable at these currents | SPICE3: the current is `-IS`, with the chord as the slope |
+| Charges in the step-size control | Unknown | Every charge, including the external base-collector charge that SPICE3 skips |
+| `Is(Q1)` | Always reported | Always reported: the charging current of `CJS` |
+| Excess phase `PTF` | Supported | Rejected when `TF` is not 0: not implemented yet |
+| Quasi-saturation and other extensions (`Rco`, `Qco`, `Vo`, `Gamma`, `BVcbo`, `Nk`, ...) | Supported | Rejected: not SPICE3 Gummel-Poon parameters |
+| `Vceo`, `Icrating`, `mfg` | Part information | Ignored |
+| `ic=` on the transistor line | Supported | Rejected: use `.ic V(node)=` |
+
+## MOSFETs
+
+| Situation | LTspice | SimF |
+| --- | --- | --- |
+| Conductance from drain to source | A hidden gmin (1e-12 S) across the channel | None, as in SPICE3 |
+| Bulk junction current | `IS·(e^(V/Vt) - 1)` | The same, with gmin across each junction. SPICE3f5 used `IS·V/Vt` in reverse bias (2.7 pA too much at -6 V) and had gmin only in the Jacobian. |
+| Gate-channel capacitance with `TOX`, level 1 | Not SPICE3's Meyer model: a smaller gate capacitance in strong inversion and in depletion | SPICE3's Meyer model (Cox in total there), integrated as SPICE3 does |
+| Body-effect slope with the source junction forward biased | Unknown | The exact derivative. SPICE3's is approximate there; the solution is the same. |
+| `LEVEL` other than 1, `VDMOS` models, `M=` | Supported | Rejected: not implemented yet |
+| `ic=` on the transistor line | Supported | Rejected: use `.ic V(node)=` |
+| Default `L` and `W` | Not measured | SPICE3's 100 µm |
+
 ## Waveforms
 
 | Situation | LTspice | SimF (SPICE3) |
@@ -70,6 +107,8 @@ A "—" in the LTspice column means that this page does not describe its behavio
 | Ramp applied straight across a capacitor, default trapezoidal rule | Rings: `I(C1)` alternates between 0 and 2·C·dV/dt on the ramp and by ±C·dV/dt after it, forever. With `modtrap`, `I(C1)` is right but `I(V1)` still rings. | No ringing: the step after every corner uses Backward Euler |
 | Saved signals | `V(node)`, `I(device)` for R, C, L and sources, plus `L1:flux` (including the mutual flux of `K`) | `V(node)` and `I(device)`; flux is not reported |
 | `tstart` > 0 | The `.raw` times are relative to `tstart`, which goes in the header's `Offset:` line | Absolute times. `simf-io` adds `Offset` when reading. |
+| Gate current after an input edge, default method (`modtrap`) | A constant current can remain after the edge; it is zero with `method=gear` | Zero with Gear-2. With the trapezoidal rule the charging current of a nonlinear charge can alternate around zero after an edge. |
+| First point after a ramp corner, `method=gear` | Gear keeps its history across the corner: a capacitor current overshoots at the first point | One Backward-Euler step after every corner |
 | Step size where a current rises steeply (a rectifier diode turning on) | Smaller steps than SPICE3's truncation-error rule allows | SPICE3's truncation-error rule (`CKTterr`) |
 
 ## What is the same

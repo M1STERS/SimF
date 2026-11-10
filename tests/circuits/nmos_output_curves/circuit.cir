@@ -1,0 +1,11 @@
+* NMOS output characteristic with body effect and reverse mode: Id against Vds at Vgs = 2 V, Vbs = -1 V
+* Every SPICE3 level-1 parameter is written except CBD/CBS and RD/RS (giving them would
+* replace CJ*AD and RSH*NRD) and NSUB (only used when VTO, GAMMA or PHI is missing).
+VDS d 0 0
+VGS g 0 2
+VBS b 0 -1
+M1 d g 0 b NM L=2u W=20u AD=40p AS=40p PD=24u PS=24u NRD=1 NRS=1
+.model NM NMOS(LEVEL=1 VTO=0.7 KP=110u GAMMA=0.4 PHI=0.65 LAMBDA=0.04 RSH=20 IS=1e-14 JS=0 PB=0.8 CGSO=2e-10 CGDO=2e-10 CGBO=1e-10 CJ=2e-4 MJ=0.5 CJSW=1e-9 MJSW=0.33 TOX=20n NSS=0 TPG=1 LD=0.1u UO=600 FC=0.5 KF=0 AF=1 TNOM=27)
+.dc VDS -0.5 5 0.02
+.options reltol=1e-6
+.end

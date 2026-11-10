@@ -1,0 +1,8 @@
+* NPN output characteristic: Ic against Vce at a fixed base current (Gummel-Poon DC, with IRB)
+IB 0 b 20u
+VCE c 0 0
+Q1 c b 0 QN
+.model QN NPN(IS=1e-14 BF=200 NF=1 VAF=80 IKF=0.1 ISE=2e-14 NE=1.5 BR=4 NR=1 VAR=20 IKR=0.05 ISC=1e-13 NC=2 RB=50 IRB=1m RBM=10 RE=0.5 RC=2 CJE=0 VJE=0.75 MJE=0.33 TF=0 XTF=0 VTF=0 ITF=0 PTF=0 CJC=0 VJC=0.75 MJC=0.33 XCJC=1 TR=0 CJS=0 VJS=0.75 MJS=0 FC=0.5)
+.dc VCE 0 10 0.05
+.options reltol=1e-6
+.end

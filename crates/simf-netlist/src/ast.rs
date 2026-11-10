@@ -33,6 +33,20 @@ pub struct ModelDef {
     pub parameters: Vec<(String, String)>,
 }
 
+/// What controls a switch.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SwitchControl {
+    /// `S`: the voltage from `p` to `n`.
+    Voltage {
+        /// Positive control node.
+        p: String,
+        /// Negative control node.
+        n: String,
+    },
+    /// `W`: the current through this voltage source.
+    Current(String),
+}
+
 /// One entry of an `.ic` line.
 #[derive(Debug, Clone, PartialEq)]
 pub struct InitialCondition {
@@ -122,6 +136,42 @@ pub enum ElementKind {
         /// Area factor (1 when not given).
         area: f64,
         /// `off`: start the DC solution with the junction at 0 V.
+        off: bool,
+    },
+    /// `Sname p n cp cn model [on|off]` or `Wname p n Vcontrol model [on|off]`
+    Switch {
+        /// First node.
+        p: String,
+        /// Second node.
+        n: String,
+        /// The control voltage or current.
+        control: SwitchControl,
+        /// Name of the `.model`.
+        model: String,
+        /// `on`: a DC solution from scratch starts with the switch on.
+        on: bool,
+    },
+    /// `Qname c b e [s] model [area] [off]`, also with `area=value`.
+    Bjt {
+        /// The fields before the keywords: the nodes, the model name and maybe the
+        /// area. Whether a substrate node is given depends on which field names a
+        /// model, so it is decided when the circuit is built.
+        fields: Vec<String>,
+        /// `area=value`, if given.
+        area: Option<f64>,
+        /// `off`: start the DC solution with both junctions at 0 V.
+        off: bool,
+    },
+    /// `Mname d g s b model [L=] [W=] [AD=] [AS=] [PD=] [PS=] [NRD=] [NRS=] [off]`
+    Mosfet {
+        /// Drain, gate, source and bulk.
+        nodes: [String; 4],
+        /// Name of the `.model`.
+        model: String,
+        /// The geometry parameters given, lowercased: `l`, `w`, `ad`, `as`, `pd`, `ps`,
+        /// `nrd`, `nrs`.
+        geometry: Vec<(String, f64)>,
+        /// `off`: start the DC solution with all voltages at 0.
         off: bool,
     },
     /// `Kname L1 L2 [L3...] k`

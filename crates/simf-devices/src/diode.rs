@@ -8,6 +8,7 @@ use simf_core::{
 };
 
 use crate::constants::THERMAL_VOLTAGE;
+use crate::junction::Depletion;
 use crate::limit::{critical_voltage, pnjlim};
 
 /// Parameters of a SPICE3 diode model (`.model name D(...)`). The defaults are
@@ -188,13 +189,8 @@ pub struct Diode {
     /// The breakdown voltage the exponential is placed at so the current at `-BV` is
     /// `IBV`.
     breakdown: Option<f64>,
-    /// `CJO·area`.
-    czero: f64,
-    /// Depletion-charge constants of SPICE3: `F1`, `F2`, `F3` and the voltage `FC·VJ`.
-    f1: f64,
-    f2: f64,
-    f3: f64,
-    depletion_limit: f64,
+    /// The depletion charge, from `CJO·area`, `VJ`, `M` and `FC`.
+    depletion: Depletion,
     /// The internal node between `RS` and the junction (the anode without `RS`).
     junction: NodeId,
     series_slots: [Slot; 4],
@@ -225,7 +221,6 @@ impl Diode {
         }
         let vte = model.n * THERMAL_VOLTAGE;
         let csat = model.is * area;
-        let (vj, m, fc) = (model.vj, model.m, model.fc);
         let breakdown = model
             .bv
             .map(|bv| breakdown_voltage(bv, model.ibv * area, csat, vte));
@@ -235,11 +230,7 @@ impl Diode {
             gs: if model.rs > 0.0 { area / model.rs } else { 0.0 },
             vcrit: critical_voltage(csat, vte),
             breakdown,
-            czero: model.cjo * area,
-            f1: vj * (1.0 - (1.0 - fc).powf(1.0 - m)) / (1.0 - m),
-            f2: (1.0 - fc).powf(1.0 + m),
-            f3: 1.0 - fc * (1.0 + m),
-            depletion_limit: fc * vj,
+            depletion: Depletion::new(model.cjo * area, model.vj, model.m, model.fc),
             name,
             anode,
             cathode,
@@ -286,35 +277,15 @@ impl Diode {
         (cd + gmin * vd, gd + gmin)
     }
 
-    /// The depletion charge and capacitance at `vd`.
-    fn depletion(&self, vd: f64) -> (f64, f64) {
-        let (czero, vj, m) = (self.czero, self.model.vj, self.model.m);
-        if czero == 0.0 {
-            (0.0, 0.0)
-        } else if vd < self.depletion_limit {
-            let arg = 1.0 - vd / vj;
-            let sarg = (-m * arg.ln()).exp();
-            (vj * czero * (1.0 - arg * sarg) / (1.0 - m), czero * sarg)
-        } else {
-            let limit = self.depletion_limit;
-            let czof2 = czero / self.f2;
-            (
-                czero * self.f1
-                    + czof2 * (self.f3 * (vd - limit) + m / (2.0 * vj) * (vd * vd - limit * limit)),
-                czof2 * (self.f3 + m * vd / vj),
-            )
-        }
-    }
-
     fn has_charge(&self) -> bool {
-        self.czero > 0.0 || self.model.tt > 0.0
+        self.depletion.is_present() || self.model.tt > 0.0
     }
 
     /// The full operating point at `vd`; the charge only when `with_charge`.
     fn evaluate(&self, vd: f64, gmin: f64, with_charge: bool) -> OperatingPoint {
         let (cd, gd) = self.current(vd, gmin);
         let (q, c) = if with_charge && self.has_charge() {
-            let (qd, cdep) = self.depletion(vd);
+            let (qd, cdep) = self.depletion.charge(vd);
             (self.model.tt * cd + qd, self.model.tt * gd + cdep)
         } else {
             (0.0, 0.0)
@@ -515,22 +486,6 @@ mod tests {
             );
             assert!((c - mid.c).abs() <= 1e-5 * mid.c.abs() + 1e-24, "c at {vd}");
         }
-    }
-
-    #[test]
-    fn depletion_charge_is_smooth_at_fc_vj() {
-        let d = diode(DiodeModel {
-            cjo: 1e-12,
-            vj: 0.7,
-            m: 0.33,
-            fc: 0.5,
-            ..DiodeModel::default()
-        });
-        let limit = 0.35;
-        let (q1, c1) = d.depletion(limit - 1e-12);
-        let (q2, c2) = d.depletion(limit);
-        assert!((q1 - q2).abs() < 1e-22, "{q1} {q2}");
-        assert!((c1 - c2).abs() < 1e-20, "{c1} {c2}");
     }
 
     #[test]

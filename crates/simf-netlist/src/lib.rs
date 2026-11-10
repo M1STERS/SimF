@@ -14,13 +14,14 @@
 
 mod ast;
 mod build;
+mod models;
 mod parser;
 mod value;
 mod waveform;
 
 pub use ast::{
     Analysis, AnalysisCommand, Element, ElementKind, InitialCondition, InitialTarget, ModelDef,
-    Netlist, OptionEntry, SourceSpec, WaveformSpec,
+    Netlist, OptionEntry, SourceSpec, SwitchControl, WaveformSpec,
 };
 pub use build::{BuildError, RunError, Simulation, simulate};
 pub use parser::{ParseError, parse};

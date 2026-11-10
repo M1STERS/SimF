@@ -17,8 +17,9 @@
 
 - **simf-core**: the engine. It must not depend on file formats or user interfaces.
   Its `elements` are the ideal primitives (R, C, L, K, sources).
-- **simf-devices**: semiconductor models (the diode so far), from their published
-  equations.
+- **simf-devices**: semiconductor models from their published equations: the diode,
+  the Gummel-Poon bipolar transistor, the level-1 MOSFET, and the voltage- and
+  current-controlled switches.
 - **simf-netlist**: turns SPICE text into a `Circuit` and runs its analyses.
 - **simf-io**: waveform file formats.
 - **simf-cli**: the `simf` command.
@@ -77,6 +78,14 @@ Nonlinear devices also implement:
   linearization predicts must be within tolerance of the current it was linearized
   at.
 
+A transistor is written as currents between its (internal) nodes, each a function of
+a few controlling voltages: for a BJT, base-emitter, base-collector and
+collector-emitter currents that depend on `vbe` and `vbc`. The `Branch` helper in
+`simf-devices` reserves the slots of one such current and stamps its linearization
+`i(v*) + Σ g_k·(v_k - v_k*)`, so a device only computes currents and their partial
+derivatives. The equations are written for NPN and NMOS devices; PNP and PMOS negate
+the voltages and currents, which leaves the derivatives unchanged.
+
 Because the set of slots is fixed after setup, the matrix sparsity pattern never
 changes. A sparse solver can therefore analyze the pattern once and only refactor the
 numbers on each iteration.
@@ -106,10 +115,23 @@ because MNA columns have very different scales: a capacitor at a tiny time step 
   logarithmic step that follows the exponential. An iteration in which anything was
   limited is not converged.
 
+Each device limits its own voltages, as SPICE3 does: the BJT uses `pnjlim` on `vbe`
+and `vbc`; the MOSFET uses `fetlim` on the gate voltage, `limvds` on the drain voltage
+and `pnjlim` on the bulk junction of the source side.
+
+A switch has a state instead of a voltage to limit. It follows the iterates (on above
+`VT+VH`, off below `VT-VH`, unchanged in between), and an iteration in which a switch
+changed state is not converged. A solve from scratch first settles the state without
+hysteresis, from the `on`/`off` keyword, as SPICE3's `MODEINITFIX` phase does. Every
+time step starts from the state of the last accepted time point, so a rejected step
+leaves no trace.
+
 An iteration has converged when every unknown changed by less than
 `reltol·|x| + vntol` (voltages) or `+ abstol` (currents), nothing was limited, and every
-device's `converged()` agrees. A reported device current is the model's current at the
-final solution.
+device's `converged()` agrees. Transistors test their conduction currents only (collector
+and base, drain and bulk): charging currents are differences of terms that grow as
+1/step, so at tiny steps their rounding alone would exceed `abstol`. A reported device
+current is the model's current at the final solution.
 
 A DC solution from scratch (`.op`, the first point of `.dc`, the start of a `.tran`)
 tries, in order, as SPICE does:
@@ -139,7 +161,18 @@ i(v) ≈ [cd(v*) + a0·q(v*) + rest] + [gd(v*) + a0·C(v*)]·(v - v*)
 ```
 
 `accept()` commits `q` at the accepted solution, and `truncation_step()` estimates the
-truncation error of `q` like any capacitor's charge.
+truncation error of `q` like any capacitor's charge. Every charge of a device counts
+there. (SPICE3 leaves out the BJT's external base-collector charge.)
+
+Two charges need more than that:
+
+- A charge that depends on two voltages stamps both derivatives. The BJT's
+  base-emitter diffusion charge `TF·Ibe/qb` depends on `vbc` through the base charge
+  `qb`, so it adds `a0·∂q/∂vbc` between the base-emitter current and `vbc`.
+- Meyer's gate capacitances of the MOSFET are not derivatives of a charge. As in
+  SPICE3, the gate charge is integrated step by step,
+  `q(n+1) = q(n) + ½·(C(n) + C(n+1))·(v(n+1) - v(n))`, so the device also keeps the
+  gate voltages and capacitances of the last accepted point.
 
 ## Topology checks
 

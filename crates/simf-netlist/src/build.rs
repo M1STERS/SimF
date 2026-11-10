@@ -2,12 +2,12 @@ use simf_core::elements::{
     Capacitor, Cccs, Ccvs, CurrentSource, Inductor, MutualInductance, Resistor, Vccs, Vcvs,
     VoltageSource,
 };
-use std::collections::HashMap;
 
 use simf_core::{Circuit, Dataset, Device, IntegrationMethod, SimError, SimOptions, Simulator};
-use simf_devices::{Diode, DiodeModel};
+use simf_devices::{Bjt, Diode, MosGeometry, Mosfet, Switch, SwitchKind};
 
-use crate::ast::{AnalysisCommand, ElementKind, InitialTarget, Netlist};
+use crate::ast::{AnalysisCommand, ElementKind, InitialTarget, Netlist, SwitchControl};
+use crate::models::Models;
 use crate::value::parse_value;
 use crate::waveform::WaveformDefaults;
 
@@ -68,7 +68,7 @@ impl Netlist {
     /// Creates the circuit described by the elements.
     pub fn build(&self) -> Result<Circuit, BuildError> {
         let defaults = self.waveform_defaults();
-        let models = self.diode_models()?;
+        let models = Models::read(&self.models)?;
         let mut circuit = Circuit::new();
         for element in &self.elements {
             let device = self.build_device(
@@ -86,37 +86,6 @@ impl Netlist {
                 })?;
         }
         Ok(circuit)
-    }
-
-    /// The `.model`s of diodes, by lowercased name.
-    fn diode_models(&self) -> Result<HashMap<String, DiodeModel>, BuildError> {
-        let mut models = HashMap::new();
-        for def in self.models.iter().filter(|m| m.kind == "d") {
-            let error = |reason: String| BuildError {
-                line: def.line,
-                error: SimError::InvalidParameter {
-                    device: format!(".model {}", def.name),
-                    reason,
-                },
-            };
-            let mut model = DiodeModel::default();
-            for (key, value) in &def.parameters {
-                if is_model_part_information(key) {
-                    continue;
-                }
-                let number = parse_value(value)
-                    .ok_or_else(|| error(format!("`{key}` needs a number, found `{value}`")))?;
-                model.set(key, number).map_err(error)?;
-            }
-            model.validate().map_err(error)?;
-            if models
-                .insert(def.name.to_ascii_lowercase(), model)
-                .is_some()
-            {
-                return Err(error("is defined more than once".into()));
-            }
-        }
-        Ok(models)
     }
 
     /// The times SPICE3's waveform defaults come from: those of the first `.tran`.
@@ -203,7 +172,7 @@ impl Netlist {
         name: &str,
         kind: &ElementKind,
         defaults: WaveformDefaults,
-        diode_models: &HashMap<String, DiodeModel>,
+        models: &Models,
     ) -> Result<Box<dyn Device>, SimError> {
         let mut node = |n: &str| circuit.node(n);
         Ok(match kind {
@@ -244,20 +213,92 @@ impl Netlist {
                 area,
                 off,
             } => {
-                let parameters = match diode_models.get(&model.to_ascii_lowercase()) {
-                    Some(parameters) => parameters.clone(),
-                    // A diode model named `D` without a `.model` line has every SPICE3
-                    // default, as schematics use it.
-                    None if model.eq_ignore_ascii_case("d") => DiodeModel::default(),
-                    None => {
+                let parameters = models.diode(name, model)?;
+                let diode = Diode::new(name, node(p), node(n), parameters, *area)?;
+                Box::new(if *off { diode.off() } else { diode })
+            }
+            ElementKind::Bjt { fields, area, off } => {
+                let (nodes, model, extra) = split_bjt_fields(name, fields, models)?;
+                let area = match (extra, area) {
+                    (None, None) => 1.0,
+                    (None, Some(area)) => *area,
+                    (Some(text), None) => {
+                        parse_value(text).ok_or_else(|| SimError::InvalidParameter {
+                            device: name.to_string(),
+                            reason: format!(
+                                "expected an area factor after the model, found `{text}`"
+                            ),
+                        })?
+                    }
+                    (Some(_), Some(_)) => {
                         return Err(SimError::InvalidParameter {
                             device: name.to_string(),
-                            reason: format!("there is no diode `.model {model}` in the netlist"),
+                            reason: "the area is given twice".into(),
                         });
                     }
                 };
-                let diode = Diode::new(name, node(p), node(n), parameters, *area)?;
-                Box::new(if *off { diode.off() } else { diode })
+                let terminals = (node(&nodes[0]), node(&nodes[1]), node(&nodes[2]));
+                let substrate = nodes.get(3).map(|s| node(s));
+                let bjt = Bjt::new(name, terminals, substrate, models.bjt(name, model)?, area)?;
+                Box::new(if *off { bjt.off() } else { bjt })
+            }
+            ElementKind::Mosfet {
+                nodes,
+                model,
+                geometry,
+                off,
+            } => {
+                let mut g = MosGeometry::default();
+                for (key, value) in geometry {
+                    let field = match key.as_str() {
+                        "l" => &mut g.l,
+                        "w" => &mut g.w,
+                        "ad" => &mut g.ad,
+                        "as" => &mut g.r#as,
+                        "pd" => &mut g.pd,
+                        "ps" => &mut g.ps,
+                        "nrd" => &mut g.nrd,
+                        "nrs" => &mut g.nrs,
+                        other => {
+                            return Err(SimError::InvalidParameter {
+                                device: name.to_string(),
+                                reason: format!("`{other}` is not a MOSFET instance parameter"),
+                            });
+                        }
+                    };
+                    *field = *value;
+                }
+                let terminals = (
+                    node(&nodes[0]),
+                    node(&nodes[1]),
+                    node(&nodes[2]),
+                    node(&nodes[3]),
+                );
+                let mosfet = Mosfet::new(name, terminals, models.mosfet(name, model)?, &g)?;
+                Box::new(if *off { mosfet.off() } else { mosfet })
+            }
+            ElementKind::Switch {
+                p,
+                n,
+                control,
+                model,
+                on,
+            } => {
+                let switch = match control {
+                    SwitchControl::Voltage { p: cp, n: cn } => Switch::voltage_controlled(
+                        name,
+                        (node(p), node(n)),
+                        (node(cp), node(cn)),
+                        models.switch(name, model, SwitchKind::Voltage)?,
+                    )?,
+                    SwitchControl::Current(source) => Switch::current_controlled(
+                        name,
+                        (node(p), node(n)),
+                        source,
+                        models.switch(name, model, SwitchKind::Current)?,
+                    )?,
+                };
+                Box::new(if *on { switch.initially_on() } else { switch })
             }
             ElementKind::Coupling { inductors, k } => {
                 let resolved = inductors
@@ -377,10 +418,31 @@ impl Netlist {
     }
 }
 
-/// `.model` parameters that only describe the part (ratings, manufacturer) and do not
-/// affect the simulation.
-fn is_model_part_information(key: &str) -> bool {
-    matches!(key, "iave" | "vpk" | "ipk" | "irms" | "mfg" | "type" | "pn")
+/// Splits the fields of `Qname c b e [s] model [area]` into the nodes, the model name
+/// and the area text. As in SPICE3, the fourth field is the model if a BJT `.model` has
+/// that name, and the substrate node otherwise.
+fn split_bjt_fields<'a>(
+    name: &str,
+    fields: &'a [String],
+    models: &Models,
+) -> Result<(&'a [String], &'a str, Option<&'a str>), SimError> {
+    let substrate = match fields.get(4) {
+        _ if models.is_bjt(&fields[3]) => false,
+        Some(fifth) => models.is_bjt(fifth) || parse_value(fifth).is_none(),
+        None => false,
+    };
+    let nodes = if substrate { 4 } else { 3 };
+    let model = &fields[nodes];
+    match &fields[nodes + 1..] {
+        [] => Ok((&fields[..nodes], model, None)),
+        [area] => Ok((&fields[..nodes], model, Some(area))),
+        [_, extra, ..] => Err(SimError::InvalidParameter {
+            device: name.to_string(),
+            reason: format!(
+                "unexpected `{extra}`; expected `Qname c b e [substrate] model [area] [off]`"
+            ),
+        }),
+    }
 }
 
 /// Builds the circuit and runs every analysis in file order.
@@ -650,6 +712,85 @@ mod tests {
     }
 
     #[test]
+    fn bjts_find_their_model_and_substrate() {
+        let src = |q: &str| {
+            format!(
+                "t\nVCC cc 0 5\nVB in 0 1\nRB in b 10k\nRC cc c 1k\nVS s 0 0\n{q}\n\
+                 .model qn NPN(Is=1e-15 Bf=100 Vceo=40 Icrating=200m mfg=x)\n.op\n"
+            )
+        };
+        let ic = |q: &str| {
+            let ds = run(&src(q)).remove(0);
+            ds.signal("Ic(Q1)").unwrap().values[0]
+        };
+        let base = ic("Q1 c b 0 qn");
+        assert!(base > 1e-4 && base < 1e-2, "{base}");
+        // A substrate node: same result (no CJS), and Is is reported.
+        let ds = run(&src("Q1 c b 0 s qn")).remove(0);
+        assert!((ds.signal("Ic(Q1)").unwrap().values[0] - base).abs() < 1e-9 * base);
+        assert_eq!(ds.signal("Is(Q1)").unwrap().values[0], 0.0);
+        // Area 2 doubles IS: Vt·ln(2) = 18 mV less base-emitter voltage, so about 6 %
+        // more base current through the 0.3 V across RB.
+        let doubled = ic("Q1 c b 0 qn 2");
+        assert!(
+            doubled > 1.04 * base && doubled < 1.08 * base,
+            "{doubled} {base}"
+        );
+        assert_eq!(ic("Q1 c b 0 qn area=2"), doubled);
+        let error = |q: &str| simulate(&parse(&src(q)).unwrap()).unwrap_err().to_string();
+        assert!(error("Q1 c b 0 nomodel").contains("no NPN or PNP `.model nomodel`"));
+        assert!(error("Q1 c b 0 nomodel 2").contains("no NPN or PNP `.model nomodel`"));
+        assert!(error("Q1 c b 0 qn 2 3").contains("unexpected `3`"));
+        assert!(error("Q1 c b 0 qn 2 area=2").contains("area is given twice"));
+        let err = simulate(&parse("t\nQ1 c b 0 qn\n.model qn NPN(Rco=10)\n.op\n").unwrap())
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.starts_with("line 3:") && err.contains("`rco` is not a SPICE3"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn switches_use_their_model() {
+        // 2.5 V is inside the band: `on` decides. W1 sees -1 mA through V3 (on above -2 mA).
+        let ds = run(
+            "t\nV1 c 0 2.5\nV2 in 0 1\nR1 in a 990\nS1 a 0 c 0 smod\nR2 in b 990\n\
+             S2 b 0 c 0 smod on\nV3 d 0 1\nR3 d 0 1k\nR4 in e 990\nW1 e 0 V3 wmod\n\
+             .model smod SW(Ron=10 Roff=1Meg Vt=2.5 Vh=0.5)\n.model wmod CSW(Ron=10 It=-2m)\n.op\n",
+        )
+        .remove(0);
+        let v = |n: &str| ds.signal(n).unwrap().values[0];
+        assert!((v("V(a)") - 1e6 / (1e6 + 990.0)).abs() < 1e-9);
+        assert!((v("V(b)") - 0.01).abs() < 1e-9);
+        assert!((v("V(e)") - 0.01).abs() < 1e-9);
+        assert!((v("I(S2)") - 1e-3).abs() < 1e-12);
+        // ROFF defaults to 1/gmin.
+        let ds = run("t\nV1 c 0 0\nV2 in 0 1\nR1 in a 1\nS1 a 0 c 0 smod\n.model smod SW\n.op\n")
+            .remove(0);
+        assert!((ds.signal("I(S1)").unwrap().values[0] - 1e-12).abs() < 1e-20);
+    }
+
+    #[test]
+    fn switch_model_errors() {
+        let error = |src: &str| simulate(&parse(src).unwrap()).unwrap_err().to_string();
+        let err = error("t\nV1 c 0 1\nS1 c 0 c 0 smod\n.model smod SW(Vh=-1)\n.op\n");
+        assert!(
+            err.starts_with("line 4:") && err.contains("smooth transition"),
+            "{err}"
+        );
+        let err = error("t\nV1 c 0 1\nS1 c 0 c 0 smod\n.model smod SW(Lser=1n)\n.op\n");
+        assert!(err.contains("`lser` is not a SPICE3"), "{err}");
+        let err = error("t\nV1 c 0 1\nS1 c 0 c 0 wmod\n.model wmod CSW\n.op\n");
+        assert!(
+            err.contains("is a CSW model, but S1 needs a SW model"),
+            "{err}"
+        );
+        let err = error("t\nV1 c 0 1\nW1 c 0 Vnone wmod\n.model wmod CSW\n.op\n");
+        assert!(err.contains("Vnone"), "{err}");
+    }
+
+    #[test]
     fn diode_model_errors_point_at_the_model() {
         let error = |src: &str| simulate(&parse(src).unwrap()).unwrap_err().to_string();
         let err = error("t\nV1 a 0 1\nD1 a 0 dmod\n.model dmod D(Is=1n Ikf=1)\n.op\n");
@@ -666,7 +807,13 @@ mod tests {
         assert!(err.contains("`is` needs a number"), "{err}");
         let err = error("t\nV1 a 0 1\nD1 a 0 nomodel\n.op\n");
         assert!(
-            err.starts_with("line 3:") && err.contains("no diode `.model nomodel`"),
+            err.starts_with("line 3:") && err.contains("no D `.model nomodel`"),
+            "{err}"
+        );
+        let err = error("t\nV1 a 0 1\nD1 a 0 smod\n.model smod sw\n.op\n");
+        assert!(
+            err.starts_with("line 3:")
+                && err.contains("`.model smod` is a SW model, but D1 needs a D model"),
             "{err}"
         );
         let err = error("t\nV1 a 0 1\nD1 a 0 dmod\n.model dmod D\n.model DMOD D\n.op\n");

@@ -8,19 +8,25 @@ components easy to create, use every CPU core and, optionally, the GPU. The mode
 follow the published equations and SPICE3 practice.
 
 > **Status: early development.** Phases 1 (linear DC analysis) and 2 (transient
-> analysis) are done, and Phase 3a (Newton-Raphson for nonlinear devices, and the
-> diode). SimF solves DC operating points, DC sweeps and transients. Transistors,
-> switches, subcircuits and AC analysis come next. See the
+> analysis) are done, and Phases 3a and 3b (Newton-Raphson for nonlinear devices;
+> diodes, bipolar transistors, MOSFETs and switches). SimF solves DC operating points,
+> DC sweeps and transients. Subcircuits, parameters and AC analysis come next. See the
 > [roadmap](docs/src/roadmap.md).
 
 ## What works today
 
 - Netlists in LTspice-flavored SPICE: `R`, `C`, `L` (with `Rser`), `K`, `V`, `I`, `E`,
-  `G`, `F`, `H`, `D`; `PULSE`, `SIN`, `EXP` and `PWL` sources; `.model` (diodes),
-  `.op`, `.dc`, `.tran` (with `uic`), `.ic`, `.nodeset`, `.options`; SPICE number
-  suffixes (`1k`, `4.7u`, `1Meg`...).
+  `G`, `F`, `H`, `D`, `Q`, `M`, `S`, `W`; `PULSE`, `SIN`, `EXP` and `PWL` sources;
+  `.model` (`D`, `NPN`, `PNP`, `NMOS`, `PMOS`, `SW`, `CSW`), `.op`, `.dc`, `.tran`
+  (with `uic`), `.ic`, `.nodeset`, `.options`; SPICE number suffixes (`1k`, `4.7u`,
+  `1Meg`...).
 - The SPICE3 diode: saturation current, emission coefficient, series resistance,
   junction and diffusion capacitance, reverse breakdown.
+- The Gummel-Poon bipolar transistor: Early effect, high injection, leakage currents,
+  current-dependent base resistance, junction and diffusion charges.
+- The level-1 MOSFET (Shichman-Hodges): body effect, channel-length modulation, bulk
+  diodes, junction and overlap capacitances, Meyer's gate capacitance.
+- Voltage- and current-controlled switches with hysteresis.
 - Newton-Raphson with SPICE3's junction limiting, and gmin and source stepping when a
   DC solution does not converge on its own.
 - Transient analysis with the trapezoidal rule, Gear-2 or Backward Euler, step size
@@ -67,7 +73,7 @@ cargo run --release -p simf-cli -- run tests/circuits/tran_rlc_underdamped/circu
 | Path | Contents |
 | --- | --- |
 | `crates/simf-core` | The engine: circuit model, MNA equations, solvers, analyses, ideal elements |
-| `crates/simf-devices` | Semiconductor models (the SPICE3 diode so far) |
+| `crates/simf-devices` | Semiconductor models: SPICE3 diode, Gummel-Poon BJT, level-1 MOSFET, switches |
 | `crates/simf-netlist` | SPICE netlist parser and runner |
 | `crates/simf-io` | `.raw` (LTspice/ngspice) reader and writer, CSV output |
 | `crates/simf-cli` | The `simf` command-line tool |
