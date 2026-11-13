@@ -2,8 +2,8 @@
 //!
 //! The SimF simulation engine. It builds circuit equations with Modified Nodal
 //! Analysis (MNA), solves them with a pluggable [`solver::LinearSolver`], and runs
-//! analyses: DC operating point, DC sweep and transient (AC comes later), for linear
-//! and nonlinear circuits.
+//! analyses: DC operating point, DC sweep, transient and AC, for linear and nonlinear
+//! circuits.
 //!
 //! ## How the pieces fit
 //!
@@ -28,6 +28,13 @@
 //! keeps the history of its charge or flux ([`StateHistory`]) and estimates its local
 //! truncation error, which sets the step size; source corners are hit exactly as
 //! breakpoints.
+//!
+//! ## AC analysis
+//!
+//! [`Simulator::ac`] linearizes the circuit around its operating point and solves
+//! `(G + jω·C)·x = b` for the phasors of every unknown at each frequency of an
+//! [`AcSweep`]. `G` is the Jacobian the DC analysis already builds; devices add their
+//! capacitances and the sources' AC values in [`Device::load_ac`].
 
 mod analysis;
 mod circuit;
@@ -42,13 +49,14 @@ pub mod solver;
 mod topology;
 pub mod waveform;
 
-pub use analysis::{DcStrategy, DcSweep, Simulator, Transient};
+pub use analysis::{AcScale, AcSweep, DcStrategy, DcSweep, Simulator, Transient};
 pub use circuit::{Circuit, NodeId};
 pub use dataset::{AnalysisKind, Dataset, Signal, SignalKind};
 pub use device::{
-    DcEdge, Device, IndependentSource, Iteration, LoadContext, Mode, SetupContext, Slot, Solution,
-    Stamper,
+    AcContext, AcSolution, AcStamper, DcEdge, Device, IndependentSource, Iteration, LoadContext,
+    Mode, SetupContext, Slot, Solution, Stamper,
 };
 pub use error::SimError;
 pub use integration::{Integration, IntegrationMethod, StateHistory};
+pub use num_complex::Complex64;
 pub use options::SimOptions;

@@ -1,0 +1,11 @@
+* Op-amp macromodel: follower step response, slew-limited and small-signal
+* A 2 V step (slew rate 0.5 V/us) and then a 20 mV step, into 2k and 100 pF.
+VCC vcc 0 5
+VIN in 0 PWL(0 0.5 5u 0.5 5.1u 2.5 25u 2.5 25.1u 2.52 35u 2.52 35.1u 0.5)
+X1 in out vcc 0 out OPAMP_BOYLE
+RL out 0 2k
+CL out 0 100p
+.lib opamp_boyle.lib
+.tran 0 50u 0 20n
+.options reltol=1e-6
+.end

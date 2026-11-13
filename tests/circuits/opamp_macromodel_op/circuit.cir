@@ -1,0 +1,11 @@
+* Op-amp macromodel (SimF's own Boyle-type model): non-inverting amplifier, gain 2
+VCC vcc 0 5
+VIN in 0 1
+X1 in fb vcc 0 out OPAMP_BOYLE
+R1 out fb 10k
+R2 fb 0 10k
+RL out 0 2k
+.lib opamp_boyle.lib
+.op
+.options reltol=1e-6
+.end

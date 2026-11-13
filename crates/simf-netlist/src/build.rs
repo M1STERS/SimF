@@ -1,12 +1,14 @@
 use simf_core::elements::{
-    Capacitor, Cccs, Ccvs, CurrentSource, Inductor, MutualInductance, Resistor, Vccs, Vcvs,
-    VoltageSource,
+    Capacitor, Cccs, Ccvs, CurrentSource, Inductor, MutualInductance, PolyInputs, PolySource,
+    Resistor, Vccs, Vcvs, VoltageSource,
 };
 
 use simf_core::{Circuit, Dataset, Device, IntegrationMethod, SimError, SimOptions, Simulator};
 use simf_devices::{Bjt, Diode, MosGeometry, Mosfet, Switch, SwitchKind};
 
-use crate::ast::{AnalysisCommand, ElementKind, InitialTarget, Netlist, SwitchControl};
+use crate::ast::{
+    AnalysisCommand, ElementKind, InitialTarget, Netlist, PolyControls, PolyOutput, SwitchControl,
+};
 use crate::models::Models;
 use crate::value::parse_value;
 use crate::waveform::WaveformDefaults;
@@ -29,7 +31,7 @@ pub enum RunError {
     #[error(transparent)]
     Build(#[from] BuildError),
     /// There is nothing to run.
-    #[error("the netlist has no analysis command; add `.op`, `.dc` or `.tran`")]
+    #[error("the netlist has no analysis command; add `.op`, `.dc`, `.tran` or `.ac`")]
     NoAnalysis,
     /// An `.options` value could not be read.
     #[error("line {line}: option `{name}` needs {expected}")]
@@ -355,6 +357,41 @@ impl Netlist {
                 control,
                 *transresistance,
             )?),
+            ElementKind::Poly {
+                p,
+                n,
+                output,
+                controls,
+                coefficients,
+            } => {
+                let inputs = match controls {
+                    PolyControls::Voltages(pairs) => PolyInputs::Voltages(
+                        pairs.iter().map(|(cp, cn)| (node(cp), node(cn))).collect(),
+                    ),
+                    PolyControls::Currents(sources) => PolyInputs::Currents(sources.clone()),
+                };
+                let output = match output {
+                    PolyOutput::Voltage => simf_core::elements::PolyOutput::Voltage,
+                    PolyOutput::Current => simf_core::elements::PolyOutput::Current,
+                };
+                // As in SPICE2, a single coefficient of a one-dimensional polynomial is
+                // the linear term, so `POLY(1)` can write a plain gain.
+                let linear;
+                let coefficients = match (controls.len(), &coefficients[..]) {
+                    (1, [gain]) => {
+                        linear = [0.0, *gain];
+                        &linear[..]
+                    }
+                    _ => &coefficients[..],
+                };
+                Box::new(PolySource::new(
+                    name,
+                    (node(p), node(n)),
+                    output,
+                    inputs,
+                    coefficients,
+                )?)
+            }
         })
     }
 
@@ -381,6 +418,24 @@ impl Netlist {
                     "`{}`: {what} only applies to a `.tran` with `uic`, so it is ignored and the transient starts from the operating point; use `.ic V(node)=...` or add `uic`",
                     element.name
                 ));
+            }
+        }
+        // An AC analysis applies only the sources' AC values.
+        let has_stimulus = self.elements.iter().any(|element| {
+            matches!(
+                &element.kind,
+                ElementKind::VoltageSource { value, .. } | ElementKind::CurrentSource { value, .. }
+                    if value.ac.is_some()
+            )
+        });
+        if !has_stimulus {
+            for analysis in &self.analyses {
+                if matches!(analysis.command, AnalysisCommand::Ac(_)) {
+                    warnings.push(format!(
+                        "line {}: no source has an `AC` value, so every result of `.ac` is zero; add one to the input source, such as `V1 in 0 AC 1`",
+                        analysis.line
+                    ));
+                }
             }
         }
         for entry in &self.options {
@@ -493,6 +548,7 @@ pub fn simulate(netlist: &Netlist) -> Result<Simulation, RunError> {
                         .extend(initial_voltages.iter().cloned());
                     simulator.transient(&spec)
                 }
+                AnalysisCommand::Ac(sweep) => simulator.ac(sweep),
             };
             result.map_err(|error| RunError::Analysis {
                 line: analysis.line,
@@ -539,6 +595,81 @@ mod tests {
     fn missing_analysis() {
         let netlist = parse("t\nV1 a 0 1\nR1 a 0 1k\n").unwrap();
         assert_eq!(simulate(&netlist).unwrap_err(), RunError::NoAnalysis);
+    }
+
+    #[test]
+    fn ac_analysis_of_a_netlist() {
+        // An RC low-pass with its corner at 1 kHz, inside a subcircuit with parameters;
+        // the sweep is an expression too.
+        let source = "t
+.param fc=1k
+.subckt lowpass in out params: r=1k
+R1 in out {r}
+C1 out 0 {1/(2*pi*r*fc)}
+.ends
+V1 in 0 2 AC 1
+X1 in out lowpass
+.ac dec 1 {fc/10} {fc*10}
+";
+        let simulation = simulate(&parse(source).unwrap()).unwrap();
+        assert!(simulation.warnings.is_empty(), "{:?}", simulation.warnings);
+        let ds = &simulation.datasets[0];
+        assert_eq!(ds.analysis, simf_core::AnalysisKind::Ac);
+        let frequency = &ds.axis.as_ref().unwrap().values;
+        assert_eq!(frequency.len(), 3);
+        assert!((frequency[1] - 1e3).abs() < 1e-9, "{frequency:?}");
+        // At the corner: 1/√2 at -45 degrees, whatever the DC value of the source.
+        let out = ds.signal("V(out)").unwrap().complex(1);
+        assert!((out.norm() - 0.5f64.sqrt()).abs() < 1e-12, "{out}");
+        assert!((out.arg().to_degrees() + 45.0).abs() < 1e-9, "{out}");
+        let current = ds.signal("I(X1:C1)").unwrap().complex(1);
+        assert!(
+            (current.norm() - 0.5f64.sqrt() / 1e3).abs() < 1e-15,
+            "{current}"
+        );
+
+        // AC and other analyses in one netlist.
+        let both = simulate(&parse(&format!("{source}.op\n")).unwrap()).unwrap();
+        assert_eq!(both.datasets.len(), 2);
+        assert_eq!(both.datasets[1].signal("V(out)").unwrap().values, vec![2.0]);
+    }
+
+    #[test]
+    fn ac_without_a_stimulus_is_a_warning() {
+        let simulation =
+            simulate(&parse("t\nV1 in 0 1\nR1 in out 1k\nC1 out 0 1u\n.ac dec 1 1 10\n").unwrap())
+                .unwrap();
+        assert_eq!(simulation.warnings.len(), 1, "{:?}", simulation.warnings);
+        assert!(
+            simulation.warnings[0].starts_with("line 5: no source has an `AC` value"),
+            "{:?}",
+            simulation.warnings
+        );
+        let out = simulation.datasets[0].signal("V(out)").unwrap();
+        assert!(out.values.iter().all(|&v| v == 0.0), "{out:?}");
+    }
+
+    #[test]
+    fn ac_errors_carry_the_line() {
+        for (source, expected) in [
+            (
+                "t\nV1 a 0 AC 1\nR1 a 0 1k\n.ac dec 10 0 1k\n",
+                "line 4: invalid sweep: the start frequency must be positive, got 0 Hz",
+            ),
+            (
+                "t\nV1 a 0 AC 1\nR1 a 0 1k\n.ac lin 5 1k 10\n",
+                "line 4: invalid sweep: the stop frequency (10 Hz) is below the start frequency (1000 Hz)",
+            ),
+        ] {
+            let err = simulate(&parse(source).unwrap()).unwrap_err();
+            assert_eq!(err.to_string(), expected);
+        }
+        // A node only capacitors connect has no operating point to linearize around.
+        let err =
+            simulate(&parse("t\nV1 a 0 AC 1\nC1 a b 1u\nC2 b 0 1u\n.ac dec 1 1 10\n").unwrap())
+                .unwrap_err();
+        assert!(err.to_string().starts_with("line 5:"), "{err}");
+        assert!(err.to_string().contains("`b`"), "{err}");
     }
 
     #[test]
@@ -848,5 +979,50 @@ mod tests {
         let sim = simulate(&netlist).unwrap();
         assert_eq!(sim.warnings.len(), 1);
         assert!(sim.warnings[0].contains("modtrap"), "{:?}", sim.warnings);
+    }
+
+    #[test]
+    fn polynomial_sources_are_built() {
+        let op = run("t
+V1 a 0 3
+V2 b 0 5
+R1 a 0 3k
+R2 b 0 1k
+* The midpoint of two voltages, as op-amp macromodels compute it.
+E1 mid 0 POLY(2) (a,0) (b,0) 0 .5 .5
+* A single coefficient of a one-dimensional polynomial is the gain.
+E2 twice 0 POLY(1) (a,0) 2
+G1 0 prod POLY(2) (a,0) (b,0) 0 0 0 0 1m
+F1 0 sum POLY(2) V1 V2 0 1k 1k
+H1 square 0 POLY(1) V2 0 0 1Meg
+R3 mid 0 1k
+R4 twice 0 1k
+R5 prod 0 1k
+R6 sum 0 1
+R7 square 0 1k
+.op
+")
+        .remove(0);
+        let value = |name: &str| op.signal(name).unwrap().values[0];
+        let close = |name: &str, expected: f64| {
+            let actual = value(name);
+            assert!(
+                (actual - expected).abs() < 1e-9,
+                "{name} = {actual}, expected {expected}"
+            );
+        };
+        close("V(mid)", 4.0);
+        close("V(twice)", 6.0);
+        close("V(prod)", 15.0);
+        // 1000 · (I(V1) + I(V2)) = 1000 · (-1 mA - 5 mA) into 1 Ω
+        close("V(sum)", -6.0);
+        close("V(square)", 25.0);
+        close("I(G1)", 15e-3);
+
+        let err = simulate(&parse("t\nV1 a 0 1\nF1 a 0 POLY(1) R9 1\n.op\n").unwrap()).unwrap_err();
+        assert!(
+            err.to_string().contains("`R9` is not a voltage source"),
+            "{err}"
+        );
     }
 }

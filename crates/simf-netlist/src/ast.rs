@@ -1,4 +1,4 @@
-use simf_core::{DcSweep, Transient};
+use simf_core::{AcSweep, DcSweep, Transient};
 
 /// A parsed netlist, before it becomes a [`simf_core::Circuit`].
 #[derive(Debug, Clone, PartialEq)]
@@ -247,6 +247,53 @@ pub enum ElementKind {
         /// Transresistance in ohms.
         transresistance: f64,
     },
+    /// A SPICE2 polynomial source: `Ename p n POLY(n) (c1+,c1-) ... p0 p1 ...` (also
+    /// `G`), or `Fname p n POLY(n) V1 ... p0 p1 ...` (also `H`).
+    Poly {
+        /// Positive output node.
+        p: String,
+        /// Negative output node.
+        n: String,
+        /// Whether the polynomial sets the output voltage (`E`, `H`) or current.
+        output: PolyOutput,
+        /// What the polynomial is a function of.
+        controls: PolyControls,
+        /// The coefficients, in SPICE2's order.
+        coefficients: Vec<f64>,
+    },
+}
+
+/// What a polynomial source produces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PolyOutput {
+    /// A voltage between its nodes (`E`, `H`).
+    Voltage,
+    /// A current through it (`G`, `F`).
+    Current,
+}
+
+/// The variables of a polynomial source.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PolyControls {
+    /// Voltages between pairs of nodes (`E`, `G`).
+    Voltages(Vec<(String, String)>),
+    /// Currents through voltage sources (`F`, `H`).
+    Currents(Vec<String>),
+}
+
+impl PolyControls {
+    /// How many variables the polynomial has.
+    pub fn len(&self) -> usize {
+        match self {
+            Self::Voltages(pairs) => pairs.len(),
+            Self::Currents(sources) => sources.len(),
+        }
+    }
+
+    /// Whether there are no variables.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
 }
 
 /// An analysis command and the line it came from.
@@ -267,16 +314,21 @@ pub enum AnalysisCommand {
     Dc(DcSweep),
     /// `.tran [tstep] tstop [tstart [tmax]] [uic]`
     Tran(Transient),
+    /// `.ac dec|oct|lin N fstart fstop`
+    Ac(AcSweep),
 }
 
-/// The value of an independent source as written: an optional DC value and an optional
-/// waveform.
+/// The value of an independent source as written: an optional DC value, an optional
+/// waveform and an optional AC stimulus.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct SourceSpec {
     /// The DC value (`value` or `DC value`), if given.
     pub dc: Option<f64>,
     /// The waveform, if given.
     pub waveform: Option<WaveformSpec>,
+    /// The stimulus of an AC analysis (`AC magnitude [phase]`), if given: the
+    /// magnitude, and the phase in degrees.
+    pub ac: Option<(f64, f64)>,
 }
 
 impl SourceSpec {
@@ -284,7 +336,7 @@ impl SourceSpec {
     pub fn dc(value: f64) -> Self {
         Self {
             dc: Some(value),
-            waveform: None,
+            ..Self::default()
         }
     }
 }

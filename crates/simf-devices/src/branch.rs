@@ -10,8 +10,13 @@
 //!
 //! which is a voltage-controlled current source for each `g_k` plus a constant current.
 //! [`Branch`] reserves the matrix entries once and stamps that.
+//!
+//! In an AC analysis the same branch carries `Σ_k (g_k + jω·c_k)·v_k`, where `c_k` is
+//! the derivative of the charge stored on the branch with respect to `v_k`. The
+//! conductances are already in the matrix (the DC linearization at the operating
+//! point), so [`Branch::stamp_ac`] adds only the capacitances.
 
-use simf_core::{NodeId, SetupContext, Slot, Stamper};
+use simf_core::{AcSolution, AcStamper, Complex64, NodeId, SetupContext, Slot, Stamper};
 
 /// A controlling voltage: `V(p) - V(n)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,6 +37,7 @@ impl Port {
 pub(crate) struct Branch<const N: usize> {
     from: NodeId,
     to: NodeId,
+    ports: [Port; N],
     /// For each port: (from,p), (from,n), (to,p), (to,n).
     slots: [[Slot; 4]; N],
 }
@@ -42,6 +48,7 @@ impl<const N: usize> Branch<N> {
         Self {
             from: NodeId::GROUND,
             to: NodeId::GROUND,
+            ports: [Port::new(NodeId::GROUND, NodeId::GROUND); N],
             slots: [[Slot::NONE; 4]; N],
         }
     }
@@ -58,7 +65,12 @@ impl<const N: usize> Branch<N> {
                 ctx.slot(t, n),
             ]
         });
-        Self { from, to, slots }
+        Self {
+            from,
+            to,
+            ports,
+            slots,
+        }
     }
 
     /// Stamps `i ≈ current + Σ slopes[k]·(v_k - at[k])`: the current at the operating
@@ -76,6 +88,33 @@ impl<const N: usize> Branch<N> {
         s.add_rhs(self.from.row(), -constant);
         s.add_rhs(self.to.row(), constant);
     }
+
+    /// Stamps the capacitances of the branch for an AC analysis: `capacitances[k]` is
+    /// the derivative of the charge it stores with respect to the voltage of port `k`.
+    pub fn stamp_ac(&self, s: &mut AcStamper<'_>, capacitances: [f64; N]) {
+        for (slots, c) in self.slots.iter().zip(capacitances) {
+            s.add(slots[0], c);
+            s.add(slots[1], -c);
+            s.add(slots[2], -c);
+            s.add(slots[3], c);
+        }
+    }
+
+    /// The phasor of the current from `from` to `to` in the small-signal solution `x`,
+    /// for the admittance `g_k + jω·c_k` of each port. An unconnected branch carries
+    /// none.
+    pub fn current_ac(&self, x: AcSolution<'_>, admittances: [Complex64; N]) -> Complex64 {
+        self.ports
+            .iter()
+            .zip(admittances)
+            .map(|(port, y)| y * (x.voltage(port.p) - x.voltage(port.n)))
+            .sum()
+    }
+}
+
+/// The admittance `g + jω·c` of a conductance in parallel with a capacitance.
+pub(crate) fn admittance(g: f64, c: f64, omega: f64) -> Complex64 {
+    Complex64::new(g, omega * c)
 }
 
 /// The current the linearization `current + Σ slopes[k]·(v_k - at[k])` predicts at the

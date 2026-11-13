@@ -14,6 +14,8 @@
 
 mod ast;
 mod build;
+mod elaborate;
+mod expr;
 mod models;
 mod parser;
 mod value;
@@ -21,9 +23,9 @@ mod waveform;
 
 pub use ast::{
     Analysis, AnalysisCommand, Element, ElementKind, InitialCondition, InitialTarget, ModelDef,
-    Netlist, OptionEntry, SourceSpec, SwitchControl, WaveformSpec,
+    Netlist, OptionEntry, PolyControls, PolyOutput, SourceSpec, SwitchControl, WaveformSpec,
 };
 pub use build::{BuildError, RunError, Simulation, simulate};
-pub use parser::{ParseError, parse};
+pub use parser::{ParseError, included_files, parse, parse_file, parse_file_with_libraries};
 pub use value::parse_value;
 pub use waveform::WaveformDefaults;

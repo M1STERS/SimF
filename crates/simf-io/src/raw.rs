@@ -114,13 +114,28 @@ impl RawPlot {
         }
     }
 
-    /// Converts SimF results into a plot, using LTspice's names and flags.
+    /// Converts SimF results into a plot, using LTspice's names and flags. The results
+    /// of an AC analysis become a complex plot, in which the frequency is complex too
+    /// (with no imaginary part), as LTspice writes it.
     pub fn from_dataset(dataset: &Dataset, title: impl Into<String>) -> Self {
-        let mut flags = vec!["real", "double"];
+        let complex = dataset.signals.iter().any(|s| s.is_complex());
+        let mut flags = if complex {
+            vec!["complex"]
+        } else {
+            vec!["real", "double"]
+        };
         match dataset.analysis {
             AnalysisKind::OperatingPoint => {}
             AnalysisKind::DcSweep => flags.extend(["forward", "linear"]),
-            AnalysisKind::Transient | AnalysisKind::Ac => flags.push("forward"),
+            AnalysisKind::Transient => flags.push("forward"),
+            // The flag tells a viewer which frequency axis to start with.
+            AnalysisKind::Ac => {
+                let linear = dataset
+                    .axis
+                    .as_ref()
+                    .is_some_and(|axis| evenly_spaced(&axis.values));
+                flags.extend(["forward", if linear { "linear" } else { "log" }]);
+            }
         }
         flags.push("nocompression");
 
@@ -138,9 +153,31 @@ impl RawPlot {
                     kind: kind_name(s.kind).to_string(),
                 })
                 .collect(),
-            data: RawData::Real(signals.iter().map(|s| s.values.clone()).collect()),
+            data: if complex {
+                RawData::Complex(
+                    signals
+                        .iter()
+                        .map(|s| (0..s.values.len()).map(|p| s.complex(p)).collect())
+                        .collect(),
+                )
+            } else {
+                RawData::Real(signals.iter().map(|s| s.values.clone()).collect())
+            },
         }
     }
+}
+
+/// Whether three or more values are evenly spaced, as the frequencies of a linear
+/// sweep are (and those of a logarithmic sweep are not).
+fn evenly_spaced(values: &[f64]) -> bool {
+    let [first, second, ..] = values else {
+        return false;
+    };
+    let step = second - first;
+    values.len() >= 3
+        && values
+            .windows(2)
+            .all(|pair| ((pair[1] - pair[0]) - step).abs() <= 1e-9 * step.abs())
 }
 
 fn kind_name(kind: SignalKind) -> &'static str {
@@ -647,6 +684,61 @@ mod tests {
         assert_eq!(back[0].data, plot.data);
         assert_eq!(back[0].flags, vec!["real", "double", "forward"]);
         assert_eq!(back[0].variables, plot.variables);
+    }
+
+    #[test]
+    fn ac_datasets_become_complex_plots() {
+        use simf_core::{Signal, SignalKind};
+
+        let dataset = |frequencies: &[f64]| {
+            let mut axis = Signal::new("frequency", SignalKind::Frequency);
+            axis.values = frequencies.to_vec();
+            let mut out = Signal::new_complex("V(out)", SignalKind::Voltage);
+            let mut current = Signal::new_complex("I(R1)", SignalKind::Current);
+            for &f in frequencies {
+                out.push_complex(Complex64::new(1.0 / f, -0.5));
+                current.push_complex(Complex64::new(0.0, f * 1e-6));
+            }
+            Dataset {
+                analysis: AnalysisKind::Ac,
+                axis: Some(axis),
+                signals: vec![out, current],
+            }
+        };
+        let plot = RawPlot::from_dataset(&dataset(&[1.0, 10.0, 100.0]), "ac");
+        assert_eq!(plot.plotname, "AC Analysis");
+        assert_eq!(
+            plot.flags,
+            vec!["complex", "forward", "log", "nocompression"]
+        );
+        let kinds: Vec<_> = plot.variables.iter().map(|v| v.kind.as_str()).collect();
+        assert_eq!(kinds, vec!["frequency", "voltage", "device_current"]);
+
+        // Written and read back, nothing changes: the frequency is complex too.
+        let mut bytes = Vec::new();
+        write_raw(&plot, &mut bytes).unwrap();
+        let back = read_raw(&bytes).unwrap().remove(0);
+        assert_eq!(back.flags, plot.flags);
+        assert_eq!(back.data, plot.data);
+        assert_eq!(
+            back.complex("frequency").unwrap(),
+            &[1.0, 10.0, 100.0].map(|f| Complex64::new(f, 0.0))
+        );
+        assert_eq!(
+            back.complex("V(out)").unwrap()[1],
+            Complex64::new(0.1, -0.5)
+        );
+        assert!(back.real("V(out)").is_none());
+
+        // Evenly spaced frequencies are a linear sweep.
+        let plot = RawPlot::from_dataset(&dataset(&[100.0, 200.0, 300.0, 400.0]), "ac");
+        assert_eq!(
+            plot.flags,
+            vec!["complex", "forward", "linear", "nocompression"]
+        );
+        // One or two points say nothing about the spacing.
+        let plot = RawPlot::from_dataset(&dataset(&[100.0, 200.0]), "ac");
+        assert!(plot.has_flag("log"));
     }
 
     #[test]

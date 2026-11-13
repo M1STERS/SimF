@@ -36,6 +36,11 @@ enum Command {
         /// Do not print result tables.
         #[arg(short, long)]
         quiet: bool,
+        /// A folder to look in for files the netlist includes (`.include`, `.lib`) that
+        /// are not next to it, such as models downloaded from component vendors. Can be
+        /// given several times.
+        #[arg(long = "lib", value_name = "DIR")]
+        libraries: Vec<PathBuf>,
     },
 }
 
@@ -47,7 +52,8 @@ fn main() -> ExitCode {
             raw,
             csv,
             quiet,
-        } => run(&netlist, raw.as_deref(), csv.as_deref(), quiet),
+            libraries,
+        } => run(&netlist, raw.as_deref(), csv.as_deref(), quiet, &libraries),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -58,10 +64,15 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(path: &Path, raw: Option<&Path>, csv: Option<&Path>, quiet: bool) -> Result<()> {
-    let source =
-        std::fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?;
-    let netlist = simf_netlist::parse(&source).with_context(|| path.display().to_string())?;
+fn run(
+    path: &Path,
+    raw: Option<&Path>,
+    csv: Option<&Path>,
+    quiet: bool,
+    libraries: &[PathBuf],
+) -> Result<()> {
+    let netlist = simf_netlist::parse_file_with_libraries(path, libraries)
+        .with_context(|| path.display().to_string())?;
     let simulation =
         simf_netlist::simulate(&netlist).with_context(|| path.display().to_string())?;
     for warning in &simulation.warnings {
@@ -147,13 +158,21 @@ fn print_dataset(dataset: &Dataset) {
                 return;
             }
             let columns: Vec<_> = dataset.axis.iter().chain(&dataset.signals).collect();
+            // A complex signal (AC analysis) is shown as its magnitude and its phase.
+            let cell = |signal: &simf_core::Signal, p: usize| {
+                if signal.is_complex() {
+                    let value = signal.complex(p);
+                    format!(
+                        "{} @ {:.2} deg",
+                        format::engineering(value.norm(), signal.kind.unit()),
+                        value.arg().to_degrees()
+                    )
+                } else {
+                    format::engineering(signal.values[p], signal.kind.unit())
+                }
+            };
             let cells: Vec<Vec<String>> = (0..dataset.len())
-                .map(|p| {
-                    columns
-                        .iter()
-                        .map(|s| format::engineering(s.values[p], s.kind.unit()))
-                        .collect()
-                })
+                .map(|p| columns.iter().map(|s| cell(s, p)).collect())
                 .collect();
             let widths: Vec<usize> = columns
                 .iter()

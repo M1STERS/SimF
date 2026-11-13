@@ -1,0 +1,20 @@
+* AC: common-source amplifiers with an NMOS and a PMOS, 1 kHz to 10 GHz
+* Every SPICE3 level-1 parameter is written except CBD/CBS and RD/RS (giving them would
+* replace CJ*AD and RSH*NRD), NSUB (only used when VTO, GAMMA or PHI is missing) and TOX:
+* the gate has its overlap capacitances only.
+VDD dd 0 5
+VINN inn 0 DC 1.2 AC 1
+RGN inn gn 10k
+MN dn gn 0 0 NM L=1u W=8u AD=16p AS=16p PD=12u PS=12u NRD=0.5 NRS=0.5
+RDN dd dn 20k
+CLN dn 0 50f
+VINP inp 0 DC 3.7 AC 1
+RGP inp gp 10k
+MP dp gp dd dd PM L=1u W=20u AD=40p AS=40p PD=24u PS=24u NRD=0.5 NRS=0.5
+RDP dp 0 15k
+CLP dp 0 50f
+.model PM PMOS(LEVEL=1 VTO=-0.8 KP=50u GAMMA=0.5 PHI=0.7 LAMBDA=0.05 RSH=20 IS=1e-14 JS=0 PB=0.8 CGSO=2e-10 CGDO=2e-10 CGBO=1e-10 CJ=3e-4 MJ=0.5 CJSW=1.5e-9 MJSW=0.33 NSS=0 TPG=1 LD=0.1u UO=250 FC=0.5 KF=0 AF=1 TNOM=27)
+.model NM NMOS(LEVEL=1 VTO=0.7 KP=110u GAMMA=0.4 PHI=0.65 LAMBDA=0.04 RSH=20 IS=1e-14 JS=0 PB=0.8 CGSO=2e-10 CGDO=2e-10 CGBO=1e-10 CJ=2e-4 MJ=0.5 CJSW=1e-9 MJSW=0.33 NSS=0 TPG=1 LD=0.1u UO=600 FC=0.5 KF=0 AF=1 TNOM=27)
+.ac dec 10 1k 10G
+.options reltol=1e-6
+.end

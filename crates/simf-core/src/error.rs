@@ -104,7 +104,7 @@ pub enum SimError {
     NotSweepable(String),
 
     /// The sweep range is invalid.
-    #[error("invalid DC sweep: {0}")]
+    #[error("invalid sweep: {0}")]
     InvalidSweep(String),
 
     /// The transient analysis parameters are invalid.

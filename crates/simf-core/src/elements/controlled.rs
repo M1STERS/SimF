@@ -1,5 +1,8 @@
 use super::{VoltageBranch, finite};
-use crate::{DcEdge, Device, LoadContext, NodeId, SetupContext, SimError, Slot, Stamper};
+use crate::{
+    AcContext, AcSolution, Complex64, DcEdge, Device, LoadContext, NodeId, SetupContext, SimError,
+    Slot, Stamper,
+};
 
 /// Voltage-controlled voltage source (`E`): `V(p) - V(n) = gain · (V(cp) - V(cn))`.
 #[derive(Debug, Clone)]
@@ -69,6 +72,16 @@ impl Device for Vcvs {
 
     fn currents(&self, ctx: &LoadContext<'_>, out: &mut Vec<f64>) {
         out.push(ctx.x.unknown(self.branch.k));
+    }
+
+    fn currents_ac(
+        &self,
+        _ctx: &AcContext<'_>,
+        _omega: f64,
+        x: AcSolution<'_>,
+        out: &mut Vec<Complex64>,
+    ) {
+        out.push(x.unknown(self.branch.k));
     }
 }
 
@@ -140,6 +153,16 @@ impl Device for Vccs {
 
     fn currents(&self, ctx: &LoadContext<'_>, out: &mut Vec<f64>) {
         out.push(self.gm * (ctx.x.voltage(self.cp) - ctx.x.voltage(self.cn)));
+    }
+
+    fn currents_ac(
+        &self,
+        _ctx: &AcContext<'_>,
+        _omega: f64,
+        x: AcSolution<'_>,
+        out: &mut Vec<Complex64>,
+    ) {
+        out.push((x.voltage(self.cp) - x.voltage(self.cn)) * self.gm);
     }
 }
 
@@ -216,6 +239,16 @@ impl Device for Cccs {
     fn currents(&self, ctx: &LoadContext<'_>, out: &mut Vec<f64>) {
         out.push(self.gain * ctx.x.unknown(self.control_row));
     }
+
+    fn currents_ac(
+        &self,
+        _ctx: &AcContext<'_>,
+        _omega: f64,
+        x: AcSolution<'_>,
+        out: &mut Vec<Complex64>,
+    ) {
+        out.push(x.unknown(self.control_row) * self.gain);
+    }
 }
 
 /// Current-controlled voltage source (`H`): `V(p) - V(n) = r · I(control)`. `control`
@@ -284,5 +317,15 @@ impl Device for Ccvs {
 
     fn currents(&self, ctx: &LoadContext<'_>, out: &mut Vec<f64>) {
         out.push(ctx.x.unknown(self.branch.k));
+    }
+
+    fn currents_ac(
+        &self,
+        _ctx: &AcContext<'_>,
+        _omega: f64,
+        x: AcSolution<'_>,
+        out: &mut Vec<Complex64>,
+    ) {
+        out.push(x.unknown(self.branch.k));
     }
 }

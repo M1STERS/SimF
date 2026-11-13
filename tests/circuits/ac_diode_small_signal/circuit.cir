@@ -1,0 +1,14 @@
+* AC: small-signal model of a diode, forward biased (diffusion capacitance) and reverse biased (depletion capacitance)
+* D1 carries 0.44 mA: its 59 ohm resistance and its 1.7 nF diffusion capacitance (TT*gd)
+* make a corner at 1.6 MHz. D2 is at -5 V, where only its 3.6 pF depletion capacitance
+* is left: with RR it makes a corner at 44 MHz.
+VF f 0 DC 5 AC 1
+RF f a 10k
+D1 a 0 DAC
+VR r 0 DC -5 AC 1
+RR r k 1k
+D2 k 0 DAC
+.model DAC D(Is=1e-14 N=1 Rs=1 Cjo=10p Vj=0.75 M=0.5 Fc=0.5 TT=100n)
+.ac dec 10 1k 1G
+.options reltol=1e-6
+.end

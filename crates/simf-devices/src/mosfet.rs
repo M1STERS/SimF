@@ -1,11 +1,11 @@
 //! The SPICE3 level-1 MOSFET (Shichman-Hodges), with Meyer's gate capacitance.
 
 use simf_core::{
-    DcEdge, Device, Iteration, LoadContext, Mode, NodeId, SetupContext, SimError, Slot, Solution,
-    Stamper, StateHistory,
+    AcContext, AcSolution, AcStamper, Complex64, DcEdge, Device, Iteration, LoadContext, Mode,
+    NodeId, SetupContext, SimError, Slot, Solution, Stamper, StateHistory,
 };
 
-use crate::branch::{Branch, Port, close, predict};
+use crate::branch::{Branch, Port, admittance, close, predict};
 use crate::constants::{CHARGE, TEMPERATURE, THERMAL_VOLTAGE};
 use crate::limit::{critical_voltage, fetlim, limvds, pnjlim};
 
@@ -884,6 +884,15 @@ impl Mosfet {
         ]
     }
 
+    /// The small-signal model at the operating point `x`: the DC slopes, the bulk
+    /// junction capacitances, and the gate capacitances there (Meyer's plus the
+    /// overlaps), as in SPICE3.
+    fn small_signal(&self, x: Solution<'_>, gmin: f64) -> OperatingPoint {
+        let mut op = self.evaluate_dc(self.voltages(x), gmin);
+        self.add_charges(&mut op, true);
+        op
+    }
+
     /// The full operating point with charges at `x`, for accepting a time point.
     fn charges_at(&self, ctx: &LoadContext<'_>, initial: bool) -> OperatingPoint {
         let mut op = self.evaluate_dc(self.voltages(ctx.x), ctx.gmin);
@@ -1011,6 +1020,43 @@ impl Device for Mosfet {
 
     fn currents(&self, ctx: &LoadContext<'_>, out: &mut Vec<f64>) {
         out.extend_from_slice(&self.terminal_currents(ctx));
+    }
+
+    fn load_ac(&self, ctx: &AcContext<'_>, s: &mut AcStamper<'_>) {
+        // The capacitances at the operating point. The conductances are already there,
+        // from `load`.
+        let op = self.small_signal(ctx.op, ctx.gmin);
+        self.bs.stamp_ac(s, [op.cbs]);
+        self.bd.stamp_ac(s, [op.cbd]);
+        for (branch, c) in self.gate_branches.iter().zip(op.cgate) {
+            branch.stamp_ac(s, [c]);
+        }
+    }
+
+    fn currents_ac(
+        &self,
+        ctx: &AcContext<'_>,
+        omega: f64,
+        x: AcSolution<'_>,
+        out: &mut Vec<Complex64>,
+    ) {
+        // The branch currents of the small-signal model. The slopes are those of an
+        // NMOS for both polarities: negating the voltages and the currents of a PMOS
+        // leaves them unchanged.
+        let op = self.small_signal(ctx.op, ctx.gmin);
+        let y = |g: f64, c: f64| admittance(g, c, omega);
+        let ids = self.channel.current_ac(x, op.gids.map(|g| y(g, 0.0)));
+        let ibs = self.bs.current_ac(x, [y(op.gbs, op.cbs)]);
+        let ibd = self.bd.current_ac(x, [y(op.gbd, op.cbd)]);
+        let [igs, igd, igb] =
+            [0, 1, 2].map(|k| self.gate_branches[k].current_ac(x, [y(0.0, op.cgate[k])]));
+        // Into the drain, gate, source and bulk, as `terminal_currents`.
+        out.extend([
+            ids - ibd - igd,
+            igs + igd + igb,
+            -ids - ibs - igs,
+            ibs + ibd - igb,
+        ]);
     }
 
     fn accept(&mut self, ctx: &LoadContext<'_>) {

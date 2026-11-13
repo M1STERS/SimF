@@ -7,9 +7,11 @@ use crate::{
     SetupContext, Signal, SignalKind, SimError, SimOptions, Slot, Solution, topology,
 };
 
+mod ac;
 mod newton;
 mod transient;
 
+pub use ac::{AcScale, AcSweep};
 pub use newton::DcStrategy;
 pub use transient::Transient;
 
@@ -107,6 +109,8 @@ pub struct Simulator {
     /// reported.
     named_nodes: usize,
     current_names: Vec<String>,
+    /// How many currents each device reports.
+    current_counts: Vec<usize>,
     system: MnaSystem,
     solver: Box<dyn LinearSolver>,
     nonlinear: bool,
@@ -224,17 +228,19 @@ impl Simulator {
                 row_entries[row].push(index);
             }
         }
-        let mut solver: Box<dyn LinearSolver> = Box::new(DenseLu::new());
+        let mut solver: Box<dyn LinearSolver> = Box::new(DenseLu::<f64>::new());
         solver
             .analyze(system.size, &system.pattern)
             .map_err(|e| SimError::Solver(e.to_string()))?;
 
         let nonlinear = circuit.devices().iter().any(|d| d.is_nonlinear());
-        let current_names = circuit
+        let names: Vec<Vec<String>> = circuit
             .devices()
             .iter()
-            .flat_map(|d| d.current_names())
+            .map(|d| d.current_names())
             .collect();
+        let current_counts = names.iter().map(Vec::len).collect();
+        let current_names = names.into_iter().flatten().collect();
 
         Ok(Self {
             circuit,
@@ -242,6 +248,7 @@ impl Simulator {
             unknowns,
             named_nodes,
             current_names,
+            current_counts,
             system,
             solver,
             nonlinear,

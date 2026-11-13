@@ -1,0 +1,8 @@
+* AC: series RLC through its resonance at 5.03 kHz, seven octaves
+* At resonance the reactances cancel: I = 2 V / (R1 + Rser), in phase with the source.
+V1 in 0 AC 2
+L1 in a 1m Rser=2
+C1 a b 1u
+R1 b 0 10
+.ac oct 12 500 64k
+.end

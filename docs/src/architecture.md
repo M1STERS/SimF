@@ -16,13 +16,63 @@
 ```
 
 - **simf-core**: the engine. It must not depend on file formats or user interfaces.
-  Its `elements` are the ideal primitives (R, C, L, K, sources).
+  Its `elements` are the ideal primitives (R, C, L, K, sources, and the polynomial
+  controlled sources).
 - **simf-devices**: semiconductor models from their published equations: the diode,
   the Gummel-Poon bipolar transistor, the level-1 MOSFET, and the voltage- and
   current-controlled switches.
-- **simf-netlist**: turns SPICE text into a `Circuit` and runs its analyses.
+- **simf-netlist**: turns SPICE text into a `Circuit` and runs its analyses (see
+  [From netlist to circuit](#from-netlist-to-circuit)).
 - **simf-io**: waveform file formats.
 - **simf-cli**: the `simf` command.
+
+## From netlist to circuit
+
+The engine knows nothing about parameters, subcircuits or files. `simf-netlist`
+resolves all three before it builds the `Circuit`, in three steps
+(`elaborate.rs`):
+
+1. **Lines.** The text is cut into logical lines: `+` continuations are joined and
+   comments removed. An `.include` or `.lib` line is replaced by the lines of its
+   file, which is looked up next to the file that names it and then in the library
+   folders the caller gave (`--lib` in the CLI). Files may be UTF-8 or UTF-16, and
+   text after a DOS end-of-file character (Ctrl-Z, which old vendor files end with) is
+   dropped. A file that includes itself is an error.
+2. **Scopes.** The lines are grouped into the top level and the body of every
+   `.subckt`. A definition can contain other definitions.
+3. **Expansion.** The top level is walked line by line. Every `{expression}` is
+   replaced by its value, and the line then goes to the ordinary element and command
+   parsers. An `X` line walks its subcircuit's body in the same way and renames what
+   the body produces.
+
+The result is a flat list of elements, which is all the builder and the engine see.
+
+**Parameters** are evaluated when first used, so the order of `.param` lines does not
+matter; a parameter defined in terms of itself is an error. Inside an instance the
+values are, from the strongest: those on the `X` line (evaluated where the `X` line
+is), the body's own `.param` lines, and the defaults on the `.subckt` line.
+
+**Scoping is lexical.** A name that a subcircuit does not define is looked up in the
+definition it is written inside, and so on out to the top level. It is not looked up in
+the circuit that instantiates it. Models follow the same rule. A subcircuit therefore
+means the same wherever it is used, and a parameter in the caller cannot change it by
+accident.
+
+**Names** in the flat circuit carry the path of instances, separated by colons:
+
+| In the body of `X1` | In the flat circuit |
+| --- | --- |
+| A port | The node the `X` line connects it to |
+| Node `0` | Ground, everywhere |
+| Another node `n` | `X1:n` |
+| Device `R1` | `X1:R1` (inside a nested instance, `X1:X2:R1`) |
+| A `.model` defined in the body | `X1:name`, used only by that instance |
+| A device another one refers to (the source of `F`, `H` and `W`, the inductors of `K`) | Renamed with it |
+
+Results use these names: `V(x1:n)` and `I(X1:R1)`.
+
+**Errors** name the file and the line inside it (`UA741.301 line 12: ...`). An error in
+the main netlist gives just the line.
 
 ## Modified Nodal Analysis
 
@@ -66,6 +116,9 @@ Devices with memory also implement the transient hooks:
 - `apply_initial_conditions()` writes `ic=` values into the unknowns before a
   transient starts.
 
+Devices that take part in AC analysis implement `load_ac()` and `currents_ac()` (see
+[AC analysis](#ac-analysis)).
+
 Nonlinear devices also implement:
 
 - `linearize()`, called once per Newton iteration before `load()`. The device reads
@@ -90,11 +143,32 @@ Because the set of slots is fixed after setup, the matrix sparsity pattern never
 changes. A sparse solver can therefore analyze the pattern once and only refactor the
 numbers on each iteration.
 
+### Polynomial sources
+
+`PolySource` is SPICE2's `POLY(n)` form of the four controlled sources: a voltage
+(`E`, `H`) or a current (`G`, `F`) that is a polynomial of `n` controlling voltages or
+of the currents of `n` voltage sources. Vendor macromodels use it to add and multiply
+signals.
+
+The coefficients are in SPICE2's order: the constant, then the terms of each degree in
+turn, and within a degree the products whose indices do not decrease, in dictionary
+order. For two inputs `a` and `b` that is `1, a, b, a², ab, b², a³, a²b, ...`. A single
+coefficient with `POLY(1)` is the gain, not a constant.
+
+On every iteration the source stamps its linearization around the inputs `x*`: the
+partial derivatives `∂f/∂xⱼ` on the columns of the controls, and
+`f(x*) − Σ ∂f/∂xⱼ·xⱼ*` on the right-hand side. A polynomial with no term above first
+order has constant derivatives, so it is a linear device and needs no Newton
+iterations; the others are nonlinear and take their inputs from each iterate, without
+limiting.
+
 ## Linear solvers
 
 Analyses only see the `LinearSolver` trait (`analyze`, `factor`, `solve`). Today it is
 implemented by `DenseLu` (faer's partial-pivoting LU), which is simple and robust for
 small circuits. A sparse LU will plug in behind the same trait for large circuits.
+Both are generic over the `Scalar` trait: `f64` for DC and transient analyses,
+`Complex64` for AC analysis.
 
 A pivot that is tiny compared to the largest entry of its column is reported as a
 singular matrix and names the unknown where it happened. The comparison is per column
@@ -236,10 +310,66 @@ from every node to ground in every analysis.
 A linear circuit needs one solve per step, and the factorization is reused whenever
 the matrix is unchanged (a constant step, or every point of a linear DC sweep).
 
+## AC analysis
+
+`Simulator::ac` computes the small-signal response around the DC operating point. For
+a sinusoidal stimulus of angular frequency `ω`, every voltage and current is a phasor,
+and the phasors solve
+
+```text
+(G + jω·C)·x = b
+```
+
+- `G` holds the conductances. It is not written a second time: once the operating
+  point has converged, every device's `load()` runs once more at that solution, and
+  the matrix it stamps is `G`. (Newton's last linearization was around the iterate
+  before it.) The small-signal conductances are therefore the derivatives of the DC
+  model, and cannot drift from it.
+- `C` holds the capacitances and inductances, and `b` the AC values of the independent
+  sources. Devices write both in `load_ac()`, once per analysis, because neither
+  depends on the frequency.
+- Each frequency costs one complex LU factorization and solve, on the matrix pattern
+  reserved at setup.
+
+`load_ac()` writes through an `AcStamper` into the same slots as `load()`:
+
+- A capacitance goes where its conductance would.
+- An inductor puts `-L` on the diagonal of its branch equation, the AC form of the
+  `-a0·L` it puts there in a transient.
+- A `K` coupling puts `-M` on both cross terms.
+- A source without an `AC` value adds nothing. A voltage source is then a short
+  circuit and a current source an open circuit, as in SPICE3.
+
+Nonlinear devices evaluate their capacitances at the operating point, because the DC
+linearization leaves the charges out:
+
+- **Diode:** `TT·gd + Cj`, the diffusion and depletion capacitances.
+- **BJT:** the base-emitter capacitance with both of its derivatives
+  (`TF·Ibe/qb` depends on `vbc` through `qb`), the internal and external
+  base-collector capacitances, and the collector-substrate capacitance. The base
+  resistance takes its operating-point value.
+- **MOSFET:** the bulk junction capacitances. For the gate it uses twice Meyer's
+  half-capacitances plus the overlap capacitances, which is SPICE3's small-signal
+  value.
+- **Switch:** keeps the state it has at the operating point.
+
+`currents_ac()` reports each device current as a phasor, from the admittances
+`g + jω·C` of the device's branches. The slopes are the same for NPN and PNP (and
+NMOS and PMOS), so no polarity sign appears. If a device reports fewer currents than
+it names, the missing ones are NaN, so the other devices' currents stay in place.
+
+The sweep is `dec`, `oct` or `lin`. A logarithmic sweep steps by a fixed ratio from
+`fstart` and includes `fstop` only when it is one of those steps, as in SPICE3. Each
+frequency is computed from `fstart` directly, so rounding does not accumulate.
+Frequencies must be positive.
+
 ## Results
 
-An analysis returns a `Dataset`: an optional axis (sweep values, time, later
-frequency) and named `Signal`s. Names follow LTspice (`V(node)`, `I(device)`) and so
-do the signs: a device current is positive when it flows from the device's first node,
+An analysis returns a `Dataset`: an optional axis (sweep values, time or frequency)
+and named `Signal`s. An AC signal is complex: `values` holds the real parts and
+`imaginary` the imaginary parts; the frequency axis is real. `simf-io` writes an AC
+dataset as a complex `.raw` plot, which LTspice opens as a Bode plot, and as CSV with
+`Re(V(out))` and `Im(V(out))` columns. The CLI prints magnitude and phase. Names follow LTspice (`V(node)`, `I(device)`; inside
+a subcircuit instance `V(x1:node)`, `I(X1:device)`) and so do the signs: a device current is positive when it flows from the device's first node,
 through the device, to its second node. A voltage source that delivers power therefore
 reports a negative current.

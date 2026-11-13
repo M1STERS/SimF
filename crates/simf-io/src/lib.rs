@@ -9,6 +9,8 @@
 pub mod csv;
 pub mod raw;
 
+pub use num_complex::Complex64;
+
 pub use raw::{
     RawData, RawError, RawPlot, RawVariable, read_raw, read_raw_file, replace_title, write_raw,
     write_raw_file,

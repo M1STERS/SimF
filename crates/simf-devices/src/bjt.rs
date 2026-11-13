@@ -1,11 +1,11 @@
 //! The SPICE3 bipolar junction transistor: the Gummel-Poon model.
 
 use simf_core::{
-    DcEdge, Device, Iteration, LoadContext, Mode, NodeId, SetupContext, SimError, Slot, Solution,
-    Stamper, StateHistory,
+    AcContext, AcSolution, AcStamper, Complex64, DcEdge, Device, Iteration, LoadContext, Mode,
+    NodeId, SetupContext, SimError, Slot, Solution, Stamper, StateHistory,
 };
 
-use crate::branch::{Branch, Port, close, predict};
+use crate::branch::{Branch, Port, admittance, close, predict};
 use crate::constants::THERMAL_VOLTAGE;
 use crate::junction::Depletion;
 use crate::limit::{critical_voltage, pnjlim};
@@ -836,6 +836,41 @@ impl Device for Bjt {
 
     fn currents(&self, ctx: &LoadContext<'_>, out: &mut Vec<f64>) {
         out.extend_from_slice(&self.terminal_currents(ctx));
+    }
+
+    fn load_ac(&self, ctx: &AcContext<'_>, s: &mut AcStamper<'_>) {
+        // The capacitances at the operating point. The conductances (and the base
+        // resistance at its operating-point value) are already there, from `load`.
+        let op = self.evaluate(self.voltages(ctx.op), ctx.gmin, true);
+        self.be.stamp_ac(s, op.cbe);
+        self.bc.stamp_ac(s, [op.cbc]);
+        self.bx.stamp_ac(s, [op.cbx]);
+        self.sc.stamp_ac(s, [op.csc]);
+    }
+
+    fn currents_ac(
+        &self,
+        ctx: &AcContext<'_>,
+        omega: f64,
+        x: AcSolution<'_>,
+        out: &mut Vec<Complex64>,
+    ) {
+        // The branch currents of the small-signal model. The slopes are those of an
+        // NPN for both polarities: negating the voltages and the currents of a PNP
+        // leaves them unchanged.
+        let op = self.evaluate(self.voltages(ctx.op), ctx.gmin, true);
+        let y = |g: f64, c: f64| admittance(g, c, omega);
+        let ibe = self
+            .be
+            .current_ac(x, [y(op.gpi, op.cbe[0]), y(0.0, op.cbe[1])]);
+        let ibc = self.bc.current_ac(x, [y(op.gmu, op.cbc)]);
+        let ict = self
+            .ce
+            .current_ac(x, [y(op.gict[0], 0.0), y(op.gict[1], 0.0)]);
+        let ibx = self.bx.current_ac(x, [y(0.0, op.cbx)]);
+        let isc = self.sc.current_ac(x, [y(0.0, op.csc)]);
+        // Into the collector, base, emitter and substrate, as `terminal_currents`.
+        out.extend([ict - ibc - ibx - isc, ibe + ibc + ibx, -(ibe + ict), isc]);
     }
 
     fn accept(&mut self, ctx: &LoadContext<'_>) {

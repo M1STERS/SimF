@@ -10,6 +10,8 @@
 
 use std::f64::consts::PI;
 
+use num_complex::Complex64;
+
 /// A trapezoidal pulse train: `PULSE(v1 v2 delay rise fall width period cycles)`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Pulse {
@@ -90,17 +92,37 @@ pub enum Waveform {
     PiecewiseLinear(PiecewiseLinear),
 }
 
-/// What an independent source produces: a DC value, a waveform, or both.
+/// The stimulus of an independent source in an AC analysis: `AC magnitude [phase]`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AcStimulus {
+    /// Amplitude of the phasor, in volts or amperes.
+    pub magnitude: f64,
+    /// Phase in degrees.
+    pub phase: f64,
+}
+
+impl AcStimulus {
+    /// The stimulus as a complex number.
+    pub fn phasor(&self) -> Complex64 {
+        Complex64::from_polar(self.magnitude, self.phase.to_radians())
+    }
+}
+
+/// What an independent source produces: a DC value, a waveform, an AC stimulus, or
+/// any combination.
 ///
 /// DC analyses use the DC value if there is one, and otherwise the waveform at t = 0. A
 /// transient analysis, including its initial operating point, always uses the waveform
-/// when there is one.
+/// when there is one. An AC analysis finds its operating point as a DC analysis does,
+/// and then applies only the AC stimulus: a source without one is zero there.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct SourceValue {
     /// The DC value, if given.
     pub dc: Option<f64>,
     /// The waveform, if given.
     pub waveform: Option<Waveform>,
+    /// The AC stimulus, if given.
+    pub ac: Option<AcStimulus>,
 }
 
 impl SourceValue {
@@ -108,16 +130,27 @@ impl SourceValue {
     pub fn dc(value: f64) -> Self {
         Self {
             dc: Some(value),
-            waveform: None,
+            ..Self::default()
         }
     }
 
     /// A waveform without a separate DC value.
     pub fn waveform(waveform: Waveform) -> Self {
         Self {
-            dc: None,
             waveform: Some(waveform),
+            ..Self::default()
         }
+    }
+
+    /// Adds an AC stimulus of `magnitude` (volts or amperes) and `phase` (degrees).
+    pub fn with_ac(mut self, magnitude: f64, phase: f64) -> Self {
+        self.ac = Some(AcStimulus { magnitude, phase });
+        self
+    }
+
+    /// The phasor applied in an AC analysis: zero without an AC stimulus.
+    pub fn ac_phasor(&self) -> Complex64 {
+        self.ac.map_or(Complex64::new(0.0, 0.0), |ac| ac.phasor())
     }
 
     /// The value used by DC analyses (`.op`, `.dc`).
@@ -141,6 +174,14 @@ impl SourceValue {
             && !dc.is_finite()
         {
             return Err(format!("the DC value must be a finite number, got {dc}"));
+        }
+        if let Some(ac) = self.ac
+            && !(ac.magnitude.is_finite() && ac.phase.is_finite())
+        {
+            return Err(format!(
+                "the AC magnitude and phase must be finite numbers, got {} and {}",
+                ac.magnitude, ac.phase
+            ));
         }
         match &self.waveform {
             Some(w) => w.validate(),
@@ -592,10 +633,26 @@ mod tests {
         let both = SourceValue {
             dc: Some(2.0),
             waveform: Some(w),
+            ac: None,
         };
         assert_eq!(both.dc_value(), 2.0);
         assert_eq!(both.transient_value(0.0), 1.0);
         assert_eq!(SourceValue::dc(3.0).transient_value(1.0), 3.0);
+        // The AC stimulus is separate from both.
+        assert_eq!(both.ac_phasor(), Complex64::new(0.0, 0.0));
+        let ac = SourceValue::dc(3.0).with_ac(2.0, 90.0);
+        assert_eq!(ac.dc_value(), 3.0);
+        assert!((ac.ac_phasor() - Complex64::new(0.0, 2.0)).norm() < 1e-15);
+        assert_eq!(
+            SourceValue::dc(0.0).with_ac(2.0, 0.0).ac_phasor(),
+            Complex64::new(2.0, 0.0)
+        );
+        assert!(
+            SourceValue::dc(0.0)
+                .with_ac(f64::NAN, 0.0)
+                .validate()
+                .is_err()
+        );
     }
 
     #[test]

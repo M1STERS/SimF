@@ -322,6 +322,7 @@ fn reverse_biased_junction_capacitance_charges_like_a_capacitor() {
             period: f64::INFINITY,
             cycles: None,
         })),
+        ac: None,
     };
     let mut circuit = Circuit::new();
     let (input, a) = (circuit.node("in"), circuit.node("a"));
@@ -380,6 +381,7 @@ fn a_capacitor_and_diode_peak_detector_holds_the_peak() {
             phase: 0.0,
             cycles: None,
         })),
+        ac: None,
     };
     let mut circuit = Circuit::new();
     let (input, out) = (circuit.node("in"), circuit.node("out"));

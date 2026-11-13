@@ -2,6 +2,8 @@ use std::collections::HashMap;
 use std::fmt;
 use std::ops::Range;
 
+use num_complex::Complex64;
+
 use crate::matrix::PatternBuilder;
 use crate::{Integration, NodeId, SignalKind, SimError};
 
@@ -62,6 +64,12 @@ pub enum DcEdge {
 /// [`accept`](Device::accept) when a time point is accepted, and limit the time step
 /// through [`truncation_step`](Device::truncation_step). Sources with waveforms report
 /// their corners through [`next_breakpoint`](Device::next_breakpoint).
+///
+/// In an AC analysis the circuit is linearized around its operating point and solved
+/// for phasors, `(G + jω·C)·x = b`. `G` is what `load` stamps at the operating point.
+/// Devices that store charge or flux, and sources with an AC value, add `C` and `b`
+/// in [`load_ac`](Device::load_ac). [`currents_ac`](Device::currents_ac) reports the
+/// phasors of the device's currents.
 pub trait Device: fmt::Debug + Send + Sync {
     /// The instance name as written in the netlist, such as `R1`.
     fn name(&self) -> &str;
@@ -143,6 +151,26 @@ pub trait Device: fmt::Debug + Send + Sync {
     /// so a time step can end exactly there.
     fn next_breakpoint(&self, _time: f64) -> Option<f64> {
         None
+    }
+
+    /// Adds what the device's small-signal model has beyond the conductances `load`
+    /// stamps at the operating point: its capacitances and inductances (the matrix `C`
+    /// of `(G + jω·C)·x = b`) and, for a source with an AC value, its stimulus `b`.
+    /// Called once per AC analysis, after `linearize` and `load` at the operating
+    /// point; it does not depend on the frequency.
+    fn load_ac(&self, _ctx: &AcContext<'_>, _stamper: &mut AcStamper<'_>) {}
+
+    /// Pushes the phasors of the currents named by
+    /// [`current_names`](Device::current_names), in the same order, for the
+    /// small-signal solution `x` at the angular frequency `omega` (rad/s). A device
+    /// that pushes fewer has the rest reported as NaN.
+    fn currents_ac(
+        &self,
+        _ctx: &AcContext<'_>,
+        _omega: f64,
+        _x: AcSolution<'_>,
+        _out: &mut Vec<Complex64>,
+    ) {
     }
 }
 
@@ -240,6 +268,82 @@ impl<'a> Solution<'a> {
     /// Value of the unknown in row `index`.
     pub fn unknown(&self, index: usize) -> f64 {
         self.values[index]
+    }
+}
+
+/// Read-only view of the phasors of all unknowns in an AC analysis.
+#[derive(Debug, Clone, Copy)]
+pub struct AcSolution<'a> {
+    values: &'a [Complex64],
+}
+
+impl<'a> AcSolution<'a> {
+    /// Wraps a vector of unknowns: node voltages first, then branch currents.
+    pub fn new(values: &'a [Complex64]) -> Self {
+        Self { values }
+    }
+
+    /// Voltage of a node; ground is always 0 V.
+    pub fn voltage(&self, node: NodeId) -> Complex64 {
+        node.row()
+            .map_or(Complex64::new(0.0, 0.0), |r| self.values[r])
+    }
+
+    /// Value of the unknown in row `index`.
+    pub fn unknown(&self, index: usize) -> Complex64 {
+        self.values[index]
+    }
+}
+
+/// What a device needs to build its small-signal model: the operating point the
+/// circuit is linearized around.
+#[derive(Debug, Clone, Copy)]
+pub struct AcContext<'a> {
+    /// The DC operating point.
+    pub op: Solution<'a>,
+    /// Minimum conductance nonlinear devices add across their junctions, in siemens.
+    pub gmin: f64,
+}
+
+/// Write access to the reactive matrix `C` and the stimulus `b` of the small-signal
+/// equations `(G + jω·C)·x = b`, during [`Device::load_ac`].
+#[derive(Debug)]
+pub struct AcStamper<'a> {
+    reactive: &'a mut [f64],
+    rhs: &'a mut [Complex64],
+}
+
+impl<'a> AcStamper<'a> {
+    pub(crate) fn new(reactive: &'a mut [f64], rhs: &'a mut [Complex64]) -> Self {
+        Self { reactive, rhs }
+    }
+
+    /// Adds `value` to an entry of `C`: the derivative of a charge (or flux) with
+    /// respect to an unknown, in the equation of the slot's row. Writes to
+    /// [`Slot::NONE`] are ignored.
+    #[inline]
+    pub fn add(&mut self, slot: Slot, value: f64) {
+        if let Some(i) = slot.index() {
+            self.reactive[i] += value;
+        }
+    }
+
+    /// Stamps a capacitance `c` between two nodes, using the slots from
+    /// [`SetupContext::conductance_slots`].
+    #[inline]
+    pub fn capacitance(&mut self, slots: &[Slot; 4], c: f64) {
+        self.add(slots[0], c);
+        self.add(slots[1], -c);
+        self.add(slots[2], -c);
+        self.add(slots[3], c);
+    }
+
+    /// Adds a phasor to the stimulus of `row`. Ground (`None`) is ignored.
+    #[inline]
+    pub fn add_rhs(&mut self, row: Option<usize>, value: Complex64) {
+        if let Some(i) = row {
+            self.rhs[i] += value;
+        }
     }
 }
 

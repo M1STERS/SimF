@@ -1,5 +1,8 @@
 use super::finite;
-use crate::{DcEdge, Device, LoadContext, NodeId, SetupContext, SimError, Slot, Stamper};
+use crate::{
+    AcContext, AcSolution, Complex64, DcEdge, Device, LoadContext, NodeId, SetupContext, SimError,
+    Slot, Stamper,
+};
 
 /// An ideal linear resistor (`R`).
 #[derive(Debug, Clone)]
@@ -68,5 +71,15 @@ impl Device for Resistor {
 
     fn currents(&self, ctx: &LoadContext<'_>, out: &mut Vec<f64>) {
         out.push((ctx.x.voltage(self.p) - ctx.x.voltage(self.n)) / self.resistance);
+    }
+
+    fn currents_ac(
+        &self,
+        _ctx: &AcContext<'_>,
+        _omega: f64,
+        x: AcSolution<'_>,
+        out: &mut Vec<Complex64>,
+    ) {
+        out.push((x.voltage(self.p) - x.voltage(self.n)) / self.resistance);
     }
 }

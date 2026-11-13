@@ -1,0 +1,1483 @@
+//! From netlist text to a flat list of elements: `.include`/`.lib`, `.param` and
+//! `{expressions}`, and `.subckt` definitions with their `X` instances.
+//!
+//! The steps are:
+//! 1. Read the logical lines (joined `+` continuations), splicing in included files.
+//! 2. Group them into scopes: the top level, and the body of every `.subckt`
+//!    (definitions can be nested).
+//! 3. Walk the top level. Every `{expression}` is replaced by its value, and each line
+//!    then goes to the ordinary element and command parsers. An `X` instance walks the
+//!    subcircuit's body the same way, with its own parameters, and renames what it
+//!    produces: internal nodes and devices get the instance path as a prefix
+//!    (`X1:node`, `X1:R1`), ports become the caller's nodes, and `.model`s defined in
+//!    the body are local to the instance.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use crate::ast::{ElementKind, Netlist, PolyControls, SwitchControl};
+use crate::expr;
+use crate::parser::{Line, ParseError, parse_command, parse_element, parse_model, tokenize};
+use crate::value::parse_value;
+
+/// How deep subcircuit instances and included files may nest. Deeper than this is
+/// almost certainly a definition that instantiates itself.
+const MAX_DEPTH: usize = 50;
+
+/// One logical line with where it came from.
+#[derive(Debug, Clone)]
+struct SourceLine {
+    /// Line number in its own file.
+    number: usize,
+    /// The included file it comes from; `None` for the main netlist.
+    file: Option<Rc<str>>,
+    /// The line of the main netlist it belongs to: its own, or the `.include` that
+    /// brought its file in.
+    anchor: usize,
+    /// The text, with continuation lines joined and comments removed.
+    text: String,
+    tokens: Vec<String>,
+}
+
+impl SourceLine {
+    fn command(&self) -> String {
+        self.tokens[0].to_ascii_lowercase()
+    }
+
+    /// A parse error at this line.
+    fn error(&self, message: impl Into<String>) -> ParseError {
+        ParseError {
+            line: self.number,
+            file: self.file.as_deref().map(str::to_string),
+            message: message.into(),
+        }
+    }
+
+    /// The text after the first word.
+    fn arguments(&self) -> &str {
+        let trimmed = self.text.trim_start();
+        trimmed
+            .find(char::is_whitespace)
+            .map_or("", |end| trimmed[end..].trim())
+    }
+}
+
+/// Parses the netlist `source`. Files it includes are looked up in `dir`, the folder
+/// of the netlist, and then in the `libraries` folders.
+pub(crate) fn elaborate(
+    source: &str,
+    dir: &Path,
+    libraries: &[PathBuf],
+) -> Result<Netlist, ParseError> {
+    let title = source
+        .lines()
+        .next()
+        .map(|line| line.trim().trim_start_matches('*').trim().to_string())
+        .unwrap_or_default();
+    let top = group(read_lines(source, dir, libraries)?.0)?;
+
+    let mut netlist = Netlist {
+        title,
+        elements: Vec::new(),
+        analyses: Vec::new(),
+        options: Vec::new(),
+        initial_conditions: Vec::new(),
+        nodesets: Vec::new(),
+        models: Vec::new(),
+    };
+    let env = Env::new(None, &top)?;
+    let models = ModelNames {
+        prefix: String::new(),
+        kinds: local_models(&top),
+        outer: None,
+    };
+    let context = Context {
+        env: &env,
+        levels: vec![Level {
+            scope: &top,
+            env: &env,
+            models: &models,
+        }],
+        prefix: "",
+        ports: &HashMap::new(),
+        models: &models,
+        anchor: None,
+        depth: 0,
+    };
+    expand(&top, &context, &mut netlist)?;
+    Ok(netlist)
+}
+
+/// The files the netlist `source` includes, directly or through other included files,
+/// in the order they are read.
+pub(crate) fn included_files(
+    source: &str,
+    dir: &Path,
+    libraries: &[PathBuf],
+) -> Result<Vec<PathBuf>, ParseError> {
+    Ok(read_lines(source, dir, libraries)?.1)
+}
+
+// ---------------------------------------------------------------------------------
+// Step 1: lines and included files
+// ---------------------------------------------------------------------------------
+
+/// The logical lines of the netlist with its included files spliced in, and the paths
+/// of those files.
+fn read_lines(
+    source: &str,
+    dir: &Path,
+    libraries: &[PathBuf],
+) -> Result<(Vec<SourceLine>, Vec<PathBuf>), ParseError> {
+    let mut reader = Reader {
+        libraries,
+        open: Vec::new(),
+        files: Vec::new(),
+        lines: Vec::new(),
+    };
+    reader.load(source, dir, None, None)?;
+    Ok((reader.lines, reader.files))
+}
+
+struct Reader<'a> {
+    /// Folders searched for included files that are not next to the including file.
+    libraries: &'a [PathBuf],
+    /// The included files being read, outermost first, to detect one including itself.
+    open: Vec<PathBuf>,
+    /// Every included file read so far.
+    files: Vec<PathBuf>,
+    lines: Vec<SourceLine>,
+}
+
+impl Reader<'_> {
+    /// Reads the logical lines of `source`. The first line of the main netlist is its
+    /// title; an included file (`file` is `Some`) has none. Reading stops at `.end`.
+    fn load(
+        &mut self,
+        source: &str,
+        dir: &Path,
+        file: Option<&Rc<str>>,
+        anchor: Option<usize>,
+    ) -> Result<(), ParseError> {
+        let mut logical: Vec<(usize, String)> = Vec::new();
+        let skip = usize::from(file.is_none());
+        for (index, raw) in source.lines().enumerate().skip(skip) {
+            let number = index + 1;
+            let text = raw.split(';').next().unwrap_or_default().trim();
+            if text.is_empty() || text.starts_with('*') {
+                continue;
+            }
+            if let Some(continued) = text.strip_prefix('+') {
+                let Some(last) = logical.last_mut() else {
+                    return Err(ParseError {
+                        line: number,
+                        file: file.map(|f| f.to_string()),
+                        message: "continuation line `+` has no line to continue".into(),
+                    });
+                };
+                last.1.push(' ');
+                last.1.push_str(continued);
+            } else {
+                logical.push((number, text.to_string()));
+            }
+        }
+
+        for (number, text) in logical {
+            let tokens = tokenize(&text);
+            if tokens.is_empty() {
+                continue;
+            }
+            let line = SourceLine {
+                number,
+                file: file.cloned(),
+                anchor: anchor.unwrap_or(number),
+                text,
+                tokens,
+            };
+            match line.command().as_str() {
+                ".end" => break,
+                ".include" | ".inc" | ".lib" => self.include(&line, dir)?,
+                ".endl" => {
+                    return Err(line.error(
+                        "library sections (`.lib name` ... `.endl`) are not supported yet",
+                    ));
+                }
+                _ => self.lines.push(line),
+            }
+        }
+        Ok(())
+    }
+
+    /// Splices in the file named by an `.include` or `.lib` line of a file in `dir`.
+    fn include(&mut self, line: &SourceLine, dir: &Path) -> Result<(), ParseError> {
+        let command = line.command();
+        let arguments = line.arguments();
+        // The file name, in quotes if it has spaces, and whatever follows it.
+        let (name, rest) = if let Some(quoted) = arguments.strip_prefix('"') {
+            let end = quoted
+                .find('"')
+                .ok_or_else(|| line.error(format!("missing closing quote after `{command}`")))?;
+            (&quoted[..end], quoted[end + 1..].trim())
+        } else {
+            let end = arguments
+                .find(char::is_whitespace)
+                .unwrap_or(arguments.len());
+            (&arguments[..end], arguments[end..].trim())
+        };
+        if name.is_empty() {
+            return Err(line.error(format!("expected `{command} filename`")));
+        }
+        if !rest.is_empty() {
+            return Err(line.error(if command == ".lib" {
+                format!("library sections (`.lib file {rest}`) are not supported yet")
+            } else {
+                format!("unexpected `{rest}` after `{command} {name}`")
+            }));
+        }
+
+        // Next to the including file first, then in the library folders.
+        let folders = std::iter::once(dir).chain(self.libraries.iter().map(PathBuf::as_path));
+        let Some(path) = folders.map(|f| f.join(name)).find(|p| p.is_file()) else {
+            let mut places = format!("`{}`", dir.join(name).display());
+            for library in self.libraries {
+                places.push_str(&format!(", `{}`", library.join(name).display()));
+            }
+            return Err(line.error(format!(
+                "cannot find the file `{name}` (looked for {places}). SimF does not ship the models of component vendors or the libraries of other simulators: download the file and put it next to the netlist or in a library folder"
+            )));
+        };
+        let bytes = std::fs::read(&path)
+            .map_err(|e| line.error(format!("cannot read `{}`: {e}", path.display())))?;
+        let identity = path.canonicalize().unwrap_or_else(|_| path.clone());
+        if self.open.contains(&identity) {
+            return Err(line.error(format!("`{name}` includes itself")));
+        }
+        if self.open.len() >= MAX_DEPTH {
+            return Err(line.error("files are included too deeply"));
+        }
+        self.open.push(identity);
+        self.files.push(path.clone());
+        let label: Rc<str> = Rc::from(name);
+        let inner_dir = path.parent().unwrap_or(dir).to_path_buf();
+        let result = self.load(&decode(&bytes), &inner_dir, Some(&label), Some(line.anchor));
+        self.open.pop();
+        result
+    }
+}
+
+/// The text of a netlist or model file. They are UTF-8 or a legacy 8-bit encoding (read
+/// as UTF-8, replacing what is not), or UTF-16 as LTspice sometimes writes them. Files
+/// from the DOS era end with a Ctrl-Z character, which ends the text.
+pub(crate) fn decode(bytes: &[u8]) -> String {
+    let utf16 = |units: &[u8], little: bool| {
+        let units: Vec<u16> = units
+            .chunks_exact(2)
+            .map(|c| {
+                if little {
+                    u16::from_le_bytes([c[0], c[1]])
+                } else {
+                    u16::from_be_bytes([c[0], c[1]])
+                }
+            })
+            .collect();
+        String::from_utf16_lossy(&units)
+    };
+    let text = match bytes {
+        [0xFF, 0xFE, rest @ ..] => utf16(rest, true),
+        [0xFE, 0xFF, rest @ ..] => utf16(rest, false),
+        [_, 0, _, 0, ..] => utf16(bytes, true),
+        _ => String::from_utf8_lossy(bytes).into_owned(),
+    };
+    let text = text.trim_start_matches('\u{feff}');
+    let end = text.find('\u{1a}').unwrap_or(text.len());
+    text[..end].to_string()
+}
+
+// ---------------------------------------------------------------------------------
+// Step 2: scopes
+// ---------------------------------------------------------------------------------
+
+/// The lines of the top level or of a subcircuit body, and the subcircuits defined
+/// there.
+#[derive(Debug, Default)]
+struct Scope {
+    lines: Vec<SourceLine>,
+    subcircuits: HashMap<String, Subcircuit>,
+}
+
+#[derive(Debug)]
+struct Subcircuit {
+    name: String,
+    ports: Vec<String>,
+    /// Default parameters from the `.subckt` line: name and expression.
+    defaults: Vec<(String, String)>,
+    body: Scope,
+}
+
+fn group(lines: Vec<SourceLine>) -> Result<Scope, ParseError> {
+    // The scopes being filled: the top level, then each open `.subckt` with its header.
+    let mut stack: Vec<(Scope, Option<(SourceLine, Subcircuit)>)> = vec![(Scope::default(), None)];
+    for line in lines {
+        match line.command().as_str() {
+            ".subckt" => {
+                let (head, defaults) =
+                    split_assignments(line.arguments()).map_err(|e| line.error(e))?;
+                let mut names = tokenize(head);
+                if names
+                    .last()
+                    .is_some_and(|last| last.eq_ignore_ascii_case("params:"))
+                {
+                    names.pop();
+                }
+                if let Some(keyword) = names.iter().find(|n| n.ends_with(':')) {
+                    return Err(
+                        line.error(format!("`{keyword}` in `.subckt` is not supported yet"))
+                    );
+                }
+                if names.is_empty() {
+                    return Err(line.error(
+                        "expected `.subckt name node1 node2 ... [params: name=value ...]`",
+                    ));
+                }
+                let name = names.remove(0);
+                let subcircuit = Subcircuit {
+                    name,
+                    ports: names,
+                    defaults,
+                    body: Scope::default(),
+                };
+                stack.push((Scope::default(), Some((line, subcircuit))));
+            }
+            ".ends" => {
+                let Some((body, Some((header, mut subcircuit)))) = stack.pop() else {
+                    return Err(line.error("`.ends` without a `.subckt`"));
+                };
+                if let Some(name) = line.tokens.get(1)
+                    && !name.eq_ignore_ascii_case(&subcircuit.name)
+                {
+                    return Err(line.error(format!(
+                        "`.ends {name}` closes `.subckt {}`",
+                        subcircuit.name
+                    )));
+                }
+                subcircuit.body = body;
+                let parent = &mut stack.last_mut().expect("the top level stays").0;
+                let key = subcircuit.name.to_ascii_lowercase();
+                if parent.subcircuits.contains_key(&key) {
+                    return Err(header.error(format!(
+                        "the subcircuit `{}` is defined more than once",
+                        subcircuit.name
+                    )));
+                }
+                parent.subcircuits.insert(key, subcircuit);
+            }
+            _ => stack
+                .last_mut()
+                .expect("the top level stays")
+                .0
+                .lines
+                .push(line),
+        }
+    }
+    let (top, open) = stack.pop().expect("the top level stays");
+    match open {
+        None => Ok(top),
+        Some((header, subcircuit)) => {
+            Err(header.error(format!("`.subckt {}` has no `.ends`", subcircuit.name)))
+        }
+    }
+}
+
+/// `name=expression` pairs, as written.
+type Assignments = Vec<(String, String)>;
+
+/// Splits `head name1=expr1 name2=expr2 ...` into the head and the assignments. An
+/// expression runs to the name of the next assignment, so it may contain spaces.
+fn split_assignments(text: &str) -> Result<(&str, Assignments), String> {
+    let bytes = text.as_bytes();
+    // Positions of every `=` outside parentheses and braces that is an assignment.
+    let mut equals = Vec::new();
+    let mut depth = 0usize;
+    for (i, &b) in bytes.iter().enumerate() {
+        match b {
+            b'(' | b'{' => depth += 1,
+            b')' | b'}' => depth = depth.saturating_sub(1),
+            b'=' if depth == 0 => {
+                let before = i.checked_sub(1).map(|k| bytes[k]);
+                let after = bytes.get(i + 1).copied();
+                let comparison =
+                    matches!(before, Some(b'=' | b'<' | b'>' | b'!')) || after == Some(b'=');
+                if !comparison {
+                    equals.push(i);
+                }
+            }
+            _ => {}
+        }
+    }
+    // The name before each `=`.
+    let mut names = Vec::new();
+    for &eq in &equals {
+        let end = text[..eq].trim_end().len();
+        let start = text[..end]
+            .rfind(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '.' | '$')))
+            .map_or(0, |k| {
+                k + text[k..].chars().next().map_or(1, char::len_utf8)
+            });
+        if start == end {
+            return Err(format!("expected a name before `=` in `{}`", text.trim()));
+        }
+        names.push((start, end));
+    }
+    let head = names.first().map_or(text, |&(start, _)| &text[..start]);
+    let mut assignments = Vec::new();
+    for (k, (&(start, end), &eq)) in names.iter().zip(&equals).enumerate() {
+        let value_end = names.get(k + 1).map_or(text.len(), |next| next.0);
+        let value = text[eq + 1..value_end].trim().trim_end_matches(',').trim();
+        if value.is_empty() {
+            return Err(format!("`{}=` needs a value", &text[start..end]));
+        }
+        assignments.push((text[start..end].to_string(), value.to_string()));
+    }
+    Ok((head.trim(), assignments))
+}
+
+// ---------------------------------------------------------------------------------
+// Parameters
+// ---------------------------------------------------------------------------------
+
+/// The parameters visible in one scope: its own definitions, evaluated when first used
+/// (so their order does not matter), then those of the scope its subcircuit is defined
+/// in, out to the global ones.
+struct Env<'a> {
+    outer: Option<&'a Env<'a>>,
+    /// Lowercased name to expression.
+    definitions: HashMap<String, String>,
+    values: RefCell<HashMap<String, f64>>,
+    /// The definitions being evaluated, to detect one that needs itself.
+    evaluating: RefCell<Vec<String>>,
+}
+
+impl<'a> Env<'a> {
+    /// The environment of `scope`, from its `.param` lines.
+    fn new(outer: Option<&'a Env<'a>>, scope: &Scope) -> Result<Self, ParseError> {
+        let mut env = Self {
+            outer,
+            definitions: HashMap::new(),
+            values: RefCell::new(HashMap::new()),
+            evaluating: RefCell::new(Vec::new()),
+        };
+        for line in scope.lines.iter().filter(|l| l.command() == ".param") {
+            let (head, assignments) =
+                split_assignments(line.arguments()).map_err(|e| line.error(e))?;
+            if !head.is_empty() || assignments.is_empty() {
+                return Err(line.error("expected `.param name=value [name=value ...]`"));
+            }
+            for (name, expression) in assignments {
+                if env
+                    .definitions
+                    .insert(name.to_ascii_lowercase(), expression)
+                    .is_some()
+                {
+                    return Err(
+                        line.error(format!("the parameter `{name}` is defined more than once"))
+                    );
+                }
+            }
+        }
+        Ok(env)
+    }
+
+    fn get(&self, name: &str) -> Result<Option<f64>, String> {
+        let key = name.to_ascii_lowercase();
+        if let Some(&value) = self.values.borrow().get(&key) {
+            return Ok(Some(value));
+        }
+        let Some(expression) = self.definitions.get(&key) else {
+            return self.outer.map_or(Ok(None), |outer| outer.get(name));
+        };
+        if self.evaluating.borrow().contains(&key) {
+            return Err(format!(
+                "the parameter `{name}` is defined in terms of itself"
+            ));
+        }
+        self.evaluating.borrow_mut().push(key.clone());
+        let result = self.evaluate(expression);
+        self.evaluating.borrow_mut().pop();
+        let value = result.map_err(|e| {
+            if e.contains("defined in terms of itself") {
+                e
+            } else {
+                format!("in the parameter `{name}`: {e}")
+            }
+        })?;
+        self.values.borrow_mut().insert(key, value);
+        Ok(Some(value))
+    }
+
+    fn evaluate(&self, expression: &str) -> Result<f64, String> {
+        expr::evaluate(expression, &mut |name| self.get(name))
+    }
+}
+
+// ---------------------------------------------------------------------------------
+// Step 3: expansion
+// ---------------------------------------------------------------------------------
+
+/// The `.model`s a scope sees: its own, then those of the scopes its subcircuit is
+/// defined in, out to the global ones. A subcircuit's own models hide the outer ones.
+struct ModelNames<'a> {
+    prefix: String,
+    /// Lowercased name to type (`d`, `npn`...).
+    kinds: HashMap<String, String>,
+    outer: Option<&'a ModelNames<'a>>,
+}
+
+impl ModelNames<'_> {
+    /// The scoped name and the type of the model `name`, if it is defined.
+    fn find(&self, name: &str) -> Option<(String, &str)> {
+        match self.kinds.get(&name.to_ascii_lowercase()) {
+            Some(kind) => Some((format!("{}{name}", self.prefix), kind)),
+            None => self.outer.and_then(|outer| outer.find(name)),
+        }
+    }
+
+    fn is_bjt(&self, name: &str) -> bool {
+        self.find(name)
+            .is_some_and(|(_, kind)| matches!(kind, "npn" | "pnp"))
+    }
+}
+
+fn local_models(scope: &Scope) -> HashMap<String, String> {
+    scope
+        .lines
+        .iter()
+        .filter(|l| l.command() == ".model")
+        .filter_map(|l| {
+            let name = l.tokens.get(1)?.to_ascii_lowercase();
+            let kind = l.tokens.get(2)?.to_ascii_lowercase();
+            Some((name, kind))
+        })
+        .collect()
+}
+
+/// A scope whose subcircuit definitions are visible, with the parameters and models its
+/// own lines see.
+#[derive(Clone, Copy)]
+struct Level<'a> {
+    scope: &'a Scope,
+    env: &'a Env<'a>,
+    models: &'a ModelNames<'a>,
+}
+
+/// What an expansion needs to know about where it is.
+struct Context<'a> {
+    env: &'a Env<'a>,
+    /// The scope being expanded, last, after the scopes its definition is written
+    /// inside, outermost first. Names are looked up there (lexically), not in the
+    /// scopes of the instances that lead here: a subcircuit means the same wherever it
+    /// is used.
+    levels: Vec<Level<'a>>,
+    /// The instance path with a trailing `:`, such as `X1:X2:`; empty at the top level.
+    prefix: &'a str,
+    /// Lowercased port name to the caller's node.
+    ports: &'a HashMap<String, String>,
+    models: &'a ModelNames<'a>,
+    /// The main-netlist line of the top-level instance being expanded.
+    anchor: Option<usize>,
+    depth: usize,
+}
+
+impl Context<'_> {
+    fn node(&self, name: &str) -> String {
+        if self.prefix.is_empty() || name == "0" {
+            return name.to_string();
+        }
+        match self.ports.get(&name.to_ascii_lowercase()) {
+            Some(actual) => actual.clone(),
+            None => format!("{}{name}", self.prefix),
+        }
+    }
+
+    fn device(&self, name: &str) -> String {
+        format!("{}{name}", self.prefix)
+    }
+
+    fn model(&self, name: &str) -> String {
+        self.models
+            .find(name)
+            .map_or_else(|| name.to_string(), |(scoped, _)| scoped)
+    }
+}
+
+/// Parses the lines of `scope` into `netlist`, expanding its `X` instances.
+fn expand(scope: &Scope, ctx: &Context<'_>, netlist: &mut Netlist) -> Result<(), ParseError> {
+    let inside = !ctx.prefix.is_empty();
+    for source in &scope.lines {
+        let command = source.command();
+        if command == ".param" {
+            continue;
+        }
+        let anchor = ctx.anchor.unwrap_or(source.anchor);
+        // Errors are reported at the line's own place; what it produces is filed under
+        // the line of the main netlist it came from.
+        let located = |mut e: ParseError| {
+            e.line = source.number;
+            e.file = source.file.as_deref().map(str::to_string);
+            e
+        };
+        if command.starts_with('x') {
+            instance(source, ctx, netlist)?;
+            continue;
+        }
+        if command == ".func" {
+            // Its body is an expression of its arguments, which are not parameters.
+            return Err(source.error("`.func` is not supported yet"));
+        }
+        let line = Line {
+            number: anchor,
+            tokens: substitute(source, ctx.env)?,
+        };
+        if command == ".model" {
+            let mut model = parse_model(&line).map_err(located)?;
+            model.name = format!("{}{}", ctx.prefix, model.name);
+            netlist.models.push(model);
+        } else if command.starts_with('.') {
+            if inside {
+                return Err(source.error(format!(
+                    "`{}` is not allowed inside a subcircuit",
+                    source.tokens[0]
+                )));
+            }
+            parse_command(&command, &line, netlist).map_err(located)?;
+        } else {
+            let mut element = parse_element(&line).map_err(located)?;
+            if inside {
+                element.name = ctx.device(&element.name);
+                rename(&mut element.kind, ctx);
+            }
+            netlist.elements.push(element);
+        }
+    }
+    Ok(())
+}
+
+/// Replaces every `{expression}` token by its value.
+fn substitute(source: &SourceLine, env: &Env<'_>) -> Result<Vec<String>, ParseError> {
+    source
+        .tokens
+        .iter()
+        .map(|token| {
+            if token.starts_with('{') {
+                env.evaluate(token)
+                    .map(|value| format!("{value:e}"))
+                    .map_err(|e| source.error(format!("`{token}`: {e}")))
+            } else {
+                Ok(token.clone())
+            }
+        })
+        .collect()
+}
+
+/// Expands `Xname node1 node2 ... subcircuit [params:] [name=value ...]`.
+fn instance(
+    source: &SourceLine,
+    ctx: &Context<'_>,
+    netlist: &mut Netlist,
+) -> Result<(), ParseError> {
+    const FORM: &str = "Xname node1 node2 ... subcircuit [name=value ...]";
+    let (head, overrides) = split_assignments(&source.text).map_err(|e| source.error(e))?;
+    let mut fields = tokenize(head);
+    if fields
+        .last()
+        .is_some_and(|last| last.eq_ignore_ascii_case("params:"))
+    {
+        fields.pop();
+    }
+    if fields.len() < 2 {
+        return Err(source.error(format!("expected `{FORM}`")));
+    }
+    let name = fields.remove(0);
+    let subcircuit_name = fields.pop().unwrap_or_default();
+    // The innermost visible definition.
+    let Some((level, subcircuit)) = ctx.levels.iter().enumerate().rev().find_map(|(k, level)| {
+        level
+            .scope
+            .subcircuits
+            .get(&subcircuit_name.to_ascii_lowercase())
+            .map(|s| (k, s))
+    }) else {
+        return Err(source.error(format!(
+            "there is no `.subckt {subcircuit_name}` (expected `{FORM}`)"
+        )));
+    };
+    if fields.len() != subcircuit.ports.len() {
+        return Err(source.error(format!(
+            "`{name}` connects {} nodes but `.subckt {}` has {} ({})",
+            fields.len(),
+            subcircuit.name,
+            subcircuit.ports.len(),
+            subcircuit.ports.join(" ")
+        )));
+    }
+    if ctx.depth >= MAX_DEPTH {
+        return Err(source.error(format!(
+            "subcircuits are nested more than {MAX_DEPTH} deep; does `{}` contain itself?",
+            subcircuit.name
+        )));
+    }
+
+    // Parameters: the body's `.param`s over the defaults of the `.subckt` line, and
+    // the values given on the `X` line (evaluated by the caller) over both. Other names
+    // are looked up where the subcircuit is defined.
+    let home = ctx.levels[level];
+    let mut env = Env::new(Some(home.env), &subcircuit.body)?;
+    for (parameter, expression) in &subcircuit.defaults {
+        env.definitions
+            .entry(parameter.to_ascii_lowercase())
+            .or_insert_with(|| expression.clone());
+    }
+    for (parameter, expression) in &overrides {
+        let value = ctx
+            .env
+            .evaluate(expression)
+            .map_err(|e| source.error(format!("`{parameter}={expression}`: {e}")))?;
+        env.values
+            .borrow_mut()
+            .insert(parameter.to_ascii_lowercase(), value);
+    }
+
+    let ports: HashMap<String, String> = subcircuit
+        .ports
+        .iter()
+        .zip(&fields)
+        .map(|(formal, actual)| (formal.to_ascii_lowercase(), ctx.node(actual)))
+        .collect();
+    let prefix = format!("{}{name}:", ctx.prefix);
+    let models = ModelNames {
+        prefix: prefix.clone(),
+        kinds: local_models(&subcircuit.body),
+        outer: Some(home.models),
+    };
+    let mut levels = ctx.levels[..=level].to_vec();
+    levels.push(Level {
+        scope: &subcircuit.body,
+        env: &env,
+        models: &models,
+    });
+    let inner = Context {
+        env: &env,
+        levels,
+        prefix: &prefix,
+        ports: &ports,
+        models: &models,
+        anchor: Some(ctx.anchor.unwrap_or(source.anchor)),
+        depth: ctx.depth + 1,
+    };
+    expand(&subcircuit.body, &inner, netlist)
+}
+
+/// Renames the nodes, models and other devices an element of a subcircuit refers to.
+fn rename(kind: &mut ElementKind, ctx: &Context<'_>) {
+    let node = |name: &mut String| *name = ctx.node(name);
+    let device = |name: &mut String| *name = ctx.device(name);
+    let model = |name: &mut String| *name = ctx.model(name);
+    match kind {
+        ElementKind::Resistor { p, n, .. }
+        | ElementKind::Capacitor { p, n, .. }
+        | ElementKind::Inductor { p, n, .. }
+        | ElementKind::VoltageSource { p, n, .. }
+        | ElementKind::CurrentSource { p, n, .. } => {
+            node(p);
+            node(n);
+        }
+        ElementKind::Diode { p, n, model: m, .. } => {
+            node(p);
+            node(n);
+            model(m);
+        }
+        ElementKind::Bjt { fields, .. } => {
+            // As when the circuit is built: the fourth field is the model if it names
+            // one, and the substrate node otherwise.
+            let substrate = match fields.get(4) {
+                _ if ctx.models.is_bjt(&fields[3]) => false,
+                Some(fifth) => ctx.models.is_bjt(fifth) || parse_value(fifth).is_none(),
+                None => false,
+            };
+            let nodes = if substrate { 4 } else { 3 };
+            for field in &mut fields[..nodes] {
+                node(field);
+            }
+            model(&mut fields[nodes]);
+        }
+        ElementKind::Mosfet {
+            nodes, model: m, ..
+        } => {
+            nodes.iter_mut().for_each(node);
+            model(m);
+        }
+        ElementKind::Switch {
+            p,
+            n,
+            control,
+            model: m,
+            ..
+        } => {
+            node(p);
+            node(n);
+            match control {
+                SwitchControl::Voltage { p, n } => {
+                    node(p);
+                    node(n);
+                }
+                SwitchControl::Current(source) => device(source),
+            }
+            model(m);
+        }
+        ElementKind::Coupling { inductors, .. } => inductors.iter_mut().for_each(device),
+        ElementKind::Vcvs { p, n, cp, cn, .. } | ElementKind::Vccs { p, n, cp, cn, .. } => {
+            [p, n, cp, cn].into_iter().for_each(node);
+        }
+        ElementKind::Cccs { p, n, control, .. } | ElementKind::Ccvs { p, n, control, .. } => {
+            node(p);
+            node(n);
+            device(control);
+        }
+        ElementKind::Poly { p, n, controls, .. } => {
+            node(p);
+            node(n);
+            match controls {
+                PolyControls::Voltages(pairs) => {
+                    for (cp, cn) in pairs {
+                        node(cp);
+                        node(cn);
+                    }
+                }
+                PolyControls::Currents(sources) => sources.iter_mut().for_each(device),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn assignments_split_at_the_next_name() {
+        let (head, a) = split_assignments("X1 a b sub r = 2 * k c={1u/2} n=3").unwrap();
+        assert_eq!(head, "X1 a b sub");
+        assert_eq!(
+            a,
+            vec![
+                ("r".to_string(), "2 * k".to_string()),
+                ("c".to_string(), "{1u/2}".to_string()),
+                ("n".to_string(), "3".to_string())
+            ]
+        );
+        // Comparisons and `=` inside parentheses are not assignments.
+        let (_, a) = split_assignments("a = b >= 2 ? 1 : 0 c = if(x == 1, 2, 3)").unwrap();
+        assert_eq!(a[0].1, "b >= 2 ? 1 : 0");
+        assert_eq!(a[1].1, "if(x == 1, 2, 3)");
+        let (head, a) = split_assignments("X1 a b sub").unwrap();
+        assert_eq!((head, a.len()), ("X1 a b sub", 0));
+        assert!(
+            split_assignments("= 3")
+                .unwrap_err()
+                .contains("name before `=`")
+        );
+        assert!(
+            split_assignments("a = b =")
+                .unwrap_err()
+                .contains("needs a value")
+        );
+    }
+
+    use crate::ast::{AnalysisCommand, Element};
+    use crate::{parse, parse_file, parse_file_with_libraries, simulate};
+
+    fn find<'a>(netlist: &'a Netlist, name: &str) -> &'a Element {
+        netlist
+            .elements
+            .iter()
+            .find(|e| e.name == name)
+            .unwrap_or_else(|| {
+                let names: Vec<_> = netlist.elements.iter().map(|e| &e.name).collect();
+                panic!("no element `{name}` in {names:?}")
+            })
+    }
+
+    fn resistance(netlist: &Netlist, name: &str) -> f64 {
+        match &find(netlist, name).kind {
+            ElementKind::Resistor { resistance, .. } => *resistance,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn nodes(netlist: &Netlist, name: &str) -> (String, String) {
+        match &find(netlist, name).kind {
+            ElementKind::Resistor { p, n, .. } | ElementKind::Capacitor { p, n, .. } => {
+                (p.clone(), n.clone())
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn op(netlist: &Netlist, signal: &str) -> f64 {
+        let results = simulate(netlist).unwrap_or_else(|e| panic!("{e}"));
+        results.datasets[0]
+            .signal(signal)
+            .unwrap_or_else(|| panic!("no signal {signal}"))
+            .values[0]
+    }
+
+    fn message(source: &str) -> String {
+        parse(source).unwrap_err().to_string()
+    }
+
+    #[test]
+    fn parameters_and_expressions_give_values() {
+        let n = parse(
+            "t
+.param tau = r*c
+.param r=2k c = {1u/2}
+R1 a 0 {r}
+C1 a 0 {c} ic={tau*1k}
+V1 a 0 {r > 1k ? 5 : 3}
+V2 b 0 PULSE({-r/1k} {r/1k} 0 {tau/100} {tau/100} {tau})
+.model dm D(Is={1n*2} N=1.5)
+.tran {tau/10} {5*tau}
+.options reltol={1e-3/10}
+",
+        )
+        .unwrap();
+        assert_eq!(resistance(&n, "R1"), 2e3);
+        assert_eq!(
+            find(&n, "C1").kind,
+            ElementKind::Capacitor {
+                p: "a".into(),
+                n: "0".into(),
+                capacitance: 0.5e-6,
+                ic: Some(1.0)
+            }
+        );
+        let ElementKind::VoltageSource { value, .. } = &find(&n, "V1").kind else {
+            panic!()
+        };
+        assert_eq!(value.dc, Some(5.0));
+        let ElementKind::VoltageSource { value, .. } = &find(&n, "V2").kind else {
+            panic!()
+        };
+        assert_eq!(
+            value.waveform,
+            Some(crate::WaveformSpec::Pulse(vec![
+                -2.0, 2.0, 0.0, 1e-5, 1e-5, 1e-3
+            ]))
+        );
+        let is = &n.models[0].parameters[0];
+        assert_eq!((is.0.as_str(), parse_value(&is.1)), ("is", Some(2e-9)));
+        let AnalysisCommand::Tran(tran) = &n.analyses[0].command else {
+            panic!()
+        };
+        assert_eq!((tran.tstep, tran.tstop), (1e-4, 5e-3));
+        assert_eq!(n.sim_options().unwrap().reltol, 1e-4);
+    }
+
+    #[test]
+    fn parameter_errors() {
+        for (source, needle) in [
+            (
+                "t\n.param a=b b=a\nR1 x 0 {a}\n",
+                "defined in terms of itself",
+            ),
+            ("t\n.param a=1 a=2\n", "`a` is defined more than once"),
+            (
+                "t\n.param a=1\n.param A=2\n",
+                "`A` is defined more than once",
+            ),
+            (
+                "t\nR1 x 0 {2*nothing}\n",
+                "the parameter `nothing` is not defined",
+            ),
+            (
+                "t\n.param a=1/0\nR1 x 0 {a}\n",
+                "in the parameter `a`: division by zero",
+            ),
+            ("t\n.param a\n", "expected `.param name=value"),
+            ("t\n.param 5\n", "expected `.param name=value"),
+            ("t\nR1 x 0 {2^3}\n", "write `**`"),
+            ("t\nR1 x 0 {1k\n", "expected `)`"),
+        ] {
+            let error = message(source);
+            assert!(
+                error.contains(needle),
+                "{source:?}: `{error}` should mention `{needle}`"
+            );
+        }
+        // A definition that is never used is not evaluated.
+        assert!(parse("t\n.param a=1/0\nR1 x 0 1k\n").is_ok());
+        // The error is at the line that uses the expression.
+        assert_eq!(
+            parse("t\n.param a=b b=a\n\nR1 x 0 {a}\n").unwrap_err().line,
+            4
+        );
+    }
+
+    #[test]
+    fn instances_are_flattened_with_their_parameters() {
+        let n = parse(
+            "t
+.subckt div in out params: rtop=1k rbot=1k
+R1 in out {rtop}
+R2 out 0 {rbot}
+.ends div
+V1 a 0 10
+X1 a b div
+X2 a c div rbot=3k
+Xthree a d DIV params: rtop={2*k} rbot = k
+.param k=500
+.op
+",
+        )
+        .unwrap();
+        let names: Vec<_> = n.elements.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "V1",
+                "X1:R1",
+                "X1:R2",
+                "X2:R1",
+                "X2:R2",
+                "Xthree:R1",
+                "Xthree:R2"
+            ]
+        );
+        assert_eq!(nodes(&n, "X1:R1"), ("a".into(), "b".into()));
+        // Ground is global.
+        assert_eq!(nodes(&n, "X2:R2"), ("c".into(), "0".into()));
+        assert_eq!(resistance(&n, "X2:R1"), 1e3);
+        assert_eq!(resistance(&n, "X2:R2"), 3e3);
+        assert_eq!(resistance(&n, "Xthree:R1"), 1e3);
+        assert_eq!(resistance(&n, "Xthree:R2"), 500.0);
+        // What an instance produces is filed under the line of the instance.
+        assert_eq!(find(&n, "X2:R2").line, 8);
+        assert!((op(&n, "V(b)") - 5.0).abs() < 1e-12);
+        assert!((op(&n, "V(c)") - 7.5).abs() < 1e-12);
+        assert!((op(&n, "V(d)") - 10.0 / 3.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn nested_subcircuits_and_parameter_scopes() {
+        let source = "t
+.param gain=2
+.subckt outer in out params: r=1k
+.param half = r/2
+.subckt inner a b
+R1 a mid {half}
+R2 mid b {half*gain}
+.ends
+X1 in n1 inner
+X2 n1 out inner
+.ends
+V1 a 0 1
+Xa a 0 outer r=4k
+Xb a 0 outer
+.op
+";
+        let n = parse(source).unwrap();
+        // Internal nodes carry the path of their instance.
+        assert_eq!(nodes(&n, "Xa:X1:R1"), ("a".into(), "Xa:X1:mid".into()));
+        assert_eq!(nodes(&n, "Xa:X1:R2"), ("Xa:X1:mid".into(), "Xa:n1".into()));
+        assert_eq!(nodes(&n, "Xa:X2:R2"), ("Xa:X2:mid".into(), "0".into()));
+        // `inner` is defined inside `outer`, so it sees the parameters of the instance
+        // of `outer` it belongs to, and the global ones.
+        assert_eq!(resistance(&n, "Xa:X1:R1"), 2e3);
+        assert_eq!(resistance(&n, "Xa:X1:R2"), 4e3);
+        assert_eq!(resistance(&n, "Xb:X2:R1"), 500.0);
+        assert!((op(&n, "V(Xa:n1)") - 0.5).abs() < 1e-12);
+        assert!((op(&n, "V(xb:x1:MID)") - (1.0 - 1.0 / 6.0)).abs() < 1e-12);
+        // A definition inside a subcircuit is not visible outside it.
+        let outside = format!("{source}X9 a 0 inner\n");
+        assert!(
+            parse(&outside)
+                .unwrap_err()
+                .to_string()
+                .contains("line 16: there is no `.subckt inner`")
+        );
+    }
+
+    #[test]
+    fn names_are_looked_up_where_a_subcircuit_is_defined() {
+        // `inner` is defined at the top level: it sees the global `p` and `dm`, not
+        // those of `outer`, although `outer` is what instantiates it.
+        let n = parse(
+            "t
+.param p=100
+.model dm D(Is=1n)
+.subckt inner a
+R1 a 0 {p}
+D1 a 0 dm
+.ends
+.subckt outer a params: p=1
+.model dm D(Is=2n)
+X1 a inner
+R2 a 0 {p}
+D2 a 0 dm
+.ends
+Xa a outer p=2
+",
+        )
+        .unwrap();
+        assert_eq!(resistance(&n, "Xa:X1:R1"), 100.0);
+        assert_eq!(resistance(&n, "Xa:R2"), 2.0);
+        let model_of = |name: &str| match &find(&n, name).kind {
+            ElementKind::Diode { model, .. } => model.clone(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(model_of("Xa:X1:D1"), "dm");
+        assert_eq!(model_of("Xa:D2"), "Xa:dm");
+        // A parameter of the caller that the subcircuit does not define is not visible.
+        let error = message(
+            "t\n.subckt inner a\nR1 a 0 {q}\n.ends\n.subckt outer a params: q=1\nX1 a inner\n.ends\nXa a outer\n",
+        );
+        assert!(
+            error.contains("line 3: `{q}`: the parameter `q` is not defined"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn body_parameters_and_overrides() {
+        // The value on the X line wins over the body's `.param` and the default.
+        let n = parse(
+            "t
+.subckt s a params: r=1k
+.param r2 = 2*r
+.param scale = 1
+R1 a 0 {r}
+R2 a 0 {r2*scale}
+.ends
+X1 a s
+X2 a s r=5k scale=10
+",
+        )
+        .unwrap();
+        assert_eq!(resistance(&n, "X1:R2"), 2e3);
+        assert_eq!(resistance(&n, "X2:R1"), 5e3);
+        assert_eq!(resistance(&n, "X2:R2"), 100e3);
+    }
+
+    #[test]
+    fn models_defined_in_a_subcircuit_are_local() {
+        let n = parse(
+            "t
+.model dm D(Is=1n)
+.subckt clamp a k
+.model dm D(Is={is0})
+.param is0=2n
+D1 a k DM
+.ends
+.subckt plain a k
+D1 a k dm
+.ends
+X1 a 0 clamp
+X2 a 0 plain is0=7
+D0 a 0 dm
+",
+        )
+        .unwrap();
+        let model_of = |name: &str| match &find(&n, name).kind {
+            ElementKind::Diode { model, .. } => model.clone(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(model_of("X1:D1"), "X1:DM");
+        assert_eq!(model_of("X2:D1"), "dm");
+        assert_eq!(model_of("D0"), "dm");
+        let names: Vec<_> = n.models.iter().map(|m| m.name.as_str()).collect();
+        assert_eq!(names, ["dm", "X1:dm"]);
+        assert_eq!(parse_value(&n.models[1].parameters[0].1), Some(2e-9));
+        // The circuit builds: each diode finds its model.
+        n.build().unwrap();
+    }
+
+    #[test]
+    fn references_to_other_devices_are_renamed() {
+        let n = parse(
+            "t
+.subckt s a b
+V1 a x 0
+F1 b 0 V1 2
+H1 c 0 V1 3
+W1 b 0 V1 wm
+S1 b 0 x c sm on
+L1 x 0 1m
+L2 c 0 1m
+K1 L1 L2 0.5
+F2 b 0 POLY(2) V1 V1 0 1 1
+E2 d 0 POLY(2) (a,0) (x,b) 0 1 1
+Q1 a b x qm
+Q2 a b x sub qm 2
+M1 a b x x mm L=1u
+.model wm csw(it=1m)
+.model sm sw(vt=1)
+.model qm npn(bf=100)
+.model mm nmos(level=1)
+.ends
+X1 p q s
+",
+        )
+        .unwrap();
+        let kind = |name: &str| &find(&n, name).kind;
+        assert!(matches!(kind("X1:F1"), ElementKind::Cccs { control, .. } if control == "X1:V1"));
+        assert!(matches!(kind("X1:H1"), ElementKind::Ccvs { control, n, .. }
+            if control == "X1:V1" && n == "0"));
+        assert!(
+            matches!(kind("X1:W1"), ElementKind::Switch { control: SwitchControl::Current(c), model, .. }
+            if c == "X1:V1" && model == "X1:wm")
+        );
+        assert!(
+            matches!(kind("X1:S1"), ElementKind::Switch { control: SwitchControl::Voltage { p, n }, model, p: out, .. }
+            if p == "X1:x" && n == "X1:c" && model == "X1:sm" && out == "q")
+        );
+        assert_eq!(
+            kind("X1:K1"),
+            &ElementKind::Coupling {
+                inductors: vec!["X1:L1".into(), "X1:L2".into()],
+                k: 0.5
+            }
+        );
+        assert!(
+            matches!(kind("X1:F2"), ElementKind::Poly { controls: PolyControls::Currents(c), .. }
+            if c == &["X1:V1", "X1:V1"])
+        );
+        assert!(
+            matches!(kind("X1:E2"), ElementKind::Poly { controls: PolyControls::Voltages(v), p, .. }
+            if v == &[("p".to_string(), "0".to_string()), ("X1:x".to_string(), "q".to_string())]
+                && p == "X1:d")
+        );
+        assert!(matches!(kind("X1:Q1"), ElementKind::Bjt { fields, .. }
+            if fields == &["p", "q", "X1:x", "X1:qm"]));
+        assert!(matches!(kind("X1:Q2"), ElementKind::Bjt { fields, .. }
+            if fields == &["p", "q", "X1:x", "X1:sub", "X1:qm", "2"]));
+        assert!(
+            matches!(kind("X1:M1"), ElementKind::Mosfet { nodes, model, .. }
+            if nodes == &["p", "q", "X1:x", "X1:x"] && model == "X1:mm")
+        );
+    }
+
+    #[test]
+    fn subcircuit_errors() {
+        let sub = ".subckt s a b\nR1 a b 1k\n.ends\n";
+        for (source, needle) in [
+            (
+                format!("t\n{sub}X1 a s\n"),
+                "line 5: `X1` connects 1 nodes but `.subckt s` has 2 (a b)",
+            ),
+            (
+                format!("t\n{sub}X1 a b t\n"),
+                "line 5: there is no `.subckt t`",
+            ),
+            (format!("t\n{sub}X1\n"), "line 5: expected `Xname"),
+            (format!("t\n{sub}X1 a b s r=\n"), "`r=` needs a value"),
+            (
+                format!("t\n{sub}X1 a b s r={{nothing}}\n"),
+                "`r={nothing}`: the parameter `nothing` is not defined",
+            ),
+            (
+                "t\n.subckt s a b\nX1 a b s\n.ends\nX1 p q s\n".into(),
+                "does `s` contain itself?",
+            ),
+            (
+                "t\n.subckt s a b\n.op\n.ends\nX1 p q s\n".into(),
+                "line 3: `.op` is not allowed inside a subcircuit",
+            ),
+            (
+                "t\n.subckt s a b\nR1 a b 1k\n".into(),
+                "line 2: `.subckt s` has no `.ends`",
+            ),
+            ("t\n.ends\n".into(), "line 2: `.ends` without a `.subckt`"),
+            (
+                "t\n.subckt s a b\n.ends t\n".into(),
+                "line 3: `.ends t` closes `.subckt s`",
+            ),
+            (
+                format!("t\n{sub}{sub}"),
+                "line 5: the subcircuit `s` is defined more than once",
+            ),
+            (
+                "t\n.subckt\n.ends\n".into(),
+                "line 2: expected `.subckt name",
+            ),
+            (
+                "t\n.subckt s a b nom: x\n.ends\n".into(),
+                "`nom:` in `.subckt` is not supported yet",
+            ),
+            // An error in the body is reported where it is written.
+            (
+                "t\n.subckt s a b\nR1 a b\n.ends\n\nX1 p q s\n".into(),
+                "line 3: too few fields",
+            ),
+        ] {
+            let error = message(&source);
+            assert!(
+                error.contains(needle),
+                "{source:?}: `{error}` should mention `{needle}`"
+            );
+        }
+        // A subcircuit that is never used is not checked.
+        assert!(parse("t\n.subckt s a b\nR1 a b\n.ends\n").is_ok());
+    }
+
+    /// A fresh folder for a test's files.
+    fn folder(test: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("simf-netlist-{test}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn included_files_are_spliced_in() {
+        let dir = folder("include");
+        std::fs::create_dir_all(dir.join("models/deep")).unwrap();
+        std::fs::write(
+            dir.join("main.cir"),
+            "t\nV1 a 0 1\n.include models/parts.lib\n.inc \"my res.inc\"\n.lib LOAD.LIB\nX1 a b half\nXl b load\n.op\n",
+        )
+        .unwrap();
+        // No title line, and its own includes are relative to it.
+        std::fs::write(
+            dir.join("models/parts.lib"),
+            "* parts\n.subckt half in out\nR1 in out {rdef}\nR2 out 0 {rdef}\n.ends\n.include deep/values.inc\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("models/deep/values.inc"), ".param rdef=1k\n").unwrap();
+        // `.end` ends the included file only.
+        std::fs::write(dir.join("my res.inc"), "R9 a 0 1k\n.end\nR10 a 0 1k\n").unwrap();
+        std::fs::write(dir.join("LOAD.LIB"), ".subckt load a\nR1 a 0 2k\n.ends\n").unwrap();
+
+        let n = parse_file(dir.join("main.cir")).unwrap();
+        let names: Vec<_> = n.elements.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["V1", "R9", "X1:R1", "X1:R2", "Xl:R1"]);
+        // Elements of an included file are filed under the `.include` line.
+        assert_eq!(find(&n, "R9").line, 4);
+        assert!((op(&n, "V(b)") - 0.4).abs() < 1e-12);
+        assert_eq!(
+            crate::included_files(dir.join("main.cir"), &[]).unwrap(),
+            [
+                dir.join("models/parts.lib"),
+                dir.join("models/deep/values.inc"),
+                dir.join("my res.inc"),
+                dir.join("LOAD.LIB"),
+            ]
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn included_files_are_found_in_library_folders() {
+        let dir = folder("libraries");
+        let (first, second) = (dir.join("lib1"), dir.join("lib2"));
+        for folder in [&first, &second] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        std::fs::write(dir.join("main.cir"), "t\n.lib part.lib\n.lib other.lib\n").unwrap();
+        std::fs::write(second.join("part.lib"), "R1 a 0 2k\n").unwrap();
+        std::fs::write(first.join("other.lib"), "R2 a 0 1k\n").unwrap();
+        std::fs::write(second.join("other.lib"), "R2 a 0 9k\n").unwrap();
+        let libraries = [first.clone(), second.clone()];
+        let n = parse_file_with_libraries(dir.join("main.cir"), &libraries).unwrap();
+        assert_eq!(resistance(&n, "R1"), 2e3);
+        // The first library folder that has the file wins...
+        assert_eq!(resistance(&n, "R2"), 1e3);
+        // ...and a file next to the netlist wins over the libraries.
+        std::fs::write(dir.join("other.lib"), "R2 a 0 5k\n").unwrap();
+        let n = parse_file_with_libraries(dir.join("main.cir"), &libraries).unwrap();
+        assert_eq!(resistance(&n, "R2"), 5e3);
+
+        let error = parse_file(dir.join("main.cir")).unwrap_err();
+        assert_eq!(error.line, 2);
+        assert!(
+            error.message.contains("cannot find the file `part.lib`"),
+            "{error}"
+        );
+        assert!(
+            error.message.contains("does not ship the models"),
+            "{error}"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn include_errors() {
+        let dir = folder("include-errors");
+        let check = |main: &str, needle: &str| {
+            std::fs::write(dir.join("main.cir"), main).unwrap();
+            let error = parse_file(dir.join("main.cir")).unwrap_err().to_string();
+            assert!(
+                error.contains(needle),
+                "{main:?}: `{error}` should mention `{needle}`"
+            );
+        };
+        std::fs::write(dir.join("bad.lib"), "* comment\nR1 a 0 1k\nR2 a 0\n").unwrap();
+        std::fs::write(dir.join("loop.lib"), ".include loop.lib\n").unwrap();
+        std::fs::write(dir.join("sections.lib"), ".lib fast\nR1 a 0 1k\n.endl\n").unwrap();
+        std::fs::write(dir.join("open.lib"), ".subckt s a\nR1 a 0 1k\n").unwrap();
+
+        check("t\n\n.include bad.lib\n", "bad.lib line 3: too few fields");
+        check(
+            "t\n.include loop.lib\n",
+            "loop.lib line 1: `loop.lib` includes itself",
+        );
+        check(
+            "t\n.lib sections.lib fast\n",
+            "line 2: library sections (`.lib file fast`)",
+        );
+        check(
+            "t\n.lib sections.lib\n",
+            "sections.lib line 1: cannot find the file `fast`",
+        );
+        check(
+            "t\n.include open.lib\n",
+            "open.lib line 1: `.subckt s` has no `.ends`",
+        );
+        check("t\n.include\n", "line 2: expected `.include filename`");
+        check("t\n.include \"bad.lib\n", "missing closing quote");
+        check(
+            "t\n.include bad.lib extra\n",
+            "unexpected `extra` after `.include bad.lib`",
+        );
+        check("t\n.endl\n", "library sections");
+        let missing = parse_file(dir.join("nothing.cir")).unwrap_err();
+        assert_eq!(missing.line, 0);
+        assert!(missing.to_string().starts_with("cannot read "), "{missing}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn utf16_model_files_are_read() {
+        let dir = folder("utf16");
+        let mut bytes = vec![0xFF, 0xFE];
+        for unit in ".param r=3k\n".encode_utf16() {
+            bytes.extend_from_slice(&unit.to_le_bytes());
+        }
+        std::fs::write(dir.join("values.lib"), bytes).unwrap();
+        std::fs::write(dir.join("main.cir"), "t\n.lib values.lib\nR1 a 0 {r}\n").unwrap();
+        let n = parse_file(dir.join("main.cir")).unwrap();
+        assert_eq!(resistance(&n, "R1"), 3e3);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn encodings_of_model_files() {
+        assert_eq!(decode(b"R1 a 0 1k"), "R1 a 0 1k");
+        assert_eq!(decode(b"\xEF\xBB\xBFR1"), "R1");
+        assert_eq!(decode(&[0xFF, 0xFE, b'R', 0, b'1', 0]), "R1");
+        assert_eq!(decode(&[b'R', 0, b'1', 0]), "R1");
+        // The end-of-file character of DOS.
+        assert_eq!(decode(b".ends\r\n\x1a"), ".ends\r\n");
+        assert_eq!(decode(b"R1\x1aleft over"), "R1");
+    }
+}

@@ -1,0 +1,7 @@
+* AC: RC low-pass with its corner at 159 Hz, six decades
+* The DC value of the source sets the operating point only: the AC value is the stimulus.
+V1 in 0 DC 5 AC 1
+R1 in out 1k
+C1 out 0 1u
+.ac dec 10 1 1Meg
+.end

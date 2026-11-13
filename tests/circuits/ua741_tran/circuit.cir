@@ -1,0 +1,12 @@
+* Vendor op-amp macromodel (TI uA741, not shipped): follower step response
+* A 10 V step each way (slew-limited) and a 50 mV step, into 2k and 100 pF.
+VCC vcc 0 15
+VEE vee 0 -15
+VIN in 0 PWL(0 -5 10u -5 11u 5 50u 5 50.1u 5.05 60u 5.05 61u -5)
+X1 in out vcc vee out UA741
+RL out 0 2k
+CL out 0 100p
+.lib UA741.301
+.tran 0 100u 0 20n
+.options reltol=1e-6
+.end

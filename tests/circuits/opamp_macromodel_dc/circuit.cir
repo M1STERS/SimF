@@ -1,0 +1,15 @@
+* Op-amp macromodel: transfer curves through the output voltage and current limits
+* X1 is a gain-2 amplifier that runs into both voltage limits; X2 is a follower into
+* 47 ohm that runs into the 30 mA current limit.
+VCC vcc 0 5
+VIN in 0 0
+X1 in fb vcc 0 out1 OPAMP_BOYLE
+R1 out1 fb 10k
+R2 fb 0 10k
+RL1 out1 0 2k
+X2 in out2 vcc 0 out2 OPAMP_BOYLE
+RL2 out2 0 47
+.lib opamp_boyle.lib
+.dc VIN -0.2 3 0.01
+.options reltol=1e-6
+.end

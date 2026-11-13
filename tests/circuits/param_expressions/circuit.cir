@@ -1,0 +1,30 @@
+* Parameters and expressions: every value is an expression of .param definitions
+* The parameters are used before they are defined: their order does not matter.
+* A sign binds tighter than `**`, as in ngspice and LTspice: -2**2 is 4.
+V1 in 0 {vin}
+R1 in a {rtop}
+R2 a 0 {rbot}
+R3 a b {rser}
+D1 b 0 DEXP
+R4 b 0 {rload}
+I1 0 c {ibias}
+R5 c 0 {rc}
+R6 c d {rsel + 0}
+R7 d 0 {2*rlim - rlim}
+.model DEXP D(Is={is0} N={nd} Rs={rsd} Cjo=0 Vj=0.6 M=0.33 Fc=0.5 TT=0)
+.param vin = 2 * 2.5
+.param rtop = 1k * (1 + ratio)
+.param rbot = {rtop / (ratio * 2)}
+.param ratio = 3**2 / (2 + 1)
+.param rser = sqrt(rtop * rbot) / 10 + abs(-25)
+.param rload = if(rtop > rbot, 4.7k, 47u * 1Meg)
+.param ibias = vin > 3 ? 2m : 5m
+.param rc = min(max(100, rbot), 2 * rtop) + int(7.9) + floor(-0.5) + ceil(0.2)
+.param rsel = limit(12k, 1k, 10k) * (rtop >= rbot) + 100 * (rtop == rbot) + 50 * (rtop != rbot) - 50 * (rbot < rtop)
+.param rlim = pwr(-2, 3) * 1k / hypot(3, 4) + pow(10, 2) + sgn(-ratio) + round(2.6) + 2**3**2 - 512
+.param is0 = 1e-15 * exp(ln(10))
+.param nd = 1 + log10(100) / 4 + sin(pi / 6) - cos(pi / 3) + atan2(1, 1) - atan(1) + tanh(0) + sinh(0) + cosh(0) - 1 + asin(0) + acos(1) + tan(0) + log(exp(1)) - 1
+.param rsd = -2**2 / 8 - (2**(1 + 1) - 4) + 2**-1 - 0.5
+.op
+.options reltol=1e-6
+.end

@@ -1,5 +1,5 @@
 //! Ideal primitive elements: resistor, capacitor, inductor and coupling, independent
-//! sources and the four linear controlled sources.
+//! sources, the four linear controlled sources and their polynomial (`POLY`) form.
 //!
 //! Sign conventions follow SPICE:
 //! - Element currents are positive when they flow from the first node, through the
@@ -10,12 +10,14 @@
 mod capacitor;
 mod controlled;
 mod inductor;
+mod poly;
 mod resistor;
 mod sources;
 
 pub use capacitor::Capacitor;
 pub use controlled::{Cccs, Ccvs, Vccs, Vcvs};
 pub use inductor::{Inductor, MutualInductance};
+pub use poly::{PolyInputs, PolyOutput, PolySource};
 pub use resistor::Resistor;
 pub use sources::{CurrentSource, VoltageSource};
 

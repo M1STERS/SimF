@@ -86,6 +86,33 @@ A "—" in the LTspice column means that this page does not describe its behavio
 | `ic=` on the transistor line | Supported | Rejected: use `.ic V(node)=` |
 | Default `L` and `W` | Not measured | SPICE3's 100 µm |
 
+## Parameters and expressions
+
+Expression syntax is not part of SPICE3, and simulators disagree on parts of it. SimF
+accepts what LTspice, ngspice and PSpice read the same way and rejects the rest with a
+message, so a netlist never means one thing in SimF and another elsewhere.
+
+| Situation | LTspice | SimF |
+| --- | --- | --- |
+| `^` | Boolean XOR (a power in ngspice and PSpice) | Rejected; the message says to write `**` for a power |
+| `&`, `\|`, `!` | Booleans, converted from numbers in its own way | Rejected; the message says to use comparisons and `if` |
+| A condition that is neither 0 nor 1, as in `0.3 ? a : b` | True above 0.5, so 0.3 is false (most simulators take anything but 0 as true) | 0 is false and a value above 0.5 is true. Anything else is an error that asks for a comparison. |
+| A negative number to a non-integer power, `(-2)**0.5` | 0 | An error: the result is not a real number |
+| The constant `e` | Not defined ("No such parameter defined") | `pi` and `e` are constants; a parameter of the same name replaces them |
+| `V(node)` or `I(device)` in an expression | A behavioral source | Rejected until behavioral sources exist (Phase 5) |
+| `.func` | Supported | Rejected: not implemented yet |
+| `.global` | Supported | Rejected: not implemented yet. Node `0` is global. |
+
+## Subcircuits and files
+
+| Situation | LTspice | SimF |
+| --- | --- | --- |
+| Saved signals of a subcircuit instance | Only `Ix(x1:pin)`, the current into each pin. Nodes and devices inside are not saved by default. | Every node and device inside, as `V(x1:node)` and `I(X1:R1)`. No pin currents. |
+| Where `.include` and `.lib` files are found | Next to the netlist, and in its own installation's library folders  | Next to the file that names them, then in the folders given with `--lib`. SimF never looks in another simulator's folders. |
+| `.lib file section` and `.endl` | Supported | Rejected: not implemented yet |
+| Vendor models with `VALUE=` or `TABLE=` sources, `VSWITCH` models or resistor models (Texas Instruments' current LM358 file) | Read | Rejected, naming the line: they need the behavioral sources of Phase 5 |
+| `POLY` sources | The same | SPICE2's coefficient order |
+
 ## Waveforms
 
 | Situation | LTspice | SimF (SPICE3) |
@@ -96,6 +123,16 @@ A "—" in the LTspice column means that this page does not describe its behavio
 | PULSE `Tperiod` missing or 0 | A single pulse | A single pulse within the analysis (SPICE3's period is `tstop`) |
 | Rise + width + fall longer than `Tperiod` | Not measured | Each cycle is cut off where the next starts, as in SPICE3 |
 | SIN with fewer than 3 values, EXP with fewer than 6 | Not measured | SPICE3 defaults: SIN frequency `1/tstop`; EXP `Tau1` = `Tau2` = step, `Td2` = `Td1` + step |
+
+## AC analysis
+
+| Situation | LTspice | SimF (SPICE3) |
+| --- | --- | --- |
+| `AC` without a magnitude (`V1 in 0 AC`) | An error: "Expected DevParamVector here" | Magnitude 1, phase 0 |
+| A `dec` or `oct` sweep whose stop is not a step, such as `.ac dec 2 1 50` | Appends the stop frequency: 5 points, the last at 50 Hz | Only the steps of the ratio: 4 points, the last at 31.6 Hz |
+| The frequencies of a `dec` or `oct` sweep | Each is the previous one times the ratio, so rounding accumulates: 10.000000000000002 Hz one decade above 1 Hz | Each is computed from the start: `fstart·10^(k/N)`, or `fstart·2^(k/N)` for `oct` |
+| Small-signal conductance of a junction | Uses its thermal voltage (see [Diodes](#diodes)) | `k·T/q` |
+| An `S` switch that is off | Keeps the hidden 1e-12 S in parallel (see [Switches](#switches)) | `ROFF` alone |
 
 ## Integration and output
 
@@ -129,3 +166,22 @@ A "—" in the LTspice column means that this page does not describe its behavio
   the last point.
 - Both start a transient with a step of `1e-5·tmax` and let it double. SimF has its
   own reason for this (see [Architecture](architecture.md)).
+- A sign binds tighter than `**`: `-2**2` is 4, and `-(2**2)` is -4. ngspice reads it
+  the same way. `**` groups from the right: `2**3**2` is 2⁹.
+- Parameters can be used before the `.param` line that defines them.
+- Names are looked up where a subcircuit is defined, not where it is used. A
+  subcircuit defined at the top level does not see the parameters of the subcircuit
+  that instantiates it (LTspice reports an undefined parameter, as SimF does), and
+  when both define a name it gets the global one. A subcircuit defined inside another
+  sees that one's parameters.
+- A value on the `X` line replaces a `.param` of the same name in the subcircuit's
+  body, as well as a default on the `.subckt` line.
+- A model file that ends with a DOS end-of-file character (Ctrl-Z) is read up to it.
+- In `.ac`, a source without an `AC` value is zero: a voltage source is a short
+  circuit and a current source an open circuit. A switch keeps the state it has at
+  the operating point.
+- The `.raw` file of an `.ac` analysis has the flags `complex forward log` for `dec`
+  and `oct` sweeps, and `linear` in place of `log` for `lin`. Every value, the
+  frequency included, is a pair of f64, and the frequency's imaginary part is 0.
+  LTspice adds the `double` flag when `numdgt` is above 7, but the values are f64
+  either way. SimF writes the same layout, without `double`.

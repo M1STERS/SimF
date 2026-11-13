@@ -1,3 +1,5 @@
+use num_complex::Complex64;
+
 /// The kind of analysis that produced a [`Dataset`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AnalysisKind {
@@ -49,24 +51,69 @@ impl SignalKind {
 }
 
 /// One named result vector, such as `V(out)` or `I(R1)`.
+///
+/// The signals of an AC analysis are complex (phasors): `values` holds their real
+/// parts and `imaginary` their imaginary parts. Every other analysis gives real
+/// signals, with `imaginary` set to `None`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Signal {
     /// The name, following LTspice conventions.
     pub name: String,
     /// What the values measure.
     pub kind: SignalKind,
-    /// One value per point of the analysis.
+    /// One value per point of the analysis: the real part, for a complex signal.
     pub values: Vec<f64>,
+    /// The imaginary parts of a complex signal, one per point.
+    pub imaginary: Option<Vec<f64>>,
 }
 
 impl Signal {
-    /// Creates an empty signal.
+    /// Creates an empty real signal.
     pub fn new(name: impl Into<String>, kind: SignalKind) -> Self {
         Self {
             name: name.into(),
             kind,
             values: Vec::new(),
+            imaginary: None,
         }
+    }
+
+    /// Creates an empty complex signal.
+    pub fn new_complex(name: impl Into<String>, kind: SignalKind) -> Self {
+        Self {
+            imaginary: Some(Vec::new()),
+            ..Self::new(name, kind)
+        }
+    }
+
+    /// Whether the signal is complex.
+    pub fn is_complex(&self) -> bool {
+        self.imaginary.is_some()
+    }
+
+    /// The value at `point` as a complex number. A real signal has no imaginary part.
+    ///
+    /// # Panics
+    /// If `point` is not below the number of points.
+    pub fn complex(&self, point: usize) -> Complex64 {
+        Complex64::new(
+            self.values[point],
+            self.imaginary
+                .as_ref()
+                .map_or(0.0, |imaginary| imaginary[point]),
+        )
+    }
+
+    /// Appends a point to a complex signal.
+    ///
+    /// # Panics
+    /// If the signal is real.
+    pub fn push_complex(&mut self, value: Complex64) {
+        self.values.push(value.re);
+        self.imaginary
+            .as_mut()
+            .expect("push_complex needs a complex signal")
+            .push(value.im);
     }
 }
 
@@ -78,7 +125,8 @@ pub struct Dataset {
     /// The independent variable (time, frequency or swept source), if any. An operating
     /// point has none.
     pub axis: Option<Signal>,
-    /// The dependent signals, all with the same length as the axis.
+    /// The dependent signals, all with the same length as the axis. In an AC analysis
+    /// they are complex; the axis (the frequency) is real.
     pub signals: Vec<Signal>,
 }
 

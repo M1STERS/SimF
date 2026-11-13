@@ -1,8 +1,8 @@
 use super::VoltageBranch;
 use crate::waveform::SourceValue;
 use crate::{
-    DcEdge, Device, IndependentSource, LoadContext, Mode, NodeId, SetupContext, SignalKind,
-    SimError, Stamper,
+    AcContext, AcSolution, AcStamper, Complex64, DcEdge, Device, IndependentSource, LoadContext,
+    Mode, NodeId, SetupContext, SignalKind, SimError, Stamper,
 };
 
 /// The value a source imposes in the current solve, including source stepping.
@@ -90,6 +90,21 @@ impl Device for VoltageSource {
         out.push(ctx.x.unknown(self.branch.k));
     }
 
+    fn load_ac(&self, _ctx: &AcContext<'_>, s: &mut AcStamper<'_>) {
+        // V(p) - V(n) = the AC value; 0 without one, which makes the source a short.
+        s.add_rhs(Some(self.branch.k), self.value.ac_phasor());
+    }
+
+    fn currents_ac(
+        &self,
+        _ctx: &AcContext<'_>,
+        _omega: f64,
+        x: AcSolution<'_>,
+        out: &mut Vec<Complex64>,
+    ) {
+        out.push(x.unknown(self.branch.k));
+    }
+
     fn as_source_mut(&mut self) -> Option<&mut dyn IndependentSource> {
         Some(self)
     }
@@ -167,6 +182,23 @@ impl Device for CurrentSource {
 
     fn currents(&self, ctx: &LoadContext<'_>, out: &mut Vec<f64>) {
         out.push(present_value(&self.value, ctx));
+    }
+
+    fn load_ac(&self, _ctx: &AcContext<'_>, s: &mut AcStamper<'_>) {
+        // Without an AC value the source is an open circuit.
+        let i = self.value.ac_phasor();
+        s.add_rhs(self.p.row(), -i);
+        s.add_rhs(self.n.row(), i);
+    }
+
+    fn currents_ac(
+        &self,
+        _ctx: &AcContext<'_>,
+        _omega: f64,
+        _x: AcSolution<'_>,
+        out: &mut Vec<Complex64>,
+    ) {
+        out.push(self.value.ac_phasor());
     }
 
     fn as_source_mut(&mut self) -> Option<&mut dyn IndependentSource> {

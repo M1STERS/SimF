@@ -7,7 +7,9 @@
 //! values.
 
 use simf_core::Transient;
-use simf_core::waveform::{Exponential, PiecewiseLinear, Pulse, Sine, SourceValue, Waveform};
+use simf_core::waveform::{
+    AcStimulus, Exponential, PiecewiseLinear, Pulse, Sine, SourceValue, Waveform,
+};
 
 use crate::ast::{SourceSpec, WaveformSpec};
 
@@ -50,6 +52,9 @@ impl SourceSpec {
         SourceValue {
             dc: self.dc,
             waveform: self.waveform.as_ref().map(|w| w.resolve(defaults)),
+            ac: self
+                .ac
+                .map(|(magnitude, phase)| AcStimulus { magnitude, phase }),
         }
     }
 }

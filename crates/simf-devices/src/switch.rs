@@ -1,8 +1,8 @@
 //! The SPICE3 voltage- and current-controlled switches (`S` and `W`).
 
 use simf_core::{
-    DcEdge, Device, Iteration, LoadContext, Mode, NodeId, SetupContext, SimError, Slot, Solution,
-    Stamper,
+    AcContext, AcSolution, Complex64, DcEdge, Device, Iteration, LoadContext, Mode, NodeId,
+    SetupContext, SimError, Slot, Solution, Stamper,
 };
 
 /// What controls a switch.
@@ -322,6 +322,18 @@ impl Device for Switch {
     fn currents(&self, ctx: &LoadContext<'_>, out: &mut Vec<f64>) {
         let v = ctx.x.voltage(self.p) - ctx.x.voltage(self.n);
         out.push(self.conductance(ctx.gmin) * v);
+    }
+
+    fn currents_ac(
+        &self,
+        ctx: &AcContext<'_>,
+        _omega: f64,
+        x: AcSolution<'_>,
+        out: &mut Vec<Complex64>,
+    ) {
+        // The switch keeps the state of the operating point: a resistor.
+        let v = x.voltage(self.p) - x.voltage(self.n);
+        out.push(v * self.conductance(ctx.gmin));
     }
 
     fn accept(&mut self, ctx: &LoadContext<'_>) {

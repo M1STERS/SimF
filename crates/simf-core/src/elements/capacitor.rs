@@ -1,6 +1,7 @@
 use super::finite;
 use crate::{
-    DcEdge, Device, LoadContext, Mode, NodeId, SetupContext, SimError, Slot, Stamper, StateHistory,
+    AcContext, AcSolution, AcStamper, Complex64, DcEdge, Device, LoadContext, Mode, NodeId,
+    SetupContext, SimError, Slot, Stamper, StateHistory,
 };
 
 /// An ideal linear capacitor (`C`).
@@ -97,6 +98,22 @@ impl Device for Capacitor {
             Mode::Transient => self.charge.rate(),
             Mode::Dc | Mode::TransientOp { .. } => 0.0,
         });
+    }
+
+    fn load_ac(&self, _ctx: &AcContext<'_>, s: &mut AcStamper<'_>) {
+        s.capacitance(&self.slots, self.capacitance);
+    }
+
+    fn currents_ac(
+        &self,
+        _ctx: &AcContext<'_>,
+        omega: f64,
+        x: AcSolution<'_>,
+        out: &mut Vec<Complex64>,
+    ) {
+        // i = jω·C·v
+        let v = x.voltage(self.p) - x.voltage(self.n);
+        out.push(Complex64::new(0.0, omega * self.capacitance) * v);
     }
 
     fn accept(&mut self, ctx: &LoadContext<'_>) {

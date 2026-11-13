@@ -1,6 +1,7 @@
 use super::{VoltageBranch, finite};
 use crate::{
-    DcEdge, Device, LoadContext, Mode, NodeId, SetupContext, SimError, Slot, Stamper, StateHistory,
+    AcContext, AcSolution, AcStamper, Complex64, DcEdge, Device, LoadContext, Mode, NodeId,
+    SetupContext, SimError, Slot, Stamper, StateHistory,
 };
 
 /// A linear inductor (`L`) with an optional series resistance.
@@ -145,6 +146,21 @@ impl Device for Inductor {
 
     fn currents(&self, ctx: &LoadContext<'_>, out: &mut Vec<f64>) {
         out.push(self.current(ctx));
+    }
+
+    fn load_ac(&self, _ctx: &AcContext<'_>, s: &mut AcStamper<'_>) {
+        // V(p) - V(n) - (Rser + jω·L)·I = 0: the flux L·I enters the branch equation.
+        s.add(self.diagonal, -self.inductance);
+    }
+
+    fn currents_ac(
+        &self,
+        _ctx: &AcContext<'_>,
+        _omega: f64,
+        x: AcSolution<'_>,
+        out: &mut Vec<Complex64>,
+    ) {
+        out.push(x.unknown(self.branch.k));
     }
 
     fn apply_initial_conditions(&self, x: &mut [f64]) {
@@ -292,6 +308,15 @@ impl Device for MutualInductance {
                 let (a0, rest) = pair.flux[side].companion(integration);
                 s.add(pair.slots[side], -a0 * pair.mutual);
                 s.add_rhs(Some(pair.rows[side]), rest);
+            }
+        }
+    }
+
+    fn load_ac(&self, _ctx: &AcContext<'_>, s: &mut AcStamper<'_>) {
+        // Each inductor's branch equation gains the flux M·I(other).
+        for pair in &self.pairs {
+            for side in 0..2 {
+                s.add(pair.slots[side], -pair.mutual);
             }
         }
     }

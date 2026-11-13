@@ -247,3 +247,188 @@ fn self_referencing_unity_gain_vcvs_is_singular() {
     let err = Simulator::new(c).unwrap().op().unwrap_err();
     assert!(matches!(err, SimError::Singular { .. }), "{err:?}");
 }
+
+mod poly {
+    use super::{assert_close, value};
+    use simf_core::elements::{
+        CurrentSource, PolyInputs, PolyOutput, PolySource, Resistor, VoltageSource,
+    };
+    use simf_core::{Circuit, NodeId, SimError, Simulator};
+
+    const GND: NodeId = NodeId::GROUND;
+
+    /// Two sources `V1` (node `a`, 3 V, with 1 mA through `R1`) and `V2` (node `b`, 5 V,
+    /// 5 mA through `R2`).
+    fn two_inputs() -> (Circuit, NodeId, NodeId) {
+        let mut c = Circuit::new();
+        let (a, b) = (c.node("a"), c.node("b"));
+        c.add_device(VoltageSource::new("V1", a, GND, 3.0).unwrap())
+            .unwrap();
+        c.add_device(VoltageSource::new("V2", b, GND, 5.0).unwrap())
+            .unwrap();
+        c.add_device(Resistor::new("R1", a, GND, 3e3).unwrap())
+            .unwrap();
+        c.add_device(Resistor::new("R2", b, GND, 1e3).unwrap())
+            .unwrap();
+        (c, a, b)
+    }
+
+    #[test]
+    fn a_first_order_polynomial_sums_voltages() {
+        let (mut c, a, b) = two_inputs();
+        let out = c.node("out");
+        c.add_device(
+            PolySource::new(
+                "E1",
+                (out, GND),
+                PolyOutput::Voltage,
+                PolyInputs::Voltages(vec![(a, GND), (GND, b)]),
+                &[1.0, 0.5, 0.25],
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        c.add_device(Resistor::new("RL", out, GND, 1e3).unwrap())
+            .unwrap();
+        let op = Simulator::new(c).unwrap().op().unwrap();
+        // 1 + 0.5·3 + 0.25·(-5)
+        assert_close(value(&op, "V(out)"), 1.25);
+        assert_close(value(&op, "I(E1)"), -1.25e-3);
+    }
+
+    #[test]
+    fn products_of_voltages() {
+        let (mut c, a, b) = two_inputs();
+        let (square, product) = (c.node("square"), c.node("product"));
+        // V(square) = 2·V(a)²
+        c.add_device(
+            PolySource::new(
+                "E1",
+                (square, GND),
+                PolyOutput::Voltage,
+                PolyInputs::Voltages(vec![(a, GND)]),
+                &[0.0, 0.0, 2.0],
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        // 1 mA/V² · V(a)·V(b) pushed into `product`.
+        c.add_device(
+            PolySource::new(
+                "G1",
+                (GND, product),
+                PolyOutput::Current,
+                PolyInputs::Voltages(vec![(a, GND), (b, GND)]),
+                &[0.0, 0.0, 0.0, 0.0, 1e-3],
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        c.add_device(Resistor::new("R3", square, GND, 1e3).unwrap())
+            .unwrap();
+        c.add_device(Resistor::new("R4", product, GND, 1e3).unwrap())
+            .unwrap();
+        let op = Simulator::new(c).unwrap().op().unwrap();
+        assert_close(value(&op, "V(square)"), 18.0);
+        assert_close(value(&op, "V(product)"), 15.0);
+        assert_close(value(&op, "I(G1)"), 15e-3);
+    }
+
+    #[test]
+    fn a_polynomial_of_its_own_node_is_solved_by_newton() {
+        // 4 mA into a node loaded by 1 kΩ and by a current 1 mA/V² · v²:
+        // v² + v - 4 = 0.
+        let mut c = Circuit::new();
+        let x = c.node("x");
+        c.add_device(CurrentSource::new("I1", GND, x, 4e-3).unwrap())
+            .unwrap();
+        c.add_device(Resistor::new("R1", x, GND, 1e3).unwrap())
+            .unwrap();
+        c.add_device(
+            PolySource::new(
+                "G1",
+                (x, GND),
+                PolyOutput::Current,
+                PolyInputs::Voltages(vec![(x, GND)]),
+                &[0.0, 0.0, 1e-3],
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let op = Simulator::new(c).unwrap().op().unwrap();
+        // Newton stops when a step is below `reltol`, so the result is not exact.
+        let v = (17f64.sqrt() - 1.0) / 2.0;
+        assert!((value(&op, "V(x)") - v).abs() < 1e-5);
+        assert!((value(&op, "I(G1)") - 1e-3 * v * v).abs() < 1e-8);
+    }
+
+    #[test]
+    fn polynomials_of_currents() {
+        let (mut c, _, _) = two_inputs();
+        let (sum, product) = (c.node("sum"), c.node("product"));
+        // I(V1) = -1 mA and I(V2) = -5 mA.
+        c.add_device(
+            PolySource::new(
+                "F1",
+                (GND, sum),
+                PolyOutput::Current,
+                PolyInputs::Currents(vec!["V1".into(), "v2".into()]),
+                &[1e-3, 2.0, 3.0],
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        c.add_device(
+            PolySource::new(
+                "H1",
+                (product, GND),
+                PolyOutput::Voltage,
+                PolyInputs::Currents(vec!["V1".into(), "V2".into()]),
+                &[0.0, 0.0, 0.0, 0.0, 1e6],
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        c.add_device(Resistor::new("R3", sum, GND, 1e3).unwrap())
+            .unwrap();
+        c.add_device(Resistor::new("R4", product, GND, 1e3).unwrap())
+            .unwrap();
+        let op = Simulator::new(c).unwrap().op().unwrap();
+        // (1 - 2 - 15) mA into 1 kΩ
+        assert_close(value(&op, "V(sum)"), -16.0);
+        assert_close(value(&op, "V(product)"), 5.0);
+    }
+
+    #[test]
+    fn a_controlling_current_needs_a_voltage_source() {
+        let (mut c, a, _) = two_inputs();
+        c.add_device(
+            PolySource::new(
+                "F1",
+                (a, GND),
+                PolyOutput::Current,
+                PolyInputs::Currents(vec!["V1".into(), "R1".into()]),
+                &[0.0, 1.0, 1.0],
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            Simulator::new(c).unwrap_err(),
+            SimError::InvalidControl {
+                device: "F1".into(),
+                control: "R1".into()
+            }
+        );
+        assert!(
+            PolySource::new(
+                "E1",
+                (a, GND),
+                PolyOutput::Voltage,
+                PolyInputs::Voltages(Vec::new()),
+                &[1.0]
+            )
+            .is_err()
+        );
+    }
+}

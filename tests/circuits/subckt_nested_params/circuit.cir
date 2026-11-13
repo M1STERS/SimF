@@ -1,0 +1,32 @@
+* Nested, parameterized subcircuits: an RC section used twice inside a filter
+* The filter is used twice with different parameters. Names are looked up where a
+* subcircuit is defined: `section` is defined at the top level, so its `k` is the
+* global one, not the `k` of the filter that uses it; `load` is defined inside
+* `filter`, so it sees the parameters of its filter. The clamp diode has a model of
+* the filter's own, and the clamp voltage is a global parameter.
+.param rbase = 1k
+.param vclamp = 2
+.param k = 1.1
+.subckt section in out params: r=1k c=100n
+R1 in out {r * k}
+C1 out 0 {c}
+.ends section
+.subckt filter in out params: r=2k scale=1
+.param c2 = 47n * scale
+.param k = 5
+.subckt load a
+R1 a 0 {20k * k / scale}
+.ends load
+X1 in mid section r={r}
+X2 mid out section r={2*r} c={c2}
+X3 out load
+D1 out clamp DCL
+V1 clamp 0 {vclamp}
+.model DCL D(Is=1n N=1.5 Rs=1 Cjo=0 Vj=0.6 M=0.33 Fc=0.5 TT=0)
+.ends filter
+V1 in 0 PULSE(0 5 10u 1u 1u 400u 800u)
+Xa in outa filter
+Xb in outb filter r={rbase*3} scale=2
+.tran 0 2m 0 2u
+.options reltol=1e-5
+.end

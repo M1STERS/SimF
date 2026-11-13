@@ -1,0 +1,19 @@
+* AC: vendor op-amp macromodel (TI uA741, not shipped), inverting amplifier with gain -10 and open loop
+* UA741.301 is Texas Instruments' model; see library/third-party/README.md.
+* X2 measures the open-loop gain: RF2 and CF2 close the loop at DC only.
+VCC vcc 0 15
+VEE vee 0 -15
+VIN in 0 DC 0 AC 1
+R1 in inn 1k
+R2 out inn 10k
+X1 0 inn vcc vee out UA741
+RL out 0 2k
+VIN2 in2 0 DC 0 AC 1
+X2 in2 fb2 vcc vee out2 UA741
+RF2 out2 fb2 1Meg
+CF2 fb2 0 1
+RL2 out2 0 2k
+.lib UA741.301
+.ac dec 10 1 10Meg
+.options reltol=1e-6
+.end

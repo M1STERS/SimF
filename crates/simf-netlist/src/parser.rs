@@ -1,17 +1,22 @@
-use simf_core::{DcSweep, Transient};
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+use simf_core::{AcScale, AcSweep, DcSweep, Transient};
 
 use crate::ast::{
     Analysis, AnalysisCommand, Element, ElementKind, InitialCondition, InitialTarget, ModelDef,
-    Netlist, OptionEntry, SourceSpec, SwitchControl, WaveformSpec,
+    Netlist, OptionEntry, PolyControls, PolyOutput, SourceSpec, SwitchControl, WaveformSpec,
 };
 use crate::value::parse_value;
 
 /// A syntax error, or a feature the parser does not support yet.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("line {line}: {message}")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParseError {
-    /// Line number (1-based) where the problem is.
+    /// Line number (1-based) where the problem is, in `file`. 0 when the problem is not
+    /// in a line (the netlist could not be read).
     pub line: usize,
+    /// The included file the line is in; `None` for the netlist itself.
+    pub file: Option<String>,
     /// What is wrong.
     pub message: String,
 }
@@ -20,15 +25,29 @@ impl ParseError {
     fn new(line: usize, message: impl Into<String>) -> Self {
         Self {
             line,
+            file: None,
             message: message.into(),
         }
     }
 }
 
-/// One logical line: a physical line plus its `+` continuation lines.
-struct Line {
-    number: usize,
-    tokens: Vec<String>,
+impl fmt::Display for ParseError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match (&self.file, self.line) {
+            (Some(file), line) => write!(f, "{file} line {line}: {}", self.message),
+            (None, 0) => f.write_str(&self.message),
+            (None, line) => write!(f, "line {line}: {}", self.message),
+        }
+    }
+}
+
+impl std::error::Error for ParseError {}
+
+/// One logical line (a physical line plus its `+` continuation lines), with every
+/// `{expression}` already replaced by its value.
+pub(crate) struct Line {
+    pub(crate) number: usize,
+    pub(crate) tokens: Vec<String>,
 }
 
 /// Parses an LTspice-flavored SPICE netlist.
@@ -37,64 +56,83 @@ struct Line {
 /// Lines starting with `*` are comments, `;` starts an inline comment, a line starting
 /// with `+` continues the previous one, and parsing stops at `.end`. Everything is
 /// case-insensitive.
+///
+/// `.param` values and `{expressions}` are evaluated, and `.subckt` instances are
+/// expanded into their elements (named `X1:R1`, with internal nodes `X1:node`). Files
+/// named by `.include` or `.lib` are read relative to the current directory; use
+/// [`parse_file`] to read them relative to the netlist instead.
 pub fn parse(source: &str) -> Result<Netlist, ParseError> {
-    let mut physical = source.lines().enumerate();
-    let title = physical
-        .next()
-        .map(|(_, line)| line.trim().trim_start_matches('*').trim().to_string())
-        .unwrap_or_default();
+    crate::elaborate::elaborate(source, Path::new("."), &[])
+}
 
-    let mut lines: Vec<Line> = Vec::new();
-    for (index, raw) in physical {
-        let number = index + 1;
-        let text = raw.split(';').next().unwrap_or_default().trim();
-        if text.is_empty() || text.starts_with('*') {
-            continue;
-        }
-        if let Some(continued) = text.strip_prefix('+') {
-            let last = lines.last_mut().ok_or_else(|| {
-                ParseError::new(number, "continuation line `+` has no line to continue")
-            })?;
-            last.tokens.extend(tokenize(continued));
-        } else {
-            lines.push(Line {
-                number,
-                tokens: tokenize(text),
-            });
-        }
-    }
+/// Reads and parses the netlist file `path`. Files it names with `.include` or `.lib`
+/// are looked up in its folder.
+pub fn parse_file(path: impl AsRef<Path>) -> Result<Netlist, ParseError> {
+    parse_file_with_libraries(path, &[])
+}
 
-    let mut netlist = Netlist {
-        title,
-        elements: Vec::new(),
-        analyses: Vec::new(),
-        options: Vec::new(),
-        initial_conditions: Vec::new(),
-        nodesets: Vec::new(),
-        models: Vec::new(),
+/// Like [`parse_file`], and included files that are not in the folder of the file that
+/// names them are looked up in the `libraries` folders, in order. This is how netlists
+/// find models the user has downloaded: SimF does not ship third-party models.
+pub fn parse_file_with_libraries(
+    path: impl AsRef<Path>,
+    libraries: &[PathBuf],
+) -> Result<Netlist, ParseError> {
+    let (source, dir) = read_netlist(path.as_ref())?;
+    crate::elaborate::elaborate(&source, &dir, libraries)
+}
+
+/// The files the netlist `path` includes, directly or through other included files, in
+/// the order they are read. They are looked up as [`parse_file_with_libraries`] does.
+pub fn included_files(
+    path: impl AsRef<Path>,
+    libraries: &[PathBuf],
+) -> Result<Vec<PathBuf>, ParseError> {
+    let (source, dir) = read_netlist(path.as_ref())?;
+    crate::elaborate::included_files(&source, &dir, libraries)
+}
+
+/// The text of the netlist `path` and the folder it is in.
+fn read_netlist(path: &Path) -> Result<(String, PathBuf), ParseError> {
+    let bytes = std::fs::read(path).map_err(|e| ParseError {
+        line: 0,
+        file: None,
+        message: format!("cannot read {}: {e}", path.display()),
+    })?;
+    let source = crate::elaborate::decode(&bytes);
+    let dir = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
+        _ => PathBuf::from("."),
     };
-    for line in lines.iter().filter(|l| !l.tokens.is_empty()) {
-        let first = line.tokens[0].to_ascii_lowercase();
-        if first == ".end" {
-            break;
-        }
-        if first.starts_with('.') {
-            parse_command(&first, line, &mut netlist)?;
-        } else {
-            netlist.elements.push(parse_element(line)?);
-        }
-    }
-    Ok(netlist)
+    Ok((source, dir))
 }
 
 /// Splits on whitespace and commas, and makes `(`, `)` and `=` separate tokens. Text in
-/// double quotes is one token, without the quotes (such as `mfg="Central Semi"`).
-fn tokenize(text: &str) -> Vec<String> {
+/// double quotes is one token, without the quotes (such as `mfg="Central Semi"`), and
+/// an `{expression}` is one token, with its braces.
+pub(crate) fn tokenize(text: &str) -> Vec<String> {
     let mut tokens = Vec::new();
     let mut current = String::new();
     let mut quoted = false;
+    let mut braces = 0usize;
     for c in text.chars() {
-        if c == '"' {
+        if braces > 0 {
+            current.push(c);
+            match c {
+                '{' => braces += 1,
+                '}' => braces -= 1,
+                _ => {}
+            }
+            if braces == 0 {
+                tokens.push(std::mem::take(&mut current));
+            }
+        } else if c == '{' && !quoted {
+            if !current.is_empty() {
+                tokens.push(std::mem::take(&mut current));
+            }
+            current.push(c);
+            braces = 1;
+        } else if c == '"' {
             // A closing quote ends a token even if it is empty (`mfg=""`).
             if quoted || !current.is_empty() {
                 tokens.push(std::mem::take(&mut current));
@@ -123,14 +161,9 @@ fn tokenize(text: &str) -> Vec<String> {
 
 fn number(line: &Line, token: &str, what: &str) -> Result<f64, ParseError> {
     parse_value(token).ok_or_else(|| {
-        let hint = if token.starts_with('{') {
-            " (parameter expressions are not supported yet; they arrive with .param in Phase 3c)"
-        } else {
-            ""
-        };
         ParseError::new(
             line.number,
-            format!("expected a number for the {what}, found `{token}`{hint}"),
+            format!("expected a number for the {what}, found `{token}`"),
         )
     })
 }
@@ -189,7 +222,7 @@ fn is_zero(value: &str) -> bool {
     parse_value(value) == Some(0.0)
 }
 
-fn parse_element(line: &Line) -> Result<Element, ParseError> {
+pub(crate) fn parse_element(line: &Line) -> Result<Element, ParseError> {
     let t = &line.tokens;
     let name = t[0].clone();
     let letter = name
@@ -328,6 +361,9 @@ fn parse_element(line: &Line) -> Result<Element, ParseError> {
                 }
             }
         }
+        'e' | 'g' | 'f' | 'h' if t.get(3).is_some_and(|k| k.eq_ignore_ascii_case("poly")) => {
+            parse_poly(line, letter)?
+        }
         'e' | 'g' => {
             let form = format!("{}name n+ n- nc+ nc- value", letter.to_ascii_uppercase());
             if let Some(keyword) = t.get(3).filter(|k| is_behavioral_keyword(k)) {
@@ -388,9 +424,10 @@ fn parse_element(line: &Line) -> Result<Element, ParseError> {
         'j' | 'z' => return Err(unsupported(line, "JFETs and MESFETs are")),
         's' | 'w' => parse_switch(line, letter == 'w')?,
         'x' => {
-            return Err(unsupported(
-                line,
-                "subcircuits arrive in Phase 3c; they are",
+            // Instances are expanded before lines get here.
+            return Err(ParseError::new(
+                line.number,
+                "a subcircuit instance cannot be parsed as a single element",
             ));
         }
         'b' => {
@@ -587,8 +624,70 @@ fn parse_mosfet(line: &Line) -> Result<ElementKind, ParseError> {
     })
 }
 
+/// The SPICE2 polynomial sources: `Ename p n POLY(n) (c1+,c1-) ... p0 p1 ...` (also
+/// `G`) and `Fname p n POLY(n) V1 ... p0 p1 ...` (also `H`).
+fn parse_poly(line: &Line, letter: char) -> Result<ElementKind, ParseError> {
+    let t = &line.tokens;
+    let upper = letter.to_ascii_uppercase();
+    let voltage_controlled = matches!(letter, 'e' | 'g');
+    let form = if voltage_controlled {
+        format!("{upper}name n+ n- POLY(n) (c1+,c1-) ... p0 p1 ...")
+    } else {
+        format!("{upper}name n+ n- POLY(n) Vcontrol1 ... p0 p1 ...")
+    };
+    let malformed = || ParseError::new(line.number, format!("expected `{form}`"));
+    let dimension = match t.get(4..7) {
+        Some([open, count, close]) if open == "(" && close == ")" => count
+            .parse::<usize>()
+            .ok()
+            .filter(|n| (1..=20).contains(n))
+            .ok_or_else(|| {
+                ParseError::new(
+                    line.number,
+                    format!("POLY needs a dimension from 1 to 20, found `{count}`"),
+                )
+            })?,
+        _ => return Err(malformed()),
+    };
+    // Parentheses around the controlling node pairs are optional.
+    let rest: Vec<&String> = t[7..].iter().filter(|x| *x != "(" && *x != ")").collect();
+    let names = if voltage_controlled {
+        2 * dimension
+    } else {
+        dimension
+    };
+    if rest.len() <= names {
+        return Err(malformed());
+    }
+    let controls = if voltage_controlled {
+        PolyControls::Voltages(
+            rest[..names]
+                .chunks(2)
+                .map(|pair| (pair[0].clone(), pair[1].clone()))
+                .collect(),
+        )
+    } else {
+        PolyControls::Currents(rest[..names].iter().map(|s| (*s).clone()).collect())
+    };
+    let coefficients = rest[names..]
+        .iter()
+        .map(|c| number(line, c, "polynomial coefficient"))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(ElementKind::Poly {
+        p: t[1].clone(),
+        n: t[2].clone(),
+        output: if matches!(letter, 'e' | 'h') {
+            PolyOutput::Voltage
+        } else {
+            PolyOutput::Current
+        },
+        controls,
+        coefficients,
+    })
+}
+
 /// `.model name type(param=value ...)`, with or without the parentheses.
-fn parse_model(line: &Line) -> Result<ModelDef, ParseError> {
+pub(crate) fn parse_model(line: &Line) -> Result<ModelDef, ParseError> {
     let t = &line.tokens;
     let (Some(name), Some(kind)) = (t.get(1), t.get(2)) else {
         return Err(ParseError::new(
@@ -669,13 +768,14 @@ fn node_values(
 }
 
 fn is_behavioral_keyword(token: &str) -> bool {
-    ["value", "poly", "table", "laplace", "freq"]
+    ["value", "table", "laplace", "freq"]
         .iter()
         .any(|k| token.eq_ignore_ascii_case(k))
 }
 
-/// Source values: an optional DC value (`value` or `DC value`) and an optional waveform
-/// (`PULSE`, `SIN`, `EXP`, `PWL`), with or without parentheses.
+/// Source values: an optional DC value (`value` or `DC value`), an optional waveform
+/// (`PULSE`, `SIN`, `EXP`, `PWL`, with or without parentheses) and an optional AC
+/// stimulus (`AC [magnitude [phase]]`), in any order.
 fn parse_source_value(line: &Line, tokens: &[String]) -> Result<SourceSpec, ParseError> {
     let mut value = SourceSpec::default();
     let mut rest = tokens;
@@ -704,10 +804,23 @@ fn parse_source_value(line: &Line, tokens: &[String]) -> Result<SourceSpec, Pars
                 return Err(unsupported(line, &format!("`{first}` waveforms are")));
             }
             "ac" => {
-                return Err(unsupported(
-                    line,
-                    "AC source values arrive with AC analysis (Phase 3d); they are",
-                ));
+                if value.ac.is_some() {
+                    return Err(ParseError::new(
+                        line.number,
+                        "a source can have only one AC value",
+                    ));
+                }
+                // As in SPICE3, the magnitude is 1 and the phase 0 when left out.
+                let mut stimulus = [1.0, 0.0];
+                let mut given = 0;
+                while given < stimulus.len()
+                    && let Some(number) = rest.get(1 + given).and_then(|t| parse_value(t))
+                {
+                    stimulus[given] = number;
+                    given += 1;
+                }
+                value.ac = Some((stimulus[0], stimulus[1]));
+                rest = &rest[1 + given..];
             }
             _ if value.dc.is_none() && value.waveform.is_none() && parse_value(first).is_some() => {
                 value.dc = Some(number(line, first, "source value")?);
@@ -806,7 +919,11 @@ fn waveform(line: &Line, function: &str, args: Vec<f64>) -> Result<WaveformSpec,
     })
 }
 
-fn parse_command(command: &str, line: &Line, netlist: &mut Netlist) -> Result<(), ParseError> {
+pub(crate) fn parse_command(
+    command: &str,
+    line: &Line,
+    netlist: &mut Netlist,
+) -> Result<(), ParseError> {
     let t = &line.tokens;
     match command {
         ".op" => {
@@ -924,17 +1041,48 @@ fn parse_command(command: &str, line: &Line, netlist: &mut Netlist) -> Result<()
         ".title" => netlist.title = t[1..].join(" "),
         // LTspice writes this into netlists exported from schematics; it has no effect.
         ".backanno" => {}
-        ".ac" | ".noise" | ".tf" => {
-            return Err(unsupported(
-                line,
-                &format!("`{command}` arrives with AC analysis (Phase 3d) and is"),
-            ));
+        ".ac" => {
+            let form = "expected `.ac dec|oct|lin N fstart fstop`";
+            let scale = match t.get(1).map(|s| s.to_ascii_lowercase()).as_deref() {
+                Some("dec") => AcScale::Decade,
+                Some("oct") => AcScale::Octave,
+                Some("lin") => AcScale::Linear,
+                Some("list") => return Err(unsupported(line, "`.ac list` is")),
+                Some(other) => {
+                    return Err(ParseError::new(
+                        line.number,
+                        format!("{form}; `{other}` is not `dec`, `oct` or `lin`"),
+                    ));
+                }
+                None => return Err(ParseError::new(line.number, form)),
+            };
+            let [points, start, stop] = &t[2..] else {
+                return Err(ParseError::new(line.number, form));
+            };
+            let count = number(line, points, "number of points")?;
+            if !(count >= 1.0 && count.fract() == 0.0 && count <= f64::from(u32::MAX)) {
+                return Err(ParseError::new(
+                    line.number,
+                    format!(
+                        "the number of points of `.ac` must be a whole number of at least 1, found `{points}`"
+                    ),
+                ));
+            }
+            netlist.analyses.push(Analysis {
+                line: line.number,
+                command: AnalysisCommand::Ac(AcSweep {
+                    scale,
+                    points: count as usize,
+                    start: number(line, start, "start frequency")?,
+                    stop: number(line, stop, "stop frequency")?,
+                }),
+            });
         }
-        ".subckt" | ".ends" | ".param" | ".include" | ".inc" | ".lib" | ".func" | ".global" => {
-            return Err(unsupported(
-                line,
-                &format!("`{command}` arrives in Phase 3c and is"),
-            ));
+        ".noise" | ".tf" => {
+            return Err(unsupported(line, &format!("`{command}` is")));
+        }
+        ".func" | ".global" => {
+            return Err(unsupported(line, &format!("`{command}` is")));
         }
         ".step" | ".meas" | ".measure" | ".four" | ".temp" | ".save" => {
             return Err(unsupported(line, &format!("`{command}` is")));
@@ -964,6 +1112,62 @@ mod tests {
             }
             other => panic!("not a source: {other:?}"),
         }
+    }
+
+    #[test]
+    fn ac_values_and_sweeps() {
+        let netlist = parse(
+            "t
+V1 a 0 AC 1
+V2 b 0 5 AC 2 45
+V3 c 0 AC
+I1 0 d AC 1m 90 DC 2m
+V4 e 0 SIN(0 1 1k) AC 0.5
+V5 f 0 DC 3 AC 1 PULSE(0 1 0 1n 1n 1u 2u)
+V6 g 0 3
+.ac dec 10 1 1Meg
+.ac OCT 3 100 1.6k
+.ac lin 101 1k 2k
+",
+        )
+        .unwrap();
+        let ac = |i: usize| match element(&netlist, i) {
+            ElementKind::VoltageSource { value, .. } | ElementKind::CurrentSource { value, .. } => {
+                (value.dc, value.ac, value.waveform.is_some())
+            }
+            other => panic!("not a source: {other:?}"),
+        };
+        assert_eq!(ac(0), (None, Some((1.0, 0.0)), false));
+        assert_eq!(ac(1), (Some(5.0), Some((2.0, 45.0)), false));
+        // A bare `AC` is a magnitude of 1.
+        assert_eq!(ac(2), (None, Some((1.0, 0.0)), false));
+        assert_eq!(ac(3), (Some(2e-3), Some((1e-3, 90.0)), false));
+        assert_eq!(ac(4), (None, Some((0.5, 0.0)), true));
+        assert_eq!(ac(5), (Some(3.0), Some((1.0, 0.0)), true));
+        assert_eq!(ac(6), (Some(3.0), None, false));
+
+        let sweeps: Vec<_> = netlist
+            .analyses
+            .iter()
+            .map(|a| match &a.command {
+                AnalysisCommand::Ac(sweep) => (a.line, sweep.clone()),
+                other => panic!("not an AC analysis: {other:?}"),
+            })
+            .collect();
+        let sweep = |scale, points, start, stop| AcSweep {
+            scale,
+            points,
+            start,
+            stop,
+        };
+        assert_eq!(
+            sweeps,
+            vec![
+                (9, sweep(AcScale::Decade, 10, 1.0, 1e6)),
+                (10, sweep(AcScale::Octave, 3, 100.0, 1.6e3)),
+                (11, sweep(AcScale::Linear, 101, 1e3, 2e3)),
+            ]
+        );
     }
 
     #[test]
@@ -1065,6 +1269,75 @@ mod tests {
         assert!(
             matches!(element(&n, 3), ElementKind::Ccvs { transresistance, .. } if *transresistance == 1e3)
         );
+    }
+
+    #[test]
+    fn polynomial_sources() {
+        let n = parse(
+            "t
+E1 o 0 POLY(2) (a,0) (b,c) 0 .5 .5
+G1 o 0 poly(1) a 0 1 2 3
+F1 o 0 POLY(2) V1 V2 0 1Meg -1Meg
+H1 o 0 POLY ( 1 ) V1 1k
+",
+        )
+        .unwrap();
+        assert_eq!(
+            element(&n, 0),
+            &ElementKind::Poly {
+                p: "o".into(),
+                n: "0".into(),
+                output: PolyOutput::Voltage,
+                controls: PolyControls::Voltages(vec![
+                    ("a".into(), "0".into()),
+                    ("b".into(), "c".into())
+                ]),
+                coefficients: vec![0.0, 0.5, 0.5],
+            }
+        );
+        // The parentheses around the node pairs are optional.
+        assert!(matches!(
+            element(&n, 1),
+            ElementKind::Poly { output: PolyOutput::Current, controls: PolyControls::Voltages(v), coefficients, .. }
+                if v == &[("a".to_string(), "0".to_string())] && coefficients == &[1.0, 2.0, 3.0]
+        ));
+        assert!(matches!(
+            element(&n, 2),
+            ElementKind::Poly { output: PolyOutput::Current, controls: PolyControls::Currents(c), coefficients, .. }
+                if c == &["V1", "V2"] && coefficients == &[0.0, 1e6, -1e6]
+        ));
+        assert!(matches!(
+            element(&n, 3),
+            ElementKind::Poly { output: PolyOutput::Voltage, controls: PolyControls::Currents(c), coefficients, .. }
+                if c == &["V1"] && coefficients == &[1e3]
+        ));
+
+        for (source, needle) in [
+            (
+                "E1 o 0 POLY(0) (a,0) 1",
+                "POLY needs a dimension from 1 to 20, found `0`",
+            ),
+            ("E1 o 0 POLY(two) (a,0) 1", "POLY needs a dimension"),
+            (
+                "E1 o 0 POLY 2 (a,0) (b,0) 1",
+                "expected `Ename n+ n- POLY(n)",
+            ),
+            (
+                "E1 o 0 POLY(2) (a,0) (b,0)",
+                "expected `Ename n+ n- POLY(n)",
+            ),
+            (
+                "F1 o 0 POLY(2) V1 1",
+                "expected `Fname n+ n- POLY(n) Vcontrol1",
+            ),
+            (
+                "G1 o 0 POLY(1) (a,0) 1 x",
+                "expected a number for the polynomial coefficient",
+            ),
+        ] {
+            let err = parse(&format!("t\n{source}\n")).unwrap_err();
+            assert!(err.to_string().contains(needle), "{source}: {err}");
+        }
     }
 
     #[test]
@@ -1230,7 +1503,10 @@ V3 d 0 PWL(0 0 1m 1 2m 1)
         let cases = [
             ("t\nR1 a 0\n", 2, "too few fields"),
             ("t\nR1 a 0 abc\n", 2, "expected a number"),
-            ("t\n\nR1 a 0 {R}\n", 3, "parameter expressions"),
+            ("t\n\nR1 a 0 {R}\n", 3, "the parameter `R` is not defined"),
+            ("t\nX1 a 0 amp\n", 2, "there is no `.subckt amp`"),
+            ("t\n.func f(x) {2*x}\n", 2, "`.func` is not supported yet"),
+            ("t\n.global vdd\n", 2, "`.global` is not supported yet"),
             ("t\nR1 a 0 1k tc1=0.1\n", 2, "resistor parameters"),
             ("t\nC1 a 0 1u Rser=1\n", 2, "capacitor parameter `rser`"),
             ("t\nL1 a 0 1u Rpar=1k\n", 2, "inductor parameter `rpar`"),
@@ -1249,12 +1525,48 @@ V3 d 0 PWL(0 0 1m 1 2m 1)
                 2,
                 "only one waveform",
             ),
-            ("t\nV1 a 0 AC 1\n", 2, "Phase 3d"),
-            ("t\nV1 a 0 1 Rser=1\n", 2, "source parameter `Rser`"),
+            ("t\nV1 a 0 AC 1 AC 2\n", 2, "only one AC value"),
+            ("t\n.ac 10 1 1k\n", 2, "`10` is not `dec`, `oct` or `lin`"),
+            ("t\n.ac\n", 2, "expected `.ac dec|oct|lin N fstart fstop`"),
             (
-                "t\nE1 a 0 value={V(b)*2}\n",
+                "t\n.ac dec 10 1\n",
                 2,
-                "`value` controlled sources",
+                "expected `.ac dec|oct|lin N fstart fstop`",
+            ),
+            (
+                "t\n.ac dec 10 1 1k 5\n",
+                2,
+                "expected `.ac dec|oct|lin N fstart fstop`",
+            ),
+            (
+                "t\n.ac dec 2.5 1 1k\n",
+                2,
+                "whole number of at least 1, found `2.5`",
+            ),
+            (
+                "t\n.ac lin 0 1 1k\n",
+                2,
+                "whole number of at least 1, found `0`",
+            ),
+            ("t\n.ac dec ten 1 1k\n", 2, "number of points"),
+            ("t\n.ac dec 10 1 fast\n", 2, "stop frequency"),
+            (
+                "t\n.ac list 1 10 100\n",
+                2,
+                "`.ac list` is not supported yet",
+            ),
+            (
+                "t\n.noise V(out) V1 dec 10 1 1k\n",
+                2,
+                "`.noise` is not supported yet",
+            ),
+            ("t\n.tf V(out) V1\n", 2, "`.tf` is not supported yet"),
+            ("t\nV1 a 0 1 Rser=1\n", 2, "source parameter `Rser`"),
+            ("t\nE1 a 0 value={V(b)*2}\n", 2, "behavioral sources"),
+            (
+                "t\nE1 a 0 table=(0,0) (1,1)\n",
+                2,
+                "`table` controlled sources",
             ),
             ("t\nE1 a 0 b 0\n", 2, "too few fields"),
             ("t\nE1 a 0 b 0 1 2\n", 2, "unexpected `2`"),

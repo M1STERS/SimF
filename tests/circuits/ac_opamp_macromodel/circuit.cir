@@ -1,0 +1,20 @@
+* AC: op-amp macromodel (SimF's own Boyle-type model), closed loop with gain 2 and open loop
+* X1 is a non-inverting amplifier into 2k and 100 pF. X2 measures the open-loop gain:
+* RF2 and CF2 close the loop at DC only (their corner is at 0.16 uHz), so the output
+* stays inside its range while the inverting input is at AC ground.
+VCC vcc 0 5
+VIN in 0 DC 1 AC 1
+X1 in fb vcc 0 out OPAMP_BOYLE
+R1 out fb 10k
+R2 fb 0 10k
+RL out 0 2k
+CL out 0 100p
+VIN2 in2 0 DC 2.5 AC 1
+X2 in2 fb2 vcc 0 out2 OPAMP_BOYLE
+RF2 out2 fb2 1Meg
+CF2 fb2 0 1
+RL2 out2 0 2k
+.lib opamp_boyle.lib
+.ac dec 10 1 10Meg
+.options reltol=1e-6
+.end

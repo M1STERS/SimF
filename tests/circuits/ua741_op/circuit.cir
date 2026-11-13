@@ -1,0 +1,13 @@
+* Vendor op-amp macromodel (TI uA741, not shipped): inverting amplifier, gain -10
+* UA741.301 is Texas Instruments' model; see library/third-party/README.md.
+VCC vcc 0 15
+VEE vee 0 -15
+VIN in 0 0.5
+R1 in inn 1k
+R2 out inn 10k
+X1 0 inn vcc vee out UA741
+RL out 0 2k
+.lib UA741.301
+.op
+.options reltol=1e-6
+.end

@@ -94,6 +94,57 @@ fn saves_raw_and_csv_files() {
 }
 
 #[test]
+fn ac_analysis_prints_magnitude_and_phase_and_saves_complex_files() {
+    let dir = scratch_dir("ac");
+    // An RC low-pass with its corner at 1 kHz.
+    let netlist = write(
+        &dir,
+        "lowpass.cir",
+        "lowpass\nV1 in 0 AC 1\nR1 in out 1k\nC1 out 0 {1/(2*pi*1k*1k)}\n.ac dec 1 100 10k\n",
+    );
+    let raw = dir.join("out.raw");
+    let csv = dir.join("out.csv");
+    let out = simf(&[
+        "run",
+        &netlist,
+        "--raw",
+        raw.to_str().unwrap(),
+        "--csv",
+        csv.to_str().unwrap(),
+    ]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(stdout.contains("AC Analysis (3 points)"), "{stdout}");
+    let corner = stdout
+        .lines()
+        .find(|line| line.trim_start().starts_with("1 kHz"))
+        .unwrap_or_else(|| panic!("no row at 1 kHz in {stdout}"));
+    assert!(corner.contains("1 V @ 0.00 deg"), "{corner}");
+    assert!(corner.contains("707.107 mV @ -45.00 deg"), "{corner}");
+    assert!(corner.contains("707.107 uA @ 45.00 deg"), "{corner}");
+
+    let plot = simf_io::read_raw_file(&raw).unwrap().remove(0);
+    assert_eq!(plot.plotname, "AC Analysis");
+    assert!(plot.has_flag("complex") && plot.has_flag("log"));
+    let v_out = plot.complex("V(out)").unwrap();
+    assert_eq!(v_out.len(), 3);
+    assert!((v_out[1].re - 0.5).abs() < 1e-12 && (v_out[1].im + 0.5).abs() < 1e-12);
+    assert_eq!(plot.complex("frequency").unwrap()[2].im, 0.0);
+
+    let csv = std::fs::read_to_string(&csv).unwrap();
+    assert!(
+        csv.starts_with("frequency,Re(V(in)),Im(V(in)),Re(V(out)),Im(V(out)),"),
+        "{csv}"
+    );
+    assert_eq!(csv.lines().count(), 4);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn reports_errors_with_line_numbers() {
     let dir = scratch_dir("error");
     let netlist = write(&dir, "bad.cir", "bad\nV1 in 0 10\nR1 in out 1.2.3\n.op\n");
@@ -186,5 +237,44 @@ fn capacitor_only_nodes_are_a_clear_error() {
     );
     // The message is printed once, not repeated as its own cause.
     assert_eq!(stderr.matches("no DC path").count(), 1, "{stderr}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn included_files_are_found_next_to_the_netlist_and_in_library_folders() {
+    let dir = scratch_dir("include");
+    let library = dir.join("vendor");
+    std::fs::create_dir_all(&library).unwrap();
+    let netlist = write(
+        &dir,
+        "main.cir",
+        "main\nV1 in 0 10\n.include divider.inc\n.lib load.lib\nX1 in out divider\nX2 out load\n.op\n",
+    );
+    write(
+        &dir,
+        "divider.inc",
+        ".subckt divider a b\nR1 a b {r}\nR2 b 0 {r}\n.ends\n.param r=1k\n",
+    );
+    write(&library, "load.lib", ".subckt load a\nR1 a 0 1k\n.ends\n");
+
+    // Without the library folder, the error says which file is missing and where.
+    let out = simf(&["run", &netlist]);
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("line 4: cannot find the file `load.lib`"),
+        "{stderr}"
+    );
+
+    // The files are found whatever the working directory is.
+    let out = simf(&["run", &netlist, "--lib", &library.to_string_lossy()]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(stdout.contains("V(out)    3.33333 V"), "{stdout}");
+    assert!(stdout.contains("I(X1:R1)  6.66667 mA"), "{stdout}");
     let _ = std::fs::remove_dir_all(dir);
 }

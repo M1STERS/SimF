@@ -1,0 +1,5 @@
+# Models from component vendors are not part of SimF: each user downloads their own
+# copy (see README.md). Git ignores everything here except these two files.
+*
+!.gitignore
+!README.md

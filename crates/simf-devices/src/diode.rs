@@ -3,8 +3,8 @@
 use std::f64::consts::E;
 
 use simf_core::{
-    DcEdge, Device, Iteration, LoadContext, Mode, NodeId, SetupContext, SimError, Slot, Solution,
-    Stamper, StateHistory,
+    AcContext, AcSolution, AcStamper, Complex64, DcEdge, Device, Iteration, LoadContext, Mode,
+    NodeId, SetupContext, SimError, Slot, Solution, Stamper, StateHistory,
 };
 
 use crate::constants::THERMAL_VOLTAGE;
@@ -400,6 +400,25 @@ impl Device for Diode {
             Mode::Transient => current + self.charge.rate(),
             Mode::Dc | Mode::TransientOp { .. } => current,
         });
+    }
+
+    fn load_ac(&self, ctx: &AcContext<'_>, s: &mut AcStamper<'_>) {
+        // The junction's capacitance at the operating point: diffusion (TT·gd) plus
+        // depletion. Its conductance is already there, from `load`.
+        let op = self.evaluate(self.junction_voltage(ctx.op), ctx.gmin, true);
+        s.capacitance(&self.junction_slots, op.c);
+    }
+
+    fn currents_ac(
+        &self,
+        ctx: &AcContext<'_>,
+        omega: f64,
+        x: AcSolution<'_>,
+        out: &mut Vec<Complex64>,
+    ) {
+        let op = self.evaluate(self.junction_voltage(ctx.op), ctx.gmin, true);
+        let v = x.voltage(self.junction) - x.voltage(self.cathode);
+        out.push(Complex64::new(op.gd, omega * op.c) * v);
     }
 
     fn accept(&mut self, ctx: &LoadContext<'_>) {

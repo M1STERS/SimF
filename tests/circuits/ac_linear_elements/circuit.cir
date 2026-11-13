@@ -1,0 +1,33 @@
+* AC: a transformer, sources with phases, the four controlled sources and switches; linear sweep
+* V1 has a phase of 30 degrees and the current source I1 one of -45 degrees. The switches
+* keep the state of the operating point: S1 and W1 are on, S2 is off.
+V1 in 0 AC 1 30
+R1 in p 50
+L1 p 0 1m Rser=0
+L2 s 0 4m Rser=0
+R2 s 0 200
+K1 L1 L2 0.95
+I1 0 x AC 2m -45
+R3 x 0 1k
+C3 x 0 100n
+E1 e 0 s 0 4
+RE e 0 1k
+G1 g 0 x 0 2m
+RG g 0 500
+F1 f 0 V1 3
+RF f 0 100
+H1 h 0 V1 250
+RH h 0 1k
+VC ctl 0 5
+RC ctl sense 1k
+Vsense sense 0 0
+RS1 in s1 990
+S1 s1 0 ctl 0 SMOD
+RS2 in s2 990
+S2 s2 0 0 ctl SMOD
+RW1 in w1 990
+W1 w1 0 Vsense WMOD
+.model SMOD SW(Ron=10 Roff=1Meg Vt=2.5 Vh=0.5)
+.model WMOD CSW(Ron=10 Roff=1Meg It=2.5m Ih=0.5m)
+.ac lin 101 1k 21k
+.end
