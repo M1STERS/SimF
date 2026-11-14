@@ -1,0 +1,8 @@
+* A stepped operating point: the first .step becomes the plot's first column
+V1 in 0 1
+R1 in out {ra}
+R2 out 0 {rb}
+.step param ra list 1k 2k
+.step param rb list 10 20 30
+.op
+.end

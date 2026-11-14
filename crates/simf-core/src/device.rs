@@ -117,6 +117,13 @@ pub trait Device: fmt::Debug + Send + Sync {
         true
     }
 
+    /// Why the device's last linearization could not be used, if it could not, such as
+    /// a behavioral formula that gave no finite value. When an analysis fails to
+    /// converge, it reports this as the likely cause.
+    fn failure(&self) -> Option<String> {
+        None
+    }
+
     /// Names of the currents this device reports, such as `I(R1)`.
     fn current_names(&self) -> Vec<String> {
         Vec::new()
@@ -190,6 +197,7 @@ pub struct SetupContext<'a> {
     pub(crate) own_branches: Range<usize>,
     pub(crate) own_nodes: Range<usize>,
     pub(crate) branch_lookup: &'a HashMap<String, usize>,
+    pub(crate) state_lookup: &'a HashMap<String, usize>,
     pub(crate) pattern: &'a mut PatternBuilder,
 }
 
@@ -227,6 +235,12 @@ impl SetupContext<'_> {
         self.branch_lookup
             .get(&device.to_ascii_lowercase())
             .copied()
+    }
+
+    /// Index of the state variable `name` (case-insensitive) in
+    /// [`LoadContext::states`]. `None` if the circuit has no such state.
+    pub fn state(&self, name: &str) -> Option<usize> {
+        self.state_lookup.get(&name.to_ascii_lowercase()).copied()
     }
 
     /// Reserves the matrix entry at (`row`, `col`). Returns [`Slot::NONE`] if either is
@@ -303,6 +317,8 @@ pub struct AcContext<'a> {
     pub op: Solution<'a>,
     /// Minimum conductance nonlinear devices add across their junctions, in siemens.
     pub gmin: f64,
+    /// The state variables at the operating point; an AC analysis does not change them.
+    pub states: &'a [f64],
 }
 
 /// Write access to the reactive matrix `C` and the stimulus `b` of the small-signal
@@ -401,6 +417,10 @@ pub struct LoadContext<'a> {
     pub time: f64,
     /// The integration formula of the current step; `Some` only in [`Mode::Transient`].
     pub integration: Option<&'a Integration>,
+    /// The values of the circuit's state variables (see [`crate::events`]), in the
+    /// order of [`Circuit::states`](crate::Circuit::states). They change only at
+    /// events, never during a Newton iteration.
+    pub states: &'a [f64],
 }
 
 /// Write access to the matrix values and right-hand side during [`Device::load`].

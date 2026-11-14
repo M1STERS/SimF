@@ -10,6 +10,7 @@ authors.workspace = true
 [dependencies]
 faer.workspace = true
 num-complex.workspace = true
+simf-expr.workspace = true
 thiserror.workspace = true
 
 [lints]

@@ -1,0 +1,9 @@
+* A nonlinear behavioral current (a tanh limiter) that charges a capacitor from a sine.
+* reltol is tight for the reason given in behavioral_dc_sweep.
+V1 in 0 SIN(0 2 1k 0 0 0)
+R1 in x 1k
+B1 x 0 I=1m*tanh(V(x)/0.2)
+C1 x 0 100n
+.tran 0 3m 0 2u
+.options reltol=1e-6
+.end

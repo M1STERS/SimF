@@ -1,0 +1,9 @@
+* A behavioral voltage of time (a decaying sine plus a smooth step) driving an RC filter,
+* and a behavioral current proportional to the voltage across the resistor.
+B1 s 0 V=sin(2*pi*1k*time)*exp(-time/1m) + 0.1*tanh((time - 1.5m)/0.2m)
+R1 s f 1k
+C1 f 0 100n
+B2 0 g I=0.5m*V(f, s)
+R2 g 0 1k
+.tran 0 3m 0 2u
+.end

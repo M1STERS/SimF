@@ -1,0 +1,11 @@
+* E with VALUE= and G with TABLE, the PSpice forms of behavioral sources, under a DC
+* sweep. The table holds its end values outside its points. reltol is tight for the
+* reason given in behavioral_dc_sweep.
+V1 a 0 0
+E1 o1 0 VALUE={V(a)**2/2 + 1}
+R1 o1 0 1k
+G1 0 o2 TABLE {V(a)} = (-1,-1m) (0,0) (1,2m) (2,2m)
+R2 o2 0 1k
+.dc V1 -2 3 0.05
+.options reltol=1e-6
+.end

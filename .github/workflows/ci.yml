@@ -21,6 +21,19 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
+  msrv:
+    # The oldest Rust the workspace supports: `rust-version` in Cargo.toml. Keep the
+    # two in step.
+    name: Minimum Rust version (1.88)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.88"
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo check --workspace --all-targets --locked
+
   test:
     name: Test (${{ matrix.os }})
     strategy:
@@ -33,3 +46,18 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace --locked
+
+  bench:
+    name: Benchmarks (report only)
+    runs-on: ubuntu-latest
+    # Timings on shared runners vary from run to run, so this job reports them in the
+    # job summary but never fails the build.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Run the benchmarks
+        run: |
+          echo "## Benchmarks (quick mode, $(nproc) cores)" >> "$GITHUB_STEP_SUMMARY"
+          cargo xtask bench --quick >> "$GITHUB_STEP_SUMMARY"

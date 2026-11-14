@@ -11,28 +11,37 @@
 //!    produces: internal nodes and devices get the instance path as a prefix
 //!    (`X1:node`, `X1:R1`), ports become the caller's nodes, and `.model`s defined in
 //!    the body are local to the instance.
+//!
+//! An `X` line that names no `.subckt` in scope names a component file (see
+//! `simf_components`): its parts become elements, named and renamed the same way.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::sync::Arc;
 
-use crate::ast::{ElementKind, Netlist, PolyControls, SwitchControl};
-use crate::expr;
+use crate::ast::{
+    Element, ElementKind, ModelDef, Netlist, PolyControls, PolyOutput, RuleDef, SourceSpec,
+    StateDef, SwitchControl,
+};
+use crate::behavioral::{self, is_behavioral};
 use crate::parser::{Line, ParseError, parse_command, parse_element, parse_model, tokenize};
-use crate::value::parse_value;
+use crate::step::{MAX_STEPS, Step, StepTarget, parse_step};
+use simf_components::{ComponentDef, ComponentError, Library, PartKind, Polarity, Text};
+use simf_expr::parse_value;
+use simf_expr::{BinaryOp, DEFAULT_SEED, Draws, Expr, Function, Input, Names};
 
 /// How deep subcircuit instances and included files may nest. Deeper than this is
 /// almost certainly a definition that instantiates itself.
 const MAX_DEPTH: usize = 50;
 
 /// One logical line with where it came from.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 struct SourceLine {
     /// Line number in its own file.
     number: usize,
     /// The included file it comes from; `None` for the main netlist.
-    file: Option<Rc<str>>,
+    file: Option<Arc<str>>,
     /// The line of the main netlist it belongs to: its own, or the `.include` that
     /// brought its file in.
     anchor: usize,
@@ -64,39 +73,196 @@ impl SourceLine {
     }
 }
 
+/// A netlist as read: its lines, with the included files spliced in and grouped into
+/// scopes, before any parameter is evaluated. The steps of a stepped parameter
+/// evaluate it again, once per run.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Source {
+    title: String,
+    top: Scope,
+    /// The seed of the random numbers (`.options seed=N`). It is read with the lines,
+    /// because random functions are evaluated before the `.options` lines are parsed.
+    seed: u64,
+    /// The component files the `X` lines may use, read once for every run.
+    components: Components,
+}
+
+/// The component files a netlist's `X` lines may use. They are looked for when the
+/// netlist is read: each `X` line's subcircuit name that has a file is read then, even
+/// if a `.subckt` of that name wins where the line is.
+#[derive(Debug, PartialEq)]
+struct Components {
+    library: Library,
+    /// By lowercased name.
+    found: HashMap<String, Result<Arc<ComponentDef>, ComponentError>>,
+}
+
+impl Components {
+    /// The components the `X` lines of `top` and of its subcircuits name, looked for
+    /// next to the netlist (`dir`), then in the `libraries` folders, then among those
+    /// shipped with SimF.
+    fn find(top: &Scope, dir: &Path, libraries: &[PathBuf]) -> Self {
+        let folders = std::iter::once(dir.to_path_buf())
+            .chain(libraries.iter().cloned())
+            .collect();
+        let library = Library::new(folders);
+        let mut names = BTreeSet::new();
+        instance_targets(top, &mut names);
+        let found = names
+            .into_iter()
+            .filter_map(|name| library.load(&name).map(|result| (name, result)))
+            .collect();
+        Self { library, found }
+    }
+}
+
+/// The lowercased names that the `X` lines of `scope` and of its subcircuits use.
+fn instance_targets(scope: &Scope, names: &mut BTreeSet<String>) {
+    for line in scope.lines.iter().filter(|l| l.command().starts_with('x')) {
+        if let Some(target) = instance_target(&line.text) {
+            names.insert(target.to_ascii_lowercase());
+        }
+    }
+    for subcircuit in scope.subcircuits.values() {
+        instance_targets(&subcircuit.body, names);
+    }
+}
+
+/// The subcircuit or component an `X` line names: its last field before the
+/// parameters.
+fn instance_target(text: &str) -> Option<String> {
+    let (head, _) = split_assignments(text).ok()?;
+    let mut fields = tokenize(head);
+    if fields
+        .last()
+        .is_some_and(|last| last.eq_ignore_ascii_case("params:"))
+    {
+        fields.pop();
+    }
+    if fields.len() < 2 {
+        return None;
+    }
+    fields.pop()
+}
+
 /// Parses the netlist `source`. Files it includes are looked up in `dir`, the folder
 /// of the netlist, and then in the `libraries` folders.
+///
+/// The netlist's elements are those of the first run of its `.step` lines: each
+/// stepped parameter has its first value, which also defines a parameter that only a
+/// `.step` names, and random functions have the numbers of run 0.
 pub(crate) fn elaborate(
     source: &str,
     dir: &Path,
     libraries: &[PathBuf],
 ) -> Result<Netlist, ParseError> {
+    let source = Arc::new(read(source, dir, libraries)?);
+    let draws = Draws::new(source.seed, 0);
+    let steps = steps(&source.top, &Env::new(&draws, None, &source.top)?)?;
+    let first: Vec<(String, f64)> = steps
+        .iter()
+        .filter_map(|step| match &step.target {
+            StepTarget::Param(name) => Some((name.clone(), step.values[0])),
+            _ => None,
+        })
+        .collect();
+    let mut netlist = evaluate(&source, &first, 0)?;
+    netlist.steps = steps;
+    netlist.source = Some(source);
+    Ok(netlist)
+}
+
+/// Steps 1 and 2: reads the netlist `source` and the files it includes, and groups the
+/// lines into scopes.
+fn read(source: &str, dir: &Path, libraries: &[PathBuf]) -> Result<Source, ParseError> {
     let title = source
         .lines()
         .next()
         .map(|line| line.trim().trim_start_matches('*').trim().to_string())
         .unwrap_or_default();
     let top = group(read_lines(source, dir, libraries)?.0)?;
-
-    let mut netlist = Netlist {
+    let seed = seed(&top)?;
+    let components = Components::find(&top, dir, libraries);
+    Ok(Source {
         title,
+        top,
+        seed,
+        components,
+    })
+}
+
+/// The seed of the random numbers: `.options seed=N` at the top level, or
+/// [`DEFAULT_SEED`].
+fn seed(top: &Scope) -> Result<u64, ParseError> {
+    let mut seed = DEFAULT_SEED;
+    let options = top.lines.iter().filter(|l| {
+        matches!(
+            l.command().as_str(),
+            ".options" | ".option" | ".opt" | ".opts"
+        )
+    });
+    for line in options {
+        let t = &line.tokens;
+        for (k, token) in t.iter().enumerate() {
+            if !(token.eq_ignore_ascii_case("seed") && t.get(k + 1).is_some_and(|s| s == "=")) {
+                continue;
+            }
+            let text = t.get(k + 2).map_or("", String::as_str);
+            let invalid = || {
+                line.error(format!(
+                    "`seed` must be a whole number from 0 to 2^53, found `{text}`"
+                ))
+            };
+            let value = parse_value(text).ok_or_else(invalid)?;
+            if !(value >= 0.0 && value.fract() == 0.0 && value <= 2f64.powi(53)) {
+                return Err(invalid());
+            }
+            seed = value as u64;
+        }
+    }
+    Ok(seed)
+}
+
+/// Step 3: the netlist with every parameter evaluated, and no `.step` lines. `overrides`
+/// replace top-level parameters, or define them: they are the values of stepped
+/// parameters. A subcircuit's own `.param` of the same name still hides them inside it.
+/// Random functions take the numbers of run `run` (counted from 0).
+pub(crate) fn evaluate(
+    source: &Source,
+    overrides: &[(String, f64)],
+    run: u64,
+) -> Result<Netlist, ParseError> {
+    let top = &source.top;
+    let mut netlist = Netlist {
+        title: source.title.clone(),
         elements: Vec::new(),
         analyses: Vec::new(),
         options: Vec::new(),
         initial_conditions: Vec::new(),
         nodesets: Vec::new(),
         models: Vec::new(),
+        steps: Vec::new(),
+        states: Vec::new(),
+        rules: Vec::new(),
+        source: None,
+        random: false,
     };
-    let env = Env::new(None, &top)?;
+    let draws = Draws::new(source.seed, run);
+    let env = Env::new(&draws, None, top)?;
+    for (name, value) in overrides {
+        env.values
+            .borrow_mut()
+            .insert(name.to_ascii_lowercase(), *value);
+    }
     let models = ModelNames {
         prefix: String::new(),
-        kinds: local_models(&top),
+        kinds: local_models(top),
         outer: None,
     };
     let context = Context {
         env: &env,
         levels: vec![Level {
-            scope: &top,
+            scope: top,
             env: &env,
             models: &models,
         }],
@@ -105,8 +271,10 @@ pub(crate) fn elaborate(
         models: &models,
         anchor: None,
         depth: 0,
+        components: &source.components,
     };
-    expand(&top, &context, &mut netlist)?;
+    expand(top, &context, &mut netlist)?;
+    netlist.random = draws.count() > 0;
     Ok(netlist)
 }
 
@@ -158,7 +326,7 @@ impl Reader<'_> {
         &mut self,
         source: &str,
         dir: &Path,
-        file: Option<&Rc<str>>,
+        file: Option<&Arc<str>>,
         anchor: Option<usize>,
     ) -> Result<(), ParseError> {
         let mut logical: Vec<(usize, String)> = Vec::new();
@@ -259,7 +427,7 @@ impl Reader<'_> {
         }
         self.open.push(identity);
         self.files.push(path.clone());
-        let label: Rc<str> = Rc::from(name);
+        let label: Arc<str> = Arc::from(name);
         let inner_dir = path.parent().unwrap_or(dir).to_path_buf();
         let result = self.load(&decode(&bytes), &inner_dir, Some(&label), Some(line.anchor));
         self.open.pop();
@@ -273,12 +441,14 @@ impl Reader<'_> {
 pub(crate) fn decode(bytes: &[u8]) -> String {
     let utf16 = |units: &[u8], little: bool| {
         let units: Vec<u16> = units
-            .chunks_exact(2)
-            .map(|c| {
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&unit| {
                 if little {
-                    u16::from_le_bytes([c[0], c[1]])
+                    u16::from_le_bytes(unit)
                 } else {
-                    u16::from_be_bytes([c[0], c[1]])
+                    u16::from_be_bytes(unit)
                 }
             })
             .collect();
@@ -301,13 +471,13 @@ pub(crate) fn decode(bytes: &[u8]) -> String {
 
 /// The lines of the top level or of a subcircuit body, and the subcircuits defined
 /// there.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq)]
 struct Scope {
     lines: Vec<SourceLine>,
     subcircuits: HashMap<String, Subcircuit>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 struct Subcircuit {
     name: String,
     ports: Vec<String>,
@@ -373,6 +543,10 @@ fn group(lines: Vec<SourceLine>) -> Result<Scope, ParseError> {
                 }
                 parent.subcircuits.insert(key, subcircuit);
             }
+            // Checked here, so that it is found even in a subcircuit nothing uses.
+            ".step" if stack.len() > 1 => {
+                return Err(line.error("`.step` is not allowed inside a subcircuit"));
+            }
             _ => stack
                 .last_mut()
                 .expect("the top level stays")
@@ -395,7 +569,7 @@ type Assignments = Vec<(String, String)>;
 
 /// Splits `head name1=expr1 name2=expr2 ...` into the head and the assignments. An
 /// expression runs to the name of the next assignment, so it may contain spaces.
-fn split_assignments(text: &str) -> Result<(&str, Assignments), String> {
+pub(crate) fn split_assignments(text: &str) -> Result<(&str, Assignments), String> {
     let bytes = text.as_bytes();
     // Positions of every `=` outside parentheses and braces that is an assignment.
     let mut equals = Vec::new();
@@ -454,20 +628,44 @@ struct Env<'a> {
     outer: Option<&'a Env<'a>>,
     /// Lowercased name to expression.
     definitions: HashMap<String, String>,
+    /// The values evaluated so far. A `.param` is evaluated once per scope, so all its
+    /// uses share one value, even one with a random function.
     values: RefCell<HashMap<String, f64>>,
     /// The definitions being evaluated, to detect one that needs itself.
     evaluating: RefCell<Vec<String>>,
+    /// The scope's `.func` lines, by lowercased name.
+    functions: HashMap<String, Function>,
+    /// The random numbers of the run, shared by every scope of it.
+    draws: &'a Draws,
 }
 
 impl<'a> Env<'a> {
-    /// The environment of `scope`, from its `.param` lines.
-    fn new(outer: Option<&'a Env<'a>>, scope: &Scope) -> Result<Self, ParseError> {
+    /// The environment of `scope`, from its `.param` and `.func` lines. Its random
+    /// numbers are `draws`, those of the run.
+    fn new(
+        draws: &'a Draws,
+        outer: Option<&'a Env<'a>>,
+        scope: &Scope,
+    ) -> Result<Self, ParseError> {
         let mut env = Self {
             outer,
             definitions: HashMap::new(),
             values: RefCell::new(HashMap::new()),
             evaluating: RefCell::new(Vec::new()),
+            functions: HashMap::new(),
+            draws,
         };
+        for line in scope.lines.iter().filter(|l| l.command() == ".func") {
+            let function = parse_func(line.arguments()).map_err(|e| line.error(e))?;
+            let key = function.name().to_ascii_lowercase();
+            if env.functions.contains_key(&key) {
+                return Err(line.error(format!(
+                    "the function `{}` is defined more than once",
+                    function.name()
+                )));
+            }
+            env.functions.insert(key, function);
+        }
         for line in scope.lines.iter().filter(|l| l.command() == ".param") {
             let (head, assignments) =
                 split_assignments(line.arguments()).map_err(|e| line.error(e))?;
@@ -489,13 +687,49 @@ impl<'a> Env<'a> {
         Ok(env)
     }
 
+    /// The parameters of an instance of the component `def`: its defaults, which see
+    /// only each other.
+    fn component(def: &ComponentDef, draws: &'a Draws) -> Self {
+        Self {
+            outer: None,
+            definitions: def
+                .parameters
+                .iter()
+                .map(|p| (p.name.to_ascii_lowercase(), p.default.text.clone()))
+                .collect(),
+            values: RefCell::new(HashMap::new()),
+            evaluating: RefCell::new(Vec::new()),
+            functions: HashMap::new(),
+            draws,
+        }
+    }
+
     fn get(&self, name: &str) -> Result<Option<f64>, String> {
         let key = name.to_ascii_lowercase();
         if let Some(&value) = self.values.borrow().get(&key) {
             return Ok(Some(value));
         }
-        let Some(expression) = self.definitions.get(&key) else {
+        if !self.definitions.contains_key(&key) {
             return self.outer.map_or(Ok(None), |outer| outer.get(name));
+        }
+        let value = self.define(name).map_err(|e| {
+            if e.contains("defined in terms of itself") {
+                e
+            } else {
+                format!("in the parameter `{name}`: {e}")
+            }
+        })?;
+        Ok(Some(value))
+    }
+
+    /// The value of this scope's own parameter `name`, evaluated once.
+    fn define(&self, name: &str) -> Result<f64, String> {
+        let key = name.to_ascii_lowercase();
+        if let Some(&value) = self.values.borrow().get(&key) {
+            return Ok(value);
+        }
+        let Some(expression) = self.definitions.get(&key) else {
+            return Err(format!("the parameter `{name}` is not defined"));
         };
         if self.evaluating.borrow().contains(&key) {
             return Err(format!(
@@ -505,20 +739,46 @@ impl<'a> Env<'a> {
         self.evaluating.borrow_mut().push(key.clone());
         let result = self.evaluate(expression);
         self.evaluating.borrow_mut().pop();
-        let value = result.map_err(|e| {
-            if e.contains("defined in terms of itself") {
-                e
-            } else {
-                format!("in the parameter `{name}`: {e}")
-            }
-        })?;
+        let value = result?;
         self.values.borrow_mut().insert(key, value);
-        Ok(Some(value))
+        Ok(value)
     }
 
     fn evaluate(&self, expression: &str) -> Result<f64, String> {
-        expr::evaluate(expression, &mut |name| self.get(name))
+        simf_expr::evaluate(expression, self, self.draws)
     }
+}
+
+impl Names for Env<'_> {
+    fn parameter(&self, name: &str) -> Result<Option<f64>, String> {
+        self.get(name)
+    }
+
+    fn function(&self, name: &str) -> Option<(&Function, &dyn Names)> {
+        match self.functions.get(name) {
+            Some(function) => Some((function, self)),
+            None => self.outer.and_then(|outer| outer.function(name)),
+        }
+    }
+}
+
+/// `.func name(arguments) [=] body`; the text after `.func`.
+fn parse_func(text: &str) -> Result<Function, String> {
+    const FORM: &str = "expected `.func name(arguments) {expression}`";
+    let open = text.find('(').ok_or(FORM)?;
+    let close = open + text[open..].find(')').ok_or(FORM)?;
+    let name = text[..open].trim();
+    let arguments: Vec<String> = text[open + 1..close]
+        .split(',')
+        .map(|a| a.trim().to_string())
+        .filter(|a| !a.is_empty())
+        .collect();
+    let body = text[close + 1..].trim();
+    let body = body.strip_prefix('=').unwrap_or(body).trim();
+    if name.is_empty() || name.contains(char::is_whitespace) || body.is_empty() {
+        return Err(FORM.into());
+    }
+    Function::new(name, &arguments, body)
 }
 
 // ---------------------------------------------------------------------------------
@@ -587,6 +847,8 @@ struct Context<'a> {
     /// The main-netlist line of the top-level instance being expanded.
     anchor: Option<usize>,
     depth: usize,
+    /// The component files `X` lines may use.
+    components: &'a Components,
 }
 
 impl Context<'_> {
@@ -616,7 +878,8 @@ fn expand(scope: &Scope, ctx: &Context<'_>, netlist: &mut Netlist) -> Result<(),
     let inside = !ctx.prefix.is_empty();
     for source in &scope.lines {
         let command = source.command();
-        if command == ".param" {
+        // `.step` lines are read once, by `steps`.
+        if command == ".param" || command == ".step" || command == ".func" {
             continue;
         }
         let anchor = ctx.anchor.unwrap_or(source.anchor);
@@ -631,9 +894,21 @@ fn expand(scope: &Scope, ctx: &Context<'_>, netlist: &mut Netlist) -> Result<(),
             instance(source, ctx, netlist)?;
             continue;
         }
-        if command == ".func" {
-            // Its body is an expression of its arguments, which are not parameters.
-            return Err(source.error("`.func` is not supported yet"));
+        // Its formula is folded here, with the scope's parameters, and kept a formula.
+        if is_behavioral(&source.tokens) {
+            let (name, kind) = behavioral::parse(&source.text, ctx.env, ctx.env.draws)
+                .map_err(|e| source.error(e))?;
+            let mut element = Element {
+                line: anchor,
+                name,
+                kind,
+            };
+            if inside {
+                element.name = ctx.device(&element.name);
+                rename(&mut element.kind, ctx);
+            }
+            netlist.elements.push(element);
+            continue;
         }
         let line = Line {
             number: anchor,
@@ -661,6 +936,34 @@ fn expand(scope: &Scope, ctx: &Context<'_>, netlist: &mut Netlist) -> Result<(),
         }
     }
     Ok(())
+}
+
+/// The `.step` lines of the top level, with their `{expressions}` evaluated.
+fn steps(top: &Scope, env: &Env<'_>) -> Result<Vec<Step>, ParseError> {
+    let mut steps: Vec<Step> = Vec::new();
+    for source in top.lines.iter().filter(|l| l.command() == ".step") {
+        let line = Line {
+            number: source.anchor,
+            tokens: substitute(source, env)?,
+        };
+        let step = parse_step(&line).map_err(|mut e| {
+            e.line = source.number;
+            e.file = source.file.as_deref().map(str::to_string);
+            e
+        })?;
+        if steps.len() == MAX_STEPS {
+            return Err(source.error("at most three `.step` lines can be nested"));
+        }
+        if let Some(other) = steps.iter().find(|s| s.target.same_as(&step.target)) {
+            return Err(source.error(format!(
+                "`{}` is already stepped on line {}",
+                step.target.name(),
+                other.line
+            )));
+        }
+        steps.push(step);
+    }
+    Ok(steps)
 }
 
 /// Replaces every `{expression}` token by its value.
@@ -708,9 +1011,18 @@ fn instance(
             .get(&subcircuit_name.to_ascii_lowercase())
             .map(|s| (k, s))
     }) else {
-        return Err(source.error(format!(
-            "there is no `.subckt {subcircuit_name}` (expected `{FORM}`)"
-        )));
+        return match ctx
+            .components
+            .found
+            .get(&subcircuit_name.to_ascii_lowercase())
+        {
+            Some(Ok(def)) => component_instance(source, ctx, netlist, &name, &fields, &overrides, def),
+            Some(Err(error)) => Err(component_error(source, error)),
+            None => Err(source.error(format!(
+                "there is no `.subckt {subcircuit_name}` and no component file `{subcircuit_name}.toml` (looked for {}); expected `{FORM}`",
+                ctx.components.library.places(&subcircuit_name)
+            ))),
+        };
     };
     if fields.len() != subcircuit.ports.len() {
         return Err(source.error(format!(
@@ -732,7 +1044,7 @@ fn instance(
     // the values given on the `X` line (evaluated by the caller) over both. Other names
     // are looked up where the subcircuit is defined.
     let home = ctx.levels[level];
-    let mut env = Env::new(Some(home.env), &subcircuit.body)?;
+    let mut env = Env::new(home.env.draws, Some(home.env), &subcircuit.body)?;
     for (parameter, expression) in &subcircuit.defaults {
         env.definitions
             .entry(parameter.to_ascii_lowercase())
@@ -774,8 +1086,464 @@ fn instance(
         models: &models,
         anchor: Some(ctx.anchor.unwrap_or(source.anchor)),
         depth: ctx.depth + 1,
+        components: ctx.components,
     };
     expand(&subcircuit.body, &inner, netlist)
+}
+
+// ---------------------------------------------------------------------------------
+// Component files
+// ---------------------------------------------------------------------------------
+
+/// A component file's error, as a netlist error: in the file and at the line it is in.
+fn component_error(source: &SourceLine, error: &ComponentError) -> ParseError {
+    match error.line {
+        0 => source.error(format!("{}: {}", error.file, error.message)),
+        line => ParseError {
+            line,
+            file: Some(error.file.clone()),
+            message: error.message.clone(),
+        },
+    }
+}
+
+/// An instance of a component being expanded.
+struct Instance<'a> {
+    def: &'a ComponentDef,
+    /// Its parameters: the values it was given over the component's defaults.
+    env: &'a Env<'a>,
+    /// The lowercased names of the parameters it was given values for.
+    given: HashSet<String>,
+    /// The instance path with a trailing `:`, such as `X1:` or `X1:x2:`.
+    prefix: String,
+    /// Lowercased pin name to the caller's node.
+    ports: HashMap<String, String>,
+    /// The main-netlist line of the top-level instance, which its elements are filed
+    /// under.
+    anchor: usize,
+    depth: usize,
+    /// Where the values it was given are written, for errors about them: the file
+    /// (`None` for the netlist itself) and the line.
+    used_at: (Option<String>, usize),
+}
+
+/// Expands `Xname node1 node2 ... component [name=value ...]`, where `component` is a
+/// component file.
+fn component_instance(
+    source: &SourceLine,
+    ctx: &Context<'_>,
+    netlist: &mut Netlist,
+    name: &str,
+    fields: &[String],
+    overrides: &Assignments,
+    def: &ComponentDef,
+) -> Result<(), ParseError> {
+    if fields.len() != def.pins.len() {
+        return Err(source.error(format!(
+            "`{name}` connects {} nodes but the component `{}` has {} pins ({})",
+            fields.len(),
+            def.name,
+            def.pins.len(),
+            def.pins.join(" ")
+        )));
+    }
+    if ctx.depth >= MAX_DEPTH {
+        return Err(source.error(format!(
+            "subcircuits and components are nested more than {MAX_DEPTH} deep"
+        )));
+    }
+    // The values given on the `X` line are evaluated by the caller.
+    let env = Env::component(def, ctx.env.draws);
+    let mut given = HashSet::new();
+    for (parameter, expression) in overrides {
+        if def.parameter(parameter).is_none() {
+            return Err(source.error(format!(
+                "the component `{}` has no parameter `{parameter}`; {}",
+                def.name,
+                parameter_list(def)
+            )));
+        }
+        let value = ctx
+            .env
+            .evaluate(expression)
+            .map_err(|e| source.error(format!("`{parameter}={expression}`: {e}")))?;
+        let key = parameter.to_ascii_lowercase();
+        env.values.borrow_mut().insert(key.clone(), value);
+        given.insert(key);
+    }
+    let ports = def
+        .pins
+        .iter()
+        .zip(fields)
+        .map(|(pin, actual)| (pin.to_ascii_lowercase(), ctx.node(actual)))
+        .collect();
+    let instance = Instance {
+        def,
+        env: &env,
+        given,
+        prefix: format!("{}{name}:", ctx.prefix),
+        ports,
+        anchor: ctx.anchor.unwrap_or(source.anchor),
+        depth: ctx.depth + 1,
+        used_at: (source.file.as_deref().map(str::to_string), source.number),
+    };
+    expand_component(&instance, netlist)
+}
+
+/// "its parameters are a, b", or "it has no parameters".
+fn parameter_list(def: &ComponentDef) -> String {
+    if def.parameters.is_empty() {
+        return "it has no parameters".into();
+    }
+    let names: Vec<&str> = def.parameters.iter().map(|p| p.name.as_str()).collect();
+    format!("its parameters are {}", names.join(", "))
+}
+
+/// The resistance of a switch when closed and open, if a file does not give them: those
+/// of SPICE3's switch.
+const SWITCH_RON: f64 = 1.0;
+const SWITCH_ROFF: f64 = 1e12;
+
+/// Adds the elements, models, states and rules of a component instance to `netlist`.
+fn expand_component(inst: &Instance<'_>, netlist: &mut Netlist) -> Result<(), ParseError> {
+    let def = inst.def;
+    let at = |text: &Text, message: String| ParseError {
+        line: text.line,
+        file: Some(def.file.clone()),
+        message,
+    };
+
+    // Every parameter, in file order, so that an error in a default is reported at its
+    // own line; and each within its range.
+    for parameter in &def.parameters {
+        let value = inst.env.define(&parameter.name).map_err(|e| {
+            at(
+                &parameter.default,
+                format!("{}: {e}", parameter.default.key),
+            )
+        })?;
+        let bound = match (parameter.min, parameter.max) {
+            (Some(min), _) if value < min => Some(format!("at least {min}")),
+            (_, Some(max)) if value > max => Some(format!("at most {max}")),
+            _ => None,
+        };
+        if let Some(bound) = bound {
+            let message = format!(
+                "the parameter `{}` of `{}` must be {bound}, got {value}",
+                parameter.name, def.name
+            );
+            return Err(
+                if inst.given.contains(&parameter.name.to_ascii_lowercase()) {
+                    ParseError {
+                        line: inst.used_at.1,
+                        file: inst.used_at.0.clone(),
+                        message,
+                    }
+                } else {
+                    at(&parameter.default, format!("{message} (its default)"))
+                },
+            );
+        }
+    }
+
+    let node = |name: &str| -> String {
+        if name == "0" {
+            return name.to_string();
+        }
+        match inst.ports.get(&name.to_ascii_lowercase()) {
+            Some(actual) => actual.clone(),
+            None => format!("{}{}", inst.prefix, def.node(name).unwrap_or(name)),
+        }
+    };
+    let states: Vec<String> = def
+        .states
+        .iter()
+        .map(|s| s.name.to_ascii_lowercase())
+        .collect();
+    // A formula that may read the circuit, with its names in the flat circuit.
+    let formula = |text: &Text| -> Result<Expr, ParseError> {
+        let mut expr = simf_expr::formula(&text.text, inst.env, inst.env.draws, &states)
+            .map_err(|e| at(text, format!("{}: {e}", text.key)))?;
+        expr.rename_inputs(&mut |input| match input {
+            Input::Voltage(n) => *n = node(n),
+            Input::Current(device) => *device = format!("{}{device}", inst.prefix),
+            Input::State(state) => *state = format!("{}{state}", inst.prefix).to_ascii_lowercase(),
+            Input::Time => {}
+        });
+        Ok(expr)
+    };
+    let number = |text: &Text| -> Result<f64, ParseError> {
+        inst.env
+            .evaluate(&text.text)
+            .map_err(|e| at(text, format!("{}: {e}", text.key)))
+    };
+    // An inline model, checked here so that an error points at its key in the file.
+    let model = |part: &simf_components::Part,
+                 table: &str,
+                 kind: &str,
+                 parameters: &[(String, Text)]|
+     -> Result<ModelDef, ParseError> {
+        let model = ModelDef {
+            line: inst.anchor,
+            name: format!("{}{}", inst.prefix, part.name),
+            kind: kind.to_string(),
+            parameters: parameters
+                .iter()
+                .map(|(key, text)| Ok((key.clone(), format!("{:e}", number(text)?))))
+                .collect::<Result<_, ParseError>>()?,
+        };
+        match crate::models::check(&model) {
+            Ok(()) => Ok(model),
+            Err((Some(k), reason)) => {
+                let text = &parameters[k].1;
+                Err(at(text, format!("{}: {reason}", text.key)))
+            }
+            Err((None, reason)) => Err(ParseError {
+                line: part.line,
+                file: Some(def.file.clone()),
+                message: format!("the model of [[{table}]] `{}`: {reason}", part.name),
+            }),
+        }
+    };
+
+    for part in &def.parts {
+        let name = format!("{}{}", inst.prefix, part.name);
+        let kind = match &part.kind {
+            PartKind::Resistor {
+                between: [a, b],
+                value,
+            } => {
+                let (p, n) = (node(a), node(b));
+                match formula(value)? {
+                    Expr::Number(resistance) => ElementKind::Resistor {
+                        p,
+                        n,
+                        resistance,
+                        model: None,
+                    },
+                    // A resistance that reads the circuit: a current V/R.
+                    resistance => {
+                        let voltage =
+                            |node: &str| Box::new(Expr::Input(Input::Voltage(node.to_string())));
+                        let across = Expr::Binary(BinaryOp::Sub, voltage(&p), voltage(&n));
+                        ElementKind::Behavioral {
+                            p,
+                            n,
+                            output: PolyOutput::Current,
+                            formula: Expr::Binary(
+                                BinaryOp::Div,
+                                Box::new(across),
+                                Box::new(resistance),
+                            ),
+                        }
+                    }
+                }
+            }
+            PartKind::Capacitor {
+                between: [a, b],
+                value,
+                ic,
+            } => ElementKind::Capacitor {
+                p: node(a),
+                n: node(b),
+                capacitance: number(value)?,
+                ic: ic.as_ref().map(number).transpose()?,
+            },
+            PartKind::Inductor {
+                between: [a, b],
+                value,
+                ic,
+            } => ElementKind::Inductor {
+                p: node(a),
+                n: node(b),
+                inductance: number(value)?,
+                ic: ic.as_ref().map(number).transpose()?,
+                rser: None,
+            },
+            PartKind::VoltageSource {
+                between: [a, b],
+                value,
+            }
+            | PartKind::CurrentSource {
+                between: [a, b],
+                value,
+            } => {
+                let (p, n) = (node(a), node(b));
+                let voltage = matches!(part.kind, PartKind::VoltageSource { .. });
+                match formula(value)? {
+                    Expr::Number(v) if voltage => ElementKind::VoltageSource {
+                        p,
+                        n,
+                        value: SourceSpec::dc(v),
+                    },
+                    Expr::Number(i) => ElementKind::CurrentSource {
+                        p,
+                        n,
+                        value: SourceSpec::dc(i),
+                    },
+                    formula => ElementKind::Behavioral {
+                        p,
+                        n,
+                        output: if voltage {
+                            PolyOutput::Voltage
+                        } else {
+                            PolyOutput::Current
+                        },
+                        formula,
+                    },
+                }
+            }
+            PartKind::Switch {
+                between: [a, b],
+                closed,
+                ron,
+                roff,
+            } => ElementKind::StateSwitch {
+                p: node(a),
+                n: node(b),
+                closed: formula(closed)?,
+                ron: ron.as_ref().map(number).transpose()?.unwrap_or(SWITCH_RON),
+                roff: roff
+                    .as_ref()
+                    .map(number)
+                    .transpose()?
+                    .unwrap_or(SWITCH_ROFF),
+            },
+            PartKind::Diode {
+                anode,
+                cathode,
+                model: parameters,
+            } => {
+                netlist.models.push(model(part, "diode", "d", parameters)?);
+                ElementKind::Diode {
+                    p: node(anode),
+                    n: node(cathode),
+                    model: name.clone(),
+                    area: 1.0,
+                    off: false,
+                }
+            }
+            PartKind::Bjt {
+                polarity,
+                collector,
+                base,
+                emitter,
+                model: parameters,
+            } => {
+                let kind = match polarity {
+                    Polarity::N => "npn",
+                    Polarity::P => "pnp",
+                };
+                netlist.models.push(model(part, kind, kind, parameters)?);
+                ElementKind::Bjt {
+                    fields: vec![node(collector), node(base), node(emitter), name.clone()],
+                    area: None,
+                    off: false,
+                }
+            }
+            PartKind::Mosfet {
+                polarity,
+                drain,
+                gate,
+                source,
+                bulk,
+                l,
+                w,
+                model: parameters,
+            } => {
+                let kind = match polarity {
+                    Polarity::N => "nmos",
+                    Polarity::P => "pmos",
+                };
+                netlist.models.push(model(part, kind, kind, parameters)?);
+                let mut geometry = Vec::new();
+                for (key, text) in [("l", l), ("w", w)] {
+                    if let Some(text) = text {
+                        geometry.push((key.to_string(), number(text)?));
+                    }
+                }
+                ElementKind::Mosfet {
+                    nodes: [node(drain), node(gate), node(source), node(bulk)],
+                    model: name.clone(),
+                    geometry,
+                    off: false,
+                }
+            }
+            PartKind::Subcomponent {
+                connect,
+                parameters,
+                definition,
+                ..
+            } => {
+                let Some(nested) = definition else {
+                    return Err(ParseError {
+                        line: part.line,
+                        file: Some(def.file.clone()),
+                        message: format!("[[subcomponent]] `{}` was not found", part.name),
+                    });
+                };
+                if inst.depth >= MAX_DEPTH {
+                    return Err(ParseError {
+                        line: part.line,
+                        file: Some(def.file.clone()),
+                        message: format!("components are nested more than {MAX_DEPTH} deep"),
+                    });
+                }
+                // Its parameters are formulas of this component's parameters.
+                let env = Env::component(nested, inst.env.draws);
+                let mut given = HashSet::new();
+                for (parameter, text) in parameters {
+                    let key = parameter.to_ascii_lowercase();
+                    env.values.borrow_mut().insert(key.clone(), number(text)?);
+                    given.insert(key);
+                }
+                let inner = Instance {
+                    def: nested,
+                    env: &env,
+                    given,
+                    prefix: format!("{name}:"),
+                    ports: connect
+                        .iter()
+                        .map(|(pin, n)| (pin.to_ascii_lowercase(), node(n)))
+                        .collect(),
+                    anchor: inst.anchor,
+                    depth: inst.depth + 1,
+                    used_at: (Some(def.file.clone()), part.line),
+                };
+                expand_component(&inner, netlist)?;
+                continue;
+            }
+        };
+        netlist.elements.push(Element {
+            line: inst.anchor,
+            name,
+            kind,
+        });
+    }
+
+    for state in &def.states {
+        netlist.states.push(StateDef {
+            line: inst.anchor,
+            name: format!("{}{}", inst.prefix, state.name),
+            initial: number(&state.initial)?,
+        });
+    }
+    for rule in &def.rules {
+        let guards = rule.guards.iter().map(formula).collect::<Result<_, _>>()?;
+        let set = rule
+            .set
+            .iter()
+            .map(|(state, value)| Ok((format!("{}{state}", inst.prefix), formula(value)?)))
+            .collect::<Result<_, ParseError>>()?;
+        netlist.rules.push(RuleDef {
+            line: inst.anchor,
+            name: format!("{}{}", inst.prefix, rule.name),
+            trigger: formula(&rule.trigger)?,
+            guards,
+            set,
+        });
+    }
+    Ok(())
 }
 
 /// Renames the nodes, models and other devices an element of a subcircuit refers to.
@@ -784,8 +1552,14 @@ fn rename(kind: &mut ElementKind, ctx: &Context<'_>) {
     let device = |name: &mut String| *name = ctx.device(name);
     let model = |name: &mut String| *name = ctx.model(name);
     match kind {
-        ElementKind::Resistor { p, n, .. }
-        | ElementKind::Capacitor { p, n, .. }
+        ElementKind::Resistor { p, n, model: m, .. } => {
+            node(p);
+            node(n);
+            if let Some(m) = m {
+                model(m);
+            }
+        }
+        ElementKind::Capacitor { p, n, .. }
         | ElementKind::Inductor { p, n, .. }
         | ElementKind::VoltageSource { p, n, .. }
         | ElementKind::CurrentSource { p, n, .. } => {
@@ -857,6 +1631,21 @@ fn rename(kind: &mut ElementKind, ctx: &Context<'_>) {
                 PolyControls::Currents(sources) => sources.iter_mut().for_each(device),
             }
         }
+        ElementKind::Behavioral { p, n, formula, .. } => {
+            node(p);
+            node(n);
+            formula.rename_inputs(&mut |input| match input {
+                Input::Voltage(name) => node(name),
+                Input::Current(name) => device(name),
+                Input::Time | Input::State(_) => {}
+            });
+        }
+        // Only component files make these, with their names already in the flat
+        // circuit; a formula of states has no nodes or devices to rename.
+        ElementKind::StateSwitch { p, n, .. } => {
+            node(p);
+            node(n);
+        }
     }
 }
 
@@ -926,7 +1715,7 @@ mod tests {
 
     fn op(netlist: &Netlist, signal: &str) -> f64 {
         let results = simulate(netlist).unwrap_or_else(|e| panic!("{e}"));
-        results.datasets[0]
+        results.runs[0].datasets[0]
             .signal(signal)
             .unwrap_or_else(|| panic!("no signal {signal}"))
             .values[0]

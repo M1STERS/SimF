@@ -1,0 +1,30 @@
+* A behavioral op-amp model, written for SimF's test circuits.
+* SPDX-License-Identifier: GPL-3.0-or-later
+*
+* It is not the model of any commercial part. It exists to check, without a vendor's
+* file, the forms that newer vendor models are written in: E and G sources with VALUE=
+* and TABLE, PSpice's VSWITCH switch model, and a resistor model (RES).
+*
+*   Input        1 Meg (2 Meg scaled by the RES model), and two VSWITCH switches that
+*                start to conduct when the inputs are more than 0.4 V apart, as
+*                protection diodes would.
+*   Gain stage   a transconductance of 1 mS that saturates at 100 uA (tanh), into
+*                100 Meg (200 Meg scaled) and 30 pF: DC gain 1e5, unity-gain
+*                frequency 5.3 MHz, slew rate 3.3 V/us.
+*   Output       a unity-gain buffer that stays 1.5 V inside the supplies (LIMIT), and
+*                a 50 ohm output resistance that limits the current to 40 mA (TABLE).
+*
+* Pins: non-inverting input, inverting input, positive supply, negative supply, output.
+.subckt opamp_behavioral inp inn vcc vee out
+.model RHALF RES(R=0.5)
+.model SWPROT VSWITCH(RON=1k ROFF=1G VON=0.7 VOFF=0.4)
+Rin inp inn RHALF 2Meg
+S1 inp inn inp inn SWPROT
+S2 inn inp inn inp SWPROT
+Emid mid 0 VALUE={0.5*(V(vcc) + V(vee))}
+G1 mid n1 VALUE={100u*tanh(10*V(inp, inn))}
+R1 n1 mid RHALF 200Meg
+C1 n1 mid 30p
+E2 o2 0 VALUE={LIMIT(V(n1), V(vee) + 1.5, V(vcc) - 1.5)}
+G3 o2 out TABLE {V(o2, out)} = (-2, -40m) (2, 40m)
+.ends opamp_behavioral

@@ -1,5 +1,6 @@
 //! Ideal primitive elements: resistor, capacitor, inductor and coupling, independent
-//! sources, the four linear controlled sources and their polynomial (`POLY`) form.
+//! sources, the four linear controlled sources and their polynomial (`POLY`) form, and
+//! behavioral sources, whose value is a formula.
 //!
 //! Sign conventions follow SPICE:
 //! - Element currents are positive when they flow from the first node, through the
@@ -7,19 +8,23 @@
 //!   reports a negative current.
 //! - A positive current source value pushes current out of its second node.
 
+mod behavioral;
 mod capacitor;
 mod controlled;
 mod inductor;
 mod poly;
 mod resistor;
 mod sources;
+mod state_switch;
 
+pub use behavioral::{Behavioral, Quantity};
 pub use capacitor::Capacitor;
 pub use controlled::{Cccs, Ccvs, Vccs, Vcvs};
 pub use inductor::{Inductor, MutualInductance};
 pub use poly::{PolyInputs, PolyOutput, PolySource};
 pub use resistor::Resistor;
 pub use sources::{CurrentSource, VoltageSource};
+pub use state_switch::StateSwitch;
 
 use crate::{NodeId, SetupContext, SimError, Slot, Stamper};
 

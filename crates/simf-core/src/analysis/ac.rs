@@ -18,11 +18,11 @@
 //! depends on the frequency, so each frequency costs one complex factorization.
 
 use std::f64::consts::TAU;
+use std::time::Instant;
 
 use num_complex::Complex64;
 
 use super::{MAX_SWEEP_POINTS, Point, Simulator};
-use crate::solver::{DenseLu, LinearSolver};
 use crate::{
     AcContext, AcSolution, AcStamper, AnalysisKind, Dataset, Iteration, Signal, SignalKind,
     SimError, Solution,
@@ -119,10 +119,18 @@ impl Simulator {
     /// The operating point is found as [`Simulator::op`] finds it. The results are
     /// complex [`Signal`]s; the axis is the frequency in hertz.
     pub fn ac(&mut self, sweep: &AcSweep) -> Result<Dataset, SimError> {
+        let result = self.run_ac(sweep);
+        self.finish(result)
+    }
+
+    fn run_ac(&mut self, sweep: &AcSweep) -> Result<Dataset, SimError> {
         let frequencies = sweep.frequencies()?;
         self.require_dc_path()?;
+        self.reset_states();
         let mut op = vec![0.0; self.system.size];
         self.solve_dc(&mut op, &Point::DC, "AC operating point")?;
+        // The states settle at the operating point and stay there for the sweep.
+        self.settle(&mut op, &Point::DC, "AC operating point")?;
 
         // G: the DC equations linearized exactly at the operating point. Newton's last
         // linearization was around the iterate before it.
@@ -136,13 +144,16 @@ impl Simulator {
         let ctx = AcContext {
             op: Solution::new(&op),
             gmin: self.options.gmin,
+            states: &self.states,
         };
+        let started = Instant::now();
         let mut stamper = AcStamper::new(&mut reactive, &mut stimulus);
         for device in self.circuit.devices() {
             device.load_ac(&ctx, &mut stamper);
         }
+        self.stats.load_time += started.elapsed();
 
-        let mut solver = DenseLu::<Complex64>::new();
+        let mut solver = self.options.solver.create::<Complex64>();
         solver
             .analyze(size, &self.system.pattern)
             .map_err(|e| SimError::Solver(e.to_string()))?;
@@ -158,6 +169,7 @@ impl Simulator {
             analysis: AnalysisKind::Ac,
             axis: Some(Signal::new("frequency", SignalKind::Frequency)),
             signals: voltages.chain(currents).collect(),
+            events: Vec::new(),
         };
 
         let mut matrix = vec![Complex64::new(0.0, 0.0); conductances.len()];
@@ -168,9 +180,17 @@ impl Simulator {
             for ((entry, &g), &c) in matrix.iter_mut().zip(&conductances).zip(&reactive) {
                 *entry = Complex64::new(g, omega * c);
             }
-            solver.factor(&matrix).map_err(|e| self.solver_error(e))?;
+            let started = Instant::now();
+            let factored = solver.factor(&matrix);
+            self.stats.factor_time += started.elapsed();
+            self.stats.factorizations += 1;
+            factored.map_err(|e| self.solver_error(e))?;
             x.copy_from_slice(&stimulus);
-            solver.solve(&mut x).map_err(|e| self.solver_error(e))?;
+            let started = Instant::now();
+            let solved = solver.solve(&mut x);
+            self.stats.solve_time += started.elapsed();
+            self.stats.solves += 1;
+            solved.map_err(|e| self.solver_error(e))?;
 
             if let Some(axis) = dataset.axis.as_mut() {
                 axis.values.push(frequency);

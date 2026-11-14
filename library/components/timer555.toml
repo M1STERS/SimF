@@ -1,0 +1,111 @@
+# 555 timer, from its block diagram: a divider of three equal resistors sets the
+# comparators' references at 2/3 (the CONTROL pin) and 1/3 of the supply; the
+# comparators set and reset a flip-flop; the flip-flop drives the output and the
+# discharge switch.
+#
+# - The output goes high when TRIGGER falls below 1/3 of the supply (V(ctrl)/2), and
+#   low when THRESHOLD rises above 2/3 (V(ctrl)), unless TRIGGER is still low: the
+#   trigger wins.
+# - RESET below `vreset` holds the output low, whatever the comparators say.
+# - While the output is low, DISCHARGE is connected to GND through `rdis`.
+# - The output switches between the supply pins through `rout`, so it reaches the
+#   rails with no load. (A bipolar NE555's high level is about 1.7 V below the supply.)
+#
+# The comparators and the flip-flop are ideal: they switch exactly at their thresholds,
+# with no delay, and draw no current.
+#
+# The pins are in the order of the IC's pin numbers:
+#
+#   X1 0 trig out vcc ctrl thr dis vcc timer555
+#
+# An astable circuit has no DC operating point (its capacitor would charge and
+# discharge for ever), so start its transient from a given capacitor voltage:
+# `.ic V(c)=0`.
+
+format = 1
+
+[component]
+name = "timer555"
+description = "555 timer: comparators at 1/3 and 2/3 of the supply, a flip-flop, RESET, DISCHARGE and an output stage"
+pins = ["gnd", "trig", "out", "reset", "ctrl", "thr", "dis", "vcc"]
+nodes = ["lower"]   # the lower comparator's reference, 1/3 of the supply
+
+[parameters]
+rdiv = { default = "5k", unit = "ohm", min = 0, description = "Each of the three resistors of the internal divider" }
+rout = { default = 10, unit = "ohm", min = 0, description = "Output resistance, high or low" }
+rdis = { default = 10, unit = "ohm", min = 0, description = "Resistance of the discharge switch when on" }
+vreset = { default = 0.7, unit = "V", description = "RESET holds the output low below this voltage" }
+
+[state]
+q = false   # the flip-flop: true while the output is high
+
+# The divider.
+[[resistor]]
+name = "r_top"
+between = ["vcc", "ctrl"]
+value = "rdiv"
+
+[[resistor]]
+name = "r_middle"
+between = ["ctrl", "lower"]
+value = "rdiv"
+
+[[resistor]]
+name = "r_bottom"
+between = ["lower", "gnd"]
+value = "rdiv"
+
+# The output stage and the discharge switch.
+[[switch]]
+name = "pull_up"
+between = ["vcc", "out"]
+closed = "q"
+ron = "rout"
+
+[[switch]]
+name = "pull_down"
+between = ["out", "gnd"]
+closed = "1 - q"
+ron = "rout"
+
+[[switch]]
+name = "discharge"
+between = ["dis", "gnd"]
+closed = "1 - q"
+ron = "rdis"
+
+# The flip-flop. A rule fires when its `if` becomes true, so each level-sensitive
+# input of the real flip-flop needs a second rule for the moment the other input
+# lets it act.
+
+[[when]]
+name = "trigger"
+if = "V(trig, gnd) < V(lower, gnd)"
+while = ["V(reset, gnd) > vreset"]
+set = { q = true }
+
+[[when]]
+name = "threshold"
+if = "V(thr, gnd) > V(ctrl, gnd)"
+while = ["V(trig, gnd) > V(lower, gnd)"]
+set = { q = false }
+
+# THRESHOLD was already high when TRIGGER rose back above 1/3.
+[[when]]
+name = "trigger_released"
+if = "V(trig, gnd) > V(lower, gnd)"
+while = ["V(thr, gnd) > V(ctrl, gnd)"]
+set = { q = false }
+
+# TRIGGER was already low when RESET was released.
+[[when]]
+name = "reset_released"
+if = "V(reset, gnd) > vreset"
+while = ["V(trig, gnd) < V(lower, gnd)"]
+set = { q = true }
+
+# Last, so that it wins over a rule firing at the same instant.
+[[when]]
+name = "reset"
+if = "V(reset, gnd) < vreset"
+set = { q = false }

@@ -1,0 +1,11 @@
+* Behavioral sources under a DC sweep: a multiplier (B with V=), and a cubic current
+* (B with I=) on the node it reads, which Newton solves at every point.
+V1 a 0 0
+V2 b 0 2
+B1 prod 0 V=V(a)*V(b) - 0.5*V(a)**2
+R1 prod 0 1k
+R2 a x 1k
+B2 x 0 I=1m*V(x)**3 + 0.2m*V(x)
+.dc V1 -3 3 0.05
+.options reltol=1e-6
+.end

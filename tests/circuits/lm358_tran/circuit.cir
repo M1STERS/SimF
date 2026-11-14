@@ -1,0 +1,12 @@
+* Vendor op-amp model (TI LMx58B/LM2904B, not shipped): follower step response on +-15 V
+* A 10 V step each way (slew-limited) and a 50 mV step, into 2k and 100 pF.
+VCC vcc 0 15
+VEE vee 0 -15
+VIN in 0 PWL(0 -5 10u -5 11u 5 60u 5 60.1u 5.05 80u 5.05 81u -5)
+X1 in out vcc vee out LMX58B_LM2904B
+RL out 0 2k
+CL out 0 100p
+.lib lmx58b_lm2904b.lib
+.tran 0 140u 0 20n
+.options reltol=1e-6
+.end

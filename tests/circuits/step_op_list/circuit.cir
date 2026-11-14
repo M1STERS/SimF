@@ -1,0 +1,10 @@
+* Stepped operating point: a loaded divider, its load through a list, its supply stepped
+* The first .step (rl) is the plot's first column; the second one gives the runs.
+V1 in 0 5
+R1 in out 1k
+R2 out 0 2k
+RL out 0 {rl}
+.step param rl list 100 1k 10k 100k
+.step V1 list 5 12
+.op
+.end

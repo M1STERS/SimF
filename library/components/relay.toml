@@ -1,0 +1,63 @@
+# Relay with a changeover contact. The coil is a resistance and an inductance in
+# series. The armature pulls in when the coil current rises above `ipull` and drops
+# out when it falls below `idrop`, in either direction; between the two it stays as
+# it was, so `idrop` must be below `ipull`.
+#
+# Pulled in, `com` connects to `no`; dropped out, to `nc`. The contacts move at the
+# instant the current crosses its threshold: the armature's travel and contact bounce
+# are not modelled.
+#
+# The defaults are a 12 V relay: a 400 Ω coil (30 mA), which pulls in at 9 V and
+# drops out at 1.2 V.
+#
+#   X1 coil 0 com no nc relay
+
+format = 1
+
+[component]
+name = "relay"
+description = "Relay: a coil, and a changeover contact with pull-in and drop-out currents"
+pins = ["coil1", "coil2", "com", "no", "nc"]
+nodes = ["m"]
+
+[parameters]
+rcoil = { default = 400, unit = "ohm", min = 0, description = "Resistance of the coil" }
+lcoil = { default = 0.5, unit = "H", min = 0, description = "Inductance of the coil" }
+ipull = { default = "22.5m", unit = "A", min = 0, description = "Coil current above which the relay pulls in" }
+idrop = { default = "3m", unit = "A", min = 0, description = "Coil current below which it drops out" }
+rcontact = { default = "50m", unit = "ohm", min = 0, description = "Resistance of a closed contact" }
+
+[state]
+energized = false   # whether the armature is pulled in
+
+[[resistor]]
+name = "winding"
+between = ["coil1", "m"]
+value = "rcoil"
+
+[[inductor]]
+name = "coil"
+between = ["m", "coil2"]
+value = "lcoil"
+
+[[switch]]
+name = "make"
+between = ["com", "no"]
+closed = "energized"
+ron = "rcontact"
+
+[[switch]]
+name = "break"
+between = ["com", "nc"]
+closed = "1 - energized"
+ron = "rcontact"
+
+[[when]]
+name = "pull_in"
+if = "abs(I(coil)) > ipull"
+set = { energized = true }
+
+[[when]]
+name = "drop_out"
+if = "abs(I(coil)) < idrop"
+set = { energized = false }

@@ -1,0 +1,33 @@
+[package]
+name = "simf-bench"
+description = "Generated circuits and benchmarks for SimF"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[lib]
+# The benchmarks are in benches/; the library only generates circuits.
+bench = false
+
+[dev-dependencies]
+criterion.workspace = true
+simf-core.workspace = true
+simf-netlist.workspace = true
+
+[[bench]]
+name = "engine"
+harness = false
+
+[[bench]]
+name = "solver"
+harness = false
+
+[[bench]]
+name = "steps"
+harness = false
+
+[lints]
+workspace = true

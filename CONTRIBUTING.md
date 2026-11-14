@@ -13,6 +13,14 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
+`cargo test` also checks that every relative link of the Markdown files leads to a
+file and a heading that exist (`cargo xtask check-docs` runs that check alone). CI
+also builds the workspace with the oldest Rust it supports, the `rust-version` of
+`Cargo.toml` (1.88): `cargo +1.88 check --workspace --all-targets --locked`.
+
+`simf-core` is optimized even in debug builds (see `Cargo.toml`), which makes the
+tests about 15 times faster; comment that out to step through it in a debugger.
+
 ## Ground rules
 
 - **Correctness first.** A feature is done when its results are right, not when it
@@ -27,6 +35,12 @@ cargo test --workspace
   issue first.
 - Keep crates focused: the engine (`simf-core`) must not depend on file formats or user
   interfaces.
+
+## Changes that affect speed
+
+Run `cargo xtask bench` before and after the change; criterion reports the difference
+for each benchmark. `simf run --stats <netlist>` shows where the time of one
+simulation goes. See [docs/src/performance.md](docs/src/performance.md).
 
 ## Licensing of contributions
 

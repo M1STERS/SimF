@@ -1,0 +1,23 @@
+# NTC thermistor. Its resistance falls as it warms, following the B-parameter
+# equation: R = R25 · exp(B · (1/T − 1/T25)), with T in kelvin and T25 = 298.15 K.
+#
+# The temperature is a parameter: the thermistor does not heat itself.
+#
+#   X1 out 0 ntc temp=40
+
+format = 1
+
+[component]
+name = "ntc"
+description = "NTC thermistor, B-parameter equation"
+pins = ["a", "b"]
+
+[parameters]
+r25 = { default = "10k", unit = "ohm", min = 0, description = "Resistance at 25 degC" }
+beta = { default = 3950, unit = "K", min = 0, description = "B constant (B25/85 in most datasheets)" }
+temp = { default = 25, unit = "degC", min = -55, max = 150, description = "Temperature of the thermistor" }
+
+[[resistor]]
+name = "r"
+between = ["a", "b"]
+value = "r25 * exp(beta * (1/(temp + 273.15) - 1/298.15))"

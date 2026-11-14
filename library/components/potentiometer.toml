@@ -1,0 +1,31 @@
+# Potentiometer: a resistive track between `a` and `b`, and a wiper on it.
+#
+# At `position = 0` the wiper is at `b`, at 1 at `a`, so with `a` at V and `b` at
+# ground the wiper is at position · V. The track is linear.
+#
+# Each half keeps at least `rmin` (1 mΩ), so that the ends of the travel are not a
+# zero-ohm resistor: there the wiper is within rmin/r of the end's voltage.
+#
+#   X1 vcc wiper 0 potentiometer r=10k position=0.25
+
+format = 1
+
+[component]
+name = "potentiometer"
+description = "Potentiometer: a linear track with a wiper"
+pins = ["a", "wiper", "b"]
+
+[parameters]
+r = { default = "10k", unit = "ohm", min = 0, description = "Resistance of the whole track, from a to b" }
+position = { default = 0.5, min = 0, max = 1, description = "Where the wiper is: 0 at b, 1 at a" }
+rmin = { default = "1m", unit = "ohm", min = 0, description = "Resistance left at each end of the travel" }
+
+[[resistor]]
+name = "upper"
+between = ["a", "wiper"]
+value = "max(r * (1 - position), rmin)"
+
+[[resistor]]
+name = "lower"
+between = ["wiper", "b"]
+value = "max(r * position, rmin)"

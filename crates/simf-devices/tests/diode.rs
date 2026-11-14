@@ -408,3 +408,17 @@ fn a_capacitor_and_diode_peak_detector_holds_the_peak() {
     let max = out.iter().copied().fold(f64::MIN, f64::max);
     assert!(max - last < 1e-3, "droop {}", max - last);
 }
+
+#[test]
+fn evaluating_the_diode_is_timed_apart_from_writing_the_matrix() {
+    let mut simulator =
+        Simulator::new(resistor_and_diode(5.0, 1e3, DiodeModel::default())).unwrap();
+    simulator.op().unwrap();
+    let stats = *simulator.stats();
+    assert!(stats.newton_iterations > 1, "{stats:?}");
+    assert!(
+        stats.linearize_time > std::time::Duration::ZERO,
+        "{stats:?}"
+    );
+    assert!(stats.load_time > std::time::Duration::ZERO, "{stats:?}");
+}

@@ -59,6 +59,7 @@ A "—" in the LTspice column means that this page does not describe its behavio
 | `Lser`, `Vser`, `Ilimit`, `level` | Supported | Rejected |
 | Instant of switching | Both switch at the first time point past a trip point; neither (nor SPICE3) places a time point at the crossing | Same |
 | Trip points with `VH` > 0 | `VT ± VH` | `VT ± VH` |
+| PSpice's `VSWITCH` and `ISWITCH` models | Read, with PSpice's resistance law: `R = exp(Lm + Lr·(1.5f − 2f³))` between `VOFF` and `VON` | The same law, with PSpice's defaults (`RON` 1, `ROFF` 1e6, `VON` 1, `VOFF` 0, `ION` 1 mA); no state, so `on` is an error |
 
 ## Bipolar transistors
 
@@ -95,13 +96,64 @@ message, so a netlist never means one thing in SimF and another elsewhere.
 | Situation | LTspice | SimF |
 | --- | --- | --- |
 | `^` | Boolean XOR (a power in ngspice and PSpice) | Rejected; the message says to write `**` for a power |
-| `&`, `\|`, `!` | Booleans, converted from numbers in its own way | Rejected; the message says to use comparisons and `if` |
+| `&`, `\|`, `!` (also `&&`, `\|\|`) between comparisons, such as `V(a) > 1 \| V(b) > 1` | And, or and not | The same: a comparison is exactly 0 or 1, so every simulator agrees. `&` binds tighter than `\|`. |
+| `&`, `\|`, `!` on other numbers | Booleans, converted from numbers in its own way (true above 0.5) | Rejected; the message asks for a comparison on each side |
 | A condition that is neither 0 nor 1, as in `0.3 ? a : b` | True above 0.5, so 0.3 is false (most simulators take anything but 0 as true) | 0 is false and a value above 0.5 is true. Anything else is an error that asks for a comparison. |
 | A negative number to a non-integer power, `(-2)**0.5` | 0 | An error: the result is not a real number |
 | The constant `e` | Not defined ("No such parameter defined") | `pi` and `e` are constants; a parameter of the same name replaces them |
-| `V(node)` or `I(device)` in an expression | A behavioral source | Rejected until behavioral sources exist (Phase 5) |
-| `.func` | Supported | Rejected: not implemented yet |
+| `V(node)`, `I(device)` or `time` in a `.param` or `{...}` value | Not a parameter | Rejected: they can only be used in behavioral sources and components |
+| `.func` | Supported | Supported. A function is found like a `.param`, and the names in its body are those where it is defined. Arguments hide parameters of the same name; random functions in its body draw at each call. |
+| `u(x)` at `x` = 0 | 0, as PSpice's `stp` | 0, as LTspice and PSpice; SPICE3 and ngspice give 0.5. `stp` is the same function. |
+| `uramp`, `pwrs`, `table(x, x1, y1, ...)` | Supported | Supported: `table` interpolates in straight lines and holds its end values; its points are numbers, with `x` values that do not decrease |
 | `.global` | Supported | Rejected: not implemented yet. Node `0` is global. |
+
+## Behavioral sources
+
+| Situation | LTspice | SimF |
+| --- | --- | --- |
+| `B` with `V=` or `I=`; `E` and `G` with `VALUE=` or `TABLE {x} = (x1,y1) ...` | Supported | Supported. `TABLE` holds its end values outside its points, as LTspice's does. |
+| `LAPLACE` and `FREQ` sources; other `B` parameters (`Rpar=`, `tripdv=`...) and the `R=` form | Supported | Rejected, naming the line: not implemented yet |
+| A condition of `?:` or `if` that depends on the circuit and is not a comparison, such as `V(a) ? 1 : 2` | True above 0.5 | Rejected: it must be a comparison, which is exactly 0 or 1 |
+| `I(R1)`, the current of a device without a branch current | Not measured | An error: only voltage sources, inductors, `E`, `H` and `B` with `V=` have one |
+| DC sweeps and transients at the default `reltol` (1e-3) | It predicts each new point from the previous ones and accepts the first Newton iterate that is within `reltol` of the prediction. A behavioral formula then keeps its linearization from the previous point, an error that grows with the square of the step. An `.op` at the same point gives the exact value. | Each point starts from the previous solution and Newton iterates until the formula's value is met |
+
+## Monte Carlo functions
+
+SimF reads the random functions of two families: LTspice's and those of ngspice and
+HSPICE. They are told apart by their number of arguments. U is uniform in [−1, 1) and
+N is standard normal (mean 0, σ 1):
+
+| Function | Value | LTspice |
+| --- | --- | --- |
+| `flat(x)` | `x·U` | Yes |
+| `gauss(x)` | `x·N` | Yes |
+| `mc(x, tol)` | `x·(1 + tol·U)` | Yes |
+| `aunif(nom, avar)` | `nom + avar·U` | No: an error |
+| `unif(nom, rvar)` | `nom + nom·rvar·U` | No: an error |
+| `limit(nom, avar)` | `nom + avar` or `nom − avar`, at random | No: an error |
+| `agauss(nom, avar, sig)` | `nom + avar/sig·N` | No: an error |
+| `gauss(nom, rvar, sig)` | `nom + nom·rvar/sig·N` | No: an error |
+
+The definitions come from LTspice's help and the ngspice manual (sections 2.11.5 and
+18). `limit(x, lo, hi)`, with three arguments, clamps `x`, as in LTspice.
+
+**When a value is drawn.** SimF does what the ngspice manual describes, and LTspice
+behaves the same way:
+
+- A `.param` holding a random function is drawn once per run, and its uses share the
+  value.
+- A random function written in an element's `{}` draws its own value.
+- Each subcircuit instance draws its own parameters.
+- Every run of a `.step` draws new values, even when the `.step` changes only a
+  source.
+
+Runs use LTspice's idiom, `.step param run 1 N 1`.
+
+| Situation | LTspice | SimF |
+| --- | --- | --- |
+| The random numbers themselves | Its own generator | SimF's own (see [Architecture](architecture.md#random-numbers)): the same statistics, different values |
+| `.options seed=N` | An error: LTspice has no seed option. Its numbers are the same in every run of the program. | Sets the seed, as ngspice's `option seed=N`. The default is 1, so reruns repeat, as in LTspice and ngspice. |
+| ngspice's and HSPICE's functions | Errors | Supported |
 
 ## Subcircuits and files
 
@@ -110,7 +162,9 @@ message, so a netlist never means one thing in SimF and another elsewhere.
 | Saved signals of a subcircuit instance | Only `Ix(x1:pin)`, the current into each pin. Nodes and devices inside are not saved by default. | Every node and device inside, as `V(x1:node)` and `I(X1:R1)`. No pin currents. |
 | Where `.include` and `.lib` files are found | Next to the netlist, and in its own installation's library folders  | Next to the file that names them, then in the folders given with `--lib`. SimF never looks in another simulator's folders. |
 | `.lib file section` and `.endl` | Supported | Rejected: not implemented yet |
-| Vendor models with `VALUE=` or `TABLE=` sources, `VSWITCH` models or resistor models (Texas Instruments' current LM358 file) | Read | Rejected, naming the line: they need the behavioral sources of Phase 5 |
+| Newer vendor models, with behavioral sources, `VSWITCH` switches and resistor models (TI's LMx58B/LM2904B) | Read | Read |
+| Resistor models: `.model name RES(R= TC1= TC2= TCE= T_ABS= T_MEASURED= T_REL_GLOBAL=)` and `Rname a b name value` | Read: `R` scales the value, and `TC1` applies from `T_ABS` to the nominal 27 °C | The value times `R` times PSpice's temperature factor, `1 + TC1·ΔT + TC2·ΔT²` or `1.01^(TCE·ΔT)`, at SimF's fixed 27 °C. `T_REL_LOCAL` (relative to an AKO model) is rejected. |
+| Operating points of the LMx58B that Newton's method does not reach from scratch (a follower into 100 Ω on 5 V; a gain-11 stage near ground; two amplifiers saturated at once) | Found only by its pseudo-transient fallback | Not found: SimF has gmin and source stepping but no pseudo-transient fallback yet |
 | `POLY` sources | The same | SPICE2's coefficient order |
 
 ## Waveforms
@@ -134,6 +188,32 @@ message, so a netlist never means one thing in SimF and another elsewhere.
 | Small-signal conductance of a junction | Uses its thermal voltage (see [Diodes](#diodes)) | `k·T/q` |
 | An `S` switch that is off | Keeps the hidden 1e-12 S in parallel (see [Switches](#switches)) | `ROFF` alone |
 
+## `.step`
+
+SimF reads LTspice's `.step` syntax and runs the steps in the same order: the first
+`.step` line changes fastest. A stepped parameter replaces a top-level `.param` of
+the same name in both. The values of a step follow SimF's own sweeps:
+
+| Situation | LTspice | SimF |
+| --- | --- | --- |
+| A linear step whose increment does not reach the stop value, such as `.step param x 1 2 0.3` | Appends the stop value: 1, 1.3, 1.6, 1.9 and 2 | The rule of `.dc`: 1, 1.3, 1.6 and 1.9; the stop value only when it is a step |
+| A downward step, such as `.step param x 3 1 -1` | Runs the values in increasing order: 1, 2, 3 | Runs them in the order written: 3, 2, 1 |
+| A `dec` or `oct` step whose stop is not a step | Not measured | Only the steps of the ratio, as `.ac` (see [AC analysis](#ac-analysis)) |
+| `.step temp` | Steps the temperature | An error: SimF does not model temperature yet |
+| A stepped source with a waveform, or the source a `.dc` sweeps | Not measured | An error |
+| A `.step` inside a subcircuit | Not measured | An error |
+
+Both write the runs one after another into one stepped `.raw` plot, and LTspice's
+viewer opens SimF's file as it opens its own. In a stepped operating point, both put
+the first stepped quantity in the plot's first column and make runs of the other
+steps.
+
+LTspice also lists each run's step values in a `.log` file next to the `.raw`, and
+its viewer offers "Select Steps" only when that file is there. Opened on its own, a
+stepped `.raw` shows every run at once, whether LTspice or SimF wrote it. SimF does
+not write LTspice's `.log`; `simf run` prints the step values with each run. The step
+values are to travel in SimF's own results format, which is planned.
+
 ## Integration and output
 
 | Situation | LTspice | SimF |
@@ -146,6 +226,7 @@ message, so a netlist never means one thing in SimF and another elsewhere.
 | `tstart` > 0 | The `.raw` times are relative to `tstart`, which goes in the header's `Offset:` line | Absolute times. `simf-io` adds `Offset` when reading. |
 | Gate current after an input edge, default method (`modtrap`) | A constant current can remain after the edge; it is zero with `method=gear` | Zero with Gear-2. With the trapezoidal rule the charging current of a nonlinear charge can alternate around zero after an edge. |
 | First point after a ramp corner, `method=gear` | Gear keeps its history across the corner: a capacitor current overshoots at the first point | One Backward-Euler step after every corner |
+| The first time step | `1e-5·tmax`, then doubling | SPICE3's: `min(tstop/100, tstep)/10`, at most `tmax`, a tenth of `tstop/50` and of the gap to the first breakpoint, divided by 10 (see [Architecture](architecture.md#transient-analysis)) |
 | Step size where a current rises steeply (a rectifier diode turning on) | Smaller steps than SPICE3's truncation-error rule allows | SPICE3's truncation-error rule (`CKTterr`) |
 
 ## What is the same
@@ -164,8 +245,6 @@ message, so a netlist never means one thing in SimF and another elsewhere.
   `Voff + Vamp·e^(-(t-Td)·Theta)·sin(2π·f·(t-Td) + Phi)`. EXP follows the SPICE
   formula. PWL holds its first value before the first point and its last value after
   the last point.
-- Both start a transient with a step of `1e-5·tmax` and let it double. SimF has its
-  own reason for this (see [Architecture](architecture.md)).
 - A sign binds tighter than `**`: `-2**2` is 4, and `-(2**2)` is -4. ngspice reads it
   the same way. `**` groups from the right: `2**3**2` is 2⁹.
 - Parameters can be used before the `.param` line that defines them.

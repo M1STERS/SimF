@@ -1,0 +1,16 @@
+* Vendor op-amp model (TI LMx58B/LM2904B, not shipped): DC transfer curve of an inverting
+* amplifier with gain -10 on +-15 V, through its linear range into both rails.
+* The model's switching formulas leave some conditions without a DC solution that Newton
+* finds directly: for example with a second amplifier saturated at the same time, or a
+* follower into 100 ohm on 5 V. The circuit stays clear of them; the single-supply follower is in lm358_op.
+VCC vcc 0 15
+VEE vee 0 -15
+VIN in 0 0
+R1 in inn 1k
+R2 out inn 10k
+X1 0 inn vcc vee out LMX58B_LM2904B
+RL out 0 2k
+.lib lmx58b_lm2904b.lib
+.dc VIN -2 2 0.01
+.options reltol=1e-6
+.end

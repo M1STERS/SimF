@@ -10,8 +10,8 @@ microcontrollers depend on it.
 | 1 | Linear DC core: MNA, dense LU, R/V/I/E/G/F/H, `.op`, `.dc`, netlist parser, CLI | DC circuits give their exact solutions; clear errors for floating nodes and source loops | **Done** |
 | 2 | Transient: C, L, K; BE, trapezoidal, Gear-2; LTE timestep control; PULSE/SIN/PWL/EXP | RC, RL, RLC, LC tank match analytic results | **Done** (within 1e-4 of the closed forms) |
 | 3 | Newton-Raphson with limiting, gmin and source stepping; diode, BJT, MOSFET L1, switches; `.model`, `.param`, `.subckt`; `.ac` | Rectifiers, a BJT amplifier, a CMOS inverter and a vendor op-amp model run | **Done** (Newton with limiting, gmin/source stepping, `.nodeset`; SPICE3 diode, switches, Gummel-Poon BJT, level-1 MOSFET; `.param` and expressions, `.subckt`/`X`, `.include`/`.lib`, `POLY` sources; `.ac` with `dec`, `oct` and `lin` sweeps; Texas Instruments' uA741 macromodel runs in `.op`, `.dc`, `.tran` and `.ac`) |
-| 4 | Sparse LU (faer), structure-of-arrays devices, rayon; parallel `.step` and Monte Carlo; benchmarks | Benchmarks in CI; sweeps scale with core count | Next |
-| 5 | Component system: expressions with automatic differentiation, B-sources, TOML components | Thermistor, potentiometer, 555 and relay built without Rust | |
+| 4 | Sparse LU (faer), structure-of-arrays devices, rayon; parallel `.step` and Monte Carlo; benchmarks | Benchmarks in CI; sweeps scale with core count | **Done** (benchmarks of generated circuits, `--stats`, a benchmark report in CI; a sparse LU, the default at every size, up to 99× faster on the largest benchmarks; `.step` of parameters, sources and model parameters, up to three nested, with the runs in parallel: 5.65× on 8 cores, the same results with any number of threads; Monte Carlo with LTspice's and ngspice's random functions, SimF's own counter-based generator, and a seed. Evaluating devices in parallel was measured at 1.03–1.11× on 8 threads, below the 1.2× it had to reach, and left out, together with structure-of-arrays devices; see [Performance](performance.md)) |
+| 5 | Component system: expressions with automatic differentiation, B-sources, TOML components | Thermistor, potentiometer, 555 and relay built without Rust | **Done** (an expression language with automatic derivatives (reverse mode) and `.func`; `B` sources and `E`/`G` with `VALUE`/`TABLE`; PSpice's `VSWITCH`/`ISWITCH` and `RES` models, enough for TI's LMx58B; refined solves for badly scaled circuits; state variables and rules, with events located to 1e-9 of the run; component files in TOML, checked with file/line/key errors, with `simf components` and a [guide](components.md). The four shipped components meet their equations: the thermistor and potentiometer to 1e-9, the 555's astable and monostable times to 1e-5 of the exact values (0.2 % from the datasheet's ideal formulas), the relay's pull-in and drop-out times to 1e-5) |
 | 6 | Event-driven digital engine, A↔D bridges | Logic, a ring oscillator and a PWM filter run | |
 | 7 | AVR ATmega328P emulator and co-simulation | Arduino sketches behave as the datasheet says | |
 | 8 | GUI with egui + wgpu: schematic editor, GPU waveform viewer, interactive parts | Arduino + LED + potentiometer circuit built and run in the GUI | |
@@ -27,20 +27,16 @@ Planned additions that do not belong to a phase yet:
   SPICE3's truncation-error rule. Where a current rises steeply (a rectifier diode
   turning on) that rule allows larger steps, and so larger local errors. An opt-in option will tighten the steps there; the
   default stays SPICE3's.
-- **Transients with a maximum step below about 0.5 ps.** The first step is 1e-5 of
-  the maximum step. At 1e-18 s a 100 fF capacitance looks like a 1e5 S conductance,
-  and rounding in the source currents exceeds `abstol`, so Newton never converges
-  ("time step too small"). Raising `abstol` works around it; the first step needs a
-  floor tied to the circuit's time scale.
 - **Subcircuit pin currents.** LTspice reports `Ix(x1:pin)`, the current into each pin
   of an instance. SimF flattens subcircuits and reports the devices inside instead.
 - **`.save`**, to choose which signals are stored. Today every node and device inside
   every instance is reported.
-- **`.lib file section`** (library files divided into sections) and **`.func`**
-  (user-defined functions). Both are rejected with a clear message today.
-- **Behavioral vendor models.** Many current vendor files, such as Texas Instruments'
-  LM358 model, use `VALUE=` and `TABLE=` sources, `VSWITCH` models and resistor
-  models. They need the behavioral sources of Phase 5.
+- **`.lib file section`** (library files divided into sections). It is rejected with a
+  clear message today.
+- **A pseudo-transient fallback for DC.** When Newton, gmin stepping and source
+  stepping all fail, LTspice (and ngspice's `optran`) find the operating point by
+  running a transient from rest until it settles. TI's LMx58B model has operating
+  points that only this finds (a follower into 100 Ω on 5 V, for example).
 - **More small-signal analyses: `.noise`, `.tf` and `.ac list`.** Noise analysis,
   DC small-signal transfer functions, and AC sweeps over a list of frequencies. All
   three build on the linearization at the operating point that `.ac` already does. Today each is rejected
@@ -48,6 +44,24 @@ Planned additions that do not belong to a phase yet:
 - **A model downloader.** A command that fetches a third-party model from its vendor
   for the user, respecting each vendor's licence and download limits. Until then
   `library/third-party/README.md` says where to get each file.
+- **Evaluating devices in parallel.** Phase 4e evaluated the nonlinear devices on
+  several threads in each Newton iteration and wrote the matrix on one. The
+  1,000-stage inverter chain became only 1.03 to 1.11 times faster on 8 threads (see
+  [Performance](performance.md#parallel-device-evaluation-phase-4e)), so it was left
+  out. A second attempt needs more of each iteration in parallel. Possible ways:
+  - Threads kept awake for the whole analysis, so that handing them work costs
+    about a microsecond instead of 30.
+  - The matrix written in parallel, each device into its own buffer, then summed in
+    device order, so the results stay the same.
+  - The devices' convergence tests and time-step estimates in parallel too.
+  - Devices of one type stored together (structure of arrays).
+
+  Factoring is still about 40 % to 50 % of the nonlinear transients. A faster or parallel
+  factorization would gain more than any of these.
+- **SimF's own results format.** Its own file extension, carrying what a `.raw` file
+  cannot: the step values of each run of a `.step`, the simulation's log and
+  warnings. The LTspice-format `.raw` stays as an export for other viewers, without
+  the `.log` that LTspice's viewer needs to offer step selection.
 
 ## Decisions so far
 

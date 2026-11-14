@@ -86,6 +86,16 @@ pub enum SimError {
         unknown: String,
     },
 
+    /// An analysis failed, and a device reports why: a behavioral formula with no
+    /// finite value, for example.
+    #[error("`{device}`: {reason}")]
+    DeviceFailure {
+        /// The device.
+        device: String,
+        /// What went wrong, and the analysis that failed.
+        reason: String,
+    },
+
     /// Newton-Raphson did not converge.
     #[error("{analysis} did not converge after {iterations} iterations")]
     NoConvergence {
@@ -129,4 +139,42 @@ pub enum SimError {
     /// An internal solver failure that is not a singular matrix.
     #[error("linear solver failed: {0}")]
     Solver(String),
+
+    /// A state variable or a rule is defined twice, or a rule refers to something that
+    /// does not exist.
+    #[error("invalid state or rule `{name}`: {reason}")]
+    InvalidRule {
+        /// The state variable or rule.
+        name: String,
+        /// What is wrong.
+        reason: String,
+    },
+
+    /// Rules kept changing the state variables at one point: each round of them made
+    /// another one fire.
+    #[error(
+        "the rules {} keep changing the state variables{}, so they never settle",
+        rule_list(rules),
+        at_time(*time)
+    )]
+    EventCycle {
+        /// The rules that fired in the last round.
+        rules: Vec<String>,
+        /// The time of the point, in seconds; `None` outside a transient.
+        time: Option<f64>,
+    },
+}
+
+/// `a`, `a` and `b`, or `a, b and c`, each in backquotes.
+fn rule_list(rules: &[String]) -> String {
+    let quoted: Vec<String> = rules.iter().map(|r| format!("`{r}`")).collect();
+    match quoted.as_slice() {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+fn at_time(time: Option<f64>) -> String {
+    time.map_or_else(String::new, |t| format!(" at t = {t:e} s"))
 }

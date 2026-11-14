@@ -5,14 +5,14 @@
 ```text
         simf-gui (planned)            simf-cli
                   \                    /
-        simf-netlist · simf-components (planned)
+             simf-netlist  →  simf-components
                             |
                         simf-core
           /             |              \             \
   simf-devices     simf-digital     simf-mcu      simf-gpu
                     (planned)       (planned)     (planned)
 
-  simf-io (.raw, CSV)
+  simf-expr (expressions)   simf-io (.raw, CSV)
 ```
 
 - **simf-core**: the engine. It must not depend on file formats or user interfaces.
@@ -20,9 +20,17 @@
   controlled sources).
 - **simf-devices**: semiconductor models from their published equations: the diode,
   the Gummel-Poon bipolar transistor, the level-1 MOSFET, and the voltage- and
-  current-controlled switches.
+  current-controlled switches: SPICE3's, with hysteresis, and PSpice's `VSWITCH` and
+  `ISWITCH`, whose resistance moves smoothly between `RON` and `ROFF`.
 - **simf-netlist**: turns SPICE text into a `Circuit` and runs its analyses (see
   [From netlist to circuit](#from-netlist-to-circuit)).
+- **simf-components**: component files, components written in TOML as a list of
+  parts with formula values; it reads and checks them, and finds them (see
+  [Component files](#component-files)). The GUI will read pins and parameters from
+  it too.
+- **simf-expr**: the expression language: parameter values, user functions (`.func`),
+  the random functions, and formulas of the circuit with their derivatives (see
+  [Expressions](#expressions)).
 - **simf-io**: waveform file formats.
 - **simf-cli**: the `simf` command.
 
@@ -73,6 +81,220 @@ Results use these names: `V(x1:n)` and `I(X1:R1)`.
 
 **Errors** name the file and the line inside it (`UA741.301 line 12: ...`). An error in
 the main netlist gives just the line.
+
+## Component files
+
+A component file describes a part in TOML: its pins, its parameters, a list of parts
+whose values are formulas, and memory as state variables and rules. No Rust is
+written for it. `simf-components` reads the file into a `ComponentDef`, and
+`simf-netlist` expands every instance of it as it expands a subcircuit instance.
+[Writing components](components.md) is the guide for authors; this section is how it
+works. The components shipped with SimF are the files of `library/components/`,
+built into the program with `include_str!` (`SHIPPED`); a test checks that every file
+of the folder is listed and loads.
+
+```toml
+format = 1
+
+[component]
+name = "schmitt"
+pins = ["in", "out"]
+
+[parameters]
+high = { default = 3, unit = "V" }
+low  = { default = 2, unit = "V" }
+
+[state]
+q = false
+
+[[when]]
+if = "V(in) > high"
+set = { q = true }
+
+[[when]]
+if = "V(in) < low"
+set = { q = false }
+
+[[voltage_source]]
+name = "drive"
+between = ["out", "0"]
+value = "5 * q"
+```
+
+**Reading** takes two passes. The first only asks whether the text is TOML and which
+`format` it declares, so that a file from a newer SimF says so instead of listing keys
+this version does not know. The second reads the tables with serde, each rejecting
+unknown keys. The `toml` crate keeps a table's keys sorted, so where the order matters
+(parameters, states, the assignments of a rule, parts of different kinds) it is
+recovered from the keys' positions in the file. Then every check that does not depend
+on how the component is used is made:
+
+- names are letters, digits and `_`; pins, internal nodes, parts, states and rules are
+  unique (not case-sensitive), and a state is not also a parameter;
+- every node a part connects to is a pin, an internal node or `0`;
+- every formula parses, and every name it reads exists and is one its key may read:
+
+  | Key | May read |
+  | --- | --- |
+  | parameter defaults, state initial values, capacitor and inductor values, `ic`, `ron`, `roff`, models, MOSFET `l`/`w`, a subcomponent's parameters | parameters |
+  | a switch's `closed` | parameters and states |
+  | resistor and source values, `if`, `while`, `set` | parameters, states, `time`, `V(node)`, `V(a, b)`, and `I(part)` of a voltage source or an inductor |
+
+- a rule's trigger (`if`) is one comparison `<`, `<=`, `>` or `>=`; further conditions
+  go in `while`, and `set` names states.
+
+Every error names the file, the line and the key, as in
+``divider.toml line 17: unknown key `vlaue` in [[resistor]]; expected one of `name`,
+`between`, `value` ``.
+
+**Finding.** An `X` line whose name is not a `.subckt` in scope names a component:
+the file `<name>.toml` next to the netlist, then in the `--lib` folders, then among the
+components shipped with SimF, which are built into the program so that they work from
+any folder. Names are not case-sensitive. A `.subckt` of the same name wins. The files
+are read once, when the netlist is read, so the runs of a `.step` do not read them
+again. A subcomponent is looked for next to the file that uses it first, and a
+component that contains itself, directly or not, is an error.
+
+**Expansion** gives the same names as a subcircuit: `V(x1:mid)`, `I(X1:r)`, and
+`X1:x2:r` for a subcomponent `x2`.
+
+- **Parameters.** The values on the `X` line are evaluated where the line is, so
+  `.step` and Monte Carlo reach them. The defaults see only the component's own
+  parameters, not the netlist's: a component means the same in every netlist. All
+  are evaluated in file order and checked against `min` and `max`. An instance's value
+  out of range is reported at its `X` line; a default that fails for an instance (one
+  that divides by zero, say) at its line in the file.
+- **Parts.** Each becomes an element:
+
+  | Part | Element |
+  | --- | --- |
+  | `resistor`, `voltage_source`, `current_source` whose value reads only parameters | a resistor, or an independent DC source |
+  | the same, reading the circuit (`V`, `I`, `time` or states) | a behavioral source; a resistor becomes the current `V(a, b)/value` |
+  | `capacitor`, `inductor` | the same, with `ic` |
+  | `switch` | a switch closed while its formula of states is above 0.5, 1 Ω closed and 1 TΩ open unless `ron` and `roff` say otherwise (SPICE3's defaults) |
+  | `diode`, `npn`, `pnp`, `nmos`, `pmos` | the device, its inline model becoming a `.model` named after the part (`X1:d1`) |
+  | `subcomponent` | the other component's parts, one level deeper |
+
+- **States and rules** are named after the instance (`X1:q`, `X1:rise`; a rule
+  without a name is `when1`, `when2`... in file order) and become the engine's state
+  variables and rules (see [States and events](#states-and-events)).
+
+## Parameter steps: `.step`
+
+A netlist with `.step` lines runs once per combination of their values, the first line
+changing fastest (`step.rs`). Steps 1 and 2 above, reading the files and grouping the
+scopes, run once; the `Netlist` keeps their result. Each run then gets its own netlist:
+
+- **A stepped parameter** re-runs step 3, with the step's value in place of the
+  top-level `.param` of that name (or as a new parameter). Expressions that use it,
+  in elements and in subcircuit parameters, take the new value. A subcircuit's own
+  `.param` of the same name still hides it inside that subcircuit, by the scoping
+  rule above.
+- **A stepped source** gets the step's value as its DC value.
+- **A stepped model parameter** is set in the `.model`'s parameters, as if written
+  there.
+
+The netlist that `parse` returns is the first run's: a parameter only a `.step`
+defines has its first value there.
+
+**The runs are independent.** Each one builds its own `Circuit` and `Simulator`, and
+nothing is shared between them, so they run in parallel on a rayon thread pool: the
+caller's pool, or one of `RunSettings::jobs` threads (`simf run --jobs`). Results are
+collected in step order, so they are the same whatever the number of threads; with
+several failing runs, the error reported is that of the first in step order. The
+statistics add up over the runs.
+
+**Results** are a list of runs, each with its step values and one dataset per
+analysis. A netlist without `.step` has one run with no step values.
+
+### Random numbers
+
+The Monte Carlo functions of expressions (`mc`, `gauss`, `agauss`...; see
+[Differences from LTspice](ltspice-compat.md#monte-carlo-functions)) take their
+numbers from SimF's own generator (`random.rs` in `simf-expr`).
+
+- **It is counter-based.** The k-th number of run r is a hash of (seed, r, k):
+  SplitMix64's mixing function picks a starting point for each seed and run, and the
+  run's numbers follow as in SplitMix64. A number therefore depends on those three
+  alone. Which thread evaluates a run, and when, changes nothing.
+- **Tests pin its first numbers,** so a netlist's runs give the same values in every
+  version of SimF. Other tests check the mean, spread and histogram over 10^5
+  numbers.
+- **Normal numbers** come from the Box-Muller transform of two uniform numbers.
+- **The seed** is `.options seed=N`, a whole number. The default is 1, as in ngspice.
+  It is read with the lines (step 2 above), because expressions are evaluated before
+  `.options` lines are parsed.
+
+**When values are drawn** follows from how parameters are evaluated:
+
+- Each evaluation of the netlist (step 3) has its own sequence of numbers, that of
+  its run. All of its scopes share the sequence, in the order they evaluate.
+- A `.param` is evaluated once per scope, so its uses share one value.
+- Each `{}` of an element is evaluated where it stands, so it draws its own value.
+- Each instance has its own scope, so its parameters draw again.
+- `?:` and `if` evaluate both branches, so a random function in the branch not taken
+  still uses its numbers. That keeps the sequence the same from run to run.
+
+The netlist `parse` returns is run 0. It records whether it drew any number. If so,
+every run of a `.step` evaluates it again, even when no parameter is stepped, so each
+run draws its own values.
+
+## Expressions
+
+`simf-expr` holds the expression language. Parameter values use it, and so will the
+formulas of behavioral sources and components, which read the circuit. An expression
+goes through up to three steps:
+
+1. **Parsing** turns the text into a tree, with names as written. The inside of `V(...)`
+   and `I(...)` is read as raw text, so node names may hold characters other names
+   cannot: `V(x1:out)`, `V(N001, in-)`.
+2. **Folding** resolves the names in the scope where the expression is written and
+   computes everything that is constant. Parameters become numbers, user functions are
+   replaced by their bodies, and random functions draw their numbers, in the order
+   they are written. A parameter value must come out as a number. A formula keeps
+   what depends on the circuit as its *inputs*: node voltages, branch currents,
+   `time` and the state variables of a component.
+3. **Compiling** turns a folded formula into a *tape*, a flat list of operations that
+   each read earlier results. A pass forward gives the formula's value; a pass back
+   gives its derivative with respect to every input at once, whatever their number
+   (reverse-mode automatic differentiation). Newton's method stamps these
+   derivatives, so nobody writes a derivative by hand.
+
+Where a derivative does not exist, the tape uses:
+
+- 0 for functions that step (`floor`, `ceil`, `int`, `round`, `sgn`, `u`) and for
+  comparisons;
+- for a condition, the derivative of the branch taken;
+- at a kink, a one-sided slope: `abs` takes its right side's at 0, `min` and `max`
+  follow their first argument on a tie, and `limit` follows its argument at a bound.
+
+The tape also records whether a formula is linear in the circuit's unknowns (voltages
+and currents); time and states may enter it in any way, since they are constant while
+a time point is solved. A linear formula needs no Newton iterations.
+
+`&`, `|` and `!` (also `&&` and `||`) take a comparison, or another of them, on each
+side, in parameter values and formulas alike. A comparison is exactly 0 or 1, so every
+simulator agrees on what they mean; on other numbers simulators disagree, and SimF
+rejects them.
+
+Formulas have three rules that parameter values do not need:
+
+- A condition that depends on the circuit must be a comparison, which is exactly 0 or
+  1, so its meaning never depends on a simulator's threshold.
+- Random functions need constant arguments: they are drawn once, when the netlist is
+  read.
+- The points of `table` are numbers.
+
+**User functions** (`.func name(arguments) {expression}`) are defined in a scope, like
+`.param`, and found the same way: in the scope of the call, then in the scopes its
+definition is written inside. A call is replaced by the body with the arguments in
+place of their names. Arguments hide parameters of the same name; other names in the
+body are those of the scope where the function is defined. Random functions in a body
+draw at each call. A function that calls itself, directly or through others, is an
+error.
+
+Tests check that the tape gives the tree's value bit for bit, and that every operator's
+and function's derivatives match central finite differences at random points.
 
 ## Modified Nodal Analysis
 
@@ -162,18 +384,78 @@ order has constant derivatives, so it is a linear device and needs no Newton
 iterations; the others are nonlinear and take their inputs from each iterate, without
 limiting.
 
+### Behavioral sources
+
+`Behavioral` is a source whose voltage or current is a formula (see
+[Expressions](#expressions)): `B` with `V=` or `I=`, and `E` or `G` with `VALUE=` or
+`TABLE {x} = (x1,y1) ...`, which becomes the formula `table(x, x1, y1, ...)`.
+
+- **Reading the line.** These lines are read during elaboration, with the scope's
+  parameters, rather than with the other elements, because every `{...}` of an
+  ordinary line has been replaced by a number by then. The formula is folded once per
+  run, so `.step` and Monte Carlo change it as they change any value. Inside a
+  subcircuit, the nodes and devices it reads are renamed like the instance's own.
+- **Stamping.** On every iteration the source stamps its formula's linearization
+  around the iterate, as `PolySource` does: the derivatives on the columns of its
+  inputs, `f(x*) − Σ ∂f/∂xⱼ·xⱼ*` on the right-hand side. The derivatives come from the
+  formula's tape. A formula that is linear in the voltages and currents makes a linear
+  device, re-evaluated at each time point because time may change its slopes and
+  constant.
+- **Inputs.** `V(a)` reads a node and `I(name)` the branch current of a device that has
+  one: a voltage source, an inductor, an `E` or `H`, or a `B` with `V=`. `time` is the
+  simulation time, 0 outside a transient; like SPICE3, a formula of time adds no
+  breakpoints. A state variable (see [States and events](#states-and-events)) is read
+  like a constant: it changes only at events, so its derivative is 0.
+- **Convergence.** A source with `I=` adds SPICE3's device test: the current its
+  linearization predicts at the new iterate must be within `reltol` and `abstol` of the
+  formula's value there.
+- **Topology.** A current formula that reads the voltage of its own nodes is a path
+  between them, as a resistor written as a formula is.
+- **Failures.** A formula that gives no finite value (a square root of a negative
+  voltage, an overflowing exponential) fails that Newton iteration, which a smaller
+  time step or gmin and source stepping can recover from. If the analysis still fails,
+  the error names the source and says why.
+- **AC.** The small-signal model is the formula's derivative at the operating point,
+  which the analysis already gets from `load`.
+
 ## Linear solvers
 
-Analyses only see the `LinearSolver` trait (`analyze`, `factor`, `solve`). Today it is
-implemented by `DenseLu` (faer's partial-pivoting LU), which is simple and robust for
-small circuits. A sparse LU will plug in behind the same trait for large circuits.
-Both are generic over the `Scalar` trait: `f64` for DC and transient analyses,
-`Complex64` for AC analysis.
+Analyses only see the `LinearSolver` trait:
+
+- `analyze(size, pattern)` runs once, with the matrix entries the devices reserved.
+- `factor(values)` runs whenever the values change.
+- `solve(rhs)` solves with the last factors.
+
+Two solvers implement it, both on top of faer and both generic over the `Scalar`
+trait (`f64` for DC and transient analyses, `Complex64` for AC analysis):
+
+- `DenseLu` stores the whole matrix and factors it with partial pivoting. Its cost
+  grows with the cube of the size.
+- `SparseLu` stores only the reserved entries. `analyze` maps every entry to its place
+  in a compressed-column structure and computes a column order that limits fill-in
+  (COLAMD). `factor` refills the values and eliminates in that order with faer's
+  simplicial LU, choosing each pivot row by partial pivoting. It reuses the buffers
+  of the previous factors. Circuit matrices have a few entries per row, so its cost
+  grows roughly in proportion to the size.
+
+`SimOptions::solver` chooses between them (`simf run --solver`). The default, `Auto`,
+is the engine's choice, which today is the sparse solver at every size. The dense
+solver is faster at no size:
+
+- On the test circuits, the sparse solver factors 1.7 to 6.5 times faster,
+  from 2 unknowns up.
+- On grid matrices the two are equal from 9 to 36 unknowns, and the sparse solver is
+  39 times faster at 2,025 (see [Performance](performance.md)).
+
+The dense solver stays as the reference the sparse one is checked against. The two
+give the same results to rounding, and tests run circuits with each.
 
 A pivot that is tiny compared to the largest entry of its column is reported as a
 singular matrix and names the unknown where it happened. The comparison is per column
 because MNA columns have very different scales: a capacitor at a tiny time step puts
-1e10 in its node columns while a voltage source's branch column holds ±1.
+1e10 in its node columns while a voltage source's branch column holds ±1. The sparse
+solver eliminates the columns in its own order, so it maps each column of U back to
+the unknown that order put there.
 
 ## Newton-Raphson
 
@@ -207,6 +489,29 @@ and base, drain and bulk): charging currents are differences of terms that grow 
 1/step, so at tiny steps their rounding alone would exceed `abstol`. A reported device
 current is the model's current at the final solution.
 
+The same rounding limits the branch currents among the unknowns. A branch current is
+computed from the KCL equations of its nodes, so it cannot be more precise than about
+`ε` times the sum of the magnitudes of their terms. That is normally far below
+`abstol`, but not always. At a time step of 1e-17 s a 50 fF capacitance is a
+conductance of 1e4 S, a supply's KCL row sums terms of 5e4 A, and the supply current
+is known only to about 1e-11 A, while `abstol` is 1e-12 A. Newton would then fail on
+rounding noise, and the transient would stop with "time step too small". So when only
+currents fail the test, they are tested again with 16 times that rounding floor added
+to their tolerance. The measured changes between iterates were 0.3 to 5 times the
+floor. This lets transients run with maximum steps of 0.02 ps and less.
+
+The floor counts only the rounding of the sums, not the rounding of the node voltages
+that the conductances multiply, nor how a badly conditioned matrix magnifies rounding
+in the solution. In a chain of CMOS inverters at rest, at a step of 6e-16 s, the input
+source's current moved by about 12 times the floor (4e-12 A), and every cut of the
+step scaled noise and floor alike. Steps that small are therefore avoided where they
+can be: the first step follows SPICE3 (see [Transient analysis](#transient-analysis)),
+where it used to be `1e-5·tmax`.
+
+They cannot always be avoided. SPICE3's first step follows the `tstep` written in
+`.tran`, so a `tstep` of 0.1 ps or less still starts at about a femtosecond. After a
+corner of an input, the truncation error can ask for steps of 1e-13 s. [Refined solves](#refined-solves) are what make such steps work.
+
 A DC solution from scratch (`.op`, the first point of `.dc`, the start of a `.tran`)
 tries, in order, as SPICE does:
 
@@ -221,7 +526,68 @@ tries, in order, as SPICE does:
 
 `Simulator::last_dc_strategy()` says which one worked. The other points of a DC sweep
 start from the previous point, and a transient step from the previous time point (with
-`itl4` iterations; on failure the step is cut by 8).
+`itl4` iterations; on failure the point is solved once more with refined solves, see
+below, and if that fails too the step is cut by 8).
+
+In a nonlinear circuit, a numerically singular matrix ends one Newton attempt, not the
+analysis. Far from the solution, a linearization can be singular although the circuit
+is not. For example, a chain of a dozen CMOS inverters, all linearized at their
+switching point, has a gain of about 50 per stage, and the pivot of its supply current
+comes out at 1e-17 against entries of 1. As in SPICE3, a DC solution then goes on to
+gmin and source stepping, and a transient step is cut. The singular matrix is
+reported only if every strategy fails. In a linear circuit a singular matrix is always
+an error, because its matrix does not depend on a guess.
+
+### Refined solves
+
+An LU solve is backward stable as a whole: its solution satisfies equations that
+differ from the real ones by rounding relative to the matrix's largest entries. In a
+badly scaled matrix that is far more than the rounding of the equations with small
+entries, and their unknowns come out wrong, by a different amount after each
+factorization because the pivots change. TI's LMx58B op-amp model is an example: its
+noise generators have nodes held only by 1e9 Ω, other stages carry 680 A through 1 Ω,
+and at a step of 4e-13 s the dense and sparse solvers' solutions of the same
+equations differed by 1e4 times Newton's tolerance (at `reltol=1e-6`). Newton's
+iterates never settled, every cut of the step made the matrix worse, and the
+transient stopped with "time step too small". The plain solves also differed from
+each other everywhere else, by up to 1 % of the input current's range.
+
+A **refined solve** fixes that:
+
+1. The residual `b − A·x` is computed beyond double precision: each product is split
+   exactly into its rounded value and its rounding error (`mul_add`), and each row is
+   summed with compensated arithmetic (TwoSum).
+2. Its componentwise backward error, the largest residual relative to the magnitudes
+   of its own row's terms, says how well `x` satisfies each equation. A correctly
+   rounded solution is at about `ε` or less.
+3. Above 4 `ε` (LAPACK's criterion), the residual is solved for a correction with the
+   same factors, and the correction added; at most twice.
+
+After refinement every equation holds to within rounding of its own terms, whatever
+the solver and its pivots: on the LMx58B model the dense and sparse solvers took the
+same time points and agreed to 1e-18 V.
+
+Refining every solve of every circuit, though, cost 6 % to 17 % of the run time in
+most circuits (up to 45 % in a tiny one), mostly for the residual, a pass over the
+matrix in every Newton iteration (see [Performance](performance.md)). And most
+circuits do not need it. Plain solves of the test circuits range from 0.01 `ε`
+(a CMOS inverter) through hundreds of `ε` (inductors, whose branch equations hold
+large `a0·L` terms) to 2e-7 (op-amp macromodels), all far below Newton's tolerance;
+the LMx58B model is at 1, an equation not satisfied at all. So SimF refines where it
+is needed:
+
+- **Badly scaled circuits, everywhere.** The first DC solution of an analysis (`.op`,
+  the first point of `.dc`, the start of `.tran` and `.ac`) is checked once. If its
+  backward error is above 1e-6, the circuit is badly scaled: that solution is solved
+  again with refined solves, and so is every later solve. Of the test circuits,
+  only the four with the LMx58B are. (A `.tran` with `uic` has no DC solution to check.)
+- **Elsewhere, where Newton fails at a time point.** The point is solved once more
+  with refined solves before the step is cut. Small steps make capacitances large
+  conductances and can make any matrix badly scaled; inverter chains with a `tstep` of
+  0.01 ps used to stop there, at femtosecond steps, with "time step too small".
+
+Circuits that are neither give exactly the results of plain solves, for the price of
+one residual per analysis. `--stats` counts the refinements.
 
 ## Nonlinear charges
 
@@ -295,9 +661,13 @@ from every node to ground in every analysis.
    step whose estimate asks for less than 90 % of it is rejected and redone; otherwise
    the next step is the estimate, at most twice the last step and at most `tmax`. The
    first step has no history, so its error cannot be estimated and it is accepted
-   unchecked. It is therefore tiny, `1e-5·tmax`, which makes that unchecked error
-   negligible; doubling reaches `tmax` in about 17 steps. It also resolves jumps right
-   after t = 0, such as source nodes that start at 0 under `uic`.
+   unchecked. It follows SPICE3 (`dctran.c`): `min(tstop/100, tstep)/10` (without the
+   `tstep` term when `tstep` is 0), at most `tmax`, at most a tenth of `tstop/50` and of
+   the gap to the first breakpoint, and then divided by 10. It must not be much
+   smaller: in a femtosecond step a gate capacitance is a conductance of several
+   siemens, and the rounding of the node voltages alone moves a source's current by
+   more than `abstol` (see the rounding floor under [Newton](#newton-raphson) and
+   [Refined solves](#refined-solves)), and cutting the step only makes that worse.
 4. **Breakpoints.** Steps end exactly on every source corner, on `tstart` and on
    `tstop`. The step after a breakpoint uses Backward Euler and is at most a tenth of
    the previous step and of the gap to the next breakpoint. That one damped step is what
@@ -309,6 +679,58 @@ from every node to ground in every analysis.
 
 A linear circuit needs one solve per step, and the factorization is reused whenever
 the matrix is unchanged (a constant step, or every point of a linear DC sweep).
+
+## States and events
+
+Some parts have memory that is not a voltage or a current: the flip-flop of a 555, a
+relay's contacts, a comparator with hysteresis. A circuit can hold **state
+variables** for them, named numbers (true and false are 1 and 0) with initial
+values. Formulas read them like constants. Only **rules** change them
+(`simf_core::events`). Netlists get them from component files, as `[state]` and
+`[[when]]` (see [Component files](#component-files)).
+
+- A rule has a **trigger**, a comparison such as `V(c) > 2/3*V(vcc)`, which must be
+  `<`, `<=`, `>` or `>=`; optional **guards**, comparisons that must hold too; and
+  **assignments** of formulas to states.
+- A rule **fires** when its trigger becomes true while its guards hold. Its formulas
+  are evaluated with the solution and the states before the event, and written in
+  order; rules that fire at the same instant apply in the order they were added, so a
+  later one wins.
+- A **state switch** (`StateSwitch`) is closed while a formula of states alone is
+  true. Its resistance, `ron` or `roff`, changes only at events, so Newton never meets
+  a discontinuity: between events the switch is a linear resistor.
+
+Each analysis starts with the states at their initial values:
+
+- **A DC solution** (`.op`, each point of `.dc`, the start of `.tran` and `.ac`)
+  applies the rules whose triggers hold, solves again from that solution if a state
+  changed, and repeats until nothing changes. A trigger that holds at a DC solution
+  is one that a transient would have seen become true on the way there. Rules still
+  changing the states after 10 solutions are a cycle, such as a rule that flips a
+  state whenever a voltage is high, or an astable circuit, which has no operating
+  point; the error names them.
+- **A DC sweep** carries the states from one point to the next, so hysteresis shows:
+  a comparator swept up switches at its upper threshold, swept down at its lower one.
+- **A transient** checks every step that passed its truncation check: a rule whose
+  trigger was false at the start and is true at the end crossed during the step. The
+  crossing time is estimated by interpolating the trigger's distance, `left − right`
+  (or `right − left` for `<`), linearly between the two points. If it is earlier than
+  the end of the step by more than 1e-9 of `tstop`, the step is retaken to end just
+  after it, which gives a closer estimate; otherwise the rule fires at the end of the
+  step. If several rules cross in one step, the earliest decides where the step ends.
+  The point is recorded with the states it was solved with, and the new states apply
+  from the next step, which is taken as after a source's corner: Backward Euler, and
+  a tenth of the previous step. Rules whose triggers become true because of the new
+  states fire at the same instant.
+- **An AC analysis** linearizes around the operating point with the states it settled
+  at.
+
+The results of each analysis list the rules that fired in it (`Dataset::events`, also
+`Simulator::events`), with their times, and in a DC sweep the swept source's value at
+the point where each fired. `simf run --events` prints them, and `--stats` counts
+them. An RC circuit's crossing is found to 1e-9 of the run, and an astable built from
+one state and two rules keeps the period `2RC·ln((1+β)/(1−β))` to 1e-5 (at
+`reltol=1e-6`).
 
 ## AC analysis
 
@@ -369,7 +791,25 @@ An analysis returns a `Dataset`: an optional axis (sweep values, time or frequen
 and named `Signal`s. An AC signal is complex: `values` holds the real parts and
 `imaginary` the imaginary parts; the frequency axis is real. `simf-io` writes an AC
 dataset as a complex `.raw` plot, which LTspice opens as a Bode plot, and as CSV with
-`Re(V(out))` and `Im(V(out))` columns. The CLI prints magnitude and phase. Names follow LTspice (`V(node)`, `I(device)`; inside
+`Re(V(out))` and `Im(V(out))` columns. The CLI prints magnitude and phase.
+
+The runs of a `.step` go into one stepped `.raw` plot, one after another, as LTspice
+writes them (`RawPlot::stepped`). The file does not mark where a run starts: a reader
+splits it where the first variable comes back to its first value (`RawPlot::runs`). A
+stepped operating point has no axis, so it gets the first stepped quantity as its
+first column, as in LTspice. In CSV, each row starts with its run's step values.
+
+`Simulator::stats()` reports the work behind the results, over every analysis the
+simulator ran:
+
+- counts: Newton iterations, factorizations (and those skipped because the matrix had
+  not changed), solves (and how many of them were refinements, when there were any), and
+  transient steps accepted and rejected, and the rules that fired;
+- times spent evaluating the nonlinear devices (`linearize`), writing the matrix
+  (`load`, `load_ac`), factoring and solving.
+
+`simf run --stats` prints them. They show where the time goes (see
+[Performance](performance.md)). Names follow LTspice (`V(node)`, `I(device)`; inside
 a subcircuit instance `V(x1:node)`, `I(X1:device)`) and so do the signs: a device current is positive when it flows from the device's first node,
 through the device, to its second node. A voltage source that delivers power therefore
 reports a negative current.

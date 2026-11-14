@@ -1,4 +1,5 @@
 use crate::IntegrationMethod;
+use crate::solver::SolverKind;
 
 /// Numerical settings. The defaults are SPICE3's.
 #[derive(Debug, Clone, PartialEq)]
@@ -27,6 +28,9 @@ pub struct SimOptions {
     /// (ngspice's `rshunt`). Off by default; it gives a DC solution to circuits with
     /// nodes that only capacitors connect.
     pub rshunt: Option<f64>,
+    /// The linear solver. It changes the speed, not the results: both solvers give the
+    /// same solution to rounding.
+    pub solver: SolverKind,
 }
 
 impl Default for SimOptions {
@@ -42,6 +46,7 @@ impl Default for SimOptions {
             trtol: 7.0,
             chgtol: 1e-14,
             rshunt: None,
+            solver: SolverKind::Auto,
         }
     }
 }

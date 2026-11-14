@@ -1,0 +1,7 @@
+* RC step responses for five resistances, two per decade from 100 to 10k (RC = 0.1 to 10 ms)
+V1 in 0 PULSE(0 1 1u 1n 1n 1 2)
+R1 in out {r}
+C1 out 0 1u
+.step dec param r 100 10k 2
+.tran 0 5m 0 2u
+.end

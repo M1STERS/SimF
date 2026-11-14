@@ -1,0 +1,456 @@
+# Performance
+
+Phase 4 makes SimF fast on large circuits and on many runs of one circuit. Every step
+of that work is measured, so this page starts with the measurements: the benchmark
+circuits, how to run them, the numbers before any optimization, and what each step
+changed.
+
+## Running the benchmarks
+
+```sh
+cargo xtask bench            # every benchmark (about ten minutes)
+cargo xtask bench --quick    # fewer samples (about 40 seconds)
+cargo xtask bench grid_op    # only the benchmarks whose name matches "grid_op"
+```
+
+The benchmarks use [criterion](https://crates.io/crates/criterion). Its own report
+goes to stderr. `cargo xtask bench` prints a Markdown table of the mean times on
+stdout. criterion keeps the last results in `target/criterion` and reports the change
+since the previous run, so run the benchmarks before and after a change.
+
+The filter is a regular expression, matched against full names such as
+`factor/sparse/2025`: `parse` also matches `factor/sparse`, and `^parse` does not.
+
+A laptop or a small desktop can slow down after a few minutes of full load. On the
+machine below, the groups that came last in a run of the whole suite were up to 1.5
+times slower than when run alone. To compare two versions, run the group you changed
+on its own.
+
+CI runs `cargo xtask bench --quick` on every push and pull request, and puts the table
+in the job summary. It never fails the build, because timings on shared runners vary
+from run to run.
+
+## Where the time goes: `--stats`
+
+`simf run --stats` prints what the simulation did after the results, on stderr. Here
+is a chain of 50 CMOS inverters:
+
+```text
+Statistics
+  unknowns           254 (1356 matrix entries)
+  Newton iterations  768
+  factorizations     768 (0 more skipped: matrix unchanged)
+  solves             766
+  time points        184 accepted, 29 rejected
+  evaluating devices 7.046 ms
+  writing the matrix 2.379 ms
+  factoring          14.662 ms
+  solving            1.826 ms
+  reading netlist    0.757 ms
+  simulating         34.022 ms in total
+```
+
+"Evaluating devices" is the nonlinear devices' models, evaluated around each iterate
+(`linearize`). "Writing the matrix" is every device writing its part of the equations
+(`load`, or `load_ac` in an AC analysis). Until Phase 4e the two were one line,
+"building equations". The rest of "simulating" is everything else `simulate` does. Part of it runs once: building the circuit from the netlist,
+checking its topology, and the solver's analysis of the matrix structure. The rest is
+the analysis's own bookkeeping, such as step control and recording the results. Here
+two factorizations
+found the matrix numerically singular, so their Newton attempts ended without a solve
+(see [Newton-Raphson](architecture.md#newton-raphson)). Times vary by a few percent
+from run to run.
+
+## The benchmark circuits
+
+The test circuits (`tests/circuits`) have 60 unknowns at most, too few to show how the engine
+scales. The crate `simf-bench` generates circuits of any size, each tested at a small
+size against a property it must have (see `crates/simf-bench/tests`):
+
+| Benchmark | Circuit | Analysis | Unknowns | What it stresses |
+| --- | --- | --- | --- | --- |
+| `grid_op` | n×n mesh of resistors | `.op` | n² | One large, sparse linear solve |
+| `rc_ladder_tran` | n RC sections | `.tran` | n + 2 | Many time steps of a linear circuit |
+| `diode_ladder_dc` | n resistor and diode sections, swept in 101 points | `.dc` | 2n + 2 | Newton iterations on many junctions |
+| `behavioral_chain_dc` | The same ladder with behavioral current sources, `I=1m*tanh(v/0.5) + 0.2m*v**3`, in place of the diodes | `.dc` | n + 2 | Formulas and their derivatives at every iteration |
+| `inverter_chain_tran` | n CMOS inverters in a row | `.tran` | 5n + 4 | MOSFETs switching one after another |
+| `ring_oscillator_tran` | A ring of n CMOS inverters, 5 periods | `.tran` | 5n + 2 | MOSFETs switching all the time |
+| `opamp_chain_ac` | n op-amp buffers (`opamp_boyle.lib`) | `.ac` | 24n + 4 | Subcircuits, `POLY` sources, complex solves |
+| `parse/grid` | The n×n mesh's netlist | parsing | | The netlist reader |
+| `factor/dense`, `factor/sparse`, `solve/dense`, `solve/sparse` | The nodal matrix of an n×n grid (size = unknowns) | | | The two linear solvers alone |
+| `step_scaling/threads` | 64 runs of a 20-stage inverter chain (`.step param run 1 64 1`), size = threads | `.tran` | 104 | The runs of a `.step` on 1 to 16 threads |
+
+To run one of these circuits through the `simf` command:
+
+```sh
+cargo run -p simf-bench --example generate -- inverter-chain 50 > chain.cir
+cargo run --release -p simf-cli -- run chain.cir -q --stats
+```
+
+## Baseline: the dense solver (Phase 4a)
+
+Measured on an AMD Ryzen 7 250 (8 cores, 16 threads) under Windows 11, with Rust 1.99
+and a release build. Everything runs on one thread.
+
+| Benchmark | Size | Mean time |
+| --- | ---: | ---: |
+| grid_op | 10 | 228 µs |
+| grid_op | 20 | 2.38 ms |
+| grid_op | 40 | 69.2 ms |
+| rc_ladder_tran | 10 | 193 µs |
+| rc_ladder_tran | 100 | 4.06 ms |
+| rc_ladder_tran | 400 | 143 ms |
+| diode_ladder_dc | 10 | 814 µs |
+| diode_ladder_dc | 100 | 46.1 ms |
+| diode_ladder_dc | 200 | 381 ms |
+| inverter_chain_tran | 10 | 4.56 ms |
+| inverter_chain_tran | 50 | 260 ms |
+| ring_oscillator_tran | 11 | 79.0 ms |
+| ring_oscillator_tran | 31 | 1.05 s |
+| opamp_chain_ac | 1 | 584 µs |
+| opamp_chain_ac | 5 | 11.3 ms |
+| opamp_chain_ac | 20 | 483 ms |
+| parse/grid | 10 | 152 µs |
+| parse/grid | 100 | 21.3 ms |
+| factor/dense | 100 | 31.0 µs |
+| factor/dense | 400 | 1.35 ms |
+| factor/dense | 900 | 11.3 ms |
+| factor/dense | 2025 | 110 ms |
+| solve/dense | 100 | 3.23 µs |
+| solve/dense | 400 | 27.6 µs |
+| solve/dense | 900 | 126 µs |
+| solve/dense | 2025 | 1.98 ms |
+
+Where the time of the largest circuits goes, from `--stats`:
+
+| Circuit | Unknowns | Building equations | Factoring | Solving | Total |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| grid 40 | 1,600 | 0.02 ms | 60.8 ms (84 %) | 1.7 ms | 72.6 ms |
+| RC ladder 400 | 402 | 0.6 ms | 115 ms (88 %) | 6.9 ms | 131 ms |
+| diode ladder 200 | 402 | 3.1 ms | 397 ms (96 %) | 9.8 ms | 415 ms |
+| inverter chain 50 | 254 | 15.1 ms | 412 ms (91 %) | 11.3 ms | 454 ms |
+| inverter chain 200 | 1,004 | 387 ms | 40.9 s (95 %) | 1.4 s | 43.0 s |
+| ring oscillator 31 | 157 | 89 ms | 1.08 s (83 %) | 63 ms | 1.29 s |
+| op-amp chain 20 | 484 | 0.7 ms | 529 ms (96 %) | 11.0 ms | 552 ms |
+
+What this shows:
+
+- **Factoring dominates.** From about 150 unknowns on, the dense LU factorization is
+  83 % to 96 % of the run time. Its cost grows with the cube of the size: from 100 to
+  2,025 unknowns it grows 3,500 times. A 200-stage inverter chain (about 1,000
+  unknowns) takes 43 s, of which 41 s is factoring. The sparse solver of Phase 4b
+  addresses this.
+- **Building the equations is small.** The devices' work is at most 7 % of the run
+  time, in the ring oscillator. Whether it matters once factoring is fast is what
+  [4e](#parallel-device-evaluation-phase-4e) measured.
+- **Parsing is linear.** The 100×100 grid's netlist (19,801 elements) is read in
+  21 ms.
+
+## The sparse solver (Phase 4b)
+
+Phase 4b added `SparseLu` (see [Linear solvers](architecture.md#linear-solvers)) and
+made it the default. Same machine and build as the baseline. Each benchmark time is
+the faster of two runs: one of the whole suite, and one of its group alone (see
+[Running the benchmarks](#running-the-benchmarks)).
+
+### Dense against sparse
+
+The solver benchmarks factor and solve the nodal matrix of an n×n grid:
+
+| Unknowns | Factor, dense | Factor, sparse | Ratio | Solve, dense | Solve, sparse | Ratio |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 4 | 331 ns | 225 ns | 1.5 | 94.8 ns | 89.3 ns | 1.1 |
+| 9 | 574 ns | 563 ns | 1.0 | 264 ns | 153 ns | 1.7 |
+| 16 | 1.22 µs | 1.26 µs | 1.0 | 395 ns | 217 ns | 1.8 |
+| 36 | 4.11 µs | 3.86 µs | 1.1 | 968 ns | 411 ns | 2.4 |
+| 64 | 11.8 µs | 8.90 µs | 1.3 | 1.96 µs | 686 ns | 2.9 |
+| 100 | 40.3 µs | 17.5 µs | 2.3 | 3.35 µs | 1.17 µs | 2.9 |
+| 400 | 1.30 ms | 155 µs | 8.4 | 27.6 µs | 6.17 µs | 4.5 |
+| 900 | 10.6 ms | 734 µs | 14 | 113 µs | 17.3 µs | 6.5 |
+| 2,025 | 107 ms | 2.72 ms | 39 | 1.86 ms | 49.2 µs | 38 |
+| 10,000 | | 34.6 ms | | | 370 µs | |
+| 40,000 | | 331 ms | | | 2.86 ms | |
+
+The dense solver is not run above 2,025 unknowns: at 10,000 its matrix alone would
+take 800 MB.
+
+- **The two never cross.** From 9 to 36 unknowns they factor equally fast, within
+  the run-to-run variation. From 64 on the sparse solver pulls away, and it is 39
+  times faster at 2,025 unknowns. It solves faster at every size.
+- **A mesh is the hard case for the sparse solver.** Eliminating a node of a
+  two-dimensional mesh couples its neighbours, so the factors fill in. From 2,025 to
+  40,000 unknowns, 20 times the size, factoring takes 122 times as long. In the
+  chains of the engine benchmarks, the time per factorization grows in proportion to
+  the size. In the RC ladder it goes from 16 µs at 402 unknowns to 76 µs at 2,002.
+
+A grid is a poor stand-in for a small circuit. A 3×3 grid's matrix has 33 non-zero
+entries out of 81, and an MNA matrix has a voltage source's branch rows, with zeros
+on the diagonal. So the test circuits were run with each solver
+(`simf run --stats --solver dense|sparse`, median of three runs), and their factoring
+time was divided by their number of factorizations:
+
+| Unknowns | Circuits | Factorizations | Dense, per factorization | Sparse, per factorization | Ratio |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 2–9 | 42 | 55,529 | 0.65 µs | 0.39 µs | 1.7 |
+| 10–14 | 7 | 6,783 | 1.03 µs | 0.60 µs | 1.7 |
+| 20–31 | 5 | 10,297 | 3.13 µs | 1.65 µs | 1.9 |
+| 53–58 | 4 | 2,209 | 21.9 µs | 3.39 µs | 6.5 |
+
+On real circuits the sparse solver is faster at every size, down to 2 unknowns. So
+`Auto`, the default, uses it at every size. The dense solver stays, behind
+`--solver dense`, as the reference the sparse one is checked against.
+
+### The engine benchmarks
+
+| Benchmark | Size | Unknowns | Dense (4a) | Sparse (4b) | Speedup |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| grid_op | 10 | 100 | 228 µs | 226 µs | 1.0 |
+| grid_op | 40 | 1,600 | 69.2 ms | 5.26 ms | 13 |
+| grid_op | 100 | 10,000 | | 59.0 ms | |
+| rc_ladder_tran | 10 | 12 | 193 µs | 134 µs | 1.4 |
+| rc_ladder_tran | 400 | 402 | 143 ms | 5.36 ms | 27 |
+| rc_ladder_tran | 2000 | 2,002 | | 33.2 ms | |
+| diode_ladder_dc | 10 | 22 | 814 µs | 439 µs | 1.9 |
+| diode_ladder_dc | 200 | 402 | 381 ms | 7.17 ms | 53 |
+| diode_ladder_dc | 1000 | 2,002 | | 38.7 ms | |
+| inverter_chain_tran | 10 | 54 | 4.56 ms | 2.62 ms | 1.7 |
+| inverter_chain_tran | 50 | 254 | 260 ms | 31.6 ms | 8.2 |
+| inverter_chain_tran | 200 | 1,004 | | 391 ms | |
+| ring_oscillator_tran | 11 | 57 | 79.0 ms | 46.6 ms | 1.7 |
+| ring_oscillator_tran | 31 | 157 | 1.05 s | 277 ms | 3.8 |
+| opamp_chain_ac | 1 | 28 | 584 µs | 324 µs | 1.8 |
+| opamp_chain_ac | 20 | 484 | 483 ms | 6.78 ms | 71 |
+| opamp_chain_ac | 100 | 2,404 | | 52.3 ms | |
+
+How much each circuit gains follows how much of its time went into factoring:
+
+- The grid, the two ladders and the op-amp chain, at 400 to 1,600 unknowns, are 13
+  to 71 times faster.
+- The MOSFET circuits are 8.2 and 3.8 times faster. The devices' work is now a large
+  part of their time (below).
+- Small circuits are 1.4 to 1.9 times faster. The exception is the 10×10 grid, which
+  factors once.
+
+Parsing did not change (167 µs and 21.5 ms for the two grids).
+
+### Where the time goes now
+
+From `--stats`, the median of three runs, with the dense totals of the
+[baseline](#baseline-the-dense-solver-phase-4a):
+
+| Circuit | Unknowns | Building equations | Factoring | Solving | Total | Dense total (4a) | Speedup |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| grid 40 | 1,600 | 0.01 ms | 2.2 ms (35 %) | 0.05 ms | 6.2 ms | 72.6 ms | 12 |
+| grid 200 | 40,000 | 2.3 ms | 320 ms (63 %) | 3.4 ms | 506 ms | | |
+| RC ladder 400 | 402 | 0.38 ms (6 %) | 1.2 ms (17 %) | 0.61 ms | 6.9 ms | 131 ms | 19 |
+| RC ladder 2000 | 2,002 | 2.6 ms (7 %) | 6.5 ms (18 %) | 3.2 ms | 36.7 ms | | |
+| diode ladder 200 | 402 | 1.1 ms (13 %) | 4.0 ms (48 %) | 0.75 ms | 8.3 ms | 415 ms | 50 |
+| diode ladder 1000 | 2,002 | 7.1 ms (16 %) | 21.3 ms (47 %) | 4.0 ms | 44.9 ms | | |
+| inverter chain 50 | 254 | 9.7 ms (28 %) | 14.8 ms (43 %) | 1.8 ms | 34.5 ms | 454 ms | 13 |
+| inverter chain 200 | 1,004 | 136 ms (31 %) | 191 ms (44 %) | 22 ms | 436 ms | 43.0 s | 99 |
+| inverter chain 1000 | 5,004 | 3.99 s (35 %) | 4.70 s (41 %) | 0.55 s | 11.4 s | | |
+| ring oscillator 31 | 157 | 79 ms (29 %) | 129 ms (47 %) | 14 ms | 273 ms | 1.29 s | 4.7 |
+| ring oscillator 101 | 507 | 956 ms (29 %) | 1.59 s (49 %) | 158 ms | 3.28 s | | |
+| op-amp chain 20 | 484 | 0.12 ms (1 %) | 4.0 ms (46 %) | 0.52 ms | 8.6 ms | 552 ms | 64 |
+| op-amp chain 100 | 2,404 | 0.70 ms (1 %) | 33.8 ms (59 %) | 2.9 ms | 57.1 ms | | |
+
+What this shows:
+
+- **Factoring is no longer most of the time.** It was 83 % to 96 % with the dense
+  solver.
+  - Now it is 41 % to 49 % in the nonlinear transients and sweeps, and 17 % to 18 %
+    in the RC ladder.
+  - It is 35 % to 63 % where a few factorizations do all the work: the grid's one,
+    and the op-amp chain's 83.
+- **Building the equations is now about 30 % in the MOSFET circuits.** It is 28 % to
+  35 % in the inverter chains and 29 % in the ring oscillators. That meets the
+  threshold set for 4e (about 30 %), so evaluating devices in parallel is worth
+  trying. [4e](#parallel-device-evaluation-phase-4e) tried it.
+  - It also bounds what 4e can gain. If that share took no time at all, the
+    1,000-stage chain would be 1.5 times faster.
+  - In the diode ladders building the equations is 13 % to 16 %; in the linear
+    circuits and the op-amp chain, under 10 %.
+- **Long chains cost more than their size.** The 1,000-stage inverter chain has five
+  times the unknowns of the 200-stage one, but takes 26 times as long.
+  - Its end time grows with its length, because the step has to travel through
+    every stage, so the time steps grow with the length: there are 11,047
+    factorizations against 2,391.
+  - Every time step solves the whole chain, so the cost grows with the square of
+    the length.
+- **The rest of "simulating" now shows.**
+  - In the 200×200 grid, 180 ms of the 506 ms is work done once: building a circuit
+    of 79,600 resistors, checking its topology, and analyzing its matrix structure.
+    `--stats` does not break that down yet.
+  - In the RC ladder, two thirds of the time is outside the three measured parts.
+    It is mostly the transient analysis's own work, such as step control and
+    recording 2,002 signals at every time point.
+
+## `.step` in parallel (Phase 4c)
+
+The runs of a `.step` share nothing, so they run in parallel (see
+[Parameter steps](architecture.md#parameter-steps-step)). The `step_scaling`
+benchmark simulates 64 runs of a 20-stage inverter chain, each about 8.6 ms of work,
+with 1 to 16 threads (`--jobs`). Same machine as above: 8 cores, 16 threads.
+
+| Threads | Mean time | Speedup | Efficiency |
+| ---: | ---: | ---: | ---: |
+| 1 | 551 ms | 1.00 | 100 % |
+| 2 | 284 ms | 1.94 | 97 % |
+| 4 | 151 ms | 3.64 | 91 % |
+| 8 | 97.4 ms | 5.65 | 71 % |
+| 16 | 75.9 ms | 7.26 | 45 % |
+
+Efficiency is the speedup divided by the number of threads.
+
+- **The target was met, by a small margin.** Phase 4 aimed at a speedup of at least
+  0.7 times the number of threads, up to the number of cores. At 8 threads it is
+  5.65, or 0.71 per thread.
+- **Up to 4 threads the runs scale almost perfectly** (91 % or more). Where the rest
+  goes from there has not been measured. Two likely causes are the processor's lower
+  clock speed when every core is busy, and the memory the cores share.
+- **16 threads add 28 % over 8.** Two threads share each core.
+
+`cargo xtask bench` prints this table after the others, and so does the CI job.
+
+## Parallel device evaluation (Phase 4e)
+
+The idea was to split each Newton iteration in two:
+
+1. The nonlinear devices evaluate their models (`linearize`) on several threads.
+2. One thread then writes the matrix, in device order.
+
+Each device reads only the iterate and writes only its own state, so the results
+would be identical bit for bit with any number of threads. It was to be kept only if
+it made the 1,000-stage inverter chain at least 1.2 times faster on 8 threads, with
+small circuits at most 2 % slower. It was built, measured, and not kept.
+
+### How much time evaluating devices takes
+
+`--stats` now shows evaluating the devices and writing the matrix apart. Each figure
+is from one run on one thread, after the sparse solver of 4b:
+
+| Circuit | Evaluating devices | Writing the matrix | Factoring | Total |
+| --- | ---: | ---: | ---: | ---: |
+| diode ladder 200 | 0.73 ms (9 %) | 0.40 ms | 4.26 ms | 8.45 ms |
+| diode ladder 1000 | 4.49 ms (10 %) | 2.70 ms | 21.7 ms | 44.9 ms |
+| inverter chain 50 | 7.33 ms (21 %) | 2.50 ms | 15.1 ms | 35.4 ms |
+| inverter chain 200 | 123 ms (23 %) | 62 ms | 216 ms | 536 ms |
+| inverter chain 1000 | 3.31 s (22 %) | 2.27 s | 5.61 s | 14.8 s |
+| ring oscillator 31 | 67 ms (22 %) | 22 ms | 137 ms | 303 ms |
+| ring oscillator 101 | 860 ms (23 %) | 291 ms | 1.78 s | 3.82 s |
+
+Evaluating devices is about 22 % of the run time in the MOSFET circuits. That was
+above the 15 % under which 4e would have stopped without parallel code. It also
+bounds the gain: even if evaluating took no time at all, the 1,000-stage chain would
+be 1.3 times faster, and 8 perfect threads would make it 1.24 times faster.
+
+### What was measured
+
+The devices were evaluated on rayon's thread pool, capped by `--jobs` like the runs of
+a `.step`. Results were identical bit for bit to one thread with 2, 3, 4 and 16
+threads. The 1,000-stage chain ran four times with `--jobs 1` and four times with
+`--jobs 8`. Each pair ran back to back, alternating which came first, with a pause
+between pairs:
+
+| Pair | 1 thread | 8 threads | Speedup |
+| ---: | ---: | ---: | ---: |
+| 1 | 10.52 s | 9.47 s | 1.11 |
+| 2 | 10.18 s | 9.30 s | 1.10 |
+| 3 | 13.23 s | 12.78 s | 1.03 |
+| 4 | 10.95 s | 10.25 s | 1.07 |
+
+Factoring is the same single-threaded work in every run, and it agreed within each
+pair to 4 %. Between pairs it varied by 30 %, which is why only pairs are compared.
+
+Smaller circuits lose. In the next benchmark each simulation also starts its thread
+pool, as one `simf run` does:
+
+| MOSFETs (inverter chain) | 1 thread | 8 threads |
+| ---: | ---: | ---: |
+| 16 | 3.90 ms | 9.47 ms |
+| 64 | 26.2 ms | 49.8 ms |
+| 256 | 310 ms | 344 ms |
+| 512 | 1.20 s | 1.16 s |
+
+### Why it gains so little
+
+- **The threads are woken in every iteration.** They fall asleep while one thread
+  factors the matrix, and waking them costs about 30 µs per iteration on this
+  machine. Evaluating the 1,000-stage chain's 2,000 MOSFETs therefore became only 2.9
+  times faster on 8 threads (2.39 s to 0.82 s), not 8 times.
+- **The single-threaded parts get slower.** After the threads evaluate the devices,
+  the devices' new state sits in the other cores' caches, and writing the matrix
+  must fetch it from there. In the 200-stage chain, writing the matrix went from
+  42 ms to 56 ms.
+
+Three variants changed nothing:
+
+- one contiguous block of devices per thread;
+- the same block for the same thread in every iteration, so that it stays in one
+  core's cache;
+- moving the arithmetic of the MOSFET, BJT and diode companion models from `load`
+  into `linearize`, so that more of the work runs in parallel.
+
+### Decision
+
+1.03 to 1.11 times is below the 1.2 the change had to reach, so it is not part of
+SimF. `--stats` keeps the split timings. The [roadmap](roadmap.md) lists what it would
+take, under its planned additions.
+
+## Behavioral sources (Phase 5b)
+
+A behavioral source evaluates its compiled formula and every derivative on each Newton
+iteration (see [Architecture](architecture.md#expressions)). `--stats` on the
+200-section `behavioral_chain` and `diode_ladder`, release build:
+
+| Circuit | Newton iterations | Evaluating devices | Per device and iteration | Total |
+| --- | --- | --- | --- | --- |
+| behavioral chain 200 | 202 | 5.03 ms | 124 ns | 13.4 ms |
+| diode ladder 200 | 265 | 0.80 ms | 15 ns | 8.6 ms |
+
+A formula of about ten operations with a `tanh` and a power costs about 8 times a
+compiled diode model. The chain still needs fewer iterations and less factoring, since
+it has no internal nodes. Formulas are interpreted, one operation at a time; compiling
+them to machine code would be the next step if behavioral sources ever dominate a
+simulation.
+
+## Refined solves (Phase 5c)
+
+A refined solve computes the residual `b − A·x` beyond double precision and corrects
+the solution with the same factors (see
+[Architecture](architecture.md#refined-solves)). Refining every Newton solve, with
+the correction only where the backward error is above 4 `ε`, was measured first. On
+this machine the criterion benchmarks of one build drifted by up to 2× between two
+runs, so the cost was measured with interleaved runs instead: without and with
+refinement in turn, nine of each, comparing the fastest `simulating` time of each
+(release build):
+
+| Circuit | Newton iterations | Corrections | Without | Refining every solve |
+| --- | ---: | ---: | ---: | ---: |
+| grid 100 (`.op`) | 1 | 1 | 69.6 ms | +2.6 % |
+| rc ladder 2000 | 187 | 95 | 37.1 ms | +14.5 % |
+| diode ladder 1000 | 270 | 0 | 41.9 ms | +14.0 % |
+| inverter chain 200 | 2,378 | 556 | 416 ms | +10.6 % |
+| ring oscillator 31 | 10,118 | 3,038 | 287 ms | +8.3 % |
+| op-amp chain 100 (`.ac`) | 12 | 12 | 61.7 ms | +3.8 % |
+| `ua741_tran` | 8,348 | 8,347 | 28.6 ms | +17.0 % |
+| `opamp_macromodel_tran` | 4,308 | 4,308 | 13.3 ms | +29.0 % |
+| `tran_rl_step` | 2,023 | 1,898 | 0.78 ms | +45.9 % |
+| `bjt_switch` | 21,485 | 1,955 | 25.4 ms | +7.2 % |
+| `lm358_tran` | 17,029 | 34,051 | 305 ms | +19.7 % |
+
+The diode ladder never needed a correction and still paid 14 %: the residual is a pass
+over every matrix entry, which in a sparse circuit costs about as much as factoring.
+Checking only the solution Newton was about to accept, plus every iteration from the
+third on, saved little (ring oscillator +5.4 %, diode ladder +3.4 %) and made the
+LMx58B transient slower (+36 %), since a corrected solution sent Newton back for more
+iterations.
+
+So SimF checks once per analysis, at its first DC solution, and refines every solve
+only in circuits that are badly scaled there (backward error above 1e-6), plus any
+time point where Newton fails. Of the 73 test circuits then only the four with the LMx58B
+are badly scaled, and the others run exactly as before, for the price of one
+residual per analysis. Of the benchmark circuits, the op-amp chain is badly scaled at
+its operating point (one more Newton iteration, one correction), and two time points
+of the 11-stage ring oscillator were solved again with refined solves; the grid, the
+ladders, the inverter chains and the larger ring oscillators are not refined at all.

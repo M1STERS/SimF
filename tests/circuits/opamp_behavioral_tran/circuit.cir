@@ -1,0 +1,14 @@
+* SimF's behavioral op-amp model (tests/models/opamp_behavioral.lib): follower
+* step response on +-15 V. The 10 V steps slew at 3.3 V/us and part the inputs, so the
+* protection switches conduct; the 50 mV step stays linear. The step is small because
+* the load capacitor's current is a derivative, which depends on where the time points are.
+VCC vcc 0 15
+VEE vee 0 -15
+VIN in 0 PWL(0 -5 10u -5 11u 5 20u 5 20.1u 5.05 30u 5.05 31u -5)
+X1 in out vcc vee out opamp_behavioral
+RL out 0 2k
+CL out 0 100p
+.lib opamp_behavioral.lib
+.tran 0 40u 0 2.5n
+.options reltol=1e-6
+.end

@@ -1,0 +1,19 @@
+* SimF's behavioral op-amp model (tests/models/opamp_behavioral.lib): transfer
+* curves on +-15 V. X1 is a follower into 2k that runs into both output limits, X2 an
+* inverting amplifier with gain -10, and X3 a follower into 100 ohm that runs into the
+* current limit.
+VCC vcc 0 15
+VEE vee 0 -15
+VIN in 0 0
+X1 in out1 vcc vee out1 opamp_behavioral
+RL1 out1 0 2k
+R1 in inn 1k
+R2 out2 inn 10k
+X2 0 inn vcc vee out2 opamp_behavioral
+RL2 out2 0 2k
+X3 in out3 vcc vee out3 opamp_behavioral
+RL3 out3 0 100
+.lib opamp_behavioral.lib
+.dc VIN -15 15 0.05
+.options reltol=1e-6
+.end

@@ -42,10 +42,12 @@ mod dataset;
 mod device;
 pub mod elements;
 mod error;
+pub mod events;
 mod integration;
 mod matrix;
 mod options;
 pub mod solver;
+mod stats;
 mod topology;
 pub mod waveform;
 
@@ -57,6 +59,9 @@ pub use device::{
     Mode, SetupContext, Slot, Solution, Stamper,
 };
 pub use error::SimError;
+pub use events::{Condition, Event, Formula, Rule};
 pub use integration::{Integration, IntegrationMethod, StateHistory};
 pub use num_complex::Complex64;
 pub use options::SimOptions;
+pub use solver::SolverKind;
+pub use stats::Statistics;

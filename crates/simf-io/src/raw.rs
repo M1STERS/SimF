@@ -14,6 +14,7 @@
 
 use std::fmt::Write as _;
 use std::io::{self, Write};
+use std::ops::Range;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -164,6 +165,79 @@ impl RawPlot {
                 RawData::Real(signals.iter().map(|s| s.values.clone()).collect())
             },
         }
+    }
+
+    /// Joins the plots of the runs of a `.step` into one, as LTspice writes them: the
+    /// runs one after another, and the flag `stepped` (even for a single run). The
+    /// plots must have the same variables; the first one gives the title and flags.
+    pub fn stepped(runs: Vec<RawPlot>) -> Result<Self, RawError> {
+        let mismatch = || format_error("the runs of a stepped plot must have the same variables");
+        let mut runs = runs.into_iter();
+        let mut joined = runs
+            .next()
+            .ok_or_else(|| format_error("a stepped plot needs at least one run"))?;
+        for run in runs {
+            if run.variables != joined.variables {
+                return Err(mismatch());
+            }
+            match (&mut joined.data, run.data) {
+                (RawData::Real(columns), RawData::Real(more)) => {
+                    for (column, more) in columns.iter_mut().zip(more) {
+                        column.extend(more);
+                    }
+                }
+                (RawData::Complex(columns), RawData::Complex(more)) => {
+                    for (column, more) in columns.iter_mut().zip(more) {
+                        column.extend(more);
+                    }
+                }
+                _ => return Err(mismatch()),
+            }
+        }
+        if !joined.has_flag("stepped") {
+            let at = joined
+                .flags
+                .iter()
+                .position(|f| f.eq_ignore_ascii_case("nocompression"))
+                .unwrap_or(joined.flags.len());
+            joined.flags.insert(at, "stepped".into());
+        }
+        Ok(joined)
+    }
+
+    /// Puts a real column before the others: LTspice puts the first stepped quantity
+    /// there in a stepped operating point, whose plot has no axis of its own.
+    pub fn with_first_column(mut self, variable: RawVariable, values: Vec<f64>) -> Self {
+        self.variables.insert(0, variable);
+        match &mut self.data {
+            RawData::Real(columns) => columns.insert(0, values),
+            RawData::Complex(columns) => columns.insert(
+                0,
+                values.into_iter().map(|v| Complex64::new(v, 0.0)).collect(),
+            ),
+        }
+        self
+    }
+
+    /// The points of each run of a stepped plot, or all of them for a plot without
+    /// steps. The file does not mark where a run starts; as in LTspice, a new one
+    /// starts wherever the first variable comes back to its first value: the time to
+    /// its start, a sweep to its first value.
+    pub fn runs(&self) -> Vec<Range<usize>> {
+        let points = self.points();
+        if !self.has_flag("stepped") || points == 0 || self.variables.is_empty() {
+            let one_run = 0..points;
+            return vec![one_run];
+        }
+        let first: Vec<f64> = match &self.data {
+            RawData::Real(columns) => columns[0].clone(),
+            RawData::Complex(columns) => columns[0].iter().map(|z| z.re).collect(),
+        };
+        let mut starts: Vec<usize> = std::iter::once(0)
+            .chain((1..points).filter(|&p| first[p] == first[0]))
+            .collect();
+        starts.push(points);
+        starts.windows(2).map(|w| w[0]..w[1]).collect()
     }
 }
 
@@ -574,8 +648,10 @@ pub fn replace_title(bytes: &[u8], title: &str) -> Result<Vec<u8>, RawError> {
     let utf16 = bytes.len() > 1 && bytes[0] != 0 && bytes[1] == 0;
     let (line_end, encoded) = if utf16 {
         let end = bytes
-            .chunks_exact(2)
-            .position(|unit| unit == [b'\n', 0])
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .position(|unit| *unit == [b'\n', 0])
             .map(|units| units * 2 + 2);
         let text = format!("Title: {title}\n");
         (
@@ -591,8 +667,10 @@ pub fn replace_title(bytes: &[u8], title: &str) -> Result<Vec<u8>, RawError> {
     let line_end = line_end.ok_or_else(|| format_error("no header line found"))?;
     let first_line = if utf16 {
         let units: Vec<u16> = bytes[..line_end]
-            .chunks_exact(2)
-            .map(|u| u16::from_le_bytes([u[0], u[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&unit| u16::from_le_bytes(unit))
             .collect();
         String::from_utf16_lossy(&units)
     } else {
@@ -606,7 +684,7 @@ pub fn replace_title(bytes: &[u8], title: &str) -> Result<Vec<u8>, RawError> {
     Ok(out)
 }
 
-/// Formats a time like C's `ctime` (as is usual), in UTC: `Mon Nov  9 20:52:02 2026`.
+/// Formats a time like C's `ctime` (as LTspice does), in UTC: `Mon Nov  9 20:52:02 2026`.
 fn ctime_utc(time: SystemTime) -> String {
     let secs = time.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let days = (secs / 86_400) as i64;
@@ -703,6 +781,7 @@ mod tests {
                 analysis: AnalysisKind::Ac,
                 axis: Some(axis),
                 signals: vec![out, current],
+                events: Vec::new(),
             }
         };
         let plot = RawPlot::from_dataset(&dataset(&[1.0, 10.0, 100.0]), "ac");

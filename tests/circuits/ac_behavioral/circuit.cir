@@ -1,0 +1,10 @@
+* AC: behavioral sources are linearized at the operating point. V(in) is 2 V, so the
+* square has a small-signal gain of 4 and the cubic current a transconductance of 12 mS.
+V1 in 0 DC 2 AC 1
+B1 sq 0 V=V(in)**2
+R1 sq out 1k
+C1 out 0 100n
+B2 0 cu I=1m*V(in)**3
+R2 cu 0 1k
+.ac dec 10 10 100k
+.end

@@ -7,11 +7,20 @@ The goal is a mixed-signal simulator that can also run real microcontroller firm
 components easy to create, use every CPU core and, optionally, the GPU. The models
 follow the published equations and SPICE3 practice.
 
-> **Status: early development.** Phases 1 (linear DC analysis), 2 (transient analysis)
-> and 3 are done. Phase 3 added Newton-Raphson for nonlinear devices; diodes, bipolar
+> **Status: early development.** Phases 1 (linear DC analysis), 2 (transient analysis),
+> 3 and 4 are done. Phase 3 added Newton-Raphson for nonlinear devices; diodes, bipolar
 > transistors, MOSFETs and switches; parameters, subcircuits and included model files;
 > and AC small-signal analysis. SimF solves DC operating points, DC sweeps, transients
-> and frequency responses. Phase 4 (sparse LU, parallel sweeps) comes next. See the
+> and frequency responses. Phase 4 made it faster. It added benchmarks and a sparse
+> solver: a 1,000-unknown inverter chain went from 43 s to 0.44 s. `.step` sweeps run
+> their steps in parallel, 5.65 times faster on 8 cores, and Monte Carlo analysis runs
+> on them. Evaluating devices in parallel was measured and left out: 1.03 to 1.11 times
+> faster on 8 threads, below the 1.2 it had to reach. Phase 5 added the component
+> system: behavioral sources whose formulas SimF differentiates itself, vendor
+> behavioral models such as Texas Instruments' LM358, and components written as TOML
+> files with no Rust, which can have memory (a 555's flip-flop, a relay's armature).
+> SimF ships four, a thermistor, a potentiometer, a 555 and a relay, each checked
+> against the equations it models. Phase 6, the digital engine, comes next. See the
 > [roadmap](docs/src/roadmap.md).
 
 ## What works today
@@ -25,12 +34,33 @@ follow the published equations and SPICE3 practice.
   and `I` sources. The circuit is linearized at its operating point, with the
   small-signal capacitances of every diode and transistor.
 - Parameters and expressions: `.param`, and `{expressions}` wherever a number goes,
-  with arithmetic, `**`, comparisons, `?:`, `if` and the usual functions.
+  with arithmetic, `**`, comparisons, `?:`, `if`, the usual functions, `table`, and
+  user functions (`.func`).
+- Parameter sweeps: `.step` of a parameter, a source or a model parameter (`list`,
+  `lin`, `dec`, `oct`), up to three nested. The runs use every core (`--jobs N` sets
+  how many threads) and give the same results whatever the number of threads. They
+  are saved as one stepped `.raw` file, as LTspice writes them.
+- Monte Carlo analysis: LTspice's random functions (`mc`, `flat`, `gauss`) and those
+  of ngspice and HSPICE (`agauss`, `gauss`, `aunif`, `unif`, `limit`), with
+  `.step param run 1 N 1`. The same netlist gives the same values every time, with
+  any number of threads; `.options seed=N` draws another set.
 - Subcircuits: `.subckt` with default parameters, `X` instances that override them,
   subcircuits and `.model`s defined inside a subcircuit, nested to any depth.
 - Model files: `.include` and `.lib file`, found next to the netlist or in the library
   folders given with `--lib`. UTF-8 and UTF-16 files are read.
 - SPICE2 `POLY` controlled sources (`E`, `G`, `F`, `H`), which vendor macromodels use.
+- Behavioral sources: `B` with `V=` or `I=`, and `E`/`G` with `VALUE=` or `TABLE`, whose
+  value is a formula of node voltages, branch currents and `time`. Their derivatives,
+  which Newton's method and AC analysis need, are computed automatically.
+- PSpice's `VSWITCH` and `ISWITCH` switch models and resistor models (`RES`), so newer
+  vendor models such as Texas Instruments' LMx58B/LM2904B run unchanged.
+- Component files: a component written in TOML, with no Rust, as a list of parts
+  (resistors, capacitors, inductors, sources, switches, diodes, transistors and other
+  components) whose values are formulas. State variables and rules give it memory: a
+  rule fires at the time its condition becomes true, located to a billionth of the
+  simulated time. An `X` line uses `<name>.toml` like a subcircuit. SimF ships `ntc`,
+  `potentiometer`, `timer555` and `relay`; [Writing components](docs/src/components.md)
+  shows how to write your own.
 - The SPICE3 diode: saturation current, emission coefficient, series resistance,
   junction and diffusion capacitance, reverse breakdown.
 - The Gummel-Poon bipolar transistor: Early effect, high injection, leakage currents,
@@ -40,6 +70,9 @@ follow the published equations and SPICE3 practice.
 - Voltage- and current-controlled switches with hysteresis.
 - Newton-Raphson with SPICE3's junction limiting, and gmin and source stepping when a
   DC solution does not converge on its own.
+- Dense and sparse LU solvers (both from faer). The sparse one, with a fill-reducing
+  column order, is the default: it was never measured slower than the dense one, and
+  it handles circuits of tens of thousands of unknowns.
 - Transient analysis with the trapezoidal rule, Gear-2 or Backward Euler, step size
   set by the local truncation error, and source corners hit exactly. No trapezoidal
   ringing after corners.
@@ -102,6 +135,13 @@ AC Analysis (5 points)
     100 kHz  1 V @ 0.00 deg  1.59155 mV @ -89.91 deg  999.999 uA @ -179.91 deg   999.999 uA @ 0.09 deg   999.999 uA @ 0.09 deg
 ```
 
+`--stats` prints, after the results, how much work the simulation did (Newton
+iterations, factorizations, time steps) and where the time went. `--events` prints the
+rules of components that fired, and when (see
+[Writing components](docs/src/components.md#memory-states-and-rules)). `--solver dense` or
+`--solver sparse` forces a linear solver; the default is the sparse one, and the
+results are the same either way.
+
 A netlist's `.include` and `.lib` files are looked up next to it. Give other folders
 with `--lib <dir>`, which can be repeated:
 
@@ -109,13 +149,61 @@ with `--lib <dir>`, which can be repeated:
 cargo run --release -p simf-cli -- run amplifier.cir --lib library/third-party
 ```
 
+An `X` line can name a component file instead of a `.subckt`: `X1 out 0 ntc temp=40`
+uses `ntc.toml`, looked up next to the netlist, then in the `--lib` folders, then among
+the components shipped with SimF. `simf components` lists the components a netlist in
+the current folder can use, and `simf components ntc` shows one's pins and
+parameters:
+
+```text
+ntc: NTC thermistor, B-parameter equation
+  from: shipped with SimF
+  usage: Xname a b ntc [r25=10k] [beta=3950] [temp=25]
+  pins: a b
+  parameters:
+    name  default  unit  range       description
+    r25   10k      ohm   >= 0        Resistance at 25 degC
+    beta  3950     K     >= 0        B constant (B25/85 in most datasheets)
+    temp  25       degC  -55 to 150  Temperature of the thermistor
+```
+
+## Monte Carlo
+
+Random functions give parts a tolerance, and `.step` runs the circuit many times:
+
+```text
+* A divider of two 1 % resistors, 1,000 times
+V1 in 0 1
+R1 in out {mc(1k, 0.01)}
+R2 out 0 {mc(1k, 0.01)}
+.step param run 1 1000 1
+.op
+.end
+```
+
+`mc(1k, 0.01)` is uniform between 990 Ω and 1,010 Ω. `agauss(1k, 10, 3)` is normal
+around 1 kΩ, with 10 Ω at three sigma. The page
+[Differences from LTspice](docs/src/ltspice-compat.md#monte-carlo-functions) lists
+every function. Values are drawn as follows:
+
+- **A `.param` holding a random function** is drawn once per run, so all its uses
+  share the value. That's how parts that vary together are written.
+- **A function in an element's `{}`** draws that element's own value.
+- **Each subcircuit instance** draws its own parameters.
+
+Save the runs with `--csv` and compute statistics from it: each row starts with its
+run's step values. The runs give the same values every time SimF runs them, so a
+result can be reproduced; `.options seed=N` draws another set.
+
 ## Component libraries
 
 SimF has three kinds of component models:
 
 1. **Built-in:** the devices of the engine (`simf-core` and `simf-devices`).
-2. **Written for SimF** by its users and developers, such as the op-amp macromodel in
-   `tests/models/opamp_boyle.lib`. These ship with SimF.
+2. **Written for SimF** by its users and developers: component files such as those in
+   `library/components/` (see [Writing components](docs/src/components.md)), and
+   SPICE models such as the op-amp macromodel in `tests/models/opamp_boyle.lib`.
+   The components in `library/components/` ship with SimF, built into the program.
 3. **Third-party:** models published by component vendors. SimF does not ship them,
    because their licences differ and most do not allow redistribution. You download
    the files you need from the vendor and put them in `library/third-party/`, whose
@@ -128,14 +216,30 @@ SimF has three kinds of component models:
 | --- | --- |
 | `crates/simf-core` | The engine: circuit model, MNA equations, solvers, analyses, ideal elements |
 | `crates/simf-devices` | Semiconductor models: SPICE3 diode, Gummel-Poon BJT, level-1 MOSFET, switches |
-| `crates/simf-netlist` | SPICE netlist parser (parameters, subcircuits, included files) and runner |
+| `crates/simf-netlist` | SPICE netlist parser (parameters, subcircuits, included files, component instances) and runner |
+| `crates/simf-expr` | The expression language: parameters, formulas and their derivatives |
+| `crates/simf-components` | Component files: components written in TOML, read and checked |
 | `crates/simf-io` | `.raw` (LTspice/ngspice) reader and writer, CSV output |
 | `crates/simf-cli` | The `simf` command-line tool |
-| `xtask` | Developer tasks |
+| `crates/simf-bench` | Generated circuits of any size, and the benchmarks |
+| `xtask` | Developer tasks: `bench`, `check-docs` |
 | `tests/circuits` | Test circuits |
 | `tests/models` | Model files written for SimF that test circuits include |
+| `library/components` | The component files shipped with SimF (built into the program) |
 | `library/third-party` | Where you put vendor models you download (not in the repository) |
 | `docs` | Design documentation (mdBook) |
+
+## Benchmarks
+
+```sh
+cargo xtask bench           # every benchmark; prints a Markdown table
+cargo xtask bench --quick   # fewer samples, about 40 seconds
+```
+
+The benchmarks simulate generated circuits (resistor grids, RC and diode ladders,
+CMOS inverter chains and ring oscillators, op-amp chains) of increasing size. See
+[docs/src/performance.md](docs/src/performance.md) for the circuits and the current
+numbers.
 
 ## Contributing
 

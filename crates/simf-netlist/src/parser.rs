@@ -7,7 +7,7 @@ use crate::ast::{
     Analysis, AnalysisCommand, Element, ElementKind, InitialCondition, InitialTarget, ModelDef,
     Netlist, OptionEntry, PolyControls, PolyOutput, SourceSpec, SwitchControl, WaveformSpec,
 };
-use crate::value::parse_value;
+use simf_expr::parse_value;
 
 /// A syntax error, or a feature the parser does not support yet.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,7 +22,7 @@ pub struct ParseError {
 }
 
 impl ParseError {
-    fn new(line: usize, message: impl Into<String>) -> Self {
+    pub(crate) fn new(line: usize, message: impl Into<String>) -> Self {
         Self {
             line,
             file: None,
@@ -234,10 +234,15 @@ pub(crate) fn parse_element(line: &Line) -> Result<Element, ParseError> {
 
     let kind = match letter {
         'r' => {
-            // `R1 a b 1k` or `R1 a b R=1k`
+            // `R1 a b 1k`, `R1 a b R=1k`, or PSpice's `R1 a b model 1k`
+            let mut model = None;
             let value = match t.get(3..).unwrap_or_default() {
                 [v] => v,
                 [key, eq, v] if key.eq_ignore_ascii_case("r") && eq == "=" => v,
+                [name, v] if parse_value(name).is_none() && parse_value(v).is_some() => {
+                    model = Some(name.clone());
+                    v
+                }
                 [] => {
                     return Err(ParseError::new(
                         line.number,
@@ -255,6 +260,7 @@ pub(crate) fn parse_element(line: &Line) -> Result<Element, ParseError> {
                 p: node(1),
                 n: node(2),
                 resistance: number(line, value, "resistance")?,
+                model,
             }
         }
         'c' => {
@@ -697,7 +703,7 @@ pub(crate) fn parse_model(line: &Line) -> Result<ModelDef, ParseError> {
     };
     let kind = kind.to_ascii_lowercase();
     match kind.as_str() {
-        "d" | "sw" | "csw" | "npn" | "pnp" | "nmos" | "pmos" => {}
+        "d" | "sw" | "csw" | "vswitch" | "iswitch" | "res" | "npn" | "pnp" | "nmos" | "pmos" => {}
         _ => return Err(unsupported(line, &format!("`{kind}` models are"))),
     }
     let mut rest = &t[3..];
@@ -908,13 +914,19 @@ fn waveform(line: &Line, function: &str, args: Vec<f64>) -> Result<WaveformSpec,
             WaveformSpec::Exponential(args)
         }
         _ => {
-            if args.is_empty() || args.len() % 2 != 0 {
+            if args.is_empty() || !args.len().is_multiple_of(2) {
                 return Err(ParseError::new(
                     line.number,
                     format!("PWL needs (time, value) pairs, found {} values", args.len()),
                 ));
             }
-            WaveformSpec::PiecewiseLinear(args.chunks_exact(2).map(|p| (p[0], p[1])).collect())
+            WaveformSpec::PiecewiseLinear(
+                args.as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|&[t, v]| (t, v))
+                    .collect(),
+            )
         }
     })
 }
@@ -1081,7 +1093,7 @@ pub(crate) fn parse_command(
         ".noise" | ".tf" => {
             return Err(unsupported(line, &format!("`{command}` is")));
         }
-        ".func" | ".global" => {
+        ".global" => {
             return Err(unsupported(line, &format!("`{command}` is")));
         }
         ".step" | ".meas" | ".measure" | ".four" | ".temp" | ".save" => {
@@ -1198,7 +1210,8 @@ V6 g 0 3
             &ElementKind::Resistor {
                 p: "in".into(),
                 n: "out".into(),
-                resistance: 1e3
+                resistance: 1e3,
+                model: None
             }
         );
         assert_eq!(n.elements[1].line, 4);
@@ -1207,7 +1220,8 @@ V6 g 0 3
             &ElementKind::Resistor {
                 p: "OUT".into(),
                 n: "0".into(),
-                resistance: 2e3
+                resistance: 2e3,
+                model: None
             }
         );
         assert_eq!(
@@ -1505,7 +1519,11 @@ V3 d 0 PWL(0 0 1m 1 2m 1)
             ("t\nR1 a 0 abc\n", 2, "expected a number"),
             ("t\n\nR1 a 0 {R}\n", 3, "the parameter `R` is not defined"),
             ("t\nX1 a 0 amp\n", 2, "there is no `.subckt amp`"),
-            ("t\n.func f(x) {2*x}\n", 2, "`.func` is not supported yet"),
+            (
+                "t\n.func f(x, x) {2*x}\n",
+                2,
+                "the argument `x` appears twice",
+            ),
             ("t\n.global vdd\n", 2, "`.global` is not supported yet"),
             ("t\nR1 a 0 1k tc1=0.1\n", 2, "resistor parameters"),
             ("t\nC1 a 0 1u Rser=1\n", 2, "capacitor parameter `rser`"),
@@ -1562,11 +1580,11 @@ V3 d 0 PWL(0 0 1m 1 2m 1)
             ),
             ("t\n.tf V(out) V1\n", 2, "`.tf` is not supported yet"),
             ("t\nV1 a 0 1 Rser=1\n", 2, "source parameter `Rser`"),
-            ("t\nE1 a 0 value={V(b)*2}\n", 2, "behavioral sources"),
+            ("t\nE1 a 0 value={V(b)*nope}\n", 2, "`nope` is not defined"),
             (
                 "t\nE1 a 0 table=(0,0) (1,1)\n",
                 2,
-                "`table` controlled sources",
+                "TABLE {expression} = (x1,y1)",
             ),
             ("t\nE1 a 0 b 0\n", 2, "too few fields"),
             ("t\nE1 a 0 b 0 1 2\n", 2, "unexpected `2`"),

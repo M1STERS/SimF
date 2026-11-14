@@ -1,17 +1,22 @@
 use simf_core::elements::{
-    Capacitor, Cccs, Ccvs, CurrentSource, Inductor, MutualInductance, PolyInputs, PolySource,
-    Resistor, Vccs, Vcvs, VoltageSource,
+    Behavioral, Capacitor, Cccs, Ccvs, CurrentSource, Inductor, MutualInductance, PolyInputs,
+    PolySource, Quantity, Resistor, StateSwitch, Vccs, Vcvs, VoltageSource,
 };
 
-use simf_core::{Circuit, Dataset, Device, IntegrationMethod, SimError, SimOptions, Simulator};
-use simf_devices::{Bjt, Diode, MosGeometry, Mosfet, Switch, SwitchKind};
+use simf_core::{
+    Circuit, Condition, Dataset, Device, Formula, IntegrationMethod, Rule, SimError, SimOptions,
+    Simulator, SolverKind, Statistics,
+};
+use simf_devices::{Bjt, Diode, MosGeometry, Mosfet, SmoothSwitch, Switch, SwitchKind};
 
 use crate::ast::{
-    AnalysisCommand, ElementKind, InitialTarget, Netlist, PolyControls, PolyOutput, SwitchControl,
+    AnalysisCommand, ElementKind, InitialTarget, Netlist, PolyControls, PolyOutput, RuleDef,
+    SwitchControl,
 };
 use crate::models::Models;
-use crate::value::parse_value;
+use crate::step::Step;
 use crate::waveform::WaveformDefaults;
+use simf_expr::{Input, Tape, parse_value};
 
 /// An element that parsed fine but is invalid, such as a zero-ohm resistor or a
 /// duplicate name.
@@ -54,16 +59,66 @@ pub enum RunError {
         /// Why it failed.
         error: SimError,
     },
+    /// A `.step` line names something it cannot step.
+    #[error("line {line}: `.step {target}`: {reason}")]
+    InvalidStep {
+        /// Line of the `.step`.
+        line: usize,
+        /// What it steps, as written.
+        target: String,
+        /// Why it cannot.
+        reason: String,
+    },
+    /// One run of a `.step` failed. With several failing runs, this is the first one in
+    /// step order, whichever thread finished first.
+    #[error("step {step}: {error}")]
+    Stepped {
+        /// The step values of the run, such as `r=1000 vcc=5`.
+        step: String,
+        /// Why it failed.
+        error: Box<RunError>,
+    },
+    /// Evaluating the netlist again with a stepped parameter's value failed, as when
+    /// an expression divides by it and it is zero.
+    #[error(transparent)]
+    Parse(#[from] crate::ParseError),
+    /// The threads that run the steps of a `.step` could not be started.
+    #[error("cannot start the threads that run the steps: {0}")]
+    Threads(String),
 }
 
 /// The results of [`simulate`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct Simulation {
+    /// The netlist's `.step` lines; none without `.step`.
+    pub steps: Vec<Step>,
+    /// One run per combination of step values, in order: the first `.step` line
+    /// changes fastest. A netlist without `.step` has one run.
+    pub runs: Vec<Run>,
+    /// Things that did not stop the simulation but were probably not meant, such as an
+    /// `ic=` that does not apply because `.tran` has no `uic`. Each appears once, even
+    /// when several runs found it.
+    pub warnings: Vec<String>,
+    /// The work the analyses did: iterations, factorizations and where the time went,
+    /// added up over the runs.
+    pub statistics: Statistics,
+}
+
+/// The results of one run: one value for each `.step` line.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Run {
+    /// The name of what each `.step` line changes (see [`crate::StepTarget::name`]) and its
+    /// value in this run, in the order of [`Simulation::steps`].
+    pub step: Vec<(String, f64)>,
     /// One dataset per analysis, in file order.
     pub datasets: Vec<Dataset>,
-    /// Things that did not stop the simulation but were probably not meant, such as an
-    /// `ic=` that does not apply because `.tran` has no `uic`.
-    pub warnings: Vec<String>,
+}
+
+impl Run {
+    /// The step values, as `r=1000 vcc=5`; empty without `.step`.
+    pub fn label(&self) -> String {
+        crate::step::label(&self.step)
+    }
 }
 
 impl Netlist {
@@ -72,6 +127,14 @@ impl Netlist {
         let defaults = self.waveform_defaults();
         let models = Models::read(&self.models)?;
         let mut circuit = Circuit::new();
+        for state in &self.states {
+            circuit
+                .add_state(&state.name, state.initial)
+                .map_err(|error| BuildError {
+                    line: state.line,
+                    error,
+                })?;
+        }
         for element in &self.elements {
             let device = self.build_device(
                 &mut circuit,
@@ -86,6 +149,13 @@ impl Netlist {
                     line: element.line,
                     error,
                 })?;
+        }
+        for rule in &self.rules {
+            let built = build_rule(&mut circuit, rule).and_then(|r| circuit.add_rule(r));
+            built.map_err(|error| BuildError {
+                line: rule.line,
+                error,
+            })?;
         }
         Ok(circuit)
     }
@@ -178,8 +248,17 @@ impl Netlist {
     ) -> Result<Box<dyn Device>, SimError> {
         let mut node = |n: &str| circuit.node(n);
         Ok(match kind {
-            ElementKind::Resistor { p, n, resistance } => {
-                Box::new(Resistor::new(name, node(p), node(n), *resistance)?)
+            ElementKind::Resistor {
+                p,
+                n,
+                resistance,
+                model,
+            } => {
+                let resistance = match model {
+                    Some(model) => models.resistor(name, model)?.resistance(*resistance),
+                    None => *resistance,
+                };
+                Box::new(Resistor::new(name, node(p), node(n), resistance)?)
             }
             ElementKind::Capacitor {
                 p,
@@ -286,6 +365,41 @@ impl Netlist {
                 model,
                 on,
             } => {
+                let kind = match control {
+                    SwitchControl::Voltage { .. } => SwitchKind::Voltage,
+                    SwitchControl::Current(_) => SwitchKind::Current,
+                };
+                // PSpice's VSWITCH and ISWITCH: no state, so no `on`.
+                if let Some(smooth) = models.smooth_switch(model, kind) {
+                    if *on {
+                        return Err(SimError::InvalidParameter {
+                            device: name.to_string(),
+                            reason: format!(
+                                "a switch with the {} model `{model}` has no initial state; remove `on`",
+                                match kind {
+                                    SwitchKind::Voltage => "VSWITCH",
+                                    SwitchKind::Current => "ISWITCH",
+                                }
+                            ),
+                        });
+                    }
+                    return Ok(Box::new(match control {
+                        SwitchControl::Voltage { p: cp, n: cn } => {
+                            SmoothSwitch::voltage_controlled(
+                                name,
+                                (node(p), node(n)),
+                                (node(cp), node(cn)),
+                                smooth,
+                            )?
+                        }
+                        SwitchControl::Current(source) => SmoothSwitch::current_controlled(
+                            name,
+                            (node(p), node(n)),
+                            source,
+                            smooth,
+                        )?,
+                    }));
+                }
                 let switch = match control {
                     SwitchControl::Voltage { p: cp, n: cn } => Switch::voltage_controlled(
                         name,
@@ -392,6 +506,55 @@ impl Netlist {
                     coefficients,
                 )?)
             }
+            ElementKind::Behavioral {
+                p,
+                n,
+                output,
+                formula,
+            } => {
+                let invalid = |reason: String| SimError::InvalidParameter {
+                    device: name.to_string(),
+                    reason,
+                };
+                let tape = Tape::compile(formula).map_err(invalid)?;
+                let mut quantities = Vec::with_capacity(tape.inputs().len());
+                for input in tape.inputs() {
+                    quantities.push(match input {
+                        Input::Voltage(n) => Quantity::Voltage(node(n)),
+                        Input::Current(device) => Quantity::Current(device.clone()),
+                        Input::Time => Quantity::Time,
+                        // Only the formulas of components read states.
+                        Input::State(state) => Quantity::State(state.clone()),
+                    });
+                }
+                let output = match output {
+                    PolyOutput::Voltage => simf_core::elements::PolyOutput::Voltage,
+                    PolyOutput::Current => simf_core::elements::PolyOutput::Current,
+                };
+                Box::new(Behavioral::new(
+                    name,
+                    (node(p), node(n)),
+                    output,
+                    tape,
+                    quantities,
+                )?)
+            }
+            ElementKind::StateSwitch {
+                p,
+                n,
+                closed,
+                ron,
+                roff,
+            } => {
+                let nodes = (node(p), node(n));
+                let closed = Formula::from_expr(closed, circuit).map_err(|reason| {
+                    SimError::InvalidParameter {
+                        device: name.to_string(),
+                        reason,
+                    }
+                })?;
+                Box::new(StateSwitch::new(name, nodes, closed, *ron, *roff)?)
+            }
         })
     }
 
@@ -473,6 +636,23 @@ impl Netlist {
     }
 }
 
+/// The engine's rule for a component's rule.
+fn build_rule(circuit: &mut Circuit, rule: &RuleDef) -> Result<Rule, SimError> {
+    let invalid = |reason: String| SimError::InvalidRule {
+        name: rule.name.clone(),
+        reason,
+    };
+    let trigger = Condition::from_expr(&rule.trigger, circuit).map_err(invalid)?;
+    let mut built = Rule::new(&rule.name, trigger)?;
+    for guard in &rule.guards {
+        built = built.with_guard(Condition::from_expr(guard, circuit).map_err(invalid)?);
+    }
+    for (state, value) in &rule.set {
+        built = built.with_assignment(state, Formula::from_expr(value, circuit).map_err(invalid)?);
+    }
+    Ok(built)
+}
+
 /// Splits the fields of `Qname c b e [s] model [area]` into the nodes, the model name
 /// and the area text. As in SPICE3, the fourth field is the model if a BJT `.model` has
 /// that name, and the substrate node otherwise.
@@ -500,14 +680,53 @@ fn split_bjt_fields<'a>(
     }
 }
 
-/// Builds the circuit and runs every analysis in file order.
+/// Settings of a run that are not part of the netlist. They change how a simulation is
+/// computed, not its results.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RunSettings {
+    /// The linear solver.
+    pub solver: SolverKind,
+    /// How many threads run the steps of a `.step`. `None` runs them on the current
+    /// [rayon](https://docs.rs/rayon) thread pool, which by default has one thread per
+    /// logical core. The results do not depend on it.
+    pub jobs: Option<usize>,
+}
+
+/// Builds the circuit and runs every analysis in file order, once per combination of
+/// `.step` values.
 pub fn simulate(netlist: &Netlist) -> Result<Simulation, RunError> {
+    simulate_with(netlist, &RunSettings::default())
+}
+
+/// [`simulate`], with settings that are not part of the netlist.
+pub fn simulate_with(netlist: &Netlist, settings: &RunSettings) -> Result<Simulation, RunError> {
+    if !netlist.steps.is_empty() {
+        return crate::step::run(netlist, settings);
+    }
+    let (datasets, warnings, statistics) = run_once(netlist, settings)?;
+    Ok(Simulation {
+        steps: Vec::new(),
+        runs: vec![Run {
+            step: Vec::new(),
+            datasets,
+        }],
+        warnings,
+        statistics,
+    })
+}
+
+/// The results of one run: one dataset per analysis, the warnings and the statistics.
+pub(crate) type Results = (Vec<Dataset>, Vec<String>, Statistics);
+
+/// Builds the circuit and runs every analysis once, whatever the `.step` lines say.
+pub(crate) fn run_once(netlist: &Netlist, settings: &RunSettings) -> Result<Results, RunError> {
     let circuit = netlist.build()?;
     netlist.check_initial_currents()?;
     if netlist.analyses.is_empty() {
         return Err(RunError::NoAnalysis);
     }
-    let options = netlist.sim_options()?;
+    let mut options = netlist.sim_options()?;
+    options.solver = settings.solver;
     let mut simulator = Simulator::with_options(circuit, options).map_err(RunError::Circuit)?;
     let nodesets: Vec<(String, f64)> = netlist
         .nodesets
@@ -556,19 +775,20 @@ pub fn simulate(netlist: &Netlist) -> Result<Simulation, RunError> {
             })
         })
         .collect::<Result<_, _>>()?;
-    Ok(Simulation {
-        datasets,
-        warnings: netlist.warnings(),
-    })
+    Ok((datasets, netlist.warnings(), *simulator.stats()))
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::{RunError, parse, simulate};
-    use simf_core::{Dataset, IntegrationMethod, SimError};
+    use crate::{RunError, RunSettings, parse, simulate, simulate_with};
+    use simf_core::{Dataset, IntegrationMethod, SimError, SolverKind};
 
     fn run(source: &str) -> Vec<Dataset> {
-        simulate(&parse(source).unwrap()).unwrap().datasets
+        simulate(&parse(source).unwrap())
+            .unwrap()
+            .runs
+            .remove(0)
+            .datasets
     }
 
     #[test]
@@ -598,6 +818,46 @@ mod tests {
     }
 
     #[test]
+    fn transients_with_femtosecond_steps_converge_with_both_solvers() {
+        // A regression test: the inverter of the `cmos_inverter` test circuit with a
+        // maximum step of 0.1 ps. The first step is then 1e-18 s, where its 50 fF load
+        // is a conductance of 1e5 S and the supply current is the difference of terms
+        // of about 1e5 A: rounding alone moves it by 1e-11 A, more than abstol. Newton
+        // used to fail on that noise ("time step too small").
+        let source = "t
+VDD dd 0 5
+VIN in 0 PULSE(0 5 50p 20p 20p 1 2)
+MP out in dd dd PM L=1u W=20u AD=40p AS=40p PD=24u PS=24u
+MN out in 0 0 NM L=1u W=8u AD=16p AS=16p PD=12u PS=12u
+CL out 0 50f
+.model PM PMOS(LEVEL=1 VTO=-0.8 KP=50u GAMMA=0.5 PHI=0.7 LAMBDA=0.05 RSH=20 IS=1e-14 PB=0.8 CGSO=2e-10 CGDO=2e-10 CGBO=1e-10 CJ=3e-4 MJ=0.5 CJSW=1.5e-9 MJSW=0.33 FC=0.5)
+.model NM NMOS(LEVEL=1 VTO=0.7 KP=110u GAMMA=0.4 PHI=0.65 LAMBDA=0.04 RSH=20 IS=1e-14 PB=0.8 CGSO=2e-10 CGDO=2e-10 CGBO=1e-10 CJ=2e-4 MJ=0.5 CJSW=1e-9 MJSW=0.33 FC=0.5)
+.tran 0 150p 0 0.1p
+.options reltol=1e-5 method=gear
+";
+        let netlist = parse(source).unwrap();
+        for solver in [SolverKind::Dense, SolverKind::Sparse] {
+            let simulation = simulate_with(
+                &netlist,
+                &RunSettings {
+                    solver,
+                    ..RunSettings::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{solver:?}: {e}"));
+            let out = &simulation.runs[0].datasets[0]
+                .signal("V(out)")
+                .unwrap()
+                .values;
+            // The input has risen by the end, so the output has fallen.
+            assert!(
+                out[0] > 4.99 && *out.last().unwrap() < 0.5,
+                "{solver:?}: {out:?}"
+            );
+        }
+    }
+
+    #[test]
     fn ac_analysis_of_a_netlist() {
         // An RC low-pass with its corner at 1 kHz, inside a subcircuit with parameters;
         // the sweep is an expression too.
@@ -613,7 +873,7 @@ X1 in out lowpass
 ";
         let simulation = simulate(&parse(source).unwrap()).unwrap();
         assert!(simulation.warnings.is_empty(), "{:?}", simulation.warnings);
-        let ds = &simulation.datasets[0];
+        let ds = &simulation.runs[0].datasets[0];
         assert_eq!(ds.analysis, simf_core::AnalysisKind::Ac);
         let frequency = &ds.axis.as_ref().unwrap().values;
         assert_eq!(frequency.len(), 3);
@@ -630,8 +890,11 @@ X1 in out lowpass
 
         // AC and other analyses in one netlist.
         let both = simulate(&parse(&format!("{source}.op\n")).unwrap()).unwrap();
-        assert_eq!(both.datasets.len(), 2);
-        assert_eq!(both.datasets[1].signal("V(out)").unwrap().values, vec![2.0]);
+        assert_eq!(both.runs[0].datasets.len(), 2);
+        assert_eq!(
+            both.runs[0].datasets[1].signal("V(out)").unwrap().values,
+            vec![2.0]
+        );
     }
 
     #[test]
@@ -645,7 +908,7 @@ X1 in out lowpass
             "{:?}",
             simulation.warnings
         );
-        let out = simulation.datasets[0].signal("V(out)").unwrap();
+        let out = simulation.runs[0].datasets[0].signal("V(out)").unwrap();
         assert!(out.values.iter().all(|&v| v == 0.0), "{out:?}");
     }
 
@@ -914,7 +1177,7 @@ X1 in out lowpass
         assert!(err.contains("`lser` is not a SPICE3"), "{err}");
         let err = error("t\nV1 c 0 1\nS1 c 0 c 0 wmod\n.model wmod CSW\n.op\n");
         assert!(
-            err.contains("is a CSW model, but S1 needs a SW model"),
+            err.contains("is a CSW model, but S1 needs a SW or VSWITCH model"),
             "{err}"
         );
         let err = error("t\nV1 c 0 1\nW1 c 0 Vnone wmod\n.model wmod CSW\n.op\n");

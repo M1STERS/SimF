@@ -6,24 +6,31 @@ default-members = ["crates/*"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.88"
 license = "GPL-3.0-or-later"
 authors = ["SimF contributors"]
 description = "An open-source mixed-signal electronics simulator with microcontroller co-simulation"
 
 [workspace.dependencies]
 # Internal crates
+simf-components = { path = "crates/simf-components" }
 simf-core = { path = "crates/simf-core" }
 simf-devices = { path = "crates/simf-devices" }
+simf-expr = { path = "crates/simf-expr" }
 simf-io = { path = "crates/simf-io" }
 simf-netlist = { path = "crates/simf-netlist" }
 
 # Third-party crates
 anyhow = "1.0"
 clap = { version = "4.6", features = ["derive"] }
+# Benchmarks only.
+criterion = { version = "0.7.0", default-features = false, features = ["cargo_bench_support"] }
 faer = { version = "0.24", default-features = false, features = ["std", "linalg"] }
 num-complex = "0.4"
+# Runs the steps of a `.step` in parallel, on a thread pool local to each simulation.
+rayon = "1.10"
 serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
 thiserror = "2.0"
 toml = "1.2"
 
@@ -39,4 +46,11 @@ debug = "line-tables-only"
 
 [profile.dev.package.faer]
 # Linear algebra is far too slow unoptimized; keep it fast even in debug builds.
+opt-level = 3
+
+[profile.dev.package.simf-core]
+# faer's solvers are generic, so their code is compiled in simf-core, which calls
+# them: unoptimized there, the dense LU of a 275-unknown circuit took 44 ms and the
+# tests that run every test circuit 3 minutes. The tests (whose profile inherits this one)
+# now take seconds. Comment this out to step through simf-core in a debugger.
 opt-level = 3

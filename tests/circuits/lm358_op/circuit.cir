@@ -1,0 +1,18 @@
+* Vendor op-amp model (TI LMx58B/LM2904B, not shipped): an inverting amplifier with gain
+* -10 on +-15 V, and a follower on a single 5 V supply.
+* lmx58b_lm2904b.lib is Texas Instruments' model; see library/third-party/README.md.
+VCC vcc 0 15
+VEE vee 0 -15
+VIN in 0 0.5
+R1 in inn 1k
+R2 out inn 10k
+X1 0 inn vcc vee out LMX58B_LM2904B
+RL out 0 2k
+V5 v5 0 5
+VIN2 in2 0 1
+X2 in2 out2 v5 0 out2 LMX58B_LM2904B
+RL2 out2 0 10k
+.lib lmx58b_lm2904b.lib
+.op
+.options reltol=1e-6
+.end

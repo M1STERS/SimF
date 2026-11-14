@@ -1,4 +1,9 @@
+use std::sync::Arc;
+
 use simf_core::{AcSweep, DcSweep, Transient};
+
+use crate::elaborate::Source;
+use crate::step::Step;
 
 /// A parsed netlist, before it becomes a [`simf_core::Circuit`].
 #[derive(Debug, Clone, PartialEq)]
@@ -17,6 +22,45 @@ pub struct Netlist {
     pub nodesets: Vec<InitialCondition>,
     /// `.model` definitions in file order.
     pub models: Vec<ModelDef>,
+    /// `.step` lines in file order; the first one changes fastest.
+    pub steps: Vec<Step>,
+    /// The state variables of the component instances, in file order.
+    pub states: Vec<StateDef>,
+    /// The rules of the component instances, in file order.
+    pub rules: Vec<RuleDef>,
+    /// The netlist as read, before its parameters were evaluated: a stepped parameter
+    /// evaluates them again for each run.
+    pub(crate) source: Option<Arc<Source>>,
+    /// Whether evaluating the netlist drew random numbers (Monte Carlo functions), so
+    /// that every run of a `.step` evaluates it again with the run's own numbers.
+    pub(crate) random: bool,
+}
+
+/// A state variable of a component instance (see `simf_core::events`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct StateDef {
+    /// The line of the instance that has it.
+    pub line: usize,
+    /// Its name in the flat circuit, such as `X1:q`.
+    pub name: String,
+    /// Its value when an analysis starts.
+    pub initial: f64,
+}
+
+/// A rule of a component instance: when `trigger` becomes true while every guard holds,
+/// it sets states.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RuleDef {
+    /// The line of the instance that has it.
+    pub line: usize,
+    /// Its name in the flat circuit, such as `X1:rise`.
+    pub name: String,
+    /// The trigger, a comparison, folded like a behavioral source's formula.
+    pub trigger: simf_expr::Expr,
+    /// The comparisons that must hold for it to fire.
+    pub guards: Vec<simf_expr::Expr>,
+    /// The states it sets (names in the flat circuit) and their new values.
+    pub set: Vec<(String, simf_expr::Expr)>,
 }
 
 /// A `.model` definition: `.model name type(param=value ...)`.
@@ -98,8 +142,10 @@ pub enum ElementKind {
         p: String,
         /// Second node.
         n: String,
-        /// Ohms.
+        /// Ohms, before a model scales it.
         resistance: f64,
+        /// A `RES` model (`Rname p n model value`), which scales the value.
+        model: Option<String>,
     },
     /// `Cname p n value [ic=v]`
     Capacitor {
@@ -261,9 +307,37 @@ pub enum ElementKind {
         /// The coefficients, in SPICE2's order.
         coefficients: Vec<f64>,
     },
+    /// `Bname n+ n- V=formula` or `I=formula`, and `E`/`G` with `VALUE={formula}` or
+    /// `TABLE {formula} = (x1,y1) ...`.
+    Behavioral {
+        /// Positive output node.
+        p: String,
+        /// Negative output node.
+        n: String,
+        /// Whether the formula sets the voltage (`B V=`, `E`) or the current (`B I=`,
+        /// `G`).
+        output: PolyOutput,
+        /// The formula, folded: its parameters are numbers, and the nodes and devices it
+        /// reads have their names in the flat circuit.
+        formula: simf_expr::Expr,
+    },
+    /// A switch of a component, closed while a formula of state variables is true
+    /// (above 0.5).
+    StateSwitch {
+        /// First node.
+        p: String,
+        /// Second node.
+        n: String,
+        /// When it is closed: a formula of state variables (names in the flat circuit).
+        closed: simf_expr::Expr,
+        /// Ohms when closed.
+        ron: f64,
+        /// Ohms when open.
+        roff: f64,
+    },
 }
 
-/// What a polynomial source produces.
+/// What a controlled source produces, whether a polynomial or a formula gives it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PolyOutput {
     /// A voltage between its nodes (`E`, `H`).

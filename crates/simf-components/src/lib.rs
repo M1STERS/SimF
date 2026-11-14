@@ -1,0 +1,67 @@
+//! # simf-components
+//!
+//! Components written as files instead of Rust: a TOML file lists a component's pins,
+//! parameters and parts, and the netlist uses it like a subcircuit:
+//! `X1 in out ntc r25=10k temp=40`.
+//!
+//! ```toml
+//! format = 1
+//!
+//! [component]
+//! name = "ntc"
+//! description = "NTC thermistor, B-parameter equation"
+//! pins = ["a", "b"]
+//!
+//! [parameters]
+//! r25  = { default = "10k", unit = "ohm", min = 0 }
+//! beta = { default = 3950,  unit = "K" }
+//! temp = { default = 25,    unit = "degC", min = -55, max = 150 }
+//!
+//! [[resistor]]
+//! name = "r"
+//! between = ["a", "b"]
+//! value = "r25 * exp(beta * (1/(temp + 273.15) - 1/298.15))"
+//! ```
+//!
+//! This crate reads such files ([`ComponentDef::parse`]) and finds them
+//! ([`Library`]). Every check that does not depend on how the component is used is
+//! made here, and every error names the file, the line and the key. Turning a
+//! component into the elements of a circuit is the netlist's job (`simf-netlist`),
+//! because it needs the caller's parameter values.
+//!
+//! ## What a file holds
+//!
+//! - `format = 1`, the version of the format.
+//! - `[component]`: `name` (the file must be called `<name>.toml`), `description`,
+//!   `pins` in the order an `X` line connects them, and `nodes`, the internal nodes.
+//! - `[parameters]`: each a default (`r = "1k"`), or a table with `default`, `unit`,
+//!   `min`, `max` and `description`. Defaults may use the other parameters.
+//! - Parts, each a `[[kind]]` table with a `name`: `resistor`, `capacitor`,
+//!   `inductor`, `voltage_source`, `current_source` and `switch` connect `between`
+//!   two nodes; `diode`, `npn`, `pnp`, `nmos` and `pmos` name their terminals and take
+//!   an inline `model`; a `subcomponent` uses another component file.
+//! - Memory: `[state]` gives state variables their initial values, and each `[[when]]`
+//!   rule sets states (`set`) when its trigger (`if`) becomes true while the conditions
+//!   in `while` hold.
+//!
+//! ## Formulas
+//!
+//! Values are numbers or formulas in quotes, in SimF's expression language. What a
+//! formula may read depends on its key:
+//!
+//! | Key | May read |
+//! | --- | --- |
+//! | parameter defaults, state initial values, `capacitor`/`inductor` values and `ic`, `ron`, `roff`, models, MOSFET `l`/`w`, a subcomponent's parameters | parameters |
+//! | a switch's `closed` | parameters and states |
+//! | `resistor`, `voltage_source` and `current_source` values, `if`, `while`, `set` | parameters, states, `time`, `V(node)`, `V(a, b)` and `I(part)` of a voltage source or an inductor |
+//!
+//! A node is a pin, an internal node or `0` (ground).
+
+mod def;
+mod error;
+mod library;
+mod read;
+
+pub use def::{ComponentDef, Origin, Parameter, Part, PartKind, Polarity, Rule, State, Text};
+pub use error::ComponentError;
+pub use library::{Library, SHIPPED, Shipped};

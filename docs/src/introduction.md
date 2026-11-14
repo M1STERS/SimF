@@ -11,7 +11,8 @@ simulation engine rather than wrapping SPICE, and aims to:
 - use all CPU cores, plus the GPU for rendering and for batched runs on machines that
   have one,
 
-This book explains how SimF is built and how to work on it:
+This book explains how to extend SimF, how it is built and how to work on it:
 
+- [Writing components](components.md): new parts as TOML files, with no Rust.
 - [Architecture](architecture.md): the engine's design and the main abstractions.
 - [Roadmap](roadmap.md): the phases of the project and their exit criteria.

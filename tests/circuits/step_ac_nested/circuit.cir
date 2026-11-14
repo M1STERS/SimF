@@ -1,0 +1,9 @@
+* AC: series RLC with two nested steps, the resistance (inner) and the capacitance (outer)
+V1 in 0 AC 1
+L1 in a 1m Rser=2
+C1 a b {c}
+R1 b 0 {r}
+.step param r list 10 100
+.step lin param c 0.5u 1.5u 0.5u
+.ac oct 12 500 64k
+.end

@@ -1,5 +1,7 @@
 use num_complex::Complex64;
 
+use crate::Event;
+
 /// The kind of analysis that produced a [`Dataset`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AnalysisKind {
@@ -128,6 +130,10 @@ pub struct Dataset {
     /// The dependent signals, all with the same length as the axis. In an AC analysis
     /// they are complex; the axis (the frequency) is real.
     pub signals: Vec<Signal>,
+    /// The rules that fired during the analysis, in order (see
+    /// [`Simulator::events`](crate::Simulator::events)). Empty for a circuit without
+    /// rules, and for results read from a file.
+    pub events: Vec<Event>,
 }
 
 impl Dataset {

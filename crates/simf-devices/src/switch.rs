@@ -184,8 +184,8 @@ impl Switch {
         };
         if model.kind != expected {
             return Err(invalid(match expected {
-                SwitchKind::Voltage => "an S switch needs an SW model".into(),
-                SwitchKind::Current => "a W switch needs a CSW model".into(),
+                SwitchKind::Voltage => "an S switch needs an SW or VSWITCH model".into(),
+                SwitchKind::Current => "a W switch needs a CSW or ISWITCH model".into(),
             }));
         }
         model.validate().map_err(invalid)?;

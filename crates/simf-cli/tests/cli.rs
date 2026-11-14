@@ -44,6 +44,33 @@ fn prints_the_operating_point() {
 }
 
 #[test]
+fn prints_statistics_on_request() {
+    let dir = scratch_dir("stats");
+    let netlist = write(
+        &dir,
+        "divider.cir",
+        "divider\nV1 in 0 10\nR1 in out 1k\nR2 out 0 2k\n.op\n",
+    );
+    let out = simf(&["run", "-q", "--stats", &netlist]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    // On stderr, so stdout keeps only results (none here, with -q).
+    assert!(
+        out.stdout.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert!(stderr.contains("Statistics"), "{stderr}");
+    assert!(stderr.contains("Newton iterations  1"), "{stderr}");
+    assert!(stderr.contains("simulating"), "{stderr}");
+
+    // Without the flag, nothing is printed about it.
+    let out = simf(&["run", "-q", &netlist]);
+    assert!(!String::from_utf8_lossy(&out.stderr).contains("Statistics"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn saves_raw_and_csv_files() {
     let dir = scratch_dir("files");
     let netlist = write(
@@ -276,5 +303,227 @@ fn included_files_are_found_next_to_the_netlist_and_in_library_folders() {
     );
     assert!(stdout.contains("V(out)    3.33333 V"), "{stdout}");
     assert!(stdout.contains("I(X1:R1)  6.66667 mA"), "{stdout}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn runs_every_step_and_saves_them_as_ltspice_does() {
+    let dir = scratch_dir("step-op");
+    let netlist = write(
+        &dir,
+        "stepped.cir",
+        "stepped\nV1 in 0 1\nR1 in out {ra}\nR2 out 0 {rb}\n.step param ra list 1k 2k\n.step param rb list 1k 3k\n.op\n",
+    );
+    let raw = dir.join("out.raw");
+    let csv = dir.join("out.csv");
+    let out = simf(&[
+        "run",
+        &netlist,
+        "--jobs",
+        "2",
+        "--raw",
+        raw.to_str().unwrap(),
+        "--csv",
+        csv.to_str().unwrap(),
+    ]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // One block per run, the first step changing fastest.
+    let headers: Vec<&str> = stdout.lines().filter(|l| l.starts_with("Step ")).collect();
+    assert_eq!(
+        headers,
+        [
+            "Step ra=1000 rb=1000",
+            "Step ra=2000 rb=1000",
+            "Step ra=1000 rb=3000",
+            "Step ra=2000 rb=3000"
+        ]
+    );
+    assert_eq!(stdout.matches("Operating point").count(), 4, "{stdout}");
+
+    // A stepped operating point: the first step is the first column, and the other
+    // step makes the runs, as in the files LTspice writes.
+    let plot = simf_io::read_raw_file(&raw).unwrap().remove(0);
+    assert!(plot.has_flag("stepped"));
+    assert_eq!(plot.variables[0].name, "ra");
+    assert_eq!(plot.variables[0].kind, "param");
+    assert_eq!(plot.real("ra").unwrap(), [1e3, 2e3, 1e3, 2e3]);
+    assert_eq!(plot.runs(), [0..2, 2..4]);
+    let v_out = plot.real("V(out)").unwrap();
+    for (v, expected) in v_out.iter().zip([0.5, 1.0 / 3.0, 0.75, 0.6]) {
+        assert!((v - expected).abs() < 1e-12, "{v_out:?}");
+    }
+
+    let csv = std::fs::read_to_string(&csv).unwrap();
+    assert!(csv.starts_with("ra,rb,V(in),V(out),"), "{csv}");
+    assert_eq!(csv.lines().count(), 5);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_stepped_transient_is_saved_as_consecutive_runs() {
+    let dir = scratch_dir("step-tran");
+    let netlist = write(
+        &dir,
+        "rc.cir",
+        "rc\nV1 in 0 PULSE(0 1 0 1u 1u 1 2)\nR1 in out 1k\nC1 out 0 {c}\n.step dec param c 1n 10n 1\n.tran 0 10u\n",
+    );
+    let raw = dir.join("out.raw");
+    let out = simf(&["run", "-q", &netlist, "--raw", raw.to_str().unwrap()]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let plot = simf_io::read_raw_file(&raw).unwrap().remove(0);
+    assert!(plot.has_flag("stepped"));
+    assert_eq!(plot.variables[0].name, "time");
+    let runs = plot.runs();
+    assert_eq!(runs.len(), 2);
+    let out = plot.real("V(out)").unwrap();
+    // The smaller capacitor charges faster.
+    assert!(out[runs[0].end - 1] > out[runs[1].end - 1]);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn jobs_must_be_a_positive_number() {
+    let dir = scratch_dir("jobs");
+    let netlist = write(&dir, "d.cir", "d\nV1 a 0 1\nR1 a 0 1k\n.op\n");
+    let out = simf(&["run", &netlist, "--jobs", "0"]);
+    assert!(!out.status.success());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Runs `simf` in `dir`.
+fn simf_in(dir: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_simf"))
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .expect("simf runs")
+}
+
+#[test]
+fn lists_and_shows_component_files() {
+    let dir = scratch_dir("components");
+    let library = dir.join("parts");
+    std::fs::create_dir_all(&library).unwrap();
+    write(
+        &library,
+        "divider.toml",
+        "format = 1\n[component]\nname = \"divider\"\ndescription = \"Two resistors\"\n\
+         pins = [\"top\", \"bottom\"]\nnodes = [\"mid\"]\n[parameters]\n\
+         r = { default = \"1k\", unit = \"ohm\", min = 1, description = \"The total resistance\" }\n\
+         ratio = { default = 0.5, min = 0, max = 1 }\n\
+         [[resistor]]\nname = \"upper\"\nbetween = [\"top\", \"mid\"]\nvalue = \"r * (1 - ratio)\"\n\
+         [[resistor]]\nname = \"lower\"\nbetween = [\"mid\", \"bottom\"]\nvalue = \"r * ratio\"\n",
+    );
+    write(
+        &dir,
+        "lamp.toml",
+        "format = 1\n[component]\nname = \"lamp\"\npins = [\"a\", \"b\"]\n",
+    );
+    write(
+        &library,
+        "broken.toml",
+        "format = 1\n[component]\nname = \"broken\"\n",
+    );
+    let lib = library.to_string_lossy().into_owned();
+
+    // The list: the working folder, then the library folders.
+    let out = simf_in(&dir, &["components", "--lib", &lib]);
+    let (stdout, stderr) = (
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    assert!(out.status.success(), "{stderr}");
+    assert!(
+        stdout
+            .lines()
+            .any(|l| l.starts_with("divider ") && l.ends_with("  Two resistors")),
+        "{stdout}"
+    );
+    assert!(stdout.contains("lamp"), "{stdout}");
+    // And those shipped with SimF.
+    assert!(stdout.contains("timer555 "), "{stdout}");
+    assert!(
+        stdout.find("divider") < stdout.find("lamp"),
+        "sorted by name: {stdout}"
+    );
+    assert!(
+        stderr.contains("warning: ")
+            && stderr.contains("broken.toml line 2: missing key `pins` in [component]"),
+        "{stderr}"
+    );
+
+    // One component in detail.
+    let out = simf_in(&dir, &["components", "DIVIDER", "--lib", &lib]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    for needle in [
+        "divider: Two resistors",
+        "divider.toml",
+        "Xname top bottom divider [r=1k] [ratio=0.5]",
+        "pins: top bottom",
+        "The total resistance",
+        "ohm",
+        ">= 1",
+        "0 to 1",
+    ] {
+        assert!(stdout.contains(needle), "`{needle}` in\n{stdout}");
+    }
+
+    let out = simf_in(&dir, &["components", "nothing", "--lib", &lib]);
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("there is no component `nothing`"),
+        "{stderr}"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn prints_the_events_of_each_analysis_on_request() {
+    let dir = scratch_dir("events");
+    let netlist = write(
+        &dir,
+        "relay.cir",
+        "relay\nV1 coil 0 PULSE(0 12 100u 1n 1n 10m)\nX1 coil 0 com no nc relay\nV2 com 0 5\n\
+         Rno no 0 1k\nRnc nc 0 1k\n.tran 10u 20m\n.dc V1 0 12 1\n",
+    );
+    let out = simf(&["run", "-q", "--events", &netlist]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // The transient: when each rule fired. The sweep: at which value of the source.
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines[0], "Events", "{stdout}");
+    assert!(lines[1].ends_with(" ms  X1:pull_in"), "{stdout}");
+    assert!(lines[2].ends_with(" ms  X1:drop_out"), "{stdout}");
+    assert_eq!(lines[3], "", "{stdout}");
+    assert_eq!(lines[4], "Events", "{stdout}");
+    assert_eq!(lines[5], "  V1 = 10 V  X1:pull_in", "{stdout}");
+    assert_eq!(lines.len(), 6, "{stdout}");
+
+    // Without the flag, nothing is said about events.
+    let out = simf(&["run", "-q", &netlist]);
+    assert!(
+        out.stdout.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
     let _ = std::fs::remove_dir_all(dir);
 }

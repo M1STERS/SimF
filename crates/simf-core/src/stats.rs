@@ -1,0 +1,105 @@
+//! Counters and timings of the work a [`Simulator`](crate::Simulator) does.
+
+use std::fmt;
+use std::time::Duration;
+
+/// What a [`Simulator`](crate::Simulator) has done so far, over every analysis it ran:
+/// how many Newton iterations, factorizations and solves, and where the time went.
+///
+/// The times are measured around the parts of every Newton iteration: evaluating the
+/// nonlinear devices' models (`linearize`), writing the matrix (the devices' `load`, or
+/// `load_ac`), factoring the matrix, and solving with the factors. Whatever is left of
+/// an analysis's run time is the analysis's own bookkeeping, such as step control and
+/// recording results.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Statistics {
+    /// Unknowns of the circuit's equations: node voltages and branch currents.
+    pub unknowns: usize,
+    /// Entries of the matrix that can be non-zero.
+    pub matrix_entries: usize,
+    /// Newton iterations (one per solve in a linear circuit).
+    pub newton_iterations: u64,
+    /// Matrix factorizations.
+    pub factorizations: u64,
+    /// Factorizations skipped because the matrix had not changed since the last one.
+    pub reused_factorizations: u64,
+    /// Solves with the factors.
+    pub solves: u64,
+    /// Transient time points accepted.
+    pub accepted_steps: u64,
+    /// Transient steps rejected: their truncation error was too large, or Newton did
+    /// not converge.
+    pub rejected_steps: u64,
+    /// Refinement steps: a solve's result missed its equations by more than rounding,
+    /// so a correction was solved for and added (see the Newton section of the
+    /// architecture guide). Each is also one of the [`solves`](Self::solves).
+    pub refinements: u64,
+    /// Rules that fired (see [`crate::events`]).
+    pub events: u64,
+    /// Time spent evaluating the nonlinear devices' models around each iterate: their
+    /// `linearize`.
+    pub linearize_time: Duration,
+    /// Time spent writing the matrix and the right-hand side: the devices' `load` and
+    /// `load_ac`.
+    pub load_time: Duration,
+    /// Time spent factoring matrices.
+    pub factor_time: Duration,
+    /// Time spent solving with the factors.
+    pub solve_time: Duration,
+}
+
+/// Adds the work of another run, such as one step of a `.step`. The counts and times
+/// add up; the size of the equations is the larger of the two.
+impl std::ops::AddAssign for Statistics {
+    fn add_assign(&mut self, other: Self) {
+        self.unknowns = self.unknowns.max(other.unknowns);
+        self.matrix_entries = self.matrix_entries.max(other.matrix_entries);
+        self.newton_iterations += other.newton_iterations;
+        self.factorizations += other.factorizations;
+        self.reused_factorizations += other.reused_factorizations;
+        self.solves += other.solves;
+        self.accepted_steps += other.accepted_steps;
+        self.rejected_steps += other.rejected_steps;
+        self.refinements += other.refinements;
+        self.events += other.events;
+        self.linearize_time += other.linearize_time;
+        self.load_time += other.load_time;
+        self.factor_time += other.factor_time;
+        self.solve_time += other.solve_time;
+    }
+}
+
+impl fmt::Display for Statistics {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let ms = |d: Duration| d.as_secs_f64() * 1e3;
+        writeln!(
+            f,
+            "  unknowns           {} ({} matrix entries)",
+            self.unknowns, self.matrix_entries
+        )?;
+        writeln!(f, "  Newton iterations  {}", self.newton_iterations)?;
+        writeln!(
+            f,
+            "  factorizations     {} ({} more skipped: matrix unchanged)",
+            self.factorizations, self.reused_factorizations
+        )?;
+        writeln!(f, "  solves             {}", self.solves)?;
+        if self.refinements > 0 {
+            writeln!(f, "  refinements        {}", self.refinements)?;
+        }
+        if self.accepted_steps + self.rejected_steps > 0 {
+            writeln!(
+                f,
+                "  time points        {} accepted, {} rejected",
+                self.accepted_steps, self.rejected_steps
+            )?;
+        }
+        if self.events > 0 {
+            writeln!(f, "  events             {}", self.events)?;
+        }
+        writeln!(f, "  evaluating devices {:.3} ms", ms(self.linearize_time))?;
+        writeln!(f, "  writing the matrix {:.3} ms", ms(self.load_time))?;
+        writeln!(f, "  factoring          {:.3} ms", ms(self.factor_time))?;
+        write!(f, "  solving            {:.3} ms", ms(self.solve_time))
+    }
+}

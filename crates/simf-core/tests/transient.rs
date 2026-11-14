@@ -144,6 +144,59 @@ fn adaptive_steps_are_accurate_with_few_points() {
     assert!(time(&ds).len() < 200, "{} points", time(&ds).len());
 }
 
+/// SPICE3's first step (`dctran.c`): `min(tstop/100, tstep)/10`, at most `tmax`, at
+/// most a tenth of `tstop/50` and of the gap to the first breakpoint, and then divided
+/// by 10 because it is the first time point. A `tstep` of 0 leaves its term out.
+#[test]
+fn the_first_step_is_spice3s() {
+    let step = |tran: Transient, source: SourceValue| {
+        let mut sim = Simulator::new(rc(1e3, 1e-9, source)).unwrap();
+        let ds = sim.transient(&tran).unwrap();
+        time(&ds)[1]
+    };
+    let dc = || SourceValue::dc(1.0);
+    let cases = [
+        // tstep/10 = 1e-7 is the smallest term.
+        (step(Transient::new(1e-6, 1e-3), dc()), 1e-8),
+        // No tstep: tstop/1000 = 1e-6.
+        (step(Transient::new(0.0, 1e-3), dc()), 1e-7),
+        // A pulse starting at 1 us: a tenth of the gap, 1e-7.
+        (
+            step(
+                Transient::new(0.0, 1e-3),
+                SourceValue::waveform(Waveform::Pulse(Pulse {
+                    v1: 0.0,
+                    v2: 1.0,
+                    delay: 1e-6,
+                    rise: 1e-7,
+                    fall: 1e-7,
+                    width: 1e-4,
+                    period: 1e-3,
+                    cycles: None,
+                })),
+            ),
+            1e-8,
+        ),
+        // tmax = 1e-8 is below every other term.
+        (
+            step(
+                Transient {
+                    tmax: Some(1e-8),
+                    ..Transient::new(0.0, 1e-3)
+                },
+                dc(),
+            ),
+            1e-9,
+        ),
+    ];
+    for (k, (got, expected)) in cases.into_iter().enumerate() {
+        assert!(
+            (got - expected).abs() <= 1e-12 * expected,
+            "case {k}: first step {got:e}, expected {expected:e}"
+        );
+    }
+}
+
 #[test]
 fn pulse_corners_are_time_points() {
     let pulse = Waveform::Pulse(Pulse {

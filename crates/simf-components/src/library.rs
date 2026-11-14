@@ -1,0 +1,372 @@
+//! Finding component files.
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use crate::ComponentError;
+use crate::def::{ComponentDef, Origin, PartKind};
+use crate::read::is_component;
+
+/// How deep components may nest. Deeper than this is almost certainly a component that
+/// contains itself through a chain the cycle check does not see.
+const MAX_DEPTH: usize = 50;
+
+/// The file `library/components/<file>`, built in.
+macro_rules! shipped {
+    ($file:literal) => {
+        Shipped {
+            file: $file,
+            text: include_str!(concat!("../../../library/components/", $file)),
+        }
+    };
+}
+
+/// A component file built into SimF.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Shipped {
+    /// The file's name, such as `ntc.toml`.
+    pub file: &'static str,
+    /// Its text.
+    pub text: &'static str,
+}
+
+/// The components shipped with SimF, built into the program so that they work from
+/// any folder: the files of `library/components`.
+pub static SHIPPED: &[Shipped] = &[
+    shipped!("ntc.toml"),
+    shipped!("potentiometer.toml"),
+    shipped!("relay.toml"),
+    shipped!("timer555.toml"),
+];
+
+/// Where component files are looked for: folders in order, then the components shipped
+/// with SimF.
+///
+/// The component `name` is the file `<name>.toml`; names are not case-sensitive, as in
+/// netlists. A component that uses another as a subcomponent looks for it next to its
+/// own file first (in the shipped library, for a shipped one), then as usual.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Library {
+    folders: Vec<PathBuf>,
+    shipped: &'static [Shipped],
+}
+
+/// Where a component was found.
+enum Found {
+    File(PathBuf),
+    Shipped(&'static Shipped),
+}
+
+impl Library {
+    /// Looks in `folders`, in order, then in the components shipped with SimF.
+    pub fn new(folders: Vec<PathBuf>) -> Self {
+        Self::with_shipped(folders, SHIPPED)
+    }
+
+    /// Looks in `folders`, then in `shipped` instead of SimF's own components.
+    pub fn with_shipped(folders: Vec<PathBuf>, shipped: &'static [Shipped]) -> Self {
+        Self { folders, shipped }
+    }
+
+    /// The folders looked in, in order.
+    pub fn folders(&self) -> &[PathBuf] {
+        &self.folders
+    }
+
+    /// The component `name`, read and checked, with every subcomponent found: `None` if
+    /// there is no such file.
+    pub fn load(&self, name: &str) -> Option<Result<Arc<ComponentDef>, ComponentError>> {
+        let found = self.find(name, &Origin::Text)?;
+        Some(self.load_found(found, &mut Vec::new()))
+    }
+
+    /// Where the component `name` was looked for, for messages: "`a/ntc.toml`,
+    /// `b/ntc.toml` and the components shipped with SimF".
+    pub fn places(&self, name: &str) -> String {
+        self.places_near(name, &Origin::Text)
+    }
+
+    fn places_near(&self, name: &str, near: &Origin) -> String {
+        let file = format!("{name}.toml");
+        let mut places: Vec<String> = Vec::new();
+        if let Origin::File(path) = near
+            && let Some(dir) = path.parent()
+        {
+            places.push(format!("`{}`", dir.join(&file).display()));
+        }
+        for folder in &self.folders {
+            places.push(format!("`{}`", folder.join(&file).display()));
+        }
+        places.push("the components shipped with SimF".into());
+        match places.split_last() {
+            Some((last, [])) => last.clone(),
+            Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+            None => String::new(),
+        }
+    }
+
+    /// Every component the library has, one per name (the first found, as
+    /// [`Library::load`] would), sorted by name; and the errors of the files that are
+    /// meant as components but cannot be read. TOML files without a `[component]` table
+    /// are not components and are left out.
+    pub fn list(&self) -> (Vec<Arc<ComponentDef>>, Vec<ComponentError>) {
+        let mut errors = Vec::new();
+        // Every file meant as a component, in lookup order.
+        let mut candidates: Vec<(String, Found)> = Vec::new();
+        for folder in &self.folders {
+            for path in toml_files(folder) {
+                match std::fs::read_to_string(&path) {
+                    Ok(text) if is_component(&text) => {
+                        candidates.push((stem(&path).to_string(), Found::File(path)));
+                    }
+                    Ok(_) => {}
+                    Err(e) => errors.push(ComponentError {
+                        file: path.display().to_string(),
+                        line: 0,
+                        message: format!("cannot read it: {e}"),
+                    }),
+                }
+            }
+        }
+        for shipped in self.shipped.iter().filter(|s| is_component(s.text)) {
+            candidates.push((
+                stem(Path::new(shipped.file)).to_string(),
+                Found::Shipped(shipped),
+            ));
+        }
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut components = Vec::new();
+        for (stem, found) in candidates {
+            if !seen.insert(stem.to_ascii_lowercase()) {
+                continue;
+            }
+            match self.load_found(found, &mut Vec::new()) {
+                Ok(def) => components.push(def),
+                Err(e) => errors.push(e),
+            }
+        }
+        components.sort_by_key(|c| c.name.to_ascii_lowercase());
+        (components, errors)
+    }
+
+    /// Where the component `name` is, looking next to `near` first.
+    fn find(&self, name: &str, near: &Origin) -> Option<Found> {
+        match near {
+            Origin::File(path) => {
+                if let Some(path) = path.parent().and_then(|dir| file_in(dir, name)) {
+                    return Some(Found::File(path));
+                }
+            }
+            Origin::Shipped => {
+                if let Some(shipped) = self.shipped_named(name) {
+                    return Some(Found::Shipped(shipped));
+                }
+            }
+            Origin::Text => {}
+        }
+        if let Some(path) = self.folders.iter().find_map(|f| file_in(f, name)) {
+            return Some(Found::File(path));
+        }
+        self.shipped_named(name).map(Found::Shipped)
+    }
+
+    fn shipped_named(&self, name: &str) -> Option<&'static Shipped> {
+        self.shipped
+            .iter()
+            .find(|s| stem(Path::new(s.file)).eq_ignore_ascii_case(name))
+    }
+
+    /// Reads the component at `found` and the components it uses. `stack` holds the
+    /// components being read, outermost first, to find one that contains itself.
+    fn load_found(
+        &self,
+        found: Found,
+        stack: &mut Vec<String>,
+    ) -> Result<Arc<ComponentDef>, ComponentError> {
+        let mut def = read(found)?;
+        stack.push(def.name.clone());
+        let resolved = self.resolve(&mut def, stack);
+        stack.pop();
+        resolved.map(|()| Arc::new(def))
+    }
+
+    /// Finds the definition of every subcomponent of `def` and checks how it is used.
+    fn resolve(
+        &self,
+        def: &mut ComponentDef,
+        stack: &mut Vec<String>,
+    ) -> Result<(), ComponentError> {
+        let origin = def.origin.clone();
+        let file = def.file.clone();
+        for part in &mut def.parts {
+            let lines = part.lines.clone();
+            let label = format!("[[subcomponent]] `{}`", part.name);
+            let PartKind::Subcomponent {
+                component,
+                connect,
+                parameters,
+                definition,
+            } = &mut part.kind
+            else {
+                continue;
+            };
+            let error = |line: usize, message: String| ComponentError {
+                file: file.clone(),
+                line,
+                message,
+            };
+            if stack.iter().any(|s| s.eq_ignore_ascii_case(component)) {
+                let chain: Vec<&str> = stack
+                    .iter()
+                    .map(String::as_str)
+                    .chain([component.as_str()])
+                    .collect();
+                return Err(error(
+                    lines.component,
+                    format!("`{component}` contains itself ({})", chain.join(", ")),
+                ));
+            }
+            if stack.len() >= MAX_DEPTH {
+                return Err(error(
+                    lines.component,
+                    format!("components are nested more than {MAX_DEPTH} deep"),
+                ));
+            }
+            let Some(found) = self.find(component, &origin) else {
+                return Err(error(
+                    lines.component,
+                    format!(
+                        "there is no component `{component}` (looked for {})",
+                        self.places_near(component, &origin)
+                    ),
+                ));
+            };
+            let nested = self.load_found(found, stack)?;
+            for (pin, _) in connect.iter() {
+                if !nested.pins.iter().any(|p| p.eq_ignore_ascii_case(pin)) {
+                    return Err(error(
+                        lines.connect,
+                        format!(
+                            "the `connect` of {label}: `{pin}` is not a pin of `{}` ({})",
+                            nested.name,
+                            nested.pins.join(", ")
+                        ),
+                    ));
+                }
+            }
+            if let Some(pin) = nested
+                .pins
+                .iter()
+                .find(|pin| !connect.iter().any(|(p, _)| p.eq_ignore_ascii_case(pin)))
+            {
+                return Err(error(
+                    lines.connect,
+                    format!(
+                        "{label} leaves the pin `{pin}` of `{}` unconnected; connect every pin in `connect`",
+                        nested.name
+                    ),
+                ));
+            }
+            for (k, (name, _)) in parameters.iter().enumerate() {
+                if nested.parameter(name).is_none() {
+                    let known: Vec<&str> =
+                        nested.parameters.iter().map(|p| p.name.as_str()).collect();
+                    let known = if known.is_empty() {
+                        "it has no parameters".to_string()
+                    } else {
+                        format!("its parameters are {}", known.join(", "))
+                    };
+                    return Err(error(
+                        lines.parameters.get(k).copied().unwrap_or(part.line),
+                        format!(
+                            "the `parameters` of {label}: `{}` has no parameter `{name}`; {known}",
+                            nested.name
+                        ),
+                    ));
+                }
+            }
+            *definition = Some(nested);
+        }
+        Ok(())
+    }
+}
+
+/// Reads one component file and checks that it defines the component it is named
+/// after.
+fn read(found: Found) -> Result<ComponentDef, ComponentError> {
+    let (text, file, origin, stem) = match found {
+        Found::File(path) => {
+            let file = path.display().to_string();
+            let bytes = std::fs::read(&path).map_err(|e| ComponentError {
+                file: file.clone(),
+                line: 0,
+                message: format!("cannot read it: {e}"),
+            })?;
+            let text = String::from_utf8(bytes).map_err(|_| ComponentError {
+                file: file.clone(),
+                line: 0,
+                message: "it is not UTF-8 text, which TOML files must be".into(),
+            })?;
+            let stem = stem(&path).to_string();
+            (text, file, Origin::File(path), stem)
+        }
+        Found::Shipped(shipped) => (
+            shipped.text.to_string(),
+            format!("{} (shipped with SimF)", shipped.file),
+            Origin::Shipped,
+            stem(Path::new(shipped.file)).to_string(),
+        ),
+    };
+    let mut def = ComponentDef::parse(&text, &file)?;
+    def.origin = origin;
+    if !def.name.eq_ignore_ascii_case(&stem) {
+        return Err(ComponentError {
+            file,
+            line: def.name_line,
+            message: format!(
+                "the file defines the component `{}`; name the file `{}.toml` or the component `{stem}`",
+                def.name, def.name
+            ),
+        });
+    }
+    Ok(def)
+}
+
+/// The name of a file without its extension.
+fn stem(path: &Path) -> &str {
+    path.file_stem().and_then(|s| s.to_str()).unwrap_or("")
+}
+
+/// The `.toml` files in `folder`, sorted by name.
+fn toml_files(folder: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return Vec::new();
+    };
+    let mut files: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_file()
+                && p.extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("toml"))
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+/// The file `<name>.toml` in `folder`, in any case; one whose case matches exactly
+/// first.
+fn file_in(folder: &Path, name: &str) -> Option<PathBuf> {
+    let matching: Vec<PathBuf> = toml_files(folder)
+        .into_iter()
+        .filter(|p| stem(p).eq_ignore_ascii_case(name))
+        .collect();
+    matching
+        .iter()
+        .find(|p| stem(p) == name)
+        .or(matching.first())
+        .cloned()
+}

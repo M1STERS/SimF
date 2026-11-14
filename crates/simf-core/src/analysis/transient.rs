@@ -5,7 +5,7 @@
 //! exactly on every breakpoint. The first step after t = 0 and after every breakpoint
 //! uses Backward Euler, which stops the trapezoidal rule from ringing after a corner.
 
-use super::{Point, Simulator};
+use super::{MAX_SETTLING_ROUNDS, Point, Simulator, load_context};
 use crate::{AnalysisKind, Dataset, Integration, Iteration, Mode, Signal, SignalKind, SimError};
 
 /// A step whose truncation error asks for less than this fraction of it is rejected
@@ -18,11 +18,14 @@ const MAX_GROWTH: f64 = 2.0;
 const AFTER_BREAKPOINT: f64 = 0.1;
 /// When Newton fails at a time point, the step is divided by this factor.
 const NEWTON_CUT: f64 = 8.0;
-/// The first step, as a fraction of the maximum step. The first step has no history, so
-/// its truncation error cannot be estimated and it is accepted unchecked; starting this
-/// small keeps that unchecked error negligible, and doubling reaches the maximum step
-/// in about 17 steps.
-const FIRST_STEP: f64 = 1e-5;
+/// The very first step is this many times smaller than a step after any other
+/// breakpoint (see [`initial_step`]).
+const FIRST_POINT_CUT: f64 = 10.0;
+/// A rule fires at a time point when its trigger crossed less than this fraction of
+/// `tstop` before it; otherwise the step is retaken to end at the crossing.
+const EVENT_TOLERANCE: f64 = 1e-9;
+/// At most this many retakes locate one crossing; then the rule fires where it is.
+const MAX_EVENT_RETAKES: usize = 10;
 
 /// A transient analysis: `.tran tstep tstop [tstart [tmax]] [uic]`.
 #[derive(Debug, Clone, PartialEq)]
@@ -101,10 +104,37 @@ impl Transient {
     }
 }
 
+/// SPICE3's first step (`dctran.c`): `min(tstop/100, tstep)/10`, at most `tmax`, and,
+/// as after any breakpoint, at most a tenth of `tstop/50` and of the gap to the first
+/// breakpoint; then ten times smaller again, because the first step has no history:
+/// its truncation error cannot be estimated and it is accepted unchecked. A `tstep` of
+/// 0 (not given) leaves its term out.
+///
+/// The step must not be much smaller than that. At a step of `h` a capacitance `C` is a
+/// conductance `C/h`, and a source's current is a sum of such terms over its node: in
+/// a femtosecond step, femtofarads become siemens and the rounding of the node voltages
+/// alone moves that sum by more than `abstol`, so Newton cannot converge.
+fn initial_step(spec: &Transient, tmax: f64, gap: f64) -> f64 {
+    let suggested = if spec.tstep > 0.0 {
+        (spec.tstop / 100.0).min(spec.tstep)
+    } else {
+        spec.tstop / 100.0
+    } / 10.0;
+    suggested
+        .min(tmax)
+        .min(AFTER_BREAKPOINT * (spec.tstop / 50.0).min(gap))
+        / FIRST_POINT_CUT
+}
+
 impl Simulator {
     /// Runs a transient analysis (`.tran`) and returns every accepted time point from
     /// `tstart` to `tstop`.
     pub fn transient(&mut self, spec: &Transient) -> Result<Dataset, SimError> {
+        let result = self.run_transient(spec);
+        self.finish(result)
+    }
+
+    fn run_transient(&mut self, spec: &Transient) -> Result<Dataset, SimError> {
         spec.validate()?;
         if !spec.uic {
             // The initial operating point is a DC solution.
@@ -116,6 +146,8 @@ impl Simulator {
         // second term keeps `t + h` distinguishable from `t` in double precision.
         let hmin = (1e-11 * tmax).max(1e-14 * spec.tstop);
         let method = self.options.method;
+        let event_tolerance = EVENT_TOLERANCE * spec.tstop;
+        self.reset_states();
 
         let mut dataset = self.empty_dataset(
             AnalysisKind::Transient,
@@ -139,6 +171,7 @@ impl Simulator {
             }
         } else {
             self.solve_dc(&mut x, &initial, "transient initial operating point")?;
+            self.settle(&mut x, &initial, "transient initial operating point")?;
             if spec.tstart <= 0.0 {
                 self.record_time(&x, 0.0, &initial, &mut dataset);
             }
@@ -162,26 +195,33 @@ impl Simulator {
         let mut h = if spec.fixed_step {
             tmax
         } else {
-            // Start tiny and let the step double (see FIRST_STEP). This also resolves
-            // jumps just after t = 0, such as source nodes that start at 0 under uic.
-            (FIRST_STEP * tmax).min(AFTER_BREAKPOINT * first_gap)
+            initial_step(spec, tmax, first_gap)
         };
         let mut first_step = true;
         let mut next = x.clone();
+        // The time a crossing was located at, which the steps must reach exactly, and
+        // how many times the step was retaken to locate it.
+        let mut event_target: Option<f64> = None;
+        let mut retakes = 0;
 
         while t < spec.tstop {
             let breakpoint = self.next_breakpoint(t, spec, hmin);
+            // A crossing being located is a corner the steps must end on, like a
+            // breakpoint, until it is reached.
+            let target = event_target.filter(|&e| e < breakpoint - hmin);
+            let corner = target.unwrap_or(breakpoint);
             let wanted = h.min(tmax);
             let mut step = wanted;
-            let mut at_breakpoint = false;
-            if t + step >= breakpoint - hmin {
-                step = breakpoint - t;
-                at_breakpoint = true;
-            } else if breakpoint - (t + step) < 0.5 * step {
+            let mut at_corner = false;
+            if t + step >= corner - hmin {
+                step = corner - t;
+                at_corner = true;
+            } else if corner - (t + step) < 0.5 * step {
                 // Split the rest evenly instead of leaving a sliver before the corner.
-                step = 0.5 * (breakpoint - t);
+                step = 0.5 * (corner - t);
             }
-            let new_t = if at_breakpoint { breakpoint } else { t + step };
+            let at_breakpoint = at_corner && target.is_none();
+            let new_t = if at_corner { corner } else { t + step };
 
             let integration =
                 Integration::new(method, order, [step, steps[0], steps[1]], &self.options);
@@ -191,24 +231,14 @@ impl Simulator {
                 integration: Some(&integration),
                 ..Point::DC
             };
-            next.copy_from_slice(&x);
-            match self.newton(
-                &mut next,
-                &point,
-                self.options.tran_max_iterations,
-                Iteration::FromSolution,
-                "transient",
-            ) {
-                Ok(_) => {}
-                Err(SimError::NoConvergence { .. }) => {
-                    h = step / NEWTON_CUT;
-                    order = 1;
-                    if h < hmin {
-                        return Err(SimError::TimestepTooSmall { time: t, step: h });
-                    }
-                    continue;
+            if !self.solve_time_point(&mut next, &x, &point)? {
+                self.stats.rejected_steps += 1;
+                h = step / NEWTON_CUT;
+                order = 1;
+                if h < hmin {
+                    return Err(SimError::TimestepTooSmall { time: t, step: h });
                 }
-                Err(e) => return Err(e),
+                continue;
             }
 
             let lte = if spec.fixed_step {
@@ -217,6 +247,7 @@ impl Simulator {
                 self.truncation_step(&next, &point)
             };
             if !first_step && lte < REJECT_BELOW * step {
+                self.stats.rejected_steps += 1;
                 h = lte;
                 if h < hmin {
                     return Err(SimError::TimestepTooSmall { time: t, step: h });
@@ -224,20 +255,52 @@ impl Simulator {
                 continue;
             }
 
+            // A rule whose trigger became true during the step fires at the crossing:
+            // if that is well before the end of the step, the step is retaken to end
+            // just after it.
+            let crossing = self.first_crossing(&x, t, &next, new_t);
+            if let Some((time, _)) = &crossing
+                && *time < new_t - event_tolerance
+                && retakes < MAX_EVENT_RETAKES
+            {
+                retakes += 1;
+                self.stats.rejected_steps += 1;
+                let target = time + 0.5 * event_tolerance;
+                event_target = Some(target);
+                h = target - t;
+                continue;
+            }
+
             // Accept the point.
             std::mem::swap(&mut x, &mut next);
             self.accept(&x, &point);
+            self.stats.accepted_steps += 1;
             t = new_t;
             steps = [step, steps[0], steps[1]];
             first_step = false;
             if t >= spec.tstart {
                 self.record_time(&x, t, &point, &mut dataset);
             }
+            // The point is recorded with the states it was solved with; the new states
+            // apply from the next step on.
+            let fired = match crossing {
+                Some((_, rules)) => {
+                    self.fire(rules, &x, t)?;
+                    true
+                }
+                None => false,
+            };
+            if fired || target.is_some_and(|e| e <= t) {
+                event_target = None;
+                retakes = 0;
+            }
 
+            // After an event the circuit has changed, as after a source's corner.
+            let corner = at_breakpoint || fired;
             if spec.fixed_step {
                 h = tmax;
-                order = if at_breakpoint { 1 } else { method.max_order() };
-            } else if at_breakpoint {
+                order = if corner { 1 } else { method.max_order() };
+            } else if corner {
                 let gap = self.next_breakpoint(t, spec, hmin) - t;
                 h = (MAX_GROWTH * step)
                     .min(lte)
@@ -249,6 +312,112 @@ impl Simulator {
             }
         }
         Ok(dataset)
+    }
+
+    /// Newton at a time point, from the previous point's solution `start`, leaving the
+    /// solution in `x`. Returns whether it converged.
+    ///
+    /// When Newton does not converge, the point is solved once more with refined solves
+    /// (unless every solve already is), before the caller cuts the step. A small step
+    /// makes the capacitances large conductances and can make the matrix badly scaled:
+    /// rounding then moves the solution by more than Newton's tolerance, differently in
+    /// each iteration, so Newton cannot converge (see [`Simulator::refine`]), and every
+    /// cut of the step makes it worse, down to "time step too small". Circuits that
+    /// converge without it never get here, so their results do not change.
+    fn solve_time_point(
+        &mut self,
+        x: &mut [f64],
+        start: &[f64],
+        point: &Point<'_>,
+    ) -> Result<bool, SimError> {
+        let iterations = self.options.tran_max_iterations;
+        let first = self.badly_scaled;
+        for refined in [first, true] {
+            x.copy_from_slice(start);
+            match self.newton_with(
+                x,
+                point,
+                iterations,
+                Iteration::FromSolution,
+                "transient",
+                refined,
+            ) {
+                Ok(_) => return Ok(true),
+                Err(SimError::NoConvergence { .. }) if !first => {}
+                Err(SimError::NoConvergence { .. }) => return Ok(false),
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(false)
+    }
+
+    /// The rules whose trigger became true between the solution `x0` at `t0` and `x1`
+    /// at `t1`, with their guards holding at `t1`, and the time where the earliest of
+    /// them crossed: the root of its trigger's distance (see `Condition::distance`),
+    /// interpolated linearly between the two points.
+    fn first_crossing(
+        &mut self,
+        x0: &[f64],
+        t0: f64,
+        x1: &[f64],
+        t1: f64,
+    ) -> Option<(f64, Vec<usize>)> {
+        let (states, scratch) = (&self.states, &mut self.formulas);
+        let mut earliest = f64::INFINITY;
+        let mut rules = Vec::new();
+        for (i, rule) in self.circuit.rules().iter().enumerate() {
+            let trigger = rule.trigger();
+            if trigger.holds(x0, t0, states, scratch)
+                || !trigger.holds(x1, t1, states, scratch)
+                || !rule.guards_hold(x1, t1, states, scratch)
+            {
+                continue;
+            }
+            let before = trigger.distance(x0, t0, states, scratch);
+            let after = trigger.distance(x1, t1, states, scratch);
+            let fraction = if after > before {
+                (-before / (after - before)).clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            earliest = earliest.min(t0 + fraction * (t1 - t0));
+            rules.push(i);
+        }
+        (!rules.is_empty()).then_some((earliest, rules))
+    }
+
+    /// Fires the rules `fired` at the accepted solution `x` at `time`, then every rule
+    /// whose trigger became true because of the new states, at the same instant, until
+    /// none does.
+    fn fire(&mut self, mut fired: Vec<usize>, x: &[f64], time: f64) -> Result<(), SimError> {
+        for round in 0..=MAX_SETTLING_ROUNDS {
+            let before: Vec<bool> = {
+                let (states, scratch) = (&self.states, &mut self.formulas);
+                self.circuit
+                    .rules()
+                    .iter()
+                    .map(|rule| rule.trigger().holds(x, time, states, scratch))
+                    .collect()
+            };
+            self.apply_rules(&fired, x, time)?;
+            self.log_events(&fired, time);
+            fired = self
+                .holding_rules(x, time)
+                .into_iter()
+                .filter(|&i| !before[i])
+                .collect();
+            if fired.is_empty() {
+                return Ok(());
+            }
+            if round == MAX_SETTLING_ROUNDS {
+                let rules = self.circuit.rules();
+                return Err(SimError::EventCycle {
+                    rules: fired.iter().map(|&i| rules[i].name().to_string()).collect(),
+                    time: Some(time),
+                });
+            }
+        }
+        Ok(())
     }
 
     /// The first breakpoint more than `hmin` after `t`: a device corner, `tstart` or
@@ -281,7 +450,7 @@ impl Simulator {
     }
 
     fn accept(&mut self, x: &[f64], point: &Point<'_>) {
-        let ctx = self.context(x, point, Iteration::Next);
+        let ctx = load_context(&self.options, &self.states, x, point, Iteration::Next);
         for device in self.circuit.devices_mut() {
             device.accept(&ctx);
         }

@@ -1,0 +1,16 @@
+[package]
+name = "simf-components"
+description = "SimF's component files: components described in TOML, as a list of parts with formula values"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+serde.workspace = true
+simf-expr.workspace = true
+toml.workspace = true
+
+[lints]
+workspace = true

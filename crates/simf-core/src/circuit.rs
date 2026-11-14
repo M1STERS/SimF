@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use crate::{Device, SimError};
+use crate::{Device, Rule, SimError};
 
 /// Identifies a node of a [`Circuit`]. Node `0` is always ground.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -41,6 +41,9 @@ pub struct Circuit {
     node_lookup: HashMap<String, NodeId>,
     devices: Vec<Box<dyn Device>>,
     device_lookup: HashMap<String, usize>,
+    states: Vec<(String, f64)>,
+    state_lookup: HashMap<String, usize>,
+    rules: Vec<Rule>,
 }
 
 impl Default for Circuit {
@@ -59,6 +62,9 @@ impl Circuit {
             node_lookup,
             devices: Vec::new(),
             device_lookup: HashMap::new(),
+            states: Vec::new(),
+            state_lookup: HashMap::new(),
+            rules: Vec::new(),
         }
     }
 
@@ -121,6 +127,62 @@ impl Circuit {
 
     pub(crate) fn devices_mut(&mut self) -> &mut [Box<dyn Device>] {
         &mut self.devices
+    }
+
+    /// Adds a state variable with its initial value (see [`crate::events`]). Names are
+    /// case-insensitive; a name used twice is an error.
+    pub fn add_state(&mut self, name: &str, initial: f64) -> Result<(), SimError> {
+        let key = name.to_ascii_lowercase();
+        let invalid = |reason: String| SimError::InvalidRule {
+            name: name.to_string(),
+            reason,
+        };
+        if !initial.is_finite() {
+            return Err(invalid(format!("its initial value is {initial}")));
+        }
+        if self.state_lookup.contains_key(&key) {
+            return Err(invalid("the state variable is defined twice".into()));
+        }
+        self.state_lookup.insert(key, self.states.len());
+        self.states.push((name.to_string(), initial));
+        Ok(())
+    }
+
+    /// The state variables: their names as written and initial values, in the order
+    /// they were added.
+    pub fn states(&self) -> &[(String, f64)] {
+        &self.states
+    }
+
+    /// The index of a state variable (case-insensitive).
+    pub fn state_index(&self, name: &str) -> Option<usize> {
+        self.state_lookup.get(&name.to_ascii_lowercase()).copied()
+    }
+
+    /// Adds a rule. Rules that fire at the same instant apply in the order they were
+    /// added, so a later one wins. A rule name used twice is an error.
+    pub fn add_rule(&mut self, rule: Rule) -> Result<(), SimError> {
+        if self
+            .rules
+            .iter()
+            .any(|r| r.name().eq_ignore_ascii_case(rule.name()))
+        {
+            return Err(SimError::InvalidRule {
+                name: rule.name().to_string(),
+                reason: "the rule is defined twice".into(),
+            });
+        }
+        self.rules.push(rule);
+        Ok(())
+    }
+
+    /// The rules, in the order they were added.
+    pub fn rules(&self) -> &[Rule] {
+        &self.rules
+    }
+
+    pub(crate) fn rules_mut(&mut self) -> &mut [Rule] {
+        &mut self.rules
     }
 }
 

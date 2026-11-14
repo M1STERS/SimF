@@ -8,8 +8,11 @@ license.workspace = true
 authors.workspace = true
 
 [dependencies]
+simf-components.workspace = true
 simf-core.workspace = true
 simf-devices.workspace = true
+simf-expr.workspace = true
+rayon.workspace = true
 thiserror.workspace = true
 
 [lints]

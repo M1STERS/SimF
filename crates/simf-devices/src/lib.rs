@@ -23,11 +23,13 @@ mod diode;
 mod junction;
 pub mod limit;
 mod mosfet;
+mod smooth_switch;
 mod switch;
 
 pub use bjt::{Bjt, BjtModel, BjtPolarity};
 pub use diode::{Diode, DiodeModel};
 pub use mosfet::{DEFAULT_LENGTH, DEFAULT_WIDTH, MosGeometry, MosModel, MosPolarity, Mosfet};
+pub use smooth_switch::{SmoothSwitch, SmoothSwitchModel};
 pub use switch::{Switch, SwitchKind, SwitchModel};
 
 /// Physical constants (exact SI values since 2019).

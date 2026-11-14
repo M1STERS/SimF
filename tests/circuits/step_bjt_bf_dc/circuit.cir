@@ -1,0 +1,9 @@
+* NPN output curves for three current gains: BF stepped as a model parameter under .dc
+IB 0 b 20u
+VCE c 0 0
+Q1 c b 0 QN
+.model QN NPN(IS=1e-14 BF=200 VAF=80 RB=50 RE=0.5 RC=2)
+.step NPN QN(BF) list 50 100 200
+.dc VCE 0 5 0.05
+.options reltol=1e-6
+.end
