@@ -1,8 +1,8 @@
 //! Each generated circuit, at a small size, against a property it must have.
 
 use simf_bench::{
-    VDD, behavioral_chain, diode_ladder, inverter_chain, opamp_chain, rc_ladder, resistor_grid,
-    ring_oscillator,
+    VDD, behavioral_chain, digital_chain, diode_ladder, inverter_chain, opamp_chain, rc_ladder,
+    resistor_grid, ring_oscillator,
 };
 use simf_core::{Dataset, SolverKind};
 use simf_netlist::RunSettings;
@@ -187,6 +187,35 @@ fn the_ring_oscillator_oscillates() {
         .iter()
         .fold((f64::MAX, f64::MIN), |(l, h), &x| (l.min(x), h.max(x)));
     assert!(low < 0.1 * VDD && high > 0.9 * VDD, "swing {low} to {high}");
+}
+
+#[test]
+fn the_digital_chain_repeats_the_clock_its_delay_later() {
+    // The clock is high from 5.05 ns to 15.05 ns of every 20 ns period; each of the n
+    // inverters adds 1 ns. Away from the edges, the last net is the clock's value n ns
+    // earlier, inverted when n is odd.
+    for n in [4, 5] {
+        let tran = run(&digital_chain(n, 3));
+        let time = &tran.axis.as_ref().unwrap().values;
+        let last = &tran.signal(&format!("V(d{n})")).unwrap().values;
+        let delay = n as f64 * 1e-9;
+        let mut checked = 0;
+        for (&t, &v) in time.iter().zip(last) {
+            let phase = (t - delay - 5.05e-9).rem_euclid(20e-9);
+            if t < delay + 5.05e-9
+                || (phase - 10e-9).abs() < 0.5e-9
+                || phase < 0.5e-9
+                || phase > 19.5e-9
+            {
+                continue;
+            }
+            let clock = phase < 10e-9;
+            let expected = if clock == (n % 2 == 0) { VDD } else { 0.0 };
+            assert_eq!(v, expected, "n = {n}, t = {t}");
+            checked += 1;
+        }
+        assert!(checked > 20, "only {checked} points");
+    }
 }
 
 #[test]

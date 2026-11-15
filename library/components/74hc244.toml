@@ -1,0 +1,118 @@
+# 74HC244: octal buffers and line drivers with 3-state outputs, in two groups of four,
+# each enabled while its OE̅ is low, high-speed CMOS.
+#
+# Typical values at 25 °C from TI's SN74HC244 datasheet, SCLS130I (December 1982,
+# revised February 2026), typed in by hand; links in datasheets.md. Into CL = 50 pF:
+#
+# - tpd (A to Y): 40 ns at 2 V, 13 ns at 4.5 V, 11 ns at 6 V.
+# - ten (OE̅ to Y): 75, 15 and 13 ns.
+# - tdis (OE̅ to Y): 75, 15 and 13 ns.
+# - tt (transition time, 10 % to 90 %): 28, 8 and 6 ns.
+# - VOH: 1.998 V at -20 µA (2 V), 4.3 V at -6 mA (4.5 V), 5.8 V at -7.8 mA (6 V).
+# - VOL: 0.002 V at 20 µA (2 V), 0.17 V at 6 mA (4.5 V), 0.15 V at 7.8 mA (6 V).
+# - VIH and VIL: as the 74HC00's; the inputs switch at half the supply.
+#
+# The datasheet measures ten from OE̅ crossing half the supply to Y crossing half of
+# it, and tdis to Y moving 10 % of the supply, with 1 kΩ and 50 pF on Y (its Table 6-1):
+# the timing includes that load. A disabled output floats (1 TΩ).
+#
+# Each buffer is a tri-state buffer whose enable is its group's OE̅ through an inverter
+# with no delay.
+#
+# Values are interpolated linearly between 2, 4.5 and 6 V.
+#
+# Not modeled: the output's leakage while disabled (IOZ), input capacitance (3 pF),
+# supply current (ICC, Cpd).
+#
+# The pins are in the order of the IC's pin numbers; a1_2 is the datasheet's 1A2:
+#
+#   X1 1oe 1a1 2y4 1a2 2y3 1a3 2y2 1a4 2y1 0 2a1 1y4 2a2 1y3 2a3 1y2 2a4 1y1 2oe vcc 74hc244
+
+format = 1
+
+[component]
+name = "74hc244"
+description = "Octal buffers, 3-state outputs in two groups enabled by a low OE, high-speed CMOS (2 V to 6 V)"
+pins = [
+    "oe1_n", "a1_1", "y2_4", "a1_2", "y2_3", "a1_3", "y2_2", "a1_4", "y2_1", "gnd",
+    "a2_1", "y1_4", "a2_2", "y1_3", "a2_3", "y1_2", "a2_4", "y1_1", "oe2_n", "vcc",
+]
+nodes = ["en1", "en2"]
+
+[logic]
+supply = "vcc"
+ground = "gnd"
+threshold = 0.5
+tpd = "table(V(vcc, gnd), 2, 40n, 4.5, 13n, 6, 11n)"
+tt = "table(V(vcc, gnd), 2, 28n, 4.5, 8n, 6, 6n)"
+ten = "table(V(vcc, gnd), 2, 75n, 4.5, 15n, 6, 13n)"
+tdis = "table(V(vcc, gnd), 2, 75n, 4.5, 15n, 6, 13n)"
+# From VOH and VOL at their test currents.
+rhigh = "table(V(vcc, gnd), 2, (2 - 1.998) / 20u, 4.5, (4.5 - 4.3) / 6m, 6, (6 - 5.8) / 7.8m)"
+rlow = "table(V(vcc, gnd), 2, 0.002 / 20u, 4.5, 0.17 / 6m, 6, 0.15 / 7.8m)"
+
+[[inv]]
+name = "enable1"
+input = "oe1_n"
+output = "en1"
+tpd = 0
+tt = 0
+
+[[inv]]
+name = "enable2"
+input = "oe2_n"
+output = "en2"
+tpd = 0
+tt = 0
+
+# Group 1.
+
+[[tristate]]
+name = "buffer1_1"
+input = "a1_1"
+enable = "en1"
+output = "y1_1"
+
+[[tristate]]
+name = "buffer1_2"
+input = "a1_2"
+enable = "en1"
+output = "y1_2"
+
+[[tristate]]
+name = "buffer1_3"
+input = "a1_3"
+enable = "en1"
+output = "y1_3"
+
+[[tristate]]
+name = "buffer1_4"
+input = "a1_4"
+enable = "en1"
+output = "y1_4"
+
+# Group 2.
+
+[[tristate]]
+name = "buffer2_1"
+input = "a2_1"
+enable = "en2"
+output = "y2_1"
+
+[[tristate]]
+name = "buffer2_2"
+input = "a2_2"
+enable = "en2"
+output = "y2_2"
+
+[[tristate]]
+name = "buffer2_3"
+input = "a2_3"
+enable = "en2"
+output = "y2_3"
+
+[[tristate]]
+name = "buffer2_4"
+input = "a2_4"
+enable = "en2"
+output = "y2_4"

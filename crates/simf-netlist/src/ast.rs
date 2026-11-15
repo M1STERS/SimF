@@ -321,6 +321,8 @@ pub enum ElementKind {
         /// reads have their names in the flat circuit.
         formula: simf_expr::Expr,
     },
+    /// `Annn n1 ... n8 model [name=value ...]`: one of LTspice's digital parts.
+    Digital(DigitalSpec),
     /// A switch of a component, closed while a formula of state variables is true
     /// (above 0.5).
     StateSwitch {
@@ -335,6 +337,168 @@ pub enum ElementKind {
         /// Ohms when open.
         roff: f64,
     },
+}
+
+/// What a digital part does: the models of LTspice's `A` devices that SimF reads, and
+/// those that only component files make.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DigitalModel {
+    /// `BUF`: its input; through pin 6, an inverter.
+    Buf,
+    /// `AND`; through pin 6, a NAND.
+    And,
+    /// `OR`; through pin 6, a NOR.
+    Or,
+    /// `XOR`: high when exactly one input is; through pin 6, an XNOR.
+    Xor,
+    /// `SCHMITT`: a buffer with hysteresis; through pin 6, inverting.
+    Schmitt,
+    /// `DFLOP`: a D flip-flop.
+    DFlop,
+    /// `SRFLOP`: a set-reset flip-flop.
+    SrFlop,
+    /// A tri-state buffer (component files only): inputs data and enable.
+    Tristate,
+    /// A truth table (component files' `[[expression]]`).
+    Table(simf_digital::TruthTable),
+}
+
+impl DigitalModel {
+    /// The model's name in a netlist, or its kind in a component file.
+    pub fn name(self) -> &'static str {
+        match self {
+            DigitalModel::Buf => "BUF",
+            DigitalModel::And => "AND",
+            DigitalModel::Or => "OR",
+            DigitalModel::Xor => "XOR",
+            DigitalModel::Schmitt => "SCHMITT",
+            DigitalModel::DFlop => "DFLOP",
+            DigitalModel::SrFlop => "SRFLOP",
+            DigitalModel::Tristate => "tristate",
+            DigitalModel::Table(_) => "expression",
+        }
+    }
+}
+
+/// A digital part, as an `A` line gives it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DigitalSpec {
+    /// What it does.
+    pub model: DigitalModel,
+    /// The node of each input slot, `None` for an unused one: pins 1 to 5 for a gate,
+    /// pin 1 for `SCHMITT`, D, CLK, PRE and CLR (pins 1, 3, 4, 5) for `DFLOP`, S and R
+    /// (pins 1, 2) for `SRFLOP`.
+    pub inputs: Vec<Option<String>>,
+    /// The node of the output Q (pin 7), if it is used.
+    pub q: Option<String>,
+    /// The node of the complementary output /Q (pin 6), if it is used.
+    pub q_bar: Option<String>,
+    /// The common terminal (pin 8), which levels and thresholds are relative to.
+    pub com: String,
+    /// The instance parameters.
+    pub params: DigitalParams,
+    /// For a digital part of a component file: the supply it follows. Its levels are
+    /// then 0 and 1, fractions of the supply, and `params` gives only `start_high`.
+    pub supply: Option<Box<DigitalSupply>>,
+}
+
+/// The supply that a digital part of a component file follows (its `[logic]` table),
+/// and what follows from it.
+///
+/// Its outputs switch between `com` and the supply through `rlow` and `rhigh`; its
+/// thresholds are fractions of the supply's voltage, `V(node) - V(com)`. Thresholds,
+/// timing and output resistances are formulas of that voltage, whose only inputs are the
+/// voltages of `node` and `com`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DigitalSupply {
+    /// The supply node.
+    pub node: String,
+    /// The input threshold, the middle of the hysteresis, as a fraction of the supply.
+    pub threshold: simf_expr::Expr,
+    /// The width of the hysteresis, as a fraction of the supply: an input reads high from
+    /// `threshold + hysteresis/2` up and low from `threshold - hysteresis/2` down.
+    pub hysteresis: simf_expr::Expr,
+    /// The propagation delay, from an input crossing its threshold to the output crossing
+    /// the middle of its swing.
+    pub tpd: simf_expr::Expr,
+    /// The transition time, from 10 % to 90 % of the swing.
+    pub tt: simf_expr::Expr,
+    /// The enable time of a tri-state output: from the enable crossing its threshold to
+    /// the output turning on, at the middle of its swing.
+    pub ten: simf_expr::Expr,
+    /// The disable time of a tri-state output: from the enable crossing its threshold to
+    /// the output letting go.
+    pub tdis: simf_expr::Expr,
+    /// The output resistance when high.
+    pub rhigh: simf_expr::Expr,
+    /// The output resistance when low.
+    pub rlow: simf_expr::Expr,
+}
+
+impl DigitalSupply {
+    /// The value of `formula`, one of this part's, at a supply voltage `vs`.
+    pub fn at(&self, formula: &simf_expr::Expr, vs: f64) -> f64 {
+        formula.value(&mut |input| match input {
+            simf_expr::Input::Voltage(node) if node.eq_ignore_ascii_case(&self.node) => vs,
+            _ => 0.0,
+        })
+    }
+}
+
+/// The instance parameters of a digital part, with LTspice's defaults where it does not
+/// give them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DigitalParams {
+    /// `Vhigh`: the high level (1 V).
+    pub vhigh: f64,
+    /// `Vlow`: the low level (0 V).
+    pub vlow: f64,
+    /// `Ref`: the input threshold; (Vhigh+Vlow)/2 if not given.
+    pub reference: Option<f64>,
+    /// `Vt`: a Schmitt trigger's center threshold; (Vhigh+Vlow)/2 if not given.
+    pub vt: Option<f64>,
+    /// `Vh`: a Schmitt trigger's half hysteresis, its trip points being Vt ± Vh; 2.5 %
+    /// of Vhigh−Vlow if not given.
+    pub vh: Option<f64>,
+    /// `Trise`: the rise time (0).
+    pub trise: f64,
+    /// `Tfall`: the fall time; Trise if not given.
+    pub tfall: Option<f64>,
+    /// `Tau`: the output level's RC time constant (0: none).
+    pub tau: f64,
+    /// `Cout`: a capacitance from the output to the common (0).
+    pub cout: f64,
+    /// `Rout`: the output resistance (1 Ω).
+    pub rout: f64,
+    /// `Rhigh`: the output resistance when high; Rout if not given.
+    pub rhigh: Option<f64>,
+    /// `Rlow`: the output resistance when low; Rout if not given.
+    pub rlow: Option<f64>,
+    /// `Td`: the propagation delay (0).
+    pub td: f64,
+    /// `ic=1` (SimF's own): a flip-flop starts with Q high.
+    pub start_high: bool,
+}
+
+impl Default for DigitalParams {
+    fn default() -> Self {
+        Self {
+            vhigh: 1.0,
+            vlow: 0.0,
+            reference: None,
+            vt: None,
+            vh: None,
+            trise: 0.0,
+            tfall: None,
+            tau: 0.0,
+            cout: 0.0,
+            rout: 1.0,
+            rhigh: None,
+            rlow: None,
+            td: 0.0,
+            start_high: false,
+        }
+    }
 }
 
 /// What a controlled source produces, whether a polynomial or a formula gives it.

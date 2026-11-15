@@ -1,0 +1,131 @@
+# 74HC74: dual D-type positive-edge-triggered flip-flops with preset and clear,
+# high-speed CMOS.
+#
+# Typical values at 25 °C from TI's SN74HC74 datasheet, SCLS094F (December 1982,
+# revised June 2021), typed in by hand; links in datasheets.md:
+#
+# - tpd (CLK, PRE or CLR to Q or Q̅): 70 ns at 2 V, 20 ns at 4.5 V, 15 ns at 6 V.
+# - tt (transition time, 10 % to 90 %): 28, 8 and 6 ns.
+# - VOH and VOL: as the 74HC00's (1.998, 4.3 and 5.8 V; 0.002, 0.17 and 0.15 V at
+#   20 µA, 4 mA and 5.2 mA).
+# - VIH and VIL: as the 74HC00's; the inputs switch at half the supply.
+#
+# Its function table, for each flip-flop:
+#
+#   PRE̅  CLR̅  CLK  D  | Q   Q̅
+#   L    H    X    X  | H   L
+#   H    L    X    X  | L   H
+#   L    L    X    X  | H   H   (does not persist when PRE̅ or CLR̅ is released)
+#   H    H    ↑    H  | H   L
+#   H    H    ↑    L  | L   H
+#   H    H    L    X  | Q0  Q̅0
+#
+# Each flip-flop is a D flip-flop with no delay, whose active-high PRE and CLR are the
+# pins inverted. While both are active it holds; its outputs go through two logic
+# expressions that are high while PRE̅ and CLR̅ are both low, and carry the datasheet's
+# delay. When PRE̅ and CLR̅ are released together, Q keeps what it had before.
+#
+# Values are interpolated linearly between 2, 4.5 and 6 V. The delays are measured into
+# the datasheet's 50 pF test load, which the timing includes.
+#
+# Not modeled: setup and hold times, minimum pulse widths and the maximum clock
+# frequency; input capacitance (3 pF); supply current (ICC, Cpd). Both flip-flops
+# start with Q low.
+#
+# The pins are in the order of the IC's pin numbers:
+#
+#   X1 1clr 1d 1clk 1pre 1q 1qbar 0 2qbar 2q 2pre 2clk 2d 2clr vcc 74hc74
+
+format = 1
+
+[component]
+name = "74hc74"
+description = "Dual D flip-flops with preset and clear, high-speed CMOS (2 V to 6 V)"
+pins = ["clr1_n", "d1", "clk1", "pre1_n", "q1", "q1_n", "gnd", "q2_n", "q2", "pre2_n", "clk2", "d2", "clr2_n", "vcc"]
+nodes = ["set1", "reset1", "state1", "set2", "reset2", "state2"]
+
+[logic]
+supply = "vcc"
+ground = "gnd"
+threshold = 0.5
+tpd = "table(V(vcc, gnd), 2, 70n, 4.5, 20n, 6, 15n)"
+tt = "table(V(vcc, gnd), 2, 28n, 4.5, 8n, 6, 6n)"
+# From VOH and VOL at their test currents.
+rhigh = "table(V(vcc, gnd), 2, (2 - 1.998) / 20u, 4.5, (4.5 - 4.3) / 4m, 6, (6 - 5.8) / 5.2m)"
+rlow = "table(V(vcc, gnd), 2, 0.002 / 20u, 4.5, 0.17 / 4m, 6, 0.15 / 5.2m)"
+
+# Flip-flop 1.
+
+[[inv]]
+name = "preset1"
+input = "pre1_n"
+output = "set1"
+tpd = 0
+tt = 0
+
+[[inv]]
+name = "clear1"
+input = "clr1_n"
+output = "reset1"
+tpd = 0
+tt = 0
+
+[[dflop]]
+name = "flop1"
+d = "d1"
+clk = "clk1"
+pre = "set1"
+clr = "reset1"
+q = "state1"
+tpd = 0
+tt = 0
+
+[[expression]]
+name = "out_q1"
+inputs = ["state1", "pre1_n", "clr1_n"]
+output = "q1"
+formula = "state1 | !pre1_n & !clr1_n"
+
+[[expression]]
+name = "out_q1_n"
+inputs = ["state1", "pre1_n", "clr1_n"]
+output = "q1_n"
+formula = "!state1 | !pre1_n & !clr1_n"
+
+# Flip-flop 2.
+
+[[inv]]
+name = "preset2"
+input = "pre2_n"
+output = "set2"
+tpd = 0
+tt = 0
+
+[[inv]]
+name = "clear2"
+input = "clr2_n"
+output = "reset2"
+tpd = 0
+tt = 0
+
+[[dflop]]
+name = "flop2"
+d = "d2"
+clk = "clk2"
+pre = "set2"
+clr = "reset2"
+q = "state2"
+tpd = 0
+tt = 0
+
+[[expression]]
+name = "out_q2"
+inputs = ["state2", "pre2_n", "clr2_n"]
+output = "q2"
+formula = "state2 | !pre2_n & !clr2_n"
+
+[[expression]]
+name = "out_q2_n"
+inputs = ["state2", "pre2_n", "clr2_n"]
+output = "q2_n"
+formula = "!state2 | !pre2_n & !clr2_n"

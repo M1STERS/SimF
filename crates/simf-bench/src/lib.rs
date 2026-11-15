@@ -15,6 +15,7 @@
 //! | [`inverter_chain`] | `.tran` | MOSFETs switching one after another |
 //! | [`ring_oscillator`] | `.tran` | MOSFETs switching all the time |
 //! | [`opamp_chain`] | `.ac` | Subcircuits and `POLY` sources, complex solves |
+//! | [`digital_chain`] | `.tran` | The digital engine: events, with almost no analog circuit |
 //!
 //! Every generator is tested at a small size against a property its circuit must have,
 //! so a benchmark never times a wrong answer.
@@ -203,6 +204,32 @@ pub fn opamp_chain(n: usize) -> String {
     let _ = writeln!(s, "RL b{n} 0 10k");
     s.push_str(OPAMP_BOYLE);
     s.push_str("\n.ac dec 10 1 10Meg\n.end\n");
+    s
+}
+
+/// The end time of [`digital_chain`]`(n, periods)`.
+pub fn digital_chain_stop(n: usize, periods: usize) -> f64 {
+    (5.0 + 20.0 * periods as f64 + n as f64) * 1e-9
+}
+
+/// A clock through `n` digital inverters in a row (`.tran`): LTspice `A` devices with
+/// Td = 1 ns, so every net after the clock is digital, with no unknown in the circuit's
+/// equations, and only the clock's node is analog. It runs for `periods` periods of
+/// the 50 MHz clock, plus the chain's delay, so about `2·n·periods` changes go through
+/// the digital engine. 2 unknowns.
+///
+/// The clock is high from 5.05 ns to 15.05 ns of every 20 ns. The last net `V(d{n})`
+/// repeats it `n` ns later, inverted when `n` is odd.
+pub fn digital_chain(n: usize, periods: usize) -> String {
+    assert!(n >= 1);
+    let mut s = format!(
+        "* digital inverter chain, {n} stages\nVCLK d0 0 PULSE(0 5 5n 0.1n 0.1n 9.9n 20n)\n"
+    );
+    for k in 1..=n {
+        let _ = writeln!(s, "A{k} d{} 0 0 0 0 d{k} 0 0 BUF Vhigh=5 Td=1n", k - 1);
+    }
+    let _ = writeln!(s, ".tran 0 {:e}", digital_chain_stop(n, periods));
+    s.push_str(".end\n");
     s
 }
 

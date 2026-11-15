@@ -17,11 +17,15 @@ use toml::Spanned;
 
 use crate::ComponentError;
 use crate::def::{
-    ComponentDef, Origin, Parameter, Part, PartKind, Polarity, Rule, State, SubcomponentLines, Text,
+    BoolExpr, ComponentDef, DigitalKind, LogicKeys, LogicTable, Origin, Parameter, Part, PartKind,
+    Polarity, Rule, State, SubcomponentLines, Text,
 };
 
 /// The version of the format this crate reads.
 const FORMAT: i64 = 1;
+
+/// The most inputs a gate or an expression has, as in `simf-digital`.
+const MAX_INPUTS: usize = 8;
 
 /// Names that formulas give a meaning of their own.
 const RESERVED: [&str; 3] = ["time", "pi", "e"];
@@ -257,7 +261,160 @@ struct RawFile {
     subcomponent: Vec<Spanned<RawSubcomponent>>,
     #[serde(default)]
     when: Vec<Spanned<RawWhen>>,
+    logic: Option<Spanned<RawLogic>>,
+    #[serde(default)]
+    buf: Vec<Spanned<RawOneInput>>,
+    #[serde(default)]
+    inv: Vec<Spanned<RawOneInput>>,
+    #[serde(default)]
+    and: Vec<Spanned<RawGate>>,
+    #[serde(default)]
+    nand: Vec<Spanned<RawGate>>,
+    #[serde(default)]
+    or: Vec<Spanned<RawGate>>,
+    #[serde(default)]
+    nor: Vec<Spanned<RawGate>>,
+    #[serde(default)]
+    xor: Vec<Spanned<RawGate>>,
+    #[serde(default)]
+    xnor: Vec<Spanned<RawGate>>,
+    #[serde(default)]
+    dflop: Vec<Spanned<RawDFlop>>,
+    #[serde(default)]
+    srflop: Vec<Spanned<RawSrFlop>>,
+    #[serde(default)]
+    tristate: Vec<Spanned<RawTristate>>,
+    #[serde(default)]
+    expression: Vec<Spanned<RawExpression>>,
 }
+
+/// The `[logic]` table.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawLogic {
+    supply: Spanned<String>,
+    ground: Spanned<String>,
+    threshold: Option<Spanned<Raw>>,
+    hysteresis: Option<Spanned<Raw>>,
+    tpd: Option<Spanned<Raw>>,
+    tt: Option<Spanned<Raw>>,
+    ten: Option<Spanned<Raw>>,
+    tdis: Option<Spanned<Raw>>,
+    rout: Option<Spanned<Raw>>,
+    rhigh: Option<Spanned<Raw>>,
+    rlow: Option<Spanned<Raw>>,
+}
+
+impl RawLogic {
+    fn keys(&self) -> [(&'static str, &Option<Spanned<Raw>>); 9] {
+        [
+            ("threshold", &self.threshold),
+            ("hysteresis", &self.hysteresis),
+            ("tpd", &self.tpd),
+            ("tt", &self.tt),
+            ("ten", &self.ten),
+            ("tdis", &self.tdis),
+            ("rout", &self.rout),
+            ("rhigh", &self.rhigh),
+            ("rlow", &self.rlow),
+        ]
+    }
+}
+
+/// A digital part's table: `name`, the keys of its kind, and the electrical keys that
+/// any digital part may give over those of `[logic]`.
+macro_rules! digital_table {
+    ($(#[$doc:meta])* $raw:ident { $($field:ident: $ty:ty),* $(,)? }) => {
+        $(#[$doc])*
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct $raw {
+            name: Spanned<String>,
+            $($field: $ty,)*
+            threshold: Option<Spanned<Raw>>,
+            hysteresis: Option<Spanned<Raw>>,
+            tpd: Option<Spanned<Raw>>,
+            tt: Option<Spanned<Raw>>,
+            rout: Option<Spanned<Raw>>,
+            rhigh: Option<Spanned<Raw>>,
+            rlow: Option<Spanned<Raw>>,
+        }
+
+        impl $raw {
+            fn keys(&self) -> [(&'static str, &Option<Spanned<Raw>>); 7] {
+                [
+                    ("threshold", &self.threshold),
+                    ("hysteresis", &self.hysteresis),
+                    ("tpd", &self.tpd),
+                    ("tt", &self.tt),
+                    ("rout", &self.rout),
+                    ("rhigh", &self.rhigh),
+                    ("rlow", &self.rlow),
+                ]
+            }
+        }
+    };
+}
+
+digital_table!(
+    /// `[[buf]]` and `[[inv]]`.
+    RawOneInput {
+        input: Spanned<String>,
+        output: Spanned<String>,
+    }
+);
+
+digital_table!(
+    /// `[[and]]`, `[[nand]]`, `[[or]]`, `[[nor]]`, `[[xor]]` and `[[xnor]]`.
+    RawGate {
+        inputs: Names,
+        output: Spanned<String>,
+    }
+);
+
+digital_table!(
+    /// `[[dflop]]`.
+    RawDFlop {
+        d: Spanned<String>,
+        clk: Spanned<String>,
+        pre: Option<Spanned<String>>,
+        clr: Option<Spanned<String>>,
+        q: Option<Spanned<String>>,
+        qbar: Option<Spanned<String>>,
+        start_high: Option<Spanned<Raw>>,
+    }
+);
+
+digital_table!(
+    /// `[[srflop]]`.
+    RawSrFlop {
+        s: Spanned<String>,
+        r: Spanned<String>,
+        q: Option<Spanned<String>>,
+        qbar: Option<Spanned<String>>,
+        start_high: Option<Spanned<Raw>>,
+    }
+);
+
+digital_table!(
+    /// `[[tristate]]`, which alone has enable and disable times.
+    RawTristate {
+        input: Spanned<String>,
+        enable: Spanned<String>,
+        output: Spanned<String>,
+        ten: Option<Spanned<Raw>>,
+        tdis: Option<Spanned<Raw>>,
+    }
+);
+
+digital_table!(
+    /// `[[expression]]`.
+    RawExpression {
+        inputs: Names,
+        output: Spanned<String>,
+        formula: Spanned<String>,
+    }
+);
 
 type Names = Spanned<Vec<Spanned<String>>>;
 
@@ -367,8 +524,13 @@ struct Reader<'a> {
 enum Reads {
     Parameters,
     ParametersAndStates,
+    /// Parameters and the voltage of the `[logic]` table's supply, `V(supply, ground)`.
+    Supply,
     Circuit,
 }
+
+/// A digital part as read: where its table starts, its name, and what it is.
+type DigitalPart<'r> = (usize, &'r Spanned<String>, PartKind);
 
 /// A part being read, with its position in the file.
 struct Pending {
@@ -488,7 +650,13 @@ impl Reader<'_> {
         let mut def = self.header(&raw.component)?;
         self.parameters(&raw.parameters, &mut def)?;
         self.states(&raw.state, &mut def)?;
+        def.logic = raw
+            .logic
+            .as_ref()
+            .map(|logic| self.logic(logic, &def))
+            .transpose()?;
         def.parts = self.parts(&raw, &def)?;
+        self.check_logic(&def)?;
         def.rules = self.rules(&raw.when, &def)?;
         self.check_formulas(&def)?;
         Ok(def)
@@ -515,9 +683,23 @@ impl Reader<'_> {
         }
     }
 
+    /// Checks that `name` can name a component: letters, digits and `_`. It may start
+    /// with a digit, as part numbers do (`74hc00`).
+    fn component_name(&self, name: &Spanned<String>) -> Result<String, ComponentError> {
+        let text = name.get_ref();
+        if !text.is_empty() && text.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            Ok(text.clone())
+        } else {
+            Err(self.at(
+                name,
+                format!("`{text}` is not a valid name; use letters, digits and `_`"),
+            ))
+        }
+    }
+
     fn header(&self, raw: &Spanned<RawHeader>) -> Result<ComponentDef, ComponentError> {
         let header = raw.get_ref();
-        let name = self.name(&header.name)?;
+        let name = self.component_name(&header.name)?;
         if header.pins.get_ref().is_empty() {
             return Err(self.at(&header.pins, "a component needs at least one pin"));
         }
@@ -560,6 +742,7 @@ impl Reader<'_> {
             parts: Vec::new(),
             states: Vec::new(),
             rules: Vec::new(),
+            logic: None,
             file: self.file.to_string(),
             origin: Origin::Text,
             name_line: self.line(header.name.span().start),
@@ -896,7 +1079,7 @@ impl Reader<'_> {
         for item in &raw.subcomponent {
             let r = item.get_ref();
             let part = label("subcomponent", &r.name);
-            let component = self.name(&r.component)?;
+            let component = self.component_name(&r.component)?;
             let mut lines = SubcomponentLines {
                 component: self.line(r.component.span().start),
                 connect: self.line(item.span().start),
@@ -938,6 +1121,9 @@ impl Reader<'_> {
             };
             add(item.span().start, &r.name, kind, lines)?;
         }
+        for (start, name, kind) in self.digital_parts(raw, def)? {
+            add(start, name, kind, SubcomponentLines::default())?;
+        }
 
         pending.sort_by_key(|p| p.start);
         let mut names: HashSet<String> = HashSet::new();
@@ -963,6 +1149,262 @@ impl Reader<'_> {
                 text.starts_with("name") && text.contains(&quoted)
             })
             .unwrap_or(first)
+    }
+
+    // -----------------------------------------------------------------------------
+    // Digital parts
+    // -----------------------------------------------------------------------------
+
+    fn logic(
+        &self,
+        raw: &Spanned<RawLogic>,
+        def: &ComponentDef,
+    ) -> Result<LogicTable, ComponentError> {
+        let r = raw.get_ref();
+        let supply = self.node(def, &r.supply, "the `supply` of [logic]")?;
+        let ground = self.node(def, &r.ground, "the `ground` of [logic]")?;
+        if supply.eq_ignore_ascii_case(&ground) {
+            return Err(self.at(
+                &r.ground,
+                "the supply and the ground of [logic] are the same node",
+            ));
+        }
+        Ok(LogicTable {
+            supply,
+            ground,
+            keys: self.logic_keys(r.keys(), "[logic]")?,
+            line: self.line(raw.span().start),
+        })
+    }
+
+    /// The electrical keys `raw` of `owner` (`[logic]` or a part).
+    fn logic_keys<'r>(
+        &self,
+        raw: impl IntoIterator<Item = (&'static str, &'r Option<Spanned<Raw>>)>,
+        owner: &str,
+    ) -> Result<LogicKeys, ComponentError> {
+        let mut keys = LogicKeys::default();
+        for (key, value) in raw {
+            let Some(value) = value else {
+                continue;
+            };
+            let text = self.text(value, format!("the `{key}` of {owner}"), false)?;
+            let slot = match key {
+                "threshold" => &mut keys.threshold,
+                "hysteresis" => &mut keys.hysteresis,
+                "tpd" => &mut keys.tpd,
+                "tt" => &mut keys.tt,
+                "ten" => &mut keys.ten,
+                "tdis" => &mut keys.tdis,
+                "rout" => &mut keys.rout,
+                "rhigh" => &mut keys.rhigh,
+                _ => &mut keys.rlow,
+            };
+            *slot = Some(text);
+        }
+        Ok(keys)
+    }
+
+    /// Digital parts need `[logic]`, and `[logic]` needs digital parts.
+    fn check_logic(&self, def: &ComponentDef) -> Result<(), ComponentError> {
+        let digital = def
+            .parts
+            .iter()
+            .find(|p| matches!(p.kind, PartKind::Digital { .. }));
+        match (&def.logic, digital) {
+            (None, Some(part)) => {
+                let PartKind::Digital { kind, .. } = &part.kind else {
+                    unreachable!("found as a digital part");
+                };
+                Err(self.error(
+                    part.line,
+                    format!(
+                        "[[{}]] `{}`: digital parts follow a supply; name it and their ground in a [logic] table",
+                        kind.table(),
+                        part.name
+                    ),
+                ))
+            }
+            (Some(logic), None) => Err(self.error(
+                logic.line,
+                "[logic] is for digital parts, and the component has none",
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    /// The digital parts, with where each starts and its name.
+    fn digital_parts<'r>(
+        &self,
+        raw: &'r RawFile,
+        def: &ComponentDef,
+    ) -> Result<Vec<DigitalPart<'r>>, ComponentError> {
+        let label = |kind: &DigitalKind, name: &Spanned<String>| {
+            format!("[[{}]] `{}`", kind.table(), name.get_ref())
+        };
+        let pin = |node: &Spanned<String>, key: &str, part: &str| {
+            self.node(def, node, &format!("the `{key}` of {part}"))
+        };
+        let optional = |node: &Option<Spanned<String>>, key: &str, part: &str| {
+            node.as_ref().map(|n| pin(n, key, part)).transpose()
+        };
+        let list = |names: &Names, part: &str| -> Result<Vec<Option<String>>, ComponentError> {
+            names
+                .get_ref()
+                .iter()
+                .map(|n| pin(n, "inputs", part).map(Some))
+                .collect()
+        };
+        let count = |names: &Names, part: &str| -> Result<(), ComponentError> {
+            let n = names.get_ref().len();
+            if (1..=MAX_INPUTS).contains(&n) {
+                Ok(())
+            } else {
+                Err(self.at(
+                    names,
+                    format!("{part} needs 1 to {MAX_INPUTS} inputs, got {n}"),
+                ))
+            }
+        };
+        let digital = |kind, inputs, q, q_bar, start_high, keys| PartKind::Digital {
+            kind,
+            inputs,
+            q,
+            q_bar,
+            start_high,
+            keys: Box::new(keys),
+        };
+
+        let mut parts = Vec::new();
+        for (kind, items) in [(DigitalKind::Buf, &raw.buf), (DigitalKind::Inv, &raw.inv)] {
+            for item in items {
+                let r = item.get_ref();
+                let part = label(&kind, &r.name);
+                let inputs = vec![Some(pin(&r.input, "input", &part)?)];
+                let q = Some(pin(&r.output, "output", &part)?);
+                let keys = self.logic_keys(r.keys(), &part)?;
+                let kind = digital(kind.clone(), inputs, q, None, None, keys);
+                parts.push((item.span().start, &r.name, kind));
+            }
+        }
+        for (kind, items) in [
+            (DigitalKind::And, &raw.and),
+            (DigitalKind::Nand, &raw.nand),
+            (DigitalKind::Or, &raw.or),
+            (DigitalKind::Nor, &raw.nor),
+            (DigitalKind::Xor, &raw.xor),
+            (DigitalKind::Xnor, &raw.xnor),
+        ] {
+            for item in items {
+                let r = item.get_ref();
+                let part = label(&kind, &r.name);
+                let n = r.inputs.get_ref().len();
+                if matches!(kind, DigitalKind::Xor | DigitalKind::Xnor) && n != 2 {
+                    let why = if n > 2 {
+                        ": with more, simulators differ on what it means (odd parity, or exactly one); write an [[expression]]".to_string()
+                    } else {
+                        format!(", got {n}")
+                    };
+                    return Err(self.at(&r.inputs, format!("{part} takes 2 inputs{why}")));
+                }
+                count(&r.inputs, &part)?;
+                let inputs = list(&r.inputs, &part)?;
+                let q = Some(pin(&r.output, "output", &part)?);
+                let keys = self.logic_keys(r.keys(), &part)?;
+                let kind = digital(kind.clone(), inputs, q, None, None, keys);
+                parts.push((item.span().start, &r.name, kind));
+            }
+        }
+        let outputs = |start: usize,
+                       q: &Option<Spanned<String>>,
+                       qbar: &Option<Spanned<String>>,
+                       part: &str|
+         -> Result<(Option<String>, Option<String>), ComponentError> {
+            if q.is_none() && qbar.is_none() {
+                return Err(self.error(
+                    self.line(start),
+                    format!("{part} has no output: give `q`, `qbar` or both"),
+                ));
+            }
+            Ok((optional(q, "q", part)?, optional(qbar, "qbar", part)?))
+        };
+        let start_high = |raw: &Option<Spanned<Raw>>, part: &str| {
+            raw.as_ref()
+                .map(|r| self.text(r, format!("the `start_high` of {part}"), true))
+                .transpose()
+        };
+        for item in &raw.dflop {
+            let r = item.get_ref();
+            let part = label(&DigitalKind::DFlop, &r.name);
+            let inputs = vec![
+                Some(pin(&r.d, "d", &part)?),
+                Some(pin(&r.clk, "clk", &part)?),
+                optional(&r.pre, "pre", &part)?,
+                optional(&r.clr, "clr", &part)?,
+            ];
+            let (q, q_bar) = outputs(item.span().start, &r.q, &r.qbar, &part)?;
+            let start = start_high(&r.start_high, &part)?;
+            let keys = self.logic_keys(r.keys(), &part)?;
+            let kind = digital(DigitalKind::DFlop, inputs, q, q_bar, start, keys);
+            parts.push((item.span().start, &r.name, kind));
+        }
+        for item in &raw.srflop {
+            let r = item.get_ref();
+            let part = label(&DigitalKind::SrFlop, &r.name);
+            let inputs = vec![Some(pin(&r.s, "s", &part)?), Some(pin(&r.r, "r", &part)?)];
+            let (q, q_bar) = outputs(item.span().start, &r.q, &r.qbar, &part)?;
+            let start = start_high(&r.start_high, &part)?;
+            let keys = self.logic_keys(r.keys(), &part)?;
+            let kind = digital(DigitalKind::SrFlop, inputs, q, q_bar, start, keys);
+            parts.push((item.span().start, &r.name, kind));
+        }
+        for item in &raw.tristate {
+            let r = item.get_ref();
+            let part = label(&DigitalKind::Tristate, &r.name);
+            let inputs = vec![
+                Some(pin(&r.input, "input", &part)?),
+                Some(pin(&r.enable, "enable", &part)?),
+            ];
+            let q = Some(pin(&r.output, "output", &part)?);
+            let keys = self.logic_keys(
+                r.keys()
+                    .into_iter()
+                    .chain([("ten", &r.ten), ("tdis", &r.tdis)]),
+                &part,
+            )?;
+            let kind = digital(DigitalKind::Tristate, inputs, q, None, None, keys);
+            parts.push((item.span().start, &r.name, kind));
+        }
+        for item in &raw.expression {
+            let r = item.get_ref();
+            let part = format!("[[expression]] `{}`", r.name.get_ref());
+            count(&r.inputs, &part)?;
+            let mut names: Vec<String> = Vec::new();
+            for input in r.inputs.get_ref() {
+                let name = input.get_ref();
+                if names.iter().any(|n| n.eq_ignore_ascii_case(name)) {
+                    return Err(
+                        self.at(input, format!("the input `{name}` of {part} appears twice"))
+                    );
+                }
+                names.push(name.clone());
+            }
+            let inputs = list(&r.inputs, &part)?;
+            let formula = logic_formula(r.formula.get_ref(), &names)
+                .map_err(|e| self.at(&r.formula, format!("the `formula` of {part}: {e}")))?;
+            let q = Some(pin(&r.output, "output", &part)?);
+            let keys = self.logic_keys(r.keys(), &part)?;
+            let kind = digital(
+                DigitalKind::Expression(formula),
+                inputs,
+                q,
+                None,
+                None,
+                keys,
+            );
+            parts.push((item.span().start, &r.name, kind));
+        }
+        Ok(parts)
     }
 
     fn rules(
@@ -1068,8 +1510,19 @@ impl Reader<'_> {
                 PartKind::Subcomponent { parameters, .. } => {
                     texts.extend(parameters.iter().map(|(_, t)| (t, Parameters)));
                 }
+                PartKind::Digital {
+                    keys, start_high, ..
+                } => {
+                    texts.extend(logic_texts(keys));
+                    texts.extend(start_high.iter().map(|t| (t, Parameters)));
+                }
             }
             for (text, reads) in texts {
+                self.formula(def, text, reads)?;
+            }
+        }
+        if let Some(logic) = &def.logic {
+            for (text, reads) in logic_texts(&logic.keys) {
                 self.formula(def, text, reads)?;
             }
         }
@@ -1114,18 +1567,17 @@ impl Reader<'_> {
         let fail = |message: String| self.error(text.line, message);
         let expr = parse(&text.text).map_err(|e| fail(format!("{}: {e}", text.key)))?;
         let mut problem = None;
+        let allowed = match (reads, &def.logic) {
+            (Reads::Parameters, _) => "parameters".to_string(),
+            (Reads::Supply, Some(logic)) => {
+                format!("parameters and `V({}, {})`", logic.supply, logic.ground)
+            }
+            _ => "parameters and states".to_string(),
+        };
         walk(&expr, &mut |e| {
             if problem.is_none() {
                 problem = check_use(def, e, reads).map(|p| match p {
-                    Problem::Reads(what) => format!(
-                        "{what}; {} can only use {}",
-                        text.key,
-                        if reads == Reads::Parameters {
-                            "parameters"
-                        } else {
-                            "parameters and states"
-                        }
-                    ),
+                    Problem::Reads(what) => format!("{what}; {} can only use {allowed}", text.key),
                     Problem::Other(message) => format!("{}: {message}", text.key),
                 });
             }
@@ -1144,9 +1596,29 @@ enum Problem {
     Other(String),
 }
 
+/// The formulas of digital parts' keys: all are formulas of the supply's voltage (the
+/// thresholds, fractions of it; the timing; the output resistances).
+fn logic_texts(keys: &LogicKeys) -> impl Iterator<Item = (&Text, Reads)> {
+    [
+        &keys.threshold,
+        &keys.hysteresis,
+        &keys.tpd,
+        &keys.tt,
+        &keys.ten,
+        &keys.tdis,
+        &keys.rout,
+        &keys.rhigh,
+        &keys.rlow,
+    ]
+    .into_iter()
+    .flatten()
+    .map(|t| (t, Reads::Supply))
+}
+
 /// Checks one node of a formula's tree.
 fn check_use(def: &ComponentDef, expr: &Expr, reads: Reads) -> Option<Problem> {
     let circuit = reads == Reads::Circuit;
+    let no_states = matches!(reads, Reads::Parameters | Reads::Supply);
     match expr {
         Expr::Name(name) => {
             let lower = name.to_ascii_lowercase();
@@ -1154,17 +1626,25 @@ fn check_use(def: &ComponentDef, expr: &Expr, reads: Reads) -> Option<Problem> {
                 return None;
             }
             if def.states.iter().any(|s| s.name.eq_ignore_ascii_case(name)) {
-                return (reads == Reads::Parameters)
-                    .then(|| Problem::Reads(format!("`{name}` is a state variable")));
+                return no_states.then(|| Problem::Reads(format!("`{name}` is a state variable")));
             }
             if lower == "time" {
                 return (!circuit).then(|| Problem::Reads("`time` is the simulation time".into()));
             }
-            Some(Problem::Other(if reads == Reads::Parameters {
+            Some(Problem::Other(if no_states {
                 format!("`{name}` is not a parameter of `{}`", def.name)
             } else {
                 format!("`{name}` is not a parameter or a state of `{}`", def.name)
             }))
+        }
+        // The supply's voltage, as `V(supply, ground)`.
+        Expr::Voltage(a, Some(b))
+            if reads == Reads::Supply
+                && def.logic.as_ref().is_some_and(|logic| {
+                    a.eq_ignore_ascii_case(&logic.supply) && b.eq_ignore_ascii_case(&logic.ground)
+                }) =>
+        {
+            None
         }
         Expr::Voltage(a, b) => {
             if !circuit {
@@ -1232,6 +1712,121 @@ fn walk(expr: &Expr, f: &mut dyn FnMut(&Expr)) {
         }
         Expr::Number(_) | Expr::Name(_) | Expr::Voltage(..) | Expr::Current(_) | Expr::Input(_) => {
         }
+    }
+}
+
+/// Parses the logic formula `text` of an `[[expression]]` whose inputs are `inputs`:
+/// `|` of `&` of `!`, parentheses, input names, 0 and 1.
+fn logic_formula(text: &str, inputs: &[String]) -> Result<BoolExpr, String> {
+    #[derive(Debug, PartialEq)]
+    enum Token {
+        Symbol(char),
+        Word(String),
+    }
+    let mut tokens = Vec::new();
+    let mut chars = text.chars().peekable();
+    while let Some(&c) = chars.peek() {
+        if c.is_whitespace() {
+            chars.next();
+        } else if matches!(c, '&' | '|' | '!' | '(' | ')') {
+            tokens.push(Token::Symbol(c));
+            chars.next();
+        } else if c.is_ascii_alphanumeric() || c == '_' {
+            let mut word = String::new();
+            while let Some(&c) = chars
+                .peek()
+                .filter(|c| c.is_ascii_alphanumeric() || **c == '_')
+            {
+                word.push(c);
+                chars.next();
+            }
+            tokens.push(Token::Word(word));
+        } else {
+            return Err(format!(
+                "`{c}` is not part of a logic formula, which uses `&`, `|`, `!`, parentheses, 0 and 1"
+            ));
+        }
+    }
+
+    struct Parser<'t> {
+        tokens: &'t [Token],
+        at: usize,
+        inputs: &'t [String],
+    }
+    fn shown(token: &Token) -> String {
+        match token {
+            Token::Symbol(c) => format!("`{c}`"),
+            Token::Word(w) => format!("`{w}`"),
+        }
+    }
+    impl Parser<'_> {
+        fn next_is(&mut self, symbol: char) -> bool {
+            let found = self.tokens.get(self.at) == Some(&Token::Symbol(symbol));
+            if found {
+                self.at += 1;
+            }
+            found
+        }
+        fn or(&mut self) -> Result<BoolExpr, String> {
+            let mut expr = self.and()?;
+            while self.next_is('|') {
+                expr = BoolExpr::Or(Box::new(expr), Box::new(self.and()?));
+            }
+            Ok(expr)
+        }
+        fn and(&mut self) -> Result<BoolExpr, String> {
+            let mut expr = self.not()?;
+            while self.next_is('&') {
+                expr = BoolExpr::And(Box::new(expr), Box::new(self.not()?));
+            }
+            Ok(expr)
+        }
+        fn not(&mut self) -> Result<BoolExpr, String> {
+            if self.next_is('!') {
+                return Ok(BoolExpr::Not(Box::new(self.not()?)));
+            }
+            let Some(token) = self.tokens.get(self.at) else {
+                return Err("expected an input, `!` or `(` at the end".into());
+            };
+            self.at += 1;
+            match token {
+                Token::Symbol('(') => {
+                    let expr = self.or()?;
+                    if self.next_is(')') {
+                        return Ok(expr);
+                    }
+                    Err(match self.tokens.get(self.at) {
+                        Some(token) => format!("expected `)`, got {}", shown(token)),
+                        None => "expected `)` at the end".into(),
+                    })
+                }
+                Token::Word(w) if w == "0" || w == "1" => Ok(BoolExpr::Constant(w == "1")),
+                Token::Word(w) => {
+                    match self.inputs.iter().position(|i| i.eq_ignore_ascii_case(w)) {
+                        Some(k) => Ok(BoolExpr::Input(k)),
+                        None => Err(format!(
+                            "`{w}` is not one of its inputs ({})",
+                            self.inputs.join(", ")
+                        )),
+                    }
+                }
+                Token::Symbol(_) => Err(format!(
+                    "expected an input, `!` or `(`, got {}",
+                    shown(token)
+                )),
+            }
+        }
+    }
+
+    let mut parser = Parser {
+        tokens: &tokens,
+        at: 0,
+        inputs,
+    };
+    let expr = parser.or()?;
+    match tokens.get(parser.at) {
+        Some(token) => Err(format!("unexpected {}", shown(token))),
+        None => Ok(expr),
     }
 }
 

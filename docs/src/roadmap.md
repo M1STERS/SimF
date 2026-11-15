@@ -12,7 +12,7 @@ microcontrollers depend on it.
 | 3 | Newton-Raphson with limiting, gmin and source stepping; diode, BJT, MOSFET L1, switches; `.model`, `.param`, `.subckt`; `.ac` | Rectifiers, a BJT amplifier, a CMOS inverter and a vendor op-amp model run | **Done** (Newton with limiting, gmin/source stepping, `.nodeset`; SPICE3 diode, switches, Gummel-Poon BJT, level-1 MOSFET; `.param` and expressions, `.subckt`/`X`, `.include`/`.lib`, `POLY` sources; `.ac` with `dec`, `oct` and `lin` sweeps; Texas Instruments' uA741 macromodel runs in `.op`, `.dc`, `.tran` and `.ac`) |
 | 4 | Sparse LU (faer), structure-of-arrays devices, rayon; parallel `.step` and Monte Carlo; benchmarks | Benchmarks in CI; sweeps scale with core count | **Done** (benchmarks of generated circuits, `--stats`, a benchmark report in CI; a sparse LU, the default at every size, up to 99× faster on the largest benchmarks; `.step` of parameters, sources and model parameters, up to three nested, with the runs in parallel: 5.65× on 8 cores, the same results with any number of threads; Monte Carlo with LTspice's and ngspice's random functions, SimF's own counter-based generator, and a seed. Evaluating devices in parallel was measured at 1.03–1.11× on 8 threads, below the 1.2× it had to reach, and left out, together with structure-of-arrays devices; see [Performance](performance.md)) |
 | 5 | Component system: expressions with automatic differentiation, B-sources, TOML components | Thermistor, potentiometer, 555 and relay built without Rust | **Done** (an expression language with automatic derivatives (reverse mode) and `.func`; `B` sources and `E`/`G` with `VALUE`/`TABLE`; PSpice's `VSWITCH`/`ISWITCH` and `RES` models, enough for TI's LMx58B; refined solves for badly scaled circuits; state variables and rules, with events located to 1e-9 of the run; component files in TOML, checked with file/line/key errors, with `simf components` and a [guide](components.md). The four shipped components meet their equations: the thermistor and potentiometer to 1e-9, the 555's astable and monostable times to 1e-5 of the exact values (0.2 % from the datasheet's ideal formulas), the relay's pull-in and drop-out times to 1e-5) |
-| 6 | Event-driven digital engine, A↔D bridges | Logic, a ring oscillator and a PWM filter run | |
+| 6 | Event-driven digital engine, A↔D bridges | Logic, a ring oscillator and a PWM filter run | **Done** (the event-driven engine `simf-digital`: 0, 1, X and Z, inertial delays, ramps read at each load's threshold, gates, Schmitt triggers, flip-flops, tri-state buffers and truth tables, and the operating point, with an error naming a loop that has none; LTspice's `A` lines; the bridges to the analog circuit, with pin currents; DC sweeps that carry digital state, `uic` without an operating point, and AC. Digital parts in component files that follow their supply pins, with timing, thresholds and output resistances that are formulas of the supply; 27 74HC ICs (gates, Schmitt triggers, tri-state buffers, D and JK flip-flops, shift registers, a BCD to 7-segment decoder), each checked against its datasheet's typical values: delays within 1 % at 2, 4.5 and 6 V, levels within 0.1 %; see [Writing components](components.md#building-a-logic-ic)) |
 | 7 | AVR ATmega328P emulator and co-simulation | Arduino sketches behave as the datasheet says | |
 | 8 | GUI with egui + wgpu: schematic editor, GPU waveform viewer, interactive parts | Arduino + LED + potentiometer circuit built and run in the GUI | |
 | 9 | ESP32-C3 (RISC-V) emulator | esp-hal examples run | |
@@ -20,6 +20,11 @@ microcontrollers depend on it.
 
 After the MVP: classic ESP32 (Xtensa), STM32 (Cortex-M), more AVRs, Verilog-A models
 through OSDI, Fourier analysis, WASM component plugins, KiCad import.
+
+Also after the MVP, a phase of fixing wrong behavior and bugs that the earlier phases
+found and left documented, so that they do not hold up the path to the MVP. Known so
+far:
+
 
 Planned additions that do not belong to a phase yet:
 

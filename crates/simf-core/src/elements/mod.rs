@@ -1,6 +1,7 @@
 //! Ideal primitive elements: resistor, capacitor, inductor and coupling, independent
-//! sources, the four linear controlled sources and their polynomial (`POLY`) form, and
-//! behavioral sources, whose value is a formula.
+//! sources, the four linear controlled sources and their polynomial (`POLY`) form,
+//! behavioral sources, whose value is a formula, and the drivers through which
+//! event-driven parts set analog nodes.
 //!
 //! Sign conventions follow SPICE:
 //! - Element currents are positive when they flow from the first node, through the
@@ -11,6 +12,7 @@
 mod behavioral;
 mod capacitor;
 mod controlled;
+mod digital_driver;
 mod inductor;
 mod poly;
 mod resistor;
@@ -20,6 +22,7 @@ mod state_switch;
 pub use behavioral::{Behavioral, Quantity};
 pub use capacitor::Capacitor;
 pub use controlled::{Cccs, Ccvs, Vccs, Vcvs};
+pub use digital_driver::DigitalDriver;
 pub use inductor::{Inductor, MutualInductance};
 pub use poly::{PolyInputs, PolyOutput, PolySource};
 pub use resistor::Resistor;

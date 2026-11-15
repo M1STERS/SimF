@@ -8,8 +8,8 @@ use std::hint::black_box;
 
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
 use simf_bench::{
-    behavioral_chain, diode_ladder, inverter_chain, opamp_chain, rc_ladder, resistor_grid,
-    ring_oscillator,
+    behavioral_chain, digital_chain, diode_ladder, inverter_chain, opamp_chain, rc_ladder,
+    resistor_grid, ring_oscillator,
 };
 
 fn simulate(c: &mut Criterion, group: &str, sizes: &[usize], netlist: impl Fn(usize) -> String) {
@@ -36,6 +36,9 @@ fn engine(c: &mut Criterion) {
         ring_oscillator(n, 5)
     });
     simulate(c, "opamp_chain_ac", &[1, 20, 100], opamp_chain);
+    simulate(c, "digital_chain_tran", &[10, 100, 1000], |n| {
+        digital_chain(n, 10)
+    });
 
     let mut g = c.benchmark_group("parse");
     g.sample_size(10);

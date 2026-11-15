@@ -1,0 +1,11 @@
+* PWM filter: a 1 MHz clock divided by four with two D flip-flops (D from /Q), whose outputs ANDed give
+* 25 % duty at 250 kHz; an RC with a time constant of 5 us averages it to 1.25 V.
+* Delays of 0.5 ns keep every change within 2 ns of a clock edge.
+Vclk clk 0 PULSE(0 5 0.5u 1n 1n 0.5u 1u)
+A1 nq1 0 clk 0 0 nq1 q1 0 DFLOP Vhigh=5 Td=0.5n
+A2 nq2 0 q1 0 0 nq2 q2 0 DFLOP Vhigh=5 Td=0.5n
+A3 q1 q2 0 0 0 0 pwm 0 AND Vhigh=5 Td=0.5n
+R1 pwm out 10k
+C1 out 0 500p
+.tran 0 40u 0 10n
+.end

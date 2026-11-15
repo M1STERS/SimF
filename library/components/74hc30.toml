@@ -1,0 +1,42 @@
+# 74HC30: 8-input NAND gate, high-speed CMOS.
+#
+# Typical values at 25 °C from TI's CD74HC30 datasheet, SCHS121E (August 1997, revised
+# April 2021), typed in by hand; links in datasheets.md:
+#
+# - tpd (any input to Y): 45 ns at 2 V, 9 ns at 4.5 V, 8 ns at 6 V.
+# - tt (transition time, 10 % to 90 %): 38, 8 and 6 ns.
+# - VOH: 1.998 V at -20 µA (2 V), 4.3 V at -4 mA (4.5 V), 5.8 V at -5.2 mA (6 V).
+# - VOL: 0.002 V at 20 µA (2 V), 0.17 V at 4 mA (4.5 V), 0.15 V at 5.2 mA (6 V).
+# - VIH and VIL: as the 74HC00's; the inputs switch at half the supply.
+#
+# Values are interpolated linearly between 2, 4.5 and 6 V. The delays are measured into
+# the datasheet's 50 pF test load, which the timing includes.
+#
+# Not modeled: input capacitance (3 pF), supply current (ICC, Cpd).
+#
+# The pins are in the order of the IC's pin numbers; pins 9, 10 and 13 are not
+# connected:
+#
+#   X1 a b c d e f 0 y nc1 nc2 g h nc3 vcc 74hc30
+
+format = 1
+
+[component]
+name = "74hc30"
+description = "8-input NAND gate, high-speed CMOS (2 V to 6 V)"
+pins = ["a", "b", "c", "d", "e", "f", "gnd", "y", "nc1", "nc2", "g", "h", "nc3", "vcc"]
+
+[logic]
+supply = "vcc"
+ground = "gnd"
+threshold = 0.5
+tpd = "table(V(vcc, gnd), 2, 45n, 4.5, 9n, 6, 8n)"
+tt = "table(V(vcc, gnd), 2, 38n, 4.5, 8n, 6, 6n)"
+# From VOH and VOL at their test currents.
+rhigh = "table(V(vcc, gnd), 2, (2 - 1.998) / 20u, 4.5, (4.5 - 4.3) / 4m, 6, (6 - 5.8) / 5.2m)"
+rlow = "table(V(vcc, gnd), 2, 0.002 / 20u, 4.5, 0.17 / 4m, 6, 0.15 / 5.2m)"
+
+[[nand]]
+name = "gate"
+inputs = ["a", "b", "c", "d", "e", "f", "g", "h"]
+output = "y"

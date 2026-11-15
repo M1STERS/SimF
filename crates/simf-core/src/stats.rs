@@ -34,7 +34,8 @@ pub struct Statistics {
     /// so a correction was solved for and added (see the Newton section of the
     /// architecture guide). Each is also one of the [`solves`](Self::solves).
     pub refinements: u64,
-    /// Rules that fired (see [`crate::events`]).
+    /// Rules that fired (see [`crate::events`]), and analog voltages that crossed a
+    /// threshold of a part simulated by events (see [`crate::subsystem`]).
     pub events: u64,
     /// Time spent evaluating the nonlinear devices' models around each iterate: their
     /// `linearize`.

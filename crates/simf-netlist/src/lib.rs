@@ -15,6 +15,7 @@
 mod ast;
 mod behavioral;
 mod build;
+mod digital;
 mod elaborate;
 mod models;
 mod parser;
@@ -22,9 +23,9 @@ mod step;
 mod waveform;
 
 pub use ast::{
-    Analysis, AnalysisCommand, Element, ElementKind, InitialCondition, InitialTarget, ModelDef,
-    Netlist, OptionEntry, PolyControls, PolyOutput, RuleDef, SourceSpec, StateDef, SwitchControl,
-    WaveformSpec,
+    Analysis, AnalysisCommand, DigitalModel, DigitalParams, DigitalSpec, DigitalSupply, Element,
+    ElementKind, InitialCondition, InitialTarget, ModelDef, Netlist, OptionEntry, PolyControls,
+    PolyOutput, RuleDef, SourceSpec, StateDef, SwitchControl, WaveformSpec,
 };
 pub use build::{BuildError, Run, RunError, RunSettings, Simulation, simulate, simulate_with};
 pub use parser::{ParseError, included_files, parse, parse_file, parse_file_with_libraries};

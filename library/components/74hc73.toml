@@ -1,0 +1,148 @@
+# 74HC73: dual JK flip-flops with reset, negative-edge triggered, high-speed CMOS.
+#
+# Typical values at 25 °C from Nexperia's 74HC73 datasheet, Rev. 8 (26 March 2024),
+# typed in by hand; links in datasheets.md. (TI's CD74HC73 gives only maximums at 2,
+# 4.5 and 6 V.)
+#
+# - tpd (CP̅ to Q or Q̅): 52 ns at 2 V, 19 ns at 4.5 V, 15 ns at 6 V.
+# - tpd (R̅ to Q or Q̅): 50, 18 and 14 ns.
+# - tt (transition time, 10 % to 90 %): 19, 7 and 6 ns.
+# - VOH: 4.32 V at -4 mA (4.5 V), 5.81 V at -5.2 mA (6 V).
+# - VOL: 0.15 V at 4 mA (4.5 V), 0.16 V at 5.2 mA (6 V).
+# - At 2 V, Nexperia rounds VOH and VOL at 20 µA to 2.0 V and 0 V, which give no output
+#   resistance: there, the resistance is TI's (1.998 V and 0.002 V at 20 µA, 100 Ω).
+# - VIH and VIL: the inputs switch at half the supply, between VIL max and VIH min.
+#
+# Its function table, for each flip-flop:
+#
+#   R̅  CP̅  J  K  | Q    Q̅
+#   L   X   X  X  | L    H     (asynchronous reset)
+#   H   ↓   L  L  | Q0   Q̅0   (hold)
+#   H   ↓   H  L  | H    L
+#   H   ↓   L  H  | L    H
+#   H   ↓   H  H  | Q̅0   Q0    (toggle)
+#
+# Each flip-flop is a D flip-flop with no delay, clocked by CP̅ through an inverter (on
+# its falling edge), cleared by R̅ through another; its D is the next state, J·Q̅ + K̅·Q,
+# an expression with no delay. Q and Q̅ come out through a buffer and an inverter that
+# carry R̅'s delay; the clock's inverter adds the difference, 2, 1 and 1 ns, so that CP̅
+# reaches Q in the datasheet's time. J and K are read at the clock's edge (plus that
+# difference).
+#
+# Values are interpolated linearly between 2, 4.5 and 6 V. The delays are measured into
+# the datasheet's 50 pF test load, which the timing includes.
+#
+# Not modeled: setup and hold times, minimum pulse widths, the reset's recovery time and
+# fmax; the clock input's hysteresis (no values are given); input capacitance (3.5 pF);
+# supply current (ICC, Cpd). Both flip-flops start with Q low.
+#
+# The pins are in the order of the IC's pin numbers (VCC is pin 4 and GND pin 11):
+#
+#   X1 1cp 1r 1k vcc 2cp 2r 2j 2qbar 2q 2k 0 1q 1qbar 1j 74hc73
+
+format = 1
+
+[component]
+name = "74hc73"
+description = "Dual JK flip-flops with reset, negative-edge triggered, high-speed CMOS (2 V to 6 V)"
+pins = ["cp1_n", "r1_n", "k1", "vcc", "cp2_n", "r2_n", "j2", "q2_n", "q2", "k2", "gnd", "q1", "q1_n", "j1"]
+nodes = ["clock1", "reset1", "next1", "state1", "clock2", "reset2", "next2", "state2"]
+
+[logic]
+supply = "vcc"
+ground = "gnd"
+threshold = 0.5
+# R̅ to Q or Q̅.
+tpd = "table(V(vcc, gnd), 2, 50n, 4.5, 18n, 6, 14n)"
+tt = "table(V(vcc, gnd), 2, 19n, 4.5, 7n, 6, 6n)"
+# From VOH and VOL at their test currents (at 2 V, TI's).
+rhigh = "table(V(vcc, gnd), 2, (2 - 1.998) / 20u, 4.5, (4.5 - 4.32) / 4m, 6, (6 - 5.81) / 5.2m)"
+rlow = "table(V(vcc, gnd), 2, 0.002 / 20u, 4.5, 0.15 / 4m, 6, 0.16 / 5.2m)"
+
+# Flip-flop 1.
+
+[[inv]]
+name = "clock_in1"
+input = "cp1_n"
+output = "clock1"
+# CP̅ to Q, less R̅ to Q.
+tpd = "table(V(vcc, gnd), 2, 52n - 50n, 4.5, 19n - 18n, 6, 15n - 14n)"
+tt = 0
+
+[[inv]]
+name = "reset_in1"
+input = "r1_n"
+output = "reset1"
+tpd = 0
+tt = 0
+
+[[expression]]
+name = "next_state1"
+inputs = ["j1", "k1", "state1"]
+output = "next1"
+formula = "j1 & !state1 | !k1 & state1"
+tpd = 0
+tt = 0
+
+[[dflop]]
+name = "flop1"
+d = "next1"
+clk = "clock1"
+clr = "reset1"
+q = "state1"
+tpd = 0
+tt = 0
+
+[[buf]]
+name = "out_q1"
+input = "state1"
+output = "q1"
+
+[[inv]]
+name = "out_q1_n"
+input = "state1"
+output = "q1_n"
+
+# Flip-flop 2.
+
+[[inv]]
+name = "clock_in2"
+input = "cp2_n"
+output = "clock2"
+# CP̅ to Q, less R̅ to Q.
+tpd = "table(V(vcc, gnd), 2, 52n - 50n, 4.5, 19n - 18n, 6, 15n - 14n)"
+tt = 0
+
+[[inv]]
+name = "reset_in2"
+input = "r2_n"
+output = "reset2"
+tpd = 0
+tt = 0
+
+[[expression]]
+name = "next_state2"
+inputs = ["j2", "k2", "state2"]
+output = "next2"
+formula = "j2 & !state2 | !k2 & state2"
+tpd = 0
+tt = 0
+
+[[dflop]]
+name = "flop2"
+d = "next2"
+clk = "clock2"
+clr = "reset2"
+q = "state2"
+tpd = 0
+tt = 0
+
+[[buf]]
+name = "out_q2"
+input = "state2"
+output = "q2"
+
+[[inv]]
+name = "out_q2_n"
+input = "state2"
+output = "q2_n"

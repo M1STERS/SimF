@@ -43,6 +43,10 @@
 //! - Memory: `[state]` gives state variables their initial values, and each `[[when]]`
 //!   rule sets states (`set`) when its trigger (`if`) becomes true while the conditions
 //!   in `while` hold.
+//! - Digital parts: `buf`, `inv`, `and`, `nand`, `or`, `nor`, `xor`, `xnor`, `dflop`,
+//!   `srflop`, `tristate` and `expression` (a logic formula of its inputs). They follow
+//!   the supply that `[logic]` names ([`LogicTable`]), as a CMOS IC's gates do, and take
+//!   its electrical keys ([`LogicKeys`]) unless they give their own.
 //!
 //! ## Formulas
 //!
@@ -54,14 +58,20 @@
 //! | parameter defaults, state initial values, `capacitor`/`inductor` values and `ic`, `ron`, `roff`, models, MOSFET `l`/`w`, a subcomponent's parameters | parameters |
 //! | a switch's `closed` | parameters and states |
 //! | `resistor`, `voltage_source` and `current_source` values, `if`, `while`, `set` | parameters, states, `time`, `V(node)`, `V(a, b)` and `I(part)` of a voltage source or an inductor |
+//! | digital parts' `start_high` | parameters |
+//! | digital parts' `threshold`, `hysteresis`, `tpd`, `tt`, `ten`, `tdis`, `rout`, `rhigh` and `rlow` | parameters and `V(supply, ground)` of `[logic]` |
 //!
-//! A node is a pin, an internal node or `0` (ground).
+//! A node is a pin, an internal node or `0` (ground). A component's name may start with
+//! a digit, as part numbers do (`74hc00`); other names start with a letter or `_`.
 
 mod def;
 mod error;
 mod library;
 mod read;
 
-pub use def::{ComponentDef, Origin, Parameter, Part, PartKind, Polarity, Rule, State, Text};
+pub use def::{
+    BoolExpr, ComponentDef, DigitalKind, LogicKeys, LogicTable, Origin, Parameter, Part, PartKind,
+    Polarity, Rule, State, Text,
+};
 pub use error::ComponentError;
 pub use library::{Library, SHIPPED, Shipped};

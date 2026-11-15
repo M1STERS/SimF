@@ -1,0 +1,272 @@
+# 74HC4511: BCD to 7-segment latch, decoder and driver, high-speed CMOS.
+#
+# Typical values at 25 °C from Nexperia's 74HC4511 datasheet, Rev. 4 (28 March 2024),
+# typed in by hand; links in datasheets.md. (TI's CD74HC4511 gives only maximums at 2,
+# 4.5 and 6 V.) Into CL = 50 pF:
+#
+# - tpd (A–D to a–g): 77 ns at 2 V, 28 ns at 4.5 V, 22 ns at 6 V.
+# - tpd (LE̅ to a–g): 74, 27 and 22 ns.
+# - tpd (BI̅ to a–g): 61, 22 and 18 ns.
+# - tpd (LT̅ to a–g): 41, 15 and 12 ns.
+# - tt (transition time, 10 % to 90 %): 19, 7 and 6 ns.
+# - VOL: 0.15 V at 4 mA (4.5 V), 0.16 V at 5.2 mA (6 V).
+# - VOH: Nexperia gives no typical value, only minimums at higher currents; the output
+#   resistance here comes from the minimum at -7.5 mA: 3.98 V at 4.5 V, 5.6 V at 6 V. A
+#   typical part's outputs are somewhat stronger.
+# - At 2 V, Nexperia gives VOL at 20 µA as 0 V and no VOH, which give no output
+#   resistance: there, the resistance is TI's (1.998 V and 0.002 V at 20 µA, 100 Ω).
+# - VIH and VIL: the inputs switch at half the supply, between VIL max and VIH min.
+#
+# The pins are named as TI's datasheet does, D0 to D3 for Nexperia's A to D (which would
+# clash with the segments a to d), and BI̅ as Nexperia's (TI's BL̅).
+#
+# Its function table:
+#
+#   LE̅  BI̅  LT̅  D3–D0   | a–g
+#   X    X    L    X       | all high (lamp test)
+#   X    L    H    X       | all low (blank)
+#   L    H    H    0 to 9  | the digit (6 without its top tail, 9 without its bottom one)
+#   L    H    H    10–15   | all low (blank)
+#   H    H    H    X       | the digit of the code when LE̅ rose
+#
+# LE̅ low lets the code through the latches, and its rising edge stores it; LT̅ and BI̅
+# act after the latches, on the stored code too.
+#
+# As its logic diagram, in three stages. Four latches: each an SR flip-flop with no delay,
+# set or reset to its input while LE̅ is low (two expressions with no delay). The decoder
+# and drivers: one expression per segment, of the latched code, LT̅ and BI̅, carrying LT̅'s
+# delay. The inputs reach them through buffers that add the difference to LT̅'s: the data
+# 36, 13 and 10 ns, LE̅ 33, 12 and 10 ns, BI̅ 20, 7 and 6 ns.
+#
+# Values are interpolated linearly between 2, 4.5 and 6 V. The delays are measured into
+# the datasheet's 50 pF test load, which the timing includes.
+#
+# Not modeled: the datasheet's setup and hold times of the data before LE̅ rises (here,
+# the code is held if it reaches the latches before LE̅ does, the difference of their
+# buffers' delays: 3 ns at 2 V, 1 ns at 4.5 V, 0 at 6 V), LE̅'s minimum pulse width;
+# input capacitance (3.5 pF); supply current (ICC, Cpd). The latches start at code 0.
+#
+# The pins are in the order of the IC's pin numbers:
+#
+#   X1 d1 d2 lt_n bi_n le_n d3 d0 0 e d c b a g f vcc 74hc4511
+
+format = 1
+
+[component]
+name = "74hc4511"
+description = "BCD to 7-segment latch, decoder and driver, high-speed CMOS (2 V to 6 V)"
+pins = ["d1", "d2", "lt_n", "bi_n", "le_n", "d3", "d0", "gnd", "e", "d", "c", "b", "a", "g", "f", "vcc"]
+nodes = [
+    "data0", "data1", "data2", "data3", "gate", "blank_n",
+    "set0", "set1", "set2", "set3", "reset0", "reset1", "reset2", "reset3",
+    "q0", "q1", "q2", "q3",
+]
+
+[logic]
+supply = "vcc"
+ground = "gnd"
+threshold = 0.5
+# LT̅ to a–g.
+tpd = "table(V(vcc, gnd), 2, 41n, 4.5, 15n, 6, 12n)"
+tt = "table(V(vcc, gnd), 2, 19n, 4.5, 7n, 6, 6n)"
+# From the minimum VOH at -7.5 mA (at 2 V, TI's), and the typical VOL at its test current.
+rhigh = "table(V(vcc, gnd), 2, (2 - 1.998) / 20u, 4.5, (4.5 - 3.98) / 7.5m, 6, (6 - 5.6) / 7.5m)"
+rlow = "table(V(vcc, gnd), 2, 0.002 / 20u, 4.5, 0.15 / 4m, 6, 0.16 / 5.2m)"
+
+# Inputs: each adds its delay over LT̅'s.
+
+[[buf]]
+name = "data_in0"
+input = "d0"
+output = "data0"
+# A–D to a–g, less LT̅ to a–g.
+tpd = "table(V(vcc, gnd), 2, 77n - 41n, 4.5, 28n - 15n, 6, 22n - 12n)"
+tt = 0
+
+[[buf]]
+name = "data_in1"
+input = "d1"
+output = "data1"
+tpd = "table(V(vcc, gnd), 2, 77n - 41n, 4.5, 28n - 15n, 6, 22n - 12n)"
+tt = 0
+
+[[buf]]
+name = "data_in2"
+input = "d2"
+output = "data2"
+tpd = "table(V(vcc, gnd), 2, 77n - 41n, 4.5, 28n - 15n, 6, 22n - 12n)"
+tt = 0
+
+[[buf]]
+name = "data_in3"
+input = "d3"
+output = "data3"
+tpd = "table(V(vcc, gnd), 2, 77n - 41n, 4.5, 28n - 15n, 6, 22n - 12n)"
+tt = 0
+
+[[inv]]
+name = "latch_in"
+input = "le_n"
+output = "gate"
+# LE̅ to a–g, less LT̅ to a–g.
+tpd = "table(V(vcc, gnd), 2, 74n - 41n, 4.5, 27n - 15n, 6, 22n - 12n)"
+tt = 0
+
+[[buf]]
+name = "blank_in"
+input = "bi_n"
+output = "blank_n"
+# BI̅ to a–g, less LT̅ to a–g.
+tpd = "table(V(vcc, gnd), 2, 61n - 41n, 4.5, 22n - 15n, 6, 18n - 12n)"
+tt = 0
+
+# The latches: while the gate is open, each is set or reset to its input.
+
+[[expression]]
+name = "set_in0"
+inputs = ["gate", "data0"]
+output = "set0"
+formula = "gate & data0"
+tpd = 0
+tt = 0
+
+[[expression]]
+name = "reset_in0"
+inputs = ["gate", "data0"]
+output = "reset0"
+formula = "gate & !data0"
+tpd = 0
+tt = 0
+
+[[srflop]]
+name = "latch0"
+s = "set0"
+r = "reset0"
+q = "q0"
+tpd = 0
+tt = 0
+
+[[expression]]
+name = "set_in1"
+inputs = ["gate", "data1"]
+output = "set1"
+formula = "gate & data1"
+tpd = 0
+tt = 0
+
+[[expression]]
+name = "reset_in1"
+inputs = ["gate", "data1"]
+output = "reset1"
+formula = "gate & !data1"
+tpd = 0
+tt = 0
+
+[[srflop]]
+name = "latch1"
+s = "set1"
+r = "reset1"
+q = "q1"
+tpd = 0
+tt = 0
+
+[[expression]]
+name = "set_in2"
+inputs = ["gate", "data2"]
+output = "set2"
+formula = "gate & data2"
+tpd = 0
+tt = 0
+
+[[expression]]
+name = "reset_in2"
+inputs = ["gate", "data2"]
+output = "reset2"
+formula = "gate & !data2"
+tpd = 0
+tt = 0
+
+[[srflop]]
+name = "latch2"
+s = "set2"
+r = "reset2"
+q = "q2"
+tpd = 0
+tt = 0
+
+[[expression]]
+name = "set_in3"
+inputs = ["gate", "data3"]
+output = "set3"
+formula = "gate & data3"
+tpd = 0
+tt = 0
+
+[[expression]]
+name = "reset_in3"
+inputs = ["gate", "data3"]
+output = "reset3"
+formula = "gate & !data3"
+tpd = 0
+tt = 0
+
+[[srflop]]
+name = "latch3"
+s = "set3"
+r = "reset3"
+q = "q3"
+tpd = 0
+tt = 0
+
+# The segments, from the latched code q3–q0: lit by LT̅ low, else blank while BI̅ is low,
+# else lit for the digits that use them. A term with q3 is for 8 and 9; codes 10 to 15
+# light nothing.
+
+[[expression]]
+name = "segment_a"
+inputs = ["q0", "q1", "q2", "q3", "lt_n", "blank_n"]
+output = "a"
+# 0, 2, 3, 5, 7, 8, 9.
+formula = "!lt_n | blank_n & (!q3 & (!q2 & !q0 | !q2 & q1 | q2 & q0) | q3 & !q2 & !q1)"
+
+[[expression]]
+name = "segment_b"
+inputs = ["q0", "q1", "q2", "q3", "lt_n", "blank_n"]
+output = "b"
+# 0, 1, 2, 3, 4, 7, 8, 9.
+formula = "!lt_n | blank_n & (!q3 & (!q2 | !q1 & !q0 | q1 & q0) | q3 & !q2 & !q1)"
+
+[[expression]]
+name = "segment_c"
+inputs = ["q0", "q1", "q2", "q3", "lt_n", "blank_n"]
+output = "c"
+# 0, 1, 3, 4, 5, 6, 7, 8, 9.
+formula = "!lt_n | blank_n & (!q3 & (q2 | !q1 | q0) | q3 & !q2 & !q1)"
+
+[[expression]]
+name = "segment_d"
+inputs = ["q0", "q1", "q2", "q3", "lt_n", "blank_n"]
+output = "d"
+# 0, 2, 3, 5, 6, 8.
+formula = "!lt_n | blank_n & (!q3 & (!q2 & !q0 | !q2 & q1 | q2 & !q1 & q0 | q1 & !q0) | q3 & !q2 & !q1 & !q0)"
+
+[[expression]]
+name = "segment_e"
+inputs = ["q0", "q1", "q2", "q3", "lt_n", "blank_n"]
+output = "e"
+# 0, 2, 6, 8.
+formula = "!lt_n | blank_n & (!q3 & !q0 & (!q2 | q1) | q3 & !q2 & !q1 & !q0)"
+
+[[expression]]
+name = "segment_f"
+inputs = ["q0", "q1", "q2", "q3", "lt_n", "blank_n"]
+output = "f"
+# 0, 4, 5, 6, 8, 9.
+formula = "!lt_n | blank_n & (!q3 & (!q1 & !q0 | q2 & !q1 | q2 & !q0) | q3 & !q2 & !q1)"
+
+[[expression]]
+name = "segment_g"
+inputs = ["q0", "q1", "q2", "q3", "lt_n", "blank_n"]
+output = "g"
+# 2, 3, 4, 5, 6, 8, 9.
+formula = "!lt_n | blank_n & (!q3 & (!q2 & q1 | q2 & !q1 | q1 & !q0) | q3 & !q2 & !q1)"

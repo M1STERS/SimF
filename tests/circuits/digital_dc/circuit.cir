@@ -1,0 +1,20 @@
+* Gates in a DC sweep: each output steps where its input crosses the threshold, and a chain of gates
+* through loaded nodes follows at the same point. The sweep's points miss the thresholds by 0.01 V.
+V1 in 0 0
+A1 in 0 0 0 0 nq q 0 BUF Vhigh=5 Rout=100
+R1 q 0 1k
+R2 nq 0 1k
+A2 in 0 0 0 0 0 q2 0 BUF Vhigh=3.3 Vlow=0.2 Rhigh=50 Rlow=20 Ref=1.1
+R3 q2 0 1k
+V2 b 0 5
+A3 in b 0 0 0 nq3 q3 0 XOR Vhigh=5
+R4 q3 0 1k
+A4 q 0 0 0 0 n1 0 0 BUF Vhigh=5 Rout=200
+R5 n1 0 1k
+A5 n1 0 0 0 0 0 n2 0 BUF Vhigh=5 Rout=200
+R6 n2 0 1k
+* A flip-flop clocked by the sweep stays at Q = 0: there are no edges at DC.
+A6 b 0 in 0 0 0 q6 0 DFLOP Vhigh=5
+R7 q6 0 1k
+.dc V1 0.01 4.99 0.02
+.end

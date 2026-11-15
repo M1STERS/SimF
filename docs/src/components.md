@@ -11,8 +11,9 @@ X1 out 0 ntc temp=40
 Write a component file when a part is easier to describe by its equations than by a
 SPICE subcircuit: a sensor whose resistance follows a formula, a part with memory
 such as a relay or a 555, or anything you want to hand to others with its parameters
-documented. SimF ships four, which are good examples to start from (see
-[The shipped components](#the-shipped-components)).
+documented. SimF ships four general components and 27 74HC logic ICs, which are good
+examples to start from (see [The shipped components](#the-shipped-components));
+[Building a logic IC](#building-a-logic-ic) walks through one.
 
 ## A first component: the thermistor
 
@@ -122,7 +123,8 @@ they need quotes. `true` and `false` are allowed where a state is set, and mean 
 and 0.
 
 Names of pins, nodes, parts, parameters, states and rules use letters, digits and
-`_`, and start with a letter or `_`. They are not case-sensitive. Node `0` is ground,
+`_`, and start with a letter or `_`; a component's own name may also start with a
+digit, as part numbers do (`74hc00`). They are not case-sensitive. Node `0` is ground,
 which every component reaches without declaring it. `time`, `pi` and `e` cannot name
 a parameter or a state, because formulas give them their own meaning.
 
@@ -174,6 +176,7 @@ Every node is a pin, an internal node or `0`.
 | `[[npn]]`, `[[pnp]]` | `name`, `collector`, `base`, `emitter`, `model` | A Gummel-Poon bipolar transistor. |
 | `[[nmos]]`, `[[pmos]]` | `name`, `drain`, `gate`, `source`, `bulk`, `l`, `w`, `model` | A level-1 MOSFET. `bulk` is the source if not given. |
 | `[[subcomponent]]` | `name`, `component`, `connect`, `parameters` | Another component. |
+| `[[nand]]`, `[[dflop]]`... | see [Digital parts](#digital-parts) | Logic gates, flip-flops, tri-state buffers and logic expressions, which follow the supply of `[logic]`. |
 
 A part's `value` that uses only parameters gives a plain element. One that reads the
 circuit (`V(...)`, `I(...)`, `time` or a state) gives a behavioral source, whose
@@ -222,6 +225,87 @@ set = { energized = true }
 
 See [Memory: states and rules](#memory-states-and-rules) for when rules fire.
 
+### Digital parts
+
+Digital parts are the event-driven parts of SimF's digital engine, the same as LTspice's
+`A` devices (see [Architecture](architecture.md#digital-engine)), but they follow a
+supply as a CMOS IC's gates do. The `[logic]` table names it:
+
+```toml
+[logic]
+supply = "vcc"
+ground = "gnd"
+tpd = "table(V(vcc, gnd), 2, 45n, 4.5, 9n, 6, 8n)"
+tt = "table(V(vcc, gnd), 2, 38n, 4.5, 8n, 6, 6n)"
+rhigh = "table(V(vcc, gnd), 2, 100, 4.5, 50, 6, 38.5)"
+rlow = "table(V(vcc, gnd), 2, 100, 4.5, 42.5, 6, 28.8)"
+
+[[nand]]
+name = "gate1"
+inputs = ["a1", "b1"]
+output = "y1"
+```
+
+- An output switches between `ground` and `supply` through `rlow` and `rhigh`, so its
+  load's current flows through those pins, and its levels follow the supply.
+- An input reads high from `threshold` of the supply up, and low below it: a fraction of
+  `V(supply, ground)`. A supply at or below 0 V makes it read low.
+- The thresholds, delays and output resistances are formulas of `V(supply, ground)`,
+  sampled at every solution: a change of an output takes the delays and resistances in
+  effect when it starts. Thresholds that are not fixed fractions of the supply, such as
+  a Schmitt trigger's, are a `table` of it (the `74hc14` file is an example).
+- A net that connects only digital pins of parts on the same supply and ground has no
+  unknown in the circuit's equations; it is reported as `V(net)`, a fraction of the
+  supply. The digital parts of a component report no pin currents: the component's
+  current shows in its supply and ground pins.
+
+The keys of `[logic]`, each also a key of any digital part, which then overrides it for
+that part:
+
+| Key | Default | What it is |
+| --- | --- | --- |
+| `supply`, `ground` | required, in `[logic]` only | The pins or nodes the parts follow. |
+| `threshold` | 0.5 | Where an input switches, as a fraction of the supply. |
+| `hysteresis` | 0 | The width of a Schmitt-trigger input's hysteresis, as a fraction of the supply: it reads high from `threshold + hysteresis/2` up, and low from `threshold − hysteresis/2` down. Any gate may have one. |
+| `tpd` | 0 | The propagation delay, as datasheets give it: from the input crossing its threshold to the output crossing the middle of its swing. |
+| `tt` | 0 | The transition time, as datasheets give it: the output's rise or fall from 10 % to 90 %. Its ramp over the whole swing takes `tt / 0.8`. |
+| `ten` | `tpd` | A tri-state output's enable time, as datasheets give it (tPZH, tPZL): from the enable crossing its threshold to the output, turned on, crossing the middle of its swing. The output turns on then, from the middle of its swing (`[logic]` and `[[tristate]]` only). |
+| `tdis` | `ten` | A tri-state output's disable time, as datasheets give it (tPHZ, tPLZ): the output lets go this long after the enable crosses its threshold (`[logic]` and `[[tristate]]` only). |
+| `rout` | 1 Ω | The output resistance, high or low. |
+| `rhigh`, `rlow` | `rout` | The output resistance when high and when low. |
+
+Each is a formula of the parameters and of `V(supply, ground)`, written with the names
+of `[logic]`, and nothing else of the circuit. An analysis starts with the supply at
+0 V, before its first solution, so they must give valid values there: thresholds above
+0 and below 1 of the supply, delays and a hysteresis not negative, resistances
+positive.
+
+A datasheet measures a tri-state's times into a load (TI: 1 kΩ and 50 pF), and its
+disable time when the load has moved the output 10 % of the supply: `ten` and `tdis`
+include that load, as `tpd` includes the 50 pF.
+
+The parts, each with a `name`:
+
+| Table | Keys | What it is |
+| --- | --- | --- |
+| `[[buf]]`, `[[inv]]` | `input`, `output` | A buffer, an inverter. |
+| `[[and]]`, `[[nand]]`, `[[or]]`, `[[nor]]` | `inputs` (1 to 8), `output` | A gate. |
+| `[[xor]]`, `[[xnor]]` | `inputs` (2), `output` | With more inputs, simulators differ on what XOR means (odd parity or exactly one): write an `[[expression]]`. |
+| `[[dflop]]` | `d`, `clk`, `pre`, `clr`, `q`, `qbar`, `start_high` | A D flip-flop on the rising edge of CLK, with active-high PRE and CLR (both optional). While both are high it holds; when one is released the other acts. |
+| `[[srflop]]` | `s`, `r`, `q`, `qbar`, `start_high` | A set-reset flip-flop; R wins. |
+| `[[tristate]]` | `input`, `enable`, `output`, `ten`, `tdis` | The input while the enable is high; floating while it is low, as an open switch (1 TΩ). |
+| `[[expression]]` | `inputs` (1 to 8), `output`, `formula` | A logic formula of the inputs, by name (see below). |
+
+An expression's `formula` names its inputs and uses `&` (and), `|` (or), `!` (not),
+parentheses, 0 and 1; `!` binds tightest, then `&`, then `|`. SimF turns it into a
+truth table, whose output is unknown (X) only when an unknown input changes it:
+`formula = "state1 | !pre1_n & !clr1_n"`.
+
+A flip-flop starts with Q low, or high if `start_high` is true. Active-low pins and
+falling edges are built in the file, with an `[[inv]]` whose `tpd` and `tt` are 0; the
+`74hc74` file is an example. A JK flip-flop is a D flip-flop whose D is an expression
+of J, K and its own state, `j & !state | !k & state` (the `74hc73` file).
+
 ## Formulas
 
 Formulas use SimF's expression language: `+ - * /`, `**` for powers, comparisons,
@@ -238,6 +322,8 @@ What a formula may read depends on its key:
 | parameter defaults, state initial values, capacitor and inductor values, `ic`, `ron`, `roff`, `model`, `l`, `w`, a subcomponent's `parameters` | parameters |
 | a switch's `closed` | parameters and states |
 | resistor and source values, `if`, `while`, `set` | parameters, states, `time`, `V(...)` and `I(...)` |
+| digital parts' `start_high` | parameters |
+| digital parts' `threshold`, `hysteresis`, `tpd`, `tt`, `ten`, `tdis`, `rout`, `rhigh` and `rlow` | parameters and `V(supply, ground)` |
 
 - `V(n)` is the voltage of node `n` to ground, and `V(a, b)` the voltage of `a` over
   `b`. Prefer `V(a, b)` relative to a pin, such as `V(trig, gnd)`: the component then
@@ -319,6 +405,158 @@ point: at DC its capacitor would charge and discharge for ever, and SimF reports
 rules that keep firing. Start its transient from a given state instead, with
 `.ic V(c)=0` on the timing capacitor (or `uic`).
 
+## Building a logic IC
+
+A logic IC is a component file whose parts are digital parts on its supply pins (every
+key is in [Digital parts](#digital-parts)). This section builds the 74HC00, four
+2-input NAND gates, from its datasheet, then shows how the shipped flip-flops,
+registers and decoder get each of their delays right.
+
+### From the datasheet to the file
+
+Start with the pins, in the order of the IC's pin numbers, with the supply and the
+ground among them, so that an `X` line reads like the pinout:
+
+```toml
+format = 1
+
+[component]
+name = "74hc00"
+description = "Quadruple 2-input NAND gates, high-speed CMOS (2 V to 6 V)"
+pins = ["a1", "b1", "y1", "a2", "b2", "y2", "gnd", "y3", "a3", "b3", "y4", "a4", "b4", "vcc"]
+```
+
+`[logic]` holds what the gates share, from the datasheet's tables at 25 °C. A CMOS
+datasheet gives typical values at 2, 4.5 and 6 V; `table(V(vcc, gnd), ...)` goes
+through them, in straight lines between them, and keeps the end values beyond. From
+TI's SN74HC00:
+
+| Datasheet value | 2 V | 4.5 V | 6 V | Key |
+| --- | --- | --- | --- | --- |
+| tpd, typical | 45 ns | 9 ns | 8 ns | `tpd` |
+| tt, typical | 38 ns | 8 ns | 6 ns | `tt` |
+| VOH, typical | 1.998 V at −20 µA | 4.3 V at −4 mA | 5.8 V at −5.2 mA | `rhigh` = (VCC − VOH) / IOH |
+| VOL, typical | 0.002 V at 20 µA | 0.17 V at 4 mA | 0.15 V at 5.2 mA | `rlow` = VOL / IOL |
+| VIH min, VIL max | 1.5 V, 0.5 V | 3.15 V, 1.35 V | 4.2 V, 1.8 V | `threshold` = 0.5, midway at all three |
+
+```toml
+[logic]
+supply = "vcc"
+ground = "gnd"
+threshold = 0.5
+tpd = "table(V(vcc, gnd), 2, 45n, 4.5, 9n, 6, 8n)"
+tt = "table(V(vcc, gnd), 2, 38n, 4.5, 8n, 6, 6n)"
+# From VOH and VOL at their test currents.
+rhigh = "table(V(vcc, gnd), 2, (2 - 1.998) / 20u, 4.5, (4.5 - 4.3) / 4m, 6, (6 - 5.8) / 5.2m)"
+rlow = "table(V(vcc, gnd), 2, 0.002 / 20u, 4.5, 0.17 / 4m, 6, 0.15 / 5.2m)"
+```
+
+Then one part per gate, `gate1` to `gate4`:
+
+```toml
+[[nand]]
+name = "gate1"
+inputs = ["a1", "b1"]
+output = "y1"
+```
+
+Write the datasheet's name and revision, and the values you typed, in a comment at the
+top of the file, so that a later revision can be compared; the shipped files do, and
+`library/components/datasheets.md` lists them all. Then use it: a gate as an inverter
+(one input on VCC), lighting a 1 kΩ load, with the other gates' inputs on ground:
+
+```text
+* A gate of a 74HC00, as an inverter, lighting a 1k load
+VCC vcc 0 5
+X1 0 vcc y 0 0 y2 0 y3 0 0 y4 0 0 vcc 74hc00
+R1 y 0 1k
+.op
+```
+
+```text
+Operating point
+  V(vcc)  5 V
+  V(y)    4.77941 V
+  V(y2)   5 V
+  V(y3)   5 V
+  V(y4)   5 V
+  I(VCC)  -4.77941 mA
+  I(R1)   4.77941 mA
+```
+
+At 5 V, between the datasheet's supplies, `rhigh` is 46.2 Ω, and the load's current
+comes out of the VCC pin, as it does from a real IC. With `VIN in 0 PWL(0 0 100n 0
+101n 5)` on the first input and `.tran 0 200n`, `y` crosses 2.5 V 8.67 ns after `in`
+does, and falls from 90 % to 10 % in 7.33 ns: the datasheet's values at 4.5 V and
+6 V, interpolated. The datasheet measures them into a 50 pF test load, which the timing
+includes: a capacitor added on an output slows it further, through its resistance.
+
+### How the supply is followed
+
+- The levels, thresholds, delays and resistances follow `V(vcc, gnd)` as SimF solves
+  the circuit: a supply that steps moves a high output with it at once, and the next
+  change of an output takes the delays in effect when it starts. Below 2 V and above
+  6 V, the tables keep the values at 2 V and 6 V; a supply at or below 0 V makes every
+  input read low, as an unpowered IC's.
+- Gates that drive each other on the same supply and ground, inside one IC or between
+  ICs on the same rails, share digital nets, which add no unknown to the circuit's
+  equations. A 74HC output into an `A` device, which has no supply, is an analog node
+  with a bridge.
+- A Schmitt trigger's thresholds are not fixed fractions of the supply: make
+  `threshold` and `hysteresis` tables too (the `74hc14` file).
+
+### Flip-flops, registers and decoders
+
+A datasheet gives a delay for each path through a part: clock to output, clear to
+output, enable to output. The shipped files get each one right with one pattern:
+
+1. **The inside works at once.** Flip-flops, and the gates and expressions that feed
+   them, have `tpd = 0` and `tt = 0`.
+2. **The outputs carry the delay**, that of `[logic]`: one `[[buf]]`, `[[inv]]`,
+   `[[tristate]]` or `[[expression]]` per output pin, with the fastest path's delay and
+   the datasheet's transition time.
+3. **A slower input adds the difference**, through a `[[buf]]` or `[[inv]]` whose
+   `tpd` is it and whose `tt` is 0. The 74HC164's clear reaches the outputs in 140 ns
+   at 2 V, where its clock takes 115 ns:
+
+   ```toml
+   [[inv]]
+   name = "clear_in"
+   input = "clr_n"
+   output = "clear"
+   # CLR̅ to any Q, less CLK to any Q.
+   tpd = "table(V(vcc, gnd), 2, 140n - 115n, 4.5, 28n - 23n, 6, 24n - 20n)"
+   tt = 0
+   ```
+
+The building blocks of the shipped parts:
+
+| What | How | Example |
+| --- | --- | --- |
+| An active-low pin, a falling edge | An `[[inv]]` with no delay in front of it | `74hc74`, `74hc73` |
+| Both outputs high while PRE̅ and CLR̅ are low | Q and Q̅ as expressions of the flip-flop's state: `state \| !pre_n & !clr_n` and `!state \| !pre_n & !clr_n` | `74hc74` |
+| A JK flip-flop | A D flip-flop whose D is `j & !state \| !k & state` | `74hc73` |
+| A shift register | D flip-flops on one clock, each D the stage before | `74hc164` |
+| An asynchronous parallel load | Each flip-flop's PRE from `load & x` and CLR from `load & !x` | `74hc165` |
+| A storage register and tri-state outputs | Flip-flops on a second clock, each D a stage of the first; `[[tristate]]` outputs | `74hc595` |
+| A latch | An SR flip-flop set by `gate & d` and reset by `gate & !d` | `74hc4511` |
+| A decoder | One `[[expression]]` per output, of up to 8 inputs | `74hc4511` |
+
+Flip-flops on one clock all read their D at its edge, before any of them changes,
+even with no delay: SimF handles what happens at one instant in the order it was
+scheduled. A chain of them shifts one stage per edge, and a storage register whose
+clock is tied to the shift register's takes what it held before the edge, as the
+74HC595's datasheet says.
+
+What the pattern does not model: setup and hold times (data is read as the clock
+crosses its threshold, so a change at that very instant is a race), and the inputs that
+add a difference are inertial, so a pulse shorter than it does not get through them.
+
+Check a part as the shipped ones are (`crates/simf-netlist/tests/logic_ics.rs`): drive
+each input with a `PWL` source and compare every output with the function table, then
+measure each path's delay where the output crosses half the supply, at 2, 4.5 and
+6 V.
+
 ## When something is wrong
 
 Every error names the file, the line and the key:
@@ -343,7 +581,237 @@ the `X` line.
 ## The shipped components
 
 The files are in `library/components/`, and SimF has them built in. Each was checked
-against the equation it models (`crates/simf-netlist/tests/shipped_components.rs`).
+against the equation it models (`crates/simf-netlist/tests/shipped_components.rs`), and the
+logic ICs against their datasheets (`crates/simf-netlist/tests/logic_ics.rs`).
+
+The 74HC logic ICs, each detailed below, with typical values at 25 °C from the
+datasheet named (`library/components/datasheets.md` links each one and lists every
+value):
+
+| Component | What it is | Values from |
+| --- | --- | --- |
+| `74hc00` | quadruple 2-input NAND | TI SN74HC00 |
+| `74hc02` | quadruple 2-input NOR | TI SN74HC02 |
+| `74hc04` | hex inverters | TI SN74HC04 |
+| `74hc08` | quadruple 2-input AND | TI SN74HC08 |
+| `74hc10` | triple 3-input NAND | TI SN74HC10 |
+| `74hc11` | triple 3-input AND | TI SN74HC11 |
+| `74hc14` | hex Schmitt-trigger inverters | TI SN74HC14 |
+| `74hc20` | dual 4-input NAND | TI SN74HC20 |
+| `74hc21` | dual 4-input AND | TI SN74HC21 |
+| `74hc27` | triple 3-input NOR | TI SN74HC27 |
+| `74hc30` | 8-input NAND | TI CD74HC30 |
+| `74hc32` | quadruple 2-input OR | TI SN74HC32 |
+| `74hc86` | quadruple 2-input XOR | TI SN74HC86 |
+| `74hc132` | quadruple 2-input Schmitt-trigger NAND | TI SN74HC132 |
+| `74hc4002` | dual 4-input NOR | Nexperia 74HC4002 |
+| `74hc4075` | triple 3-input OR | Nexperia 74HC4075 |
+| `74hc125` | quadruple tri-state buffers, enabled by a low OE̅ | TI SN74HC125 |
+| `74hc126` | quadruple tri-state buffers, enabled by a high OE | TI SN74HC126 |
+| `74hc244` | octal tri-state buffers in two groups of four | TI SN74HC244 |
+| `74hc74` | dual D flip-flops with preset and clear | TI SN74HC74 |
+| `74hc73` | dual JK flip-flops with reset, falling edge | Nexperia 74HC73 |
+| `74hc107` | dual JK flip-flops with reset, falling edge | Nexperia 74HC107 |
+| `74hc112` | dual JK flip-flops with preset and clear, falling edge | TI SN74HC112 |
+| `74hc164` | 8-bit serial-in, parallel-out shift register | TI SN74HC164 |
+| `74hc165` | 8-bit parallel-load shift register | TI SN74HC165 |
+| `74hc595` | 8-bit shift register with a storage register and tri-state outputs | TI SN74HC595 |
+| `74hc4511` | BCD to 7-segment latch, decoder and driver | Nexperia 74HC4511 |
+
+### `74hc00`: quadruple 2-input NAND gates
+
+`X1 1a 1b 1y 2a 2b 2y gnd 3y 3a 3b 4y 4a 4b vcc 74hc00`
+
+The pins are in the order of the IC's pin numbers. Typical values at 25 °C from TI's
+SN74HC00 datasheet (SCLS181H), interpolated between 2, 4.5 and 6 V: tpd 45, 9 and 8 ns;
+transition time 38, 8 and 6 ns; output resistances from VOH and VOL at their test
+currents. The inputs switch at half the supply. `library/components/datasheets.md`
+links the datasheet and lists every value and where it comes from.
+
+Checked at 2, 4.5 and 6 V: tpd and the transition time within 1 % of the datasheet's,
+both ways; VOH and VOL within 0.1 % at the datasheet's currents; the switching point
+between VIL and VIH; a high output that follows a supply stepping from 4.5 to 6 V.
+
+### `74hc74`: dual D flip-flops with preset and clear
+
+`X1 1clr 1d 1clk 1pre 1q 1qbar gnd 2qbar 2q 2pre 2clk 2d 2clr vcc 74hc74`
+
+PRE̅ and CLR̅ are active low. Typical values from TI's SN74HC74 datasheet (SCLS094F):
+tpd from CLK, PRE̅ or CLR̅ 70, 20 and 15 ns; transition time 28, 8 and 6 ns; output
+levels as the 74HC00's. Each flip-flop is a D flip-flop with no delay, followed by two
+logic expressions that carry the delay and make both outputs high while PRE̅ and CLR̅
+are both low, as the datasheet's function table says. When both are released at once,
+Q keeps what it had. Both flip-flops start with Q low. Setup and hold times, minimum
+pulse widths and the maximum clock frequency are not modeled.
+
+Checked: every row of the function table, with PRE̅ and CLR̅ both low from Q high and
+from Q low; the delays from CLK, PRE̅ and CLR̅ and the transition time within 1 % at 2,
+4.5 and 6 V; VOH and VOL at the datasheet's currents.
+
+### The other 74HC gates
+
+| Component | What it is | Pins, in IC order | tpd at 2, 4.5, 6 V | tt |
+| --- | --- | --- | --- | --- |
+| `74hc02` | quadruple 2-input NOR | `1y 1a 1b 2y 2a 2b gnd 3a 3b 3y 4a 4b 4y vcc` | 45, 9, 8 ns | 38, 8, 6 ns |
+| `74hc04` | hex inverters | `1a 1y 2a 2y 3a 3y gnd 4y 4a 5y 5a 6y 6a vcc` | 45, 9, 8 ns | 38, 8, 6 ns |
+| `74hc08` | quadruple 2-input AND | `1a 1b 1y 2a 2b 2y gnd 3y 3a 3b 4y 4a 4b vcc` | 50, 10, 8 ns | 38, 8, 6 ns |
+| `74hc10` | triple 3-input NAND | `1a 1b 2a 2b 2c 2y gnd 3y 3a 3b 3c 1y 1c vcc` | 35, 10, 9 ns | 23, 6, 5 ns |
+| `74hc11` | triple 3-input AND | as the `74hc10` | 35, 10, 8 ns | 25, 7, 5 ns |
+| `74hc20` | dual 4-input NAND | `1a 1b nc 1c 1d 1y gnd 2y 2a 2b nc 2c 2d vcc` | 45, 14, 11 ns | 27, 9, 7 ns |
+| `74hc21` | dual 4-input AND | as the `74hc20` | 44, 14, 11 ns | 29, 10, 8 ns |
+| `74hc27` | triple 3-input NOR | as the `74hc10` | 35, 10, 9 ns | 27, 7, 6 ns |
+| `74hc30` | 8-input NAND | `a b c d e f gnd y nc nc g h nc vcc` | 45, 9, 8 ns | 38, 8, 6 ns |
+| `74hc32` | quadruple 2-input OR | as the `74hc08` | 50, 10, 8 ns | 38, 8, 6 ns |
+| `74hc86` | quadruple 2-input XOR | as the `74hc08` | 40, 12, 10 ns | 28, 8, 6 ns |
+| `74hc4002` | dual 4-input NOR | `1y 1a 1b 1c 1d nc gnd nc 2a 2b 2c 2d 2y vcc` | 30, 11, 9 ns | 19, 7, 6 ns |
+| `74hc4075` | triple 3-input OR | `2a 2b 1a 1b 1c 1y gnd 2c 2y 3y 3a 3b 3c vcc` | 28, 10, 8 ns | 19, 7, 6 ns |
+
+A pin marked `nc` is not connected inside: whatever it is wired to, nothing happens.
+The values are typical at 25 °C, from TI's datasheets, except the 74HC4002's and
+74HC4075's, from Nexperia's: TI's CD74HC4002 and CD74HC4075 give only maximums.
+`library/components/datasheets.md` lists each document, its revision and every value.
+The outputs' resistances come from VOH and VOL at the datasheets' currents: 4.3 and
+0.17 V at 4 mA (4.5 V), 5.8 and 0.15 V at 5.2 mA (6 V) for TI's; Nexperia's 4.32 and
+0.15 V, 5.81 and 0.16 V. At 2 V, Nexperia rounds VOH and VOL at 20 µA to 2.0 V and 0 V,
+so those files take TI's 1.998 and 0.002 V there. The inputs switch at half the
+supply.
+
+Checked for each: every row of every gate's function table (the inputs driven by a
+counter); tpd and the transition time within 1 % at 2, 4.5 and 6 V, both ways; VOH and
+VOL within 0.1 % at the datasheet's currents.
+
+### `74hc14` and `74hc132`: Schmitt triggers
+
+`X1 1a 1y 2a 2y 3a 3y gnd 4y 4a 5y 5a 6y 6a vcc 74hc14` (hex inverters)
+
+`X1 1a 1b 1y 2a 2b 2y gnd 3y 3a 3b 4y 4a 4b vcc 74hc132` (quadruple 2-input NAND)
+
+Typical values from TI's SN74HC14 and SN74HC132 datasheets: tpd 55, 12 and 11 ns for
+the 74HC14 and 60, 18 and 14 ns for the 74HC132; transition time 38, 8 and 6 ns and
+28, 8 and 6 ns. Their inputs read high from VT+ up and low from VT− down: 1.2 and
+0.6 V at 2 V, 2.5 and 1.6 V at 4.5 V, 3.3 and 2.0 V at 6 V. These are not fixed
+fractions of the supply, so `threshold` and `hysteresis` are tables of it. A delay
+counts from the input crossing its trip point.
+
+Checked: as the other gates, and VT+ and VT− within 0.5 % at 2, 4.5 and 6 V (a DC
+sweep up and back down).
+
+### `74hc125`, `74hc126` and `74hc244`: tri-state buffers
+
+`X1 1oe 1a 1y 2oe 2a 2y gnd 3y 3a 3oe 4y 4a 4oe vcc 74hc125` (enabled by a low OE̅)
+
+`X1 1oe 1a 1y 2oe 2a 2y gnd 3y 3a 3oe 4y 4a 4oe vcc 74hc126` (enabled by a high OE)
+
+`X1 1oe 1a1 2y4 1a2 2y3 1a3 2y2 1a4 2y1 gnd 2a1 1y4 2a2 1y3 2a3 1y2 2a4 1y1 2oe vcc 74hc244`
+
+The 74HC244 is two groups of four buffers, each enabled by its group's OE̅ low. A
+disabled output floats (1 TΩ). Typical values from TI's datasheets, into 50 pF:
+
+| | tpd | ten | tdis | tt |
+| --- | --- | --- | --- | --- |
+| `74hc125`, `74hc126` | 47, 14, 11 ns | 57, 16, 12 ns | 35, 17, 15 ns | 28, 8, 6 ns |
+| `74hc244` | 40, 13, 11 ns | 75, 15, 13 ns | 75, 15, 13 ns | 28, 8, 6 ns |
+
+Their outputs drive more current: VOH and VOL are given at 6 mA (4.5 V) and 7.8 mA
+(6 V). The output's leakage while disabled is not modeled.
+
+Checked: every row of the function table, each input pin on a bit of its own; tpd and
+the transition time; ten and tdis as the datasheet measures them, high and low, within
+1 %; VOH and VOL.
+
+### `74hc73`, `74hc107` and `74hc112`: JK flip-flops
+
+`X1 1cp 1r 1k vcc 2cp 2r 2j 2qbar 2q 2k gnd 1q 1qbar 1j 74hc73`
+
+`X1 1j 1qbar 1q 1k 2q 2qbar gnd 2j 2cp 2r 2k 1cp 1r vcc 74hc107`
+
+`X1 1clk 1k 1j 1pre 1q 1qbar 2qbar gnd 2q 2pre 2j 2k 2clk 2clr 1clr vcc 74hc112`
+
+Dual JK flip-flops that change on the clock's falling edge: J and K high toggle, J
+high sets, K high resets, both low hold. The 74HC73 and 74HC107 have an active-low
+reset R̅ (the same flip-flops, with other pins; the 74HC73 has VCC on pin 4 and GND on
+pin 11); the 74HC112 has PRE̅ and CLR̅, and both outputs high while both are low, as
+the 74HC74. Typical values:
+
+| | Clock to Q | R̅, PRE̅ or CLR̅ to Q | tt | From |
+| --- | --- | --- | --- | --- |
+| `74hc73` | 52, 19, 15 ns | 50, 18, 14 ns | 19, 7, 6 ns | Nexperia 74HC73 |
+| `74hc107` | 52, 19, 15 ns | 52, 19, 15 ns | 19, 7, 6 ns | Nexperia 74HC107 |
+| `74hc112` | 56, 16, 13 ns | 54, 16, 13 ns | 29, 9, 8 ns | TI SN74HC112 |
+
+Each flip-flop is a D flip-flop with no delay whose D is the next state, an expression
+of J, K and its state; the outputs carry the delay from the asynchronous inputs, and
+the clock's inverter adds the difference where the clock's delay is longer. Both
+flip-flops start with Q low. Setup and hold times, pulse widths, the recovery time and
+the maximum clock frequency are not modeled, nor the hysteresis the 74HC73's and
+74HC107's clock inputs have (their datasheets give no values).
+
+Checked: hold, set, reset and toggle on falling edges, no change on a rising edge, the
+asynchronous inputs (and, on the 74HC112, both low and their release); both delays and
+the transition time within 1 % at 2, 4.5 and 6 V; VOH and VOL.
+
+### `74hc164`, `74hc165` and `74hc595`: shift registers
+
+`X1 a b qa qb qc qd gnd clk clr_n qe qf qg qh vcc 74hc164`
+
+`X1 sh_ld_n clk e f g h qh_n gnd qh ser a b c d clk_inh vcc 74hc165`
+
+`X1 qb qc qd qe qf qg qh gnd qh_prime srclr_n srclk rclk oe_n ser qa vcc 74hc595`
+
+Eight-bit shift registers that shift on the clock's rising edge:
+
+- **74HC164**, serial in, parallel out: A·B enters QA, each output takes the one before,
+  and CLR̅ low clears them all at once.
+- **74HC165**, parallel in, serial out: SH/LD̅ low loads A to H at once, whatever the
+  clock; high, SER enters A and QH (with Q̅H) gives H. CLK and CLK INH are ORed: either
+  high holds the register, and either clocks it while the other is low.
+- **74HC595**, serial in, with a storage register: SRCLK shifts SER in, and QH′ gives the
+  last stage, for the next IC of a chain; RCLK copies the shift register into the
+  storage register, whose outputs QA to QH are tri-state, enabled by OE̅ low. SRCLR̅
+  clears the shift register only. With SRCLK and RCLK tied together, the storage
+  register is a clock behind.
+
+Typical values from TI's datasheets, into 50 pF:
+
+| | Clock to Q | Clear or load to Q | ten, tdis | tt |
+| --- | --- | --- | --- | --- |
+| `74hc164` | 115, 23, 20 ns | CLR̅: 140, 28, 24 ns | | 38, 8, 6 ns |
+| `74hc165` | 75, 15, 13 ns (also H to QH) | SH/LD̅: 80, 20, 16 ns | | 38, 8, 6 ns |
+| `74hc595` | 50, 17, 14 ns (SRCLK to QH′, RCLK to QA–QH) | SRCLR̅ to QH′: 51, 18, 15 ns | 40, 15, 13 ns; 42, 23, 20 ns | 28, 8, 6 ns |
+
+The 74HC595's QA–QH drive as the bus buffers (VOH and VOL at 6 and 7.8 mA); its QH′ and
+the other two's outputs as the 74HC00's. Each register is D flip-flops with no delay,
+built as its logic diagram; the outputs carry the clock's delay, and the clear or the
+load adds the difference through its inverter. The registers start cleared. Data is read
+as the clock crosses its threshold: setup and hold times, pulse widths and the maximum
+clock frequency are not modeled.
+
+Checked, from timing diagrams against a model of each function table: shifting, the
+gated serial input, clearing, loading (with H changing during the load), the clock
+inhibit and CLK INH clocking, storing, OE̅, and the storage register a clock behind with
+the clocks tied; every delay of the table above and the transition time within 1 % at 2,
+4.5 and 6 V; VOH and VOL.
+
+### `74hc4511`: BCD to 7-segment latch, decoder and driver
+
+`X1 d1 d2 lt_n bi_n le_n d3 d0 gnd e d c b a g f vcc 74hc4511`
+
+Drives a common-cathode 7-segment display: the code on D3–D0 lights segments a to g for
+the digits 0 to 9 (6 and 9 without their tails), and codes 10 to 15 light nothing. LT̅
+low lights every segment; else BI̅ low blanks them. LE̅ low lets the code through its
+latches, and its rising edge stores it; LT̅ and BI̅ still act on a stored code. The data
+pins are named as in TI's datasheet (Nexperia's A to D would clash with the segments).
+
+Typical values from Nexperia's 74HC4511 datasheet (TI's gives only maximums), into
+50 pF: tpd from the data 77, 28 and 22 ns, from LE̅ 74, 27 and 22 ns, from BI̅ 61, 22
+and 18 ns, from LT̅ 41, 15 and 12 ns; transition time 19, 7 and 6 ns; VOL 0.15 V at
+4 mA and 0.16 V at 5.2 mA. No datasheet gives a typical VOH: the output resistance high
+comes from the guaranteed minimum, 3.98 V at −7.5 mA (4.5 V) and 5.6 V (6 V), so a
+typical part lights an LED a little more. The latches start at code 0.
+
+Checked: all 16 codes, lamp test over blanking, blanking, the latch holding while the
+code changes (with LT̅ and BI̅ acting on it) and letting it through again; each delay,
+from every data input, within 1 % at 2, 4.5 and 6 V; VOH (the minimum) and VOL.
 
 ### `ntc`: thermistor
 

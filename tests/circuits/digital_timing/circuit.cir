@@ -1,0 +1,24 @@
+* Timing: delays, inertial delay, ramps read at another threshold, output resistances under load, Cout, Tau, and a common at 1 V
+* Input pulses of 20, 4, 8 and 15 ns, 50 ns apart: a 10 ns delay swallows the 4 and 8 ns ones, a 5 ns delay the 4 ns one.
+Vin in 0 PWL(0 0 10n 0 10.5n 5 30n 5 30.5n 0 60n 0 60.5n 5 64n 5 64.5n 0 110n 0 110.5n 5 118n 5 118.5n 0 160n 0 160.5n 5 175n 5 175.5n 0)
+* Ramps of 4 and 8 ns, read at 1 V.
+A1 in 0 0 0 0 0 out1 0 BUF Vhigh=5 Td=10n Trise=4n Tfall=8n
+A2 out1 0 0 0 0 0 out2 0 BUF Vhigh=5 Td=2n Ref=1
+* Rout against a load, and Rhigh/Rlow against a pull to 2.5 V.
+A3 in 0 0 0 0 0 o3 0 BUF Vhigh=5 Td=3n Rout=50
+R3 o3 0 50
+A4 in 0 0 0 0 0 o4 0 BUF Vhigh=5 Td=6n Rhigh=100 Rlow=10
+Vh h 0 2.5
+R4 o4 h 100
+* Cout charged through Rout (1 ns), and Tau (2 ns), each read by a buffer.
+A5 in 0 0 0 0 0 n5 0 BUF Vhigh=5 Td=5n Rout=1k Cout=1p
+A6 n5 0 0 0 0 0 o6 0 BUF Vhigh=5 Td=1n
+A7 in 0 0 0 0 0 n7 0 BUF Vhigh=5 Td=5n Tau=2n
+R7 n7 0 1Meg
+A8 n7 0 0 0 0 0 o8 0 BUF Vhigh=5 Td=1n
+* Levels and the threshold are relative to the common, at 1 V: the input switches at 3.5 V.
+Vc c 0 1
+A9 in c c c c c o9 c BUF Vhigh=5 Td=4n
+R9 o9 c 1Meg
+.tran 0 210n 0 0.2n
+.end

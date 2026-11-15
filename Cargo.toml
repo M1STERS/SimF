@@ -16,6 +16,7 @@ description = "An open-source mixed-signal electronics simulator with microcontr
 simf-components = { path = "crates/simf-components" }
 simf-core = { path = "crates/simf-core" }
 simf-devices = { path = "crates/simf-devices" }
+simf-digital = { path = "crates/simf-digital" }
 simf-expr = { path = "crates/simf-expr" }
 simf-io = { path = "crates/simf-io" }
 simf-netlist = { path = "crates/simf-netlist" }

@@ -21,13 +21,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::ast::{
-    Element, ElementKind, ModelDef, Netlist, PolyControls, PolyOutput, RuleDef, SourceSpec,
-    StateDef, SwitchControl,
+    DigitalModel, DigitalParams, DigitalSpec, DigitalSupply, Element, ElementKind, ModelDef,
+    Netlist, PolyControls, PolyOutput, RuleDef, SourceSpec, StateDef, SwitchControl,
 };
 use crate::behavioral::{self, is_behavioral};
 use crate::parser::{Line, ParseError, parse_command, parse_element, parse_model, tokenize};
 use crate::step::{MAX_STEPS, Step, StepTarget, parse_step};
-use simf_components::{ComponentDef, ComponentError, Library, PartKind, Polarity, Text};
+use simf_components::{
+    ComponentDef, ComponentError, DigitalKind, Library, PartKind, Polarity, Text,
+};
 use simf_expr::parse_value;
 use simf_expr::{BinaryOp, DEFAULT_SEED, Draws, Expr, Function, Input, Names};
 
@@ -1204,6 +1206,10 @@ fn parameter_list(def: &ComponentDef) -> String {
 const SWITCH_RON: f64 = 1.0;
 const SWITCH_ROFF: f64 = 1e12;
 
+/// The output resistance of a digital part of a component file, if neither the part
+/// nor `[logic]` gives one: that of an `A` device.
+const DEFAULT_ROUT: f64 = 1.0;
+
 /// Adds the elements, models, states and rules of a component instance to `netlist`.
 fn expand_component(inst: &Instance<'_>, netlist: &mut Netlist) -> Result<(), ParseError> {
     let def = inst.def;
@@ -1513,6 +1519,159 @@ fn expand_component(inst: &Instance<'_>, netlist: &mut Netlist) -> Result<(), Pa
                 expand_component(&inner, netlist)?;
                 continue;
             }
+            PartKind::Digital {
+                kind,
+                inputs,
+                q,
+                q_bar,
+                start_high,
+                keys,
+            } => {
+                let Some(logic) = &def.logic else {
+                    unreachable!("the reader requires [logic] for digital parts");
+                };
+                let label = format!("[[{}]] `{}`", kind.table(), part.name);
+                let in_file = |message: String| ParseError {
+                    line: part.line,
+                    file: Some(def.file.clone()),
+                    message,
+                };
+                // A key of the part wins over the same key of [logic].
+                let shared = &logic.keys;
+                fn first<'t>(texts: &[&'t Option<Text>]) -> Option<&'t Text> {
+                    texts.iter().find_map(|t| t.as_ref())
+                }
+
+                // Formulas of the supply's voltage. An analysis starts from a supply of
+                // 0 V, before its first solution: they must be valid there. Each gives its
+                // value there too.
+                #[derive(Clone, Copy)]
+                enum Valid {
+                    Finite,
+                    NotNegative,
+                    Positive,
+                }
+                let supplied = |texts: &[&Option<Text>],
+                                default: f64,
+                                valid: Valid|
+                 -> Result<(Expr, f64), ParseError> {
+                    let Some(text) = first(texts) else {
+                        return Ok((Expr::Number(default), default));
+                    };
+                    let expr = formula(text)?;
+                    let v = expr.value(&mut |_| 0.0);
+                    let (ok, what) = match valid {
+                        Valid::Finite => (v.is_finite(), "finite"),
+                        Valid::NotNegative => {
+                            (v.is_finite() && v >= 0.0, "finite and not negative")
+                        }
+                        Valid::Positive => (v.is_finite() && v > 0.0, "finite and positive"),
+                    };
+                    if !ok {
+                        return Err(at(
+                            text,
+                            format!(
+                                "{} must be {what} at a supply of 0 V, where an analysis starts; it is {v}",
+                                text.key
+                            ),
+                        ));
+                    }
+                    Ok((expr, v))
+                };
+                let timing = |texts: &[&Option<Text>], default: f64, valid: Valid| {
+                    supplied(texts, default, valid).map(|(expr, _)| expr)
+                };
+
+                let threshold_texts = [&keys.threshold, &shared.threshold];
+                let hysteresis_texts = [&keys.hysteresis, &shared.hysteresis];
+                let (threshold, middle) = supplied(&threshold_texts, 0.5, Valid::Finite)?;
+                let (hysteresis, width) = supplied(&hysteresis_texts, 0.0, Valid::NotNegative)?;
+                let (rising, falling) = (middle + width / 2.0, middle - width / 2.0);
+                if !(falling > 0.0 && rising < 1.0) {
+                    let message = format!(
+                        "the thresholds of {label} are {falling} and {rising} of the supply at 0 V, where an analysis starts; they must be above 0 and below 1",
+                    );
+                    return Err(match first(&threshold_texts).or(first(&hysteresis_texts)) {
+                        Some(text) => at(text, message),
+                        None => in_file(message),
+                    });
+                }
+
+                let tpd = timing(&[&keys.tpd, &shared.tpd], 0.0, Valid::NotNegative)?;
+                let ten = match first(&[&keys.ten, &shared.ten]) {
+                    Some(_) => timing(&[&keys.ten, &shared.ten], 0.0, Valid::NotNegative)?,
+                    None => tpd.clone(),
+                };
+                let tdis = match first(&[&keys.tdis, &shared.tdis]) {
+                    Some(_) => timing(&[&keys.tdis, &shared.tdis], 0.0, Valid::NotNegative)?,
+                    None => ten.clone(),
+                };
+                let supply = DigitalSupply {
+                    node: node(&logic.supply),
+                    threshold,
+                    hysteresis,
+                    tt: timing(&[&keys.tt, &shared.tt], 0.0, Valid::NotNegative)?,
+                    tpd,
+                    ten,
+                    tdis,
+                    rhigh: timing(
+                        &[&keys.rhigh, &keys.rout, &shared.rhigh, &shared.rout],
+                        DEFAULT_ROUT,
+                        Valid::Positive,
+                    )?,
+                    rlow: timing(
+                        &[&keys.rlow, &keys.rout, &shared.rlow, &shared.rout],
+                        DEFAULT_ROUT,
+                        Valid::Positive,
+                    )?,
+                };
+
+                // The inverting gates are the others through /Q, as with `A` devices.
+                let (model, inverting) = match kind {
+                    DigitalKind::Buf => (DigitalModel::Buf, false),
+                    DigitalKind::Inv => (DigitalModel::Buf, true),
+                    DigitalKind::And => (DigitalModel::And, false),
+                    DigitalKind::Nand => (DigitalModel::And, true),
+                    DigitalKind::Or => (DigitalModel::Or, false),
+                    DigitalKind::Nor => (DigitalModel::Or, true),
+                    DigitalKind::Xor => (DigitalModel::Xor, false),
+                    DigitalKind::Xnor => (DigitalModel::Xor, true),
+                    DigitalKind::DFlop => (DigitalModel::DFlop, false),
+                    DigitalKind::SrFlop => (DigitalModel::SrFlop, false),
+                    DigitalKind::Tristate => (DigitalModel::Tristate, false),
+                    DigitalKind::Expression(expr) => {
+                        let table =
+                            simf_digital::TruthTable::new(inputs.len(), |row| expr.value(row))
+                                .map_err(|e| in_file(format!("{label}: {e}")))?;
+                        (DigitalModel::Table(table), false)
+                    }
+                };
+                let flat = |n: &Option<String>| n.as_deref().map(node);
+                let (q, q_bar) = if inverting {
+                    (None, flat(q))
+                } else {
+                    (flat(q), flat(q_bar))
+                };
+                let start_high = start_high
+                    .as_ref()
+                    .map(number)
+                    .transpose()?
+                    .is_some_and(|v| v > 0.5);
+                ElementKind::Digital(DigitalSpec {
+                    model,
+                    inputs: inputs.iter().map(flat).collect(),
+                    q,
+                    q_bar,
+                    com: node(&logic.ground),
+                    params: DigitalParams {
+                        vlow: 0.0,
+                        vhigh: 1.0,
+                        start_high,
+                        ..DigitalParams::default()
+                    },
+                    supply: Some(Box::new(supply)),
+                })
+            }
         };
         netlist.elements.push(Element {
             line: inst.anchor,
@@ -1645,6 +1804,33 @@ fn rename(kind: &mut ElementKind, ctx: &Context<'_>) {
         ElementKind::StateSwitch { p, n, .. } => {
             node(p);
             node(n);
+        }
+        ElementKind::Digital(spec) => {
+            spec.inputs.iter_mut().flatten().for_each(node);
+            spec.q
+                .iter_mut()
+                .chain(spec.q_bar.iter_mut())
+                .for_each(node);
+            node(&mut spec.com);
+            if let Some(supply) = &mut spec.supply {
+                node(&mut supply.node);
+                for formula in [
+                    &mut supply.threshold,
+                    &mut supply.hysteresis,
+                    &mut supply.tpd,
+                    &mut supply.tt,
+                    &mut supply.ten,
+                    &mut supply.tdis,
+                    &mut supply.rhigh,
+                    &mut supply.rlow,
+                ] {
+                    formula.rename_inputs(&mut |input| {
+                        if let Input::Voltage(name) = input {
+                            node(name);
+                        }
+                    });
+                }
+            }
         }
     }
 }

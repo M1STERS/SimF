@@ -1,0 +1,9 @@
+* Ring oscillator of three stages: a NAND whose second input is an enable, and two inverters, Td = 10 ns
+* With the enable low, the ring has an operating point (n1 high, n2 low, n3 high); once the enable rises at
+* 50 ns, it oscillates with a period of 6 Td = 60 ns.
+Ven en 0 PWL(0 0 50n 0 51n 5)
+A1 en n3 0 0 0 n1 0 0 AND Vhigh=5 Td=10n
+A2 n1 0 0 0 0 n2 0 0 BUF Vhigh=5 Td=10n
+A3 n2 0 0 0 0 n3 0 0 BUF Vhigh=5 Td=10n
+.tran 0 500n 0 0.1n
+.end

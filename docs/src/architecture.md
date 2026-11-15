@@ -10,7 +10,7 @@
                         simf-core
           /             |              \             \
   simf-devices     simf-digital     simf-mcu      simf-gpu
-                    (planned)       (planned)     (planned)
+                                    (planned)     (planned)
 
   simf-expr (expressions)   simf-io (.raw, CSV)
 ```
@@ -22,6 +22,9 @@
   the Gummel-Poon bipolar transistor, the level-1 MOSFET, and the voltage- and
   current-controlled switches: SPICE3's, with hysteresis, and PSpice's `VSWITCH` and
   `ISWITCH`, whose resistance moves smoothly between `RON` and `ROFF`.
+- **simf-digital**: the event-driven digital engine: logic values, gates, flip-flops
+  and the event queue (see [Digital engine](#digital-engine)), and its bridges to the
+  analog circuit (see [Analog–digital bridges](#analogdigital-bridges)).
 - **simf-netlist**: turns SPICE text into a `Circuit` and runs its analyses (see
   [From netlist to circuit](#from-netlist-to-circuit)).
 - **simf-components**: component files, components written in TOML as a list of
@@ -139,6 +142,8 @@ on how the component is used is made:
   | parameter defaults, state initial values, capacitor and inductor values, `ic`, `ron`, `roff`, models, MOSFET `l`/`w`, a subcomponent's parameters | parameters |
   | a switch's `closed` | parameters and states |
   | resistor and source values, `if`, `while`, `set` | parameters, states, `time`, `V(node)`, `V(a, b)`, and `I(part)` of a voltage source or an inductor |
+  | digital parts' `start_high` | parameters |
+  | digital parts' `threshold`, `hysteresis`, `tpd`, `tt`, `ten`, `tdis`, `rout`, `rhigh`, `rlow` | parameters and `V(supply, ground)` of `[logic]` |
 
 - a rule's trigger (`if`) is one comparison `<`, `<=`, `>` or `>=`; further conditions
   go in `while`, and `set` names states.
@@ -174,6 +179,25 @@ component that contains itself, directly or not, is an error.
   | `switch` | a switch closed while its formula of states is above 0.5, 1 Ω closed and 1 TΩ open unless `ron` and `roff` say otherwise (SPICE3's defaults) |
   | `diode`, `npn`, `pnp`, `nmos`, `pmos` | the device, its inline model becoming a `.model` named after the part (`X1:d1`) |
   | `subcomponent` | the other component's parts, one level deeper |
+  | `buf`, `inv`, `and` ... `xnor`, `dflop`, `srflop`, `tristate`, `expression` | a digital element, as an `A` line gives (an inverting gate is the other through /Q, an expression a truth table), with the supply of `[logic]` (below) |
+
+- **Digital parts** follow the supply that `[logic]` names (see
+  [Analog–digital bridges](#analogdigital-bridges)). Each element carries a
+  `DigitalSupply`: the supply node, and its `threshold`, `hysteresis`, `tpd`, `tt`,
+  `ten`, `tdis`, `rhigh` and `rlow` as formulas whose only inputs are the voltages of
+  the supply and the ground. A key of the part wins over the same key of `[logic]`. An
+  analysis starts from a supply of 0 V, so each formula is evaluated there when the
+  instance is built, and a value out of its range is reported at its line in the file.
+  When the circuit is built, the part's timing closure turns the datasheet's terms into
+  the engine's: the ramp over the whole swing takes `tt / 0.8` (a transition time is
+  10 % to 90 %), and the ramp starts `tpd − ramp/2` after the input's crossing, so the
+  output crosses the middle of its swing `tpd` after it. A tri-state output turns on
+  `ten` after its enable's crossing, ramping from the middle of its swing, and lets go
+  `tdis` after it. The thresholds are `threshold ± hysteresis/2`, sampled with the rest:
+  the part's watches take them, so a watch is shared only by inputs whose threshold
+  formulas are the same. A net is digital only if all its parts share the same common
+  and the same supply; the outputs on analog nodes switch between the two, and report
+  no pin currents.
 
 - **States and rules** are named after the instance (`X1:q`, `X1:rise`; a rule
   without a name is `when1`, `when2`... in file order) and become the engine's state
@@ -731,6 +755,183 @@ the point where each fired. `simf run --events` prints them, and `--stats` count
 them. An RC circuit's crossing is found to 1e-9 of the run, and an astable built from
 one state and two rules keeps the period `2RC·ln((1+β)/(1−β))` to 1e-5 (at
 `reltol=1e-6`).
+
+## Digital engine
+
+Logic is simulated by events, not by the matrix (`simf-digital`). A digital circuit
+is made of **nets** and **parts**: gates, Schmitt triggers, flip-flops, tri-state
+buffers and truth tables. Nothing is
+computed between events: a change of a net is an event, and it schedules the changes
+it causes. A net between digital pins only needs no unknown of the analog equations;
+where a digital pin meets an analog node, a bridge connects the two (see
+[Analog–digital bridges](#analogdigital-bridges)).
+
+- **Values** are 0, 1, X (unknown) and Z (floating). An input reads a floating net as
+  unknown, and a known input that decides a gate wins over unknown ones: AND(0, X) is
+  0, AND(1, X) is X. Several outputs on one net resolve: equal values agree,
+  different ones give X, and Z yields to any driven value.
+- **Parts:**
+  - the gates BUF, AND, OR and XOR, with 1 to 8 inputs (an `A` line has room for 5).
+    XOR is high when exactly one input is, as LTspice defines it, not the parity of
+    three or more;
+  - the Schmitt trigger, a buffer whose input reads high from its rising threshold up
+    and low from its falling one down;
+  - the D flip-flop: rising-edge, with asynchronous active-high PRE and CLR. While
+    both are high it holds, as LTspice's does: whichever came first wins, and when one
+    is released the other acts;
+  - the SR flip-flop, with R winning;
+  - the tri-state buffer: Q follows its data while its enable is high, and floats (Z)
+    while it is low. A change from Z takes the enable delay `ten`, and a change to Z
+    the disable delay `tdis` (`ten` unless given), instead of `td`;
+  - the truth table, of 1 to 8 inputs: any combinational function, such as a
+    decoder's segment. An unknown input makes it unknown only if the row it picks
+    matters.
+
+  An unknown PRE, CLR, S or R makes Q unknown only if the outcome depends on it.
+
+  Every part has an output Q and its complement /Q, so the complements of the gates
+  (an inverter, NAND, NOR, XNOR) are the same parts through /Q. Flip-flops power up
+  with Q low, or high when asked.
+- **Delays are inertial.** An output changes `td` after the input change that caused
+  it, and only if the inputs held meanwhile. A pulse shorter than `td` does not get
+  through, as in LTspice's gates and VHDL's default. The queue orders events by time,
+  and events of the same instant in the order they were scheduled. Each scheduled
+  change carries a version number: a newer change of the same output cancels it.
+- **Parts with no delay** change at the instant their inputs do, after everything
+  already scheduled for that instant. Flip-flops on one clock therefore all read their
+  D at its edge before any of them changes: a chain of them with no delay shifts one
+  stage per edge, as the 74HC shift registers' files rely on.
+- **Outputs ramp** linearly between their levels over their rise or fall time, and a
+  change midway turns the ramp back from where it is, at the same slope. Each load
+  reads the new value when the ramp reaches that load's own threshold, so loads with
+  different thresholds switch at different times, as on a real wire. A ramp turned
+  back before it reaches a threshold never reaches that load. An output with `Tau`
+  approaches its new level exponentially instead.
+- **Timing can change**, as when a part's supply does (`Engine::set_timing`): a change
+  already scheduled keeps its time, and ramps as the part does when it starts; the
+  changes scheduled after it take the new delays.
+- **The operating point** is found by evaluating parts with no delay until nothing
+  changes, from every net low. Flip-flops keep their state: no clock edge happens at
+  an operating point, even for a clock that is high there. A loop with no consistent
+  state, such as a free ring of an odd number of inverters, is an error naming its
+  parts and what to add (`.ic` on a node, an enable input, or `uic`). In a transient,
+  parts that keep changing at one instant, a loop with no delay, are an error too.
+- **The points of a DC sweep** after the first are reached from the one before, as if
+  the sweep moved slowly: the engine settles again from its last state, dropping what
+  was scheduled, and a D flip-flop whose clock read low at the last point and reads
+  high now is clocked, with D as it reads at the new point. What that changes can
+  clock other flip-flops at the same point, as in a ripple counter. A Schmitt trigger
+  keeps what it read, so a sweep shows its hysteresis.
+- **Starting without an operating point** (`uic`): every output starts low, as every
+  node does, each input reads its net, and every part changes what disagrees with its
+  inputs after its delay. A free ring of inverters starts this way: all of them switch
+  together, every `td`.
+
+The netlist reads LTspice's `A` lines into these parts (`simf-netlist`'s
+`digital.rs`): pins 1 to 5 are inputs, 6 is /Q, 7 is Q, and 8 the common terminal. As
+LTspice documents, a pin tied to the common is unused. The models are BUF, AND, OR,
+XOR, SCHMITT, DFLOP and SRFLOP.
+
+## Analog–digital bridges
+
+`simf-core` knows nothing of logic. It simulates parts by events through a small
+interface, `Subsystem` (`simf_core::subsystem`), which `simf-digital`'s
+`DigitalSystem` implements for the digital engine; Phase 7's microcontroller will
+implement it too. A subsystem keeps its own state and queue, reads analog voltages
+through **watches**, and sets analog nodes through **driver** devices.
+
+The netlist decides which nets are digital (`simf-netlist`'s `digital/build.rs`):
+
+- **A net is digital** when only digital pins connect it, all of them on parts with the
+  same common terminal; nothing else names it (an analog element, a formula, `.ic` or
+  `.nodeset`); and the outputs that drive it have no `Cout` or `Tau`. Its level is then
+  known exactly from the engine, and it has no unknown in the circuit's equations.
+- **Every other net a digital pin is on is analog.** An input there reads a watch, an
+  output drives it through a driver. A net that only inputs connect is an error:
+  nothing drives it.
+
+The pieces:
+
+- **Watches.** A watch reads `V(node) − V(com)` against the input's threshold, or the
+  two thresholds `Vt ± Vh` of a Schmitt input; inputs that read the same voltage at the
+  same thresholds share one (for parts that follow a supply, the same threshold
+  formulas, since the thresholds change with it). A transient finds where a watched voltage crosses as it
+  finds a rule's trigger (see [States and events](#states-and-events)): the crossing is
+  interpolated within the step, and the step retaken to end just after it, to 1e-9 of
+  `tstop`. The engine gets the new value at the interpolated time.
+- **Drivers.** An output on an analog node drives an engine net of its own, and a
+  `DigitalDriver` device puts that net's level on the node: a level from the common to
+  the node behind a conductance, 1/`Rhigh` while high, 1/`Rlow` while low and 1/`Rout`
+  while unknown, with `Cout` across. A part's outputs on analog nodes are one device,
+  named after the part. Each output's waveform is a list of segments, linear ramps or
+  exponential approaches (`Tau`), which the subsystem gives it as the output changes.
+  Several outputs on one analog node are several drivers: the node resolves them as
+  resistors do.
+- **Breakpoints.** The next change the engine has scheduled, and the end of every ramp,
+  are breakpoints, so the steps end exactly there, and a digital net's ramps are exact
+  in the results, whose points are joined by straight lines. The point at a change is
+  solved with the level before it; the new level applies from the next step on, taken
+  as after a source's corner. When an output jumps (a step, or a change of its
+  conductance), that next step is very short, half the crossing tolerance (1e-9 of
+  `tstop`): a node that follows the driver at once, such as one on a resistor, has
+  jumped at its end, so an input watching it crosses there, where a longer step would
+  need about ten retakes to find the crossing. The steps then go on as after a corner.
+  A digital net that jumps gets the same short step, so that its edge is drawn
+  vertical too. A ramp or a `Tau` approach starts without a jump, and needs no such
+  step.
+- **Parts that follow a supply,** as a CMOS IC's do:
+  - Their levels are fractions of the supply: 0 for low, 1 for high.
+  - A watch reads its voltage against fractions of `V(supply) − V(com)`, and reads low
+    while that is at or below 0 V, an unpowered part.
+  - A driver supplied by a node is a CMOS stage: the output connects to the supply
+    through g·r and to the common through g·(1 − r), r being its level. Its levels
+    follow the supply at every moment, and the load's current flows through the
+    supply.
+  - Their delays, ramps, output conductances and input thresholds are a function of the
+    supply's voltage (`DigitalSystem::timed`). The subsystem samples its supplies
+    (`Subsystem::supplies` and `sample`) at every DC solution, where a conductance that
+    changed has the circuit solved again, and at every time point a transient accepts,
+    before the crossings in its step are delivered: a change takes the timing in
+    effect when it starts. The thresholds go to the part's watches, which are its own
+    (`DigitalSystem::unshared_watch`; parts with the same threshold formulas may share
+    one), and to the engine, whose loads on a digital net read a ramp against them.
+- **Floating outputs.** An output that floats (Z) on an analog node is 1 TΩ, an open
+  switch as in SPICE3, so the node keeps a DC path: a pull resistor sets it, and alone
+  it shows halfway between the levels.
+- **Results.** A digital net is reported as `V(net)`: its level, relative to its parts'
+  common, plus the common's voltage. With a supply, the level is that fraction of
+  `V(supply) − V(com)`. X and Z show halfway between the levels. In `.ac`, a digital net
+  follows its common (and its supply, by its fraction): a level is constant at the
+  operating point.
+- **DC solutions.** Every analysis starts by resetting the engine and settling it with
+  every watch reading low, which sets the drivers for the first solution. A DC
+  solution then settles the subsystems together with the rules: a subsystem whose
+  watches read something new settles again, and if a driver changed, the circuit is
+  solved again. A chain of parts that each read the last one through an analog node
+  takes one round per part, so the rounds allowed grow with the watches: 10, and 4 per
+  watch. Parts still changing after that are a loop through the analog circuit with no
+  operating point, and the error names them. A DC sweep tells the subsystem how each
+  point was reached (`Settling`): from scratch at its first point, from the last point
+  at the others, where a clock the sweep raised is an edge. With `uic` nothing is
+  solved or settled: the subsystems start (`Subsystem::start`) from what their watches
+  read at the initial conditions.
+- **AC.** No signal passes through a digital part: each output is its conductance to
+  the common at the operating point, with `Cout` across, and a digital net follows
+  its common.
+- **Pin currents.** The driver device reports the current into each output's pin,
+  `Cout` included, and into the common, which carries what the outputs give out, under
+  LTspice's names: `I7(A1)` for Q, `I6(A1)` for /Q and `I8(A1)` for the common. Inputs
+  take no current and an output on a digital net drives nothing, so neither has one.
+  In `.ac`, an output is its conductance at the operating point, with `Cout`.
+
+Circuits of `tests/circuits` run all this: `digital_gates`, `digital_timing` and `digital_flops` in transients;
+`digital_schmitt_tran` and `digital_schmitt_dc` for Schmitt triggers; `digital_op`,
+`digital_dc` and `digital_ac` for the other analyses; `digital_jk` and
+`digital_shift_chain`, built of `A` devices as the 74HC flip-flops and registers are
+built in their files; two ring oscillators
+(`ring_oscillator_3`, `ring_oscillator_5_trise`) and two PWM filters
+(`pwm_filter_divider`, `pwm_filter_triangle`). The 74HC component files are checked against their datasheets
+(`crates/simf-netlist/tests/logic_ics.rs`).
 
 ## AC analysis
 

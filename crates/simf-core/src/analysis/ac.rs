@@ -126,7 +126,7 @@ impl Simulator {
     fn run_ac(&mut self, sweep: &AcSweep) -> Result<Dataset, SimError> {
         let frequencies = sweep.frequencies()?;
         self.require_dc_path()?;
-        self.reset_states();
+        self.start_analysis()?;
         let mut op = vec![0.0; self.system.size];
         self.solve_dc(&mut op, &Point::DC, "AC operating point")?;
         // The states settle at the operating point and stay there for the sweep.
@@ -165,12 +165,16 @@ impl Simulator {
             .current_names
             .iter()
             .map(|name| Signal::new_complex(name.clone(), SignalKind::Current));
+        let own = self
+            .subsystem_signal_names()
+            .map(|name| Signal::new_complex(name, SignalKind::Voltage));
         let mut dataset = Dataset {
             analysis: AnalysisKind::Ac,
             axis: Some(Signal::new("frequency", SignalKind::Frequency)),
-            signals: voltages.chain(currents).collect(),
+            signals: voltages.chain(own).chain(currents).collect(),
             events: Vec::new(),
         };
+        let mut own_values = Vec::with_capacity(self.subsystem_signals);
 
         let mut matrix = vec![Complex64::new(0.0, 0.0); conductances.len()];
         let mut x = vec![Complex64::new(0.0, 0.0); size];
@@ -195,12 +199,20 @@ impl Simulator {
             if let Some(axis) = dataset.axis.as_mut() {
                 axis.values.push(frequency);
             }
-            let (voltages, currents) = dataset.signals.split_at_mut(self.named_nodes);
+            let (voltages, rest) = dataset.signals.split_at_mut(self.named_nodes);
+            let (own, currents) = rest.split_at_mut(self.subsystem_signals);
             for (signal, &value) in voltages.iter_mut().zip(&x) {
                 signal.push_complex(value);
             }
-            device_currents.clear();
             let solution = AcSolution::new(&x);
+            own_values.clear();
+            for subsystem in self.circuit.subsystems() {
+                subsystem.record_ac(solution, &mut own_values);
+            }
+            for (signal, &value) in own.iter_mut().zip(&own_values) {
+                signal.push_complex(value);
+            }
+            device_currents.clear();
             for (device, &count) in self.circuit.devices().iter().zip(&self.current_counts) {
                 let expected = device_currents.len() + count;
                 device.currents_ac(&ctx, omega, solution, &mut device_currents);

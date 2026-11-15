@@ -959,6 +959,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "simf-digital"
+version = "0.1.0"
+dependencies = [
+ "simf-core",
+]
+
+[[package]]
 name = "simf-expr"
 version = "0.1.0"
 
@@ -979,6 +986,7 @@ dependencies = [
  "simf-components",
  "simf-core",
  "simf-devices",
+ "simf-digital",
  "simf-expr",
  "thiserror 2.0.21",
 ]

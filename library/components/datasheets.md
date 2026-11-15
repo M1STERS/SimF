@@ -1,0 +1,261 @@
+# Datasheets of the 74HC parts
+
+The 74HC component files in this folder use typical values (25 °C) from these datasheets,
+typed in by hand. The PDFs are not kept in the repository: the links go to the current
+revision, and the revision each file was written from is listed, so a later revision can
+be compared.
+
+TI's datasheets come first. Where TI's (a CD74HC datasheet from Harris) gives only
+maximums at 2, 4.5 and 6 V, the part's values come from Nexperia's datasheet: the
+74HC4002, 74HC4075, 74HC73, 74HC107 and 74HC4511. Nexperia's site refuses automated
+downloads; those five were saved by hand. One value has no typical in either: the
+74HC4511's VOH, taken from its guaranteed minimum.
+
+## How a file uses a datasheet
+
+| Datasheet value | Key in `[logic]` | How SimF uses it |
+| --- | --- | --- |
+| tpd, input 50 % to output 50 % (into CL = 50 pF) | `tpd` | The output starts its ramp `tpd − ramp/2` after the input crosses its threshold, so it crosses 50 % at `tpd`. |
+| tt, output 10 % to 90 % | `tt` | The output ramps over its whole swing in `tt / 0.8`. |
+| VOH at IOH, VOL at IOL | `rhigh`, `rlow` | `rhigh = (VCC − VOH) / IOH` and `rlow = VOL / IOL`, with the currents' sizes. |
+| VIH min, VIL max | `threshold` | The inputs switch at half the supply, midway between VIL max and VIH min at 2, 4.5 and 6 V. |
+| VT+, VT− (Schmitt triggers) | `threshold`, `hysteresis` | `threshold = (VT+ + VT−) / 2 / VCC` and `hysteresis = (VT+ − VT−) / VCC`, at each supply. |
+| ten (tPZH, tPZL), into 1 kΩ and 50 pF | `ten` | The output turns on `ten` after the enable crosses its threshold, at the middle of its swing. |
+| tdis (tPHZ, tPLZ), to 10 % of the supply, into 1 kΩ and 50 pF | `tdis` | The output lets go `tdis` after the enable crosses its threshold. |
+
+Values at 2, 4.5 and 6 V are interpolated linearly with `table(V(vcc, gnd), ...)`; below
+2 V and above 6 V they are those at 2 V and 6 V.
+
+## Shipped parts
+
+### 74HC00: quadruple 2-input NAND gates
+
+[TI SN74HC00](https://www.ti.com/lit/ds/symlink/sn74hc00.pdf), SCLS181H (revised August
+2021). File: `74hc00.toml`.
+
+| Value | 2 V | 4.5 V | 6 V | Where |
+| --- | --- | --- | --- | --- |
+| tpd, typ | 45 ns | 9 ns | 8 ns | §6.7 Switching Characteristics |
+| tt, typ | 38 ns | 8 ns | 6 ns | §6.7 |
+| VOH, typ | 1.998 V at −20 µA | 4.3 V at −4 mA | 5.8 V at −5.2 mA | §6.5 Electrical Characteristics |
+| VOL, typ | 0.002 V at 20 µA | 0.17 V at 4 mA | 0.15 V at 5.2 mA | §6.5 |
+| VIH, min | 1.5 V | 3.15 V | 4.2 V | §6.3 Recommended Operating Conditions |
+| VIL, max | 0.5 V | 1.35 V | 1.8 V | §6.3 |
+
+What SimF derives from them:
+
+| Derived | 2 V | 4.5 V | 6 V |
+| --- | --- | --- | --- |
+| `rhigh` | 100 Ω | 50 Ω | 38.5 Ω |
+| `rlow` | 100 Ω | 42.5 Ω | 28.8 Ω |
+| ramp (`tt / 0.8`) | 47.5 ns | 10 ns | 7.5 ns |
+| ramp start (`tpd − ramp/2`) | 21.25 ns | 4 ns | 4.25 ns |
+| input threshold | 1 V | 2.25 V | 3 V |
+
+### 74HC74: dual D flip-flops with preset and clear
+
+[TI SN74HC74](https://www.ti.com/lit/ds/symlink/sn74hc74.pdf), SCLS094F (revised June
+2021). File: `74hc74.toml`.
+
+| Value | 2 V | 4.5 V | 6 V | Where |
+| --- | --- | --- | --- | --- |
+| tpd CLK to Q or Q̅, typ | 70 ns | 20 ns | 15 ns | §6.9 Switching Characteristics - 74 |
+| tpd PRE̅ or CLR̅ to Q or Q̅, typ | 70 ns | 20 ns | 15 ns | §6.9 |
+| tt, typ | 28 ns | 8 ns | 6 ns | §6.9 |
+| VOH, VOL, VIH, VIL | as the 74HC00's | | | §6.5, §6.3 |
+| Function table | | | | §8.4, Table 8-1 |
+| Test load CL | 50 pF | | | §7, Figure 7-1 |
+
+What SimF derives from them: `rhigh` and `rlow` as the 74HC00's; ramp 35, 10 and 7.5 ns;
+ramp start 52.5, 15 and 11.25 ns.
+
+Not modeled: setup and hold times (§6.7), minimum pulse widths, fmax, input capacitance,
+ICC and Cpd.
+
+### The other gates (TI)
+
+Each file's values, typical at 25 °C, from the table "Switching Characteristics - 74"
+(or "- Commercial"). Their VOH and VOL are the 74HC00's (1.998, 4.3 and 5.8 V; 0.002,
+0.17 and 0.15 V at 20 µA, 4 mA and 5.2 mA), and so are `rhigh` and `rlow`; their inputs
+switch at half the supply.
+
+| File | Datasheet | Revision | tpd at 2, 4.5, 6 V | tt at 2, 4.5, 6 V |
+| --- | --- | --- | --- | --- |
+| `74hc02.toml` | [SN74HC02](https://www.ti.com/lit/ds/symlink/sn74hc02.pdf) | SCLS076G (December 2020) | 45, 9, 8 ns | 38, 8, 6 ns |
+| `74hc04.toml` | [SN74HC04](https://www.ti.com/lit/ds/symlink/sn74hc04.pdf) | SCLS078H (April 2021) | 45, 9, 8 ns | 38, 8, 6 ns |
+| `74hc08.toml` | [SN74HC08](https://www.ti.com/lit/ds/symlink/sn74hc08.pdf) | SCLS081J (February 2025) | 50, 10, 8 ns | 38, 8, 6 ns |
+| `74hc10.toml` | [SN74HC10](https://www.ti.com/lit/ds/symlink/sn74hc10.pdf) | SCLS083E (April 2021) | 35, 10, 9 ns | 23, 6, 5 ns |
+| `74hc11.toml` | [SN74HC11](https://www.ti.com/lit/ds/symlink/sn74hc11.pdf) | SCLS084E (April 2021) | 35, 10, 8 ns | 25, 7, 5 ns |
+| `74hc20.toml` | [SN74HC20](https://www.ti.com/lit/ds/symlink/sn74hc20.pdf) | SCLS086G (April 2021) | 45, 14, 11 ns | 27, 9, 7 ns |
+| `74hc21.toml` | [SN74HC21](https://www.ti.com/lit/ds/symlink/sn74hc21.pdf) | SCLS087F (June 2021) | 44, 14, 11 ns | 29, 10, 8 ns |
+| `74hc27.toml` | [SN74HC27](https://www.ti.com/lit/ds/symlink/sn74hc27.pdf) | SCLS088E (June 2021) | 35, 10, 9 ns | 27, 7, 6 ns |
+| `74hc30.toml` | [CD74HC30](https://www.ti.com/lit/ds/symlink/cd74hc30.pdf) | SCHS121E (April 2021) | 45, 9, 8 ns | 38, 8, 6 ns |
+| `74hc32.toml` | [SN74HC32](https://www.ti.com/lit/ds/symlink/sn74hc32.pdf) | SCLS200F (April 2021) | 50, 10, 8 ns | 38, 8, 6 ns |
+| `74hc86.toml` | [SN74HC86](https://www.ti.com/lit/ds/symlink/sn74hc86.pdf) | SCLS100F (April 2021) | 40, 12, 10 ns | 28, 8, 6 ns |
+
+Two datasheets disagree with themselves; the files take the commercial (74) table:
+
+- SN74HC20: tpd 45, 14 and 11 ns in "Switching Characteristics - 74", 45, 9 and 8 ns in
+  "- 54".
+- SN74HC86: tt 28 ns at 2 V in "- 74", 38 ns in "- 54".
+
+The CD74HC30, though from Harris, was reformatted by TI with typical values at 2, 4.5
+and 6 V.
+
+### 74HC14 and 74HC132: Schmitt triggers (TI)
+
+| Value | 2 V | 4.5 V | 6 V | Where |
+| --- | --- | --- | --- | --- |
+| 74HC14 tpd, typ | 55 ns | 12 ns | 11 ns | Switching Characteristics - 74 |
+| 74HC132 tpd, typ | 60 ns | 18 ns | 14 ns | Switching Characteristics - Commercial |
+| 74HC14 tt, typ | 38 ns | 8 ns | 6 ns | |
+| 74HC132 tt, typ | 28 ns | 8 ns | 6 ns | |
+| VT+, typ | 1.2 V | 2.5 V | 3.3 V | Electrical Characteristics |
+| VT−, typ | 0.6 V | 1.6 V | 2.0 V | |
+| ΔVT (hysteresis), typ | 0.6 V | 0.9 V | 1.3 V | |
+| VOH, VOL | as the 74HC00's | | | |
+
+[SN74HC14](https://www.ti.com/lit/ds/symlink/sn74hc14.pdf), SCLS085L (February 2025);
+[SN74HC132](https://www.ti.com/lit/ds/symlink/sn74hc132.pdf), SCLS034H (January 2021).
+The SN74HC132 prints VT+ at 4.5 V as ".5"; its ΔVT (0.9 V) and VT− (1.6 V) give 2.5 V,
+the SN74HC14's value.
+
+What SimF derives from them:
+
+| Derived | 2 V | 4.5 V | 6 V |
+| --- | --- | --- | --- |
+| `threshold` | 0.45 | 0.4556 | 0.4417 |
+| `hysteresis` | 0.3 | 0.2 | 0.2167 |
+
+### 74HC125, 74HC126 and 74HC244: tri-state buffers (TI)
+
+[SN74HC125](https://www.ti.com/lit/ds/symlink/sn74hc125.pdf), SCLS104F (April 2021);
+[SN74HC126](https://www.ti.com/lit/ds/symlink/sn74hc126.pdf), SCLS103F (April 2021);
+[SN74HC244](https://www.ti.com/lit/ds/symlink/sn74hc244.pdf), SCLS130I (February 2026).
+Into CL = 50 pF, and RL = 1 kΩ for ten and tdis (the SN74HC244's Table 6-1; the
+SN74HC125 and SN74HC126 show the same circuit).
+
+| Value | 2 V | 4.5 V | 6 V |
+| --- | --- | --- | --- |
+| 125, 126: tpd, typ | 47 ns | 14 ns | 11 ns |
+| 125, 126: ten, typ | 57 ns | 16 ns | 12 ns |
+| 125, 126: tdis, typ | 35 ns | 17 ns | 15 ns |
+| 244: tpd, typ | 40 ns | 13 ns | 11 ns |
+| 244: ten, typ | 75 ns | 15 ns | 13 ns |
+| 244: tdis, typ | 75 ns | 15 ns | 13 ns |
+| tt, typ | 28 ns | 8 ns | 6 ns |
+| VOH, typ | 1.998 V at −20 µA | 4.3 V at −6 mA | 5.8 V at −7.8 mA |
+| VOL, typ | 0.002 V at 20 µA | 0.17 V at 6 mA | 0.15 V at 7.8 mA |
+
+What SimF derives: `rhigh` 100, 33.3 and 25.6 Ω; `rlow` 100, 28.3 and 19.2 Ω.
+
+### 74HC4002 and 74HC4075 (Nexperia)
+
+[74HC4002](https://www.nexperia.com/product/74HC4002D), Rev. 8 (19 March 2024);
+[74HC4075; 74HCT4075](https://www.nexperia.com/product/74HC4075D), Rev. 6 (21 March
+2024). TI's [CD74HC4002](https://www.ti.com/lit/ds/symlink/cd74hc4002.pdf) (SCHS197F)
+and [CD74HC4075](https://www.ti.com/lit/ds/symlink/cd74hc4075.pdf) (SCHS210H) give only
+maximums.
+
+| Value | 2 V | 4.5 V | 6 V | Where |
+| --- | --- | --- | --- | --- |
+| 4002 tpd, typ | 30 ns | 11 ns | 9 ns | Table 7, Dynamic characteristics |
+| 4075 tpd, typ | 28 ns | 10 ns | 8 ns | |
+| tt, typ | 19 ns | 7 ns | 6 ns | |
+| VOH, typ | 2.0 V at −20 µA | 4.32 V at −4 mA | 5.81 V at −5.2 mA | Table 6, Static characteristics |
+| VOL, typ | 0 V at 20 µA | 0.15 V at 4 mA | 0.16 V at 5.2 mA | |
+
+Nexperia rounds VOH and VOL at 2 V and 20 µA to 2.0 V and 0 V, which give no output
+resistance; the files take TI's 1.998 V and 0.002 V there (100 Ω). What SimF derives:
+`rhigh` 100, 45 and 36.5 Ω; `rlow` 100, 37.5 and 30.8 Ω.
+
+### 74HC73, 74HC107 and 74HC112: JK flip-flops
+
+[74HC73](https://www.nexperia.com/product/74HC73D) (Nexperia), Rev. 8 (26 March 2024);
+[74HC107; 74HCT107](https://www.nexperia.com/product/74HC107D) (Nexperia), Rev. 7
+(20 February 2024); [SN74HC112](https://www.ti.com/lit/ds/symlink/sn74hc112.pdf) (TI),
+SCLS099I (September 2024). TI's
+[CD74HC73](https://www.ti.com/lit/ds/symlink/cd74hc73.pdf) (SCHS134G) and
+[CD74HC107](https://www.ti.com/lit/ds/symlink/cd74hc107.pdf) (SCHS139D) give only
+maximums.
+
+| Value | 2 V | 4.5 V | 6 V |
+| --- | --- | --- | --- |
+| 73: CP̅ to Q or Q̅, typ | 52 ns | 19 ns | 15 ns |
+| 73: R̅ to Q or Q̅, typ | 50 ns | 18 ns | 14 ns |
+| 107: CP̅ or R̅ to Q or Q̅, typ | 52 ns | 19 ns | 15 ns |
+| 73, 107: tt, typ | 19 ns | 7 ns | 6 ns |
+| 112: CLK to Q or Q̅, typ | 56 ns | 16 ns | 13 ns |
+| 112: PRE̅ or CLR̅ to Q or Q̅, typ | 54 ns | 16 ns | 13 ns |
+| 112: tt, typ | 29 ns | 9 ns | 8 ns |
+
+VOH and VOL: the 73's and 107's as the 74HC4002's (Nexperia's, TI's at 2 V); the 112's
+as the 74HC00's. The outputs carry the delay from R̅, PRE̅ or CLR̅; the clock's inverter
+adds the difference: 2, 1 and 1 ns on the 74HC73, 2, 0 and 0 ns on the 74HC112, none on
+the 74HC107.
+
+The SN74HC112's function table (Table 7-1) prints Q̅ = H with PRE̅ low and CLR̅ high;
+its logic diagram and description give Q̅ low, which the file follows.
+
+### 74HC164, 74HC165 and 74HC595: shift registers
+
+[SN74HC164](https://www.ti.com/lit/ds/symlink/sn74hc164.pdf), SCLS115G (September
+2015); [SN74HC165](https://www.ti.com/lit/ds/symlink/sn74hc165.pdf), SCLS116H (December
+2015); [SN74HC595](https://www.ti.com/lit/ds/symlink/sn74hc595.pdf), SCLS041J (October
+2021). Into CL = 50 pF:
+
+| Value | 2 V | 4.5 V | 6 V | Where |
+| --- | --- | --- | --- | --- |
+| 164: CLK to any Q, typ | 115 ns | 23 ns | 20 ns | 7.11 Switching Characteristics, TA = 25°C |
+| 164: CLR̅ to any Q (tPHL), typ | 140 ns | 28 ns | 24 ns | |
+| 165: SH/LD̅ to QH or Q̅H, typ | 80 ns | 20 ns | 16 ns | 6.8 Switching Characteristics, TA = 25°C |
+| 165: CLK, or H, to QH or Q̅H, typ | 75 ns | 15 ns | 13 ns | |
+| 164, 165: tt, typ | 38 ns | 8 ns | 6 ns | |
+| 595: SRCLK to QH′, RCLK to QA–QH, typ | 50 ns | 17 ns | 14 ns | 6.7 Switching Characteristics (50 pF rows) |
+| 595: SRCLR̅ to QH′ (tPHL), typ | 51 ns | 18 ns | 15 ns | |
+| 595: ten, OE̅ to QA–QH, typ | 40 ns | 15 ns | 13 ns | |
+| 595: tdis, OE̅ to QA–QH, typ | 42 ns | 23 ns | 20 ns | |
+| 595: tt, QA–QH and QH′, typ | 28 ns | 8 ns | 6 ns | |
+
+VOH and VOL: the 164's, the 165's and the 595's QH′ as the 74HC00's (4 mA and 5.2 mA);
+the 595's QA–QH as the bus buffers' (6 mA and 7.8 mA). The SN74HC595 also gives tpd, ten
+and tt into 150 pF, which the file does not use.
+
+Each register is made of D flip-flops with no delay, as the logic diagrams show, and the
+outputs carry the clock's delay. The input whose delay is longer adds the difference
+through its inverter: CLR̅ 25, 5 and 4 ns on the 74HC164, SH/LD̅ 5, 5 and 3 ns on the
+74HC165, SRCLR̅ 1 ns on the 74HC595.
+
+### 74HC4511: BCD to 7-segment latch, decoder and driver (Nexperia)
+
+[74HC4511; 74HCT4511](https://www.nexperia.com/product/74HC4511D), Rev. 4 (28 March
+2024). TI's [CD74HC4511](https://www.ti.com/lit/ds/symlink/cd74hc4511.pdf) (SCHS279E)
+gives only maximums at 2, 4.5 and 6 V, and typical values only at 5 V into 15 pF.
+
+| Value | 2 V | 4.5 V | 6 V | Where |
+| --- | --- | --- | --- | --- |
+| A–D to a–g, typ | 77 ns | 28 ns | 22 ns | Table 7, Dynamic characteristics |
+| LE̅ to a–g, typ | 74 ns | 27 ns | 22 ns | |
+| BI̅ to a–g, typ | 61 ns | 22 ns | 18 ns | |
+| LT̅ to a–g, typ | 41 ns | 15 ns | 12 ns | |
+| tt, typ | 19 ns | 7 ns | 6 ns | |
+| VOH, **minimum** | — | 3.98 V at −7.5 mA | 5.6 V at −7.5 mA | Table 6, Static characteristics |
+| VOL, typ | 0 V at 20 µA | 0.15 V at 4 mA | 0.16 V at 5.2 mA | |
+
+Neither Nexperia nor TI gives a typical VOH for the 4511, whose outputs drive LEDs: the
+file's `rhigh` comes from the guaranteed minimum at −7.5 mA (69.3 Ω at 4.5 V, 53.3 Ω at
+6 V), so a typical part sources somewhat more current. At 2 V, where Nexperia gives VOL
+as 0 V and no VOH, the file takes TI's 1.998 V and 0.002 V at 20 µA (100 Ω), as for the
+other Nexperia parts. `rlow`: 100, 37.5 and 30.8 Ω.
+
+The segments carry LT̅'s delay; the data, LE̅ and BI̅ reach them through buffers that add
+the difference: 36, 13 and 10 ns; 33, 12 and 10 ns; 20, 7 and 6 ns. The pins are named as
+in TI's datasheet (`d0` to `d3` for Nexperia's A to D, which would clash with the
+segments `a` to `d`), with Nexperia's BI̅ (`bi_n`, TI's BL̅).
+
+## Not shipped yet
+
+[CD74HC7266](https://www.ti.com/lit/ds/symlink/cd74hc7266.pdf) (quadruple 2-input XNOR,
+SCHS219E) gives only maximums at 2, 4.5 and 6 V (and a maximum at 6 V, 30 ns, above the
+one at 4.5 V, 23 ns). Nexperia now makes the 74HCS7266, a different part (Schmitt-trigger
+inputs, faster). The 74HC7266 waits for a datasheet with typical values.

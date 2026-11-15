@@ -29,6 +29,14 @@
 //! truncation error, which sets the step size; source corners are hit exactly as
 //! breakpoints.
 //!
+//! ## Parts simulated by events
+//!
+//! State variables and the rules that change them ([`events`]) give a circuit memory
+//! that changes only at events. Whole parts can be simulated by events too, such as
+//! the digital engine of `simf-digital`: a [`Subsystem`] reads analog voltages through
+//! [`Watch`]es, whose crossings a transient locates in time, and sets analog nodes
+//! through [`DigitalDriver`](elements::DigitalDriver) devices ([`subsystem`]).
+//!
 //! ## AC analysis
 //!
 //! [`Simulator::ac`] linearizes the circuit around its operating point and solves
@@ -48,6 +56,7 @@ mod matrix;
 mod options;
 pub mod solver;
 mod stats;
+pub mod subsystem;
 mod topology;
 pub mod waveform;
 
@@ -65,3 +74,4 @@ pub use num_complex::Complex64;
 pub use options::SimOptions;
 pub use solver::SolverKind;
 pub use stats::Statistics;
+pub use subsystem::{DriverOutput, Segment, Settling, Subsystem, Watch};

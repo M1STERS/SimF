@@ -1,0 +1,69 @@
+# 74HC126: quadruple bus buffers with 3-state outputs, enabled while OE is high,
+# high-speed CMOS.
+#
+# Typical values at 25 °C from TI's SN74HC126 datasheet, SCLS103F (March 1984, revised
+# April 2021), typed in by hand; links in datasheets.md. Into CL = 50 pF:
+#
+# - tpd (A to Y): 47 ns at 2 V, 14 ns at 4.5 V, 11 ns at 6 V.
+# - ten (OE to Y, tPZH and tPZL): 57, 16 and 12 ns.
+# - tdis (OE to Y, tPHZ and tPLZ): 35, 17 and 15 ns.
+# - tt (transition time, 10 % to 90 %): 28, 8 and 6 ns.
+# - VOH: 1.998 V at -20 µA (2 V), 4.3 V at -6 mA (4.5 V), 5.8 V at -7.8 mA (6 V).
+# - VOL: 0.002 V at 20 µA (2 V), 0.17 V at 6 mA (4.5 V), 0.15 V at 7.8 mA (6 V).
+# - VIH and VIL: as the 74HC00's; the inputs switch at half the supply.
+#
+# The datasheet measures ten from OE crossing half the supply to Y crossing half of it,
+# and tdis to Y moving 10 % of the supply, with 1 kΩ and 50 pF on Y: the timing
+# includes that load. A disabled output floats (1 TΩ).
+#
+# Values are interpolated linearly between 2, 4.5 and 6 V.
+#
+# Not modeled: the output's leakage while disabled (IOZ), input capacitance (3 pF),
+# supply current (ICC, Cpd).
+#
+# The pins are in the order of the IC's pin numbers:
+#
+#   X1 1oe 1a 1y 2oe 2a 2y 0 3y 3a 3oe 4y 4a 4oe vcc 74hc126
+
+format = 1
+
+[component]
+name = "74hc126"
+description = "Quadruple bus buffers, 3-state outputs enabled by a high OE, high-speed CMOS (2 V to 6 V)"
+pins = ["oe1", "a1", "y1", "oe2", "a2", "y2", "gnd", "y3", "a3", "oe3", "y4", "a4", "oe4", "vcc"]
+
+[logic]
+supply = "vcc"
+ground = "gnd"
+threshold = 0.5
+tpd = "table(V(vcc, gnd), 2, 47n, 4.5, 14n, 6, 11n)"
+tt = "table(V(vcc, gnd), 2, 28n, 4.5, 8n, 6, 6n)"
+ten = "table(V(vcc, gnd), 2, 57n, 4.5, 16n, 6, 12n)"
+tdis = "table(V(vcc, gnd), 2, 35n, 4.5, 17n, 6, 15n)"
+# From VOH and VOL at their test currents.
+rhigh = "table(V(vcc, gnd), 2, (2 - 1.998) / 20u, 4.5, (4.5 - 4.3) / 6m, 6, (6 - 5.8) / 7.8m)"
+rlow = "table(V(vcc, gnd), 2, 0.002 / 20u, 4.5, 0.17 / 6m, 6, 0.15 / 7.8m)"
+
+[[tristate]]
+name = "buffer1"
+input = "a1"
+enable = "oe1"
+output = "y1"
+
+[[tristate]]
+name = "buffer2"
+input = "a2"
+enable = "oe2"
+output = "y2"
+
+[[tristate]]
+name = "buffer3"
+input = "a3"
+enable = "oe3"
+output = "y3"
+
+[[tristate]]
+name = "buffer4"
+input = "a4"
+enable = "oe4"
+output = "y4"

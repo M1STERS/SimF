@@ -4,6 +4,7 @@ use std::ops::Range;
 
 use num_complex::Complex64;
 
+use crate::elements::DigitalDriver;
 use crate::matrix::PatternBuilder;
 use crate::{Integration, NodeId, SignalKind, SimError};
 
@@ -135,6 +136,12 @@ pub trait Device: fmt::Debug + Send + Sync {
 
     /// Gives access to an independent source's value, so a DC sweep can change it.
     fn as_source_mut(&mut self) -> Option<&mut dyn IndependentSource> {
+        None
+    }
+
+    /// Gives access to a driver's waveform, so its [`Subsystem`](crate::Subsystem) can
+    /// set it.
+    fn as_driver_mut(&mut self) -> Option<&mut DigitalDriver> {
         None
     }
 

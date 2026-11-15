@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use crate::{Device, Rule, SimError};
+use crate::{Device, Rule, SimError, Subsystem};
 
 /// Identifies a node of a [`Circuit`]. Node `0` is always ground.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -44,6 +44,7 @@ pub struct Circuit {
     states: Vec<(String, f64)>,
     state_lookup: HashMap<String, usize>,
     rules: Vec<Rule>,
+    subsystems: Vec<Box<dyn Subsystem>>,
 }
 
 impl Default for Circuit {
@@ -65,6 +66,7 @@ impl Circuit {
             states: Vec::new(),
             state_lookup: HashMap::new(),
             rules: Vec::new(),
+            subsystems: Vec::new(),
         }
     }
 
@@ -183,6 +185,23 @@ impl Circuit {
 
     pub(crate) fn rules_mut(&mut self) -> &mut [Rule] {
         &mut self.rules
+    }
+
+    /// Adds a part simulated by events (see [`crate::subsystem`]). Its watches must
+    /// read nodes of this circuit, and its drivers must be
+    /// [`DigitalDriver`](crate::elements::DigitalDriver) devices of it, added before
+    /// the simulation starts.
+    pub fn add_subsystem(&mut self, subsystem: Box<dyn Subsystem>) {
+        self.subsystems.push(subsystem);
+    }
+
+    /// The parts simulated by events, in the order they were added.
+    pub fn subsystems(&self) -> &[Box<dyn Subsystem>] {
+        &self.subsystems
+    }
+
+    pub(crate) fn subsystems_mut(&mut self) -> &mut [Box<dyn Subsystem>] {
+        &mut self.subsystems
     }
 }
 

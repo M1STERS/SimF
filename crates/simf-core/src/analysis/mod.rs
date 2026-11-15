@@ -5,8 +5,9 @@ use crate::events::FormulaScratch;
 use crate::matrix::{MnaSystem, PatternBuilder};
 use crate::solver::{LinearSolver, SolverError};
 use crate::{
-    AnalysisKind, Circuit, Dataset, Event, Integration, Iteration, LoadContext, Mode, NodeId,
-    SetupContext, Signal, SignalKind, SimError, SimOptions, Slot, Solution, Statistics, topology,
+    AnalysisKind, Circuit, Dataset, DriverOutput, Event, Integration, Iteration, LoadContext, Mode,
+    NodeId, Segment, Settling, SetupContext, Signal, SignalKind, SimError, SimOptions, Slot,
+    Solution, Statistics, Subsystem, topology,
 };
 
 mod ac;
@@ -146,7 +147,40 @@ pub struct Simulator {
     events: Vec<Event>,
     /// For evaluating the rules' formulas.
     formulas: FormulaScratch,
+    /// For every subsystem of the circuit, the device index of each of its outputs,
+    /// and the output's index in that device.
+    drivers: Vec<Vec<(usize, usize)>>,
+    /// For every subsystem, what each of its watches reads now.
+    watch_values: Vec<Vec<bool>>,
+    /// How the DC solutions now being settled were reached: from scratch, except at the
+    /// later points of a DC sweep.
+    settling: Settling,
+    /// How many signals the subsystems report, after the node voltages.
+    subsystem_signals: usize,
+    /// Work space for the subsystems' output changes.
+    changes: Vec<(usize, Segment)>,
     stats: Statistics,
+}
+
+/// What the changes of subsystems' outputs did to their drivers, from least to most.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Driven {
+    /// No output changed.
+    Nothing,
+    /// An output changed continuously, as when a ramp starts.
+    Changed,
+    /// An output jumped: its level or its conductance changed at once.
+    Jumped,
+}
+
+/// A watched voltage that crossed a threshold during a step: the subsystem, the
+/// watch, what it reads now, and when it crossed.
+#[derive(Debug, Clone, Copy)]
+struct WatchCrossing {
+    subsystem: usize,
+    watch: usize,
+    value: bool,
+    time: f64,
 }
 
 /// Work space of [`Simulator::refine`]: the correction, and the residual's per-row
@@ -287,6 +321,8 @@ impl Simulator {
             matrix_entries: system.pattern.len(),
             ..Statistics::default()
         };
+        let (drivers, watch_values) = resolve_subsystems(&mut circuit)?;
+        let subsystem_signals = circuit.subsystems().iter().map(|s| s.signals().len()).sum();
 
         Ok(Self {
             circuit,
@@ -311,6 +347,11 @@ impl Simulator {
             states,
             events: Vec::new(),
             formulas: FormulaScratch::default(),
+            drivers,
+            watch_values,
+            settling: Settling::FromScratch,
+            subsystem_signals,
+            changes: Vec::new(),
             stats,
         })
     }
@@ -337,12 +378,113 @@ impl Simulator {
         &self.states
     }
 
-    /// Every analysis starts with the states at their initial values.
-    fn reset_states(&mut self) {
+    /// Every analysis starts with the states at their initial values, and with each
+    /// subsystem reset and settled with all its watches reading low, which sets its
+    /// drivers for the first solution.
+    fn start_analysis(&mut self) -> Result<(), SimError> {
+        self.reset_analysis();
+        for k in 0..self.watch_values.len() {
+            let subsystem = &mut self.circuit.subsystems_mut()[k];
+            subsystem.settle(&self.watch_values[k], Settling::FromScratch)?;
+            self.apply_changes(k);
+        }
+        Ok(())
+    }
+
+    /// The states at their initial values, no events, and each subsystem reset, with
+    /// its watches reading low.
+    fn reset_analysis(&mut self) {
         for (value, &(_, initial)) in self.states.iter_mut().zip(self.circuit.states()) {
             *value = initial;
         }
         self.events.clear();
+        self.settling = Settling::FromScratch;
+        for k in 0..self.watch_values.len() {
+            self.watch_values[k].fill(false);
+            self.circuit.subsystems_mut()[k].reset();
+        }
+    }
+
+    /// A transient with `uic` starts each subsystem, with no operating point, from what
+    /// its watches read at the initial conditions `x`.
+    fn start_subsystems(&mut self, x: &[f64]) -> Result<(), SimError> {
+        let solution = Solution::new(x);
+        for k in 0..self.watch_values.len() {
+            let subsystem = &mut self.circuit.subsystems_mut()[k];
+            sample(subsystem.as_mut(), solution);
+            for (watch, value) in subsystem.watches().iter().zip(&mut self.watch_values[k]) {
+                *value = watch.reads(solution, false);
+            }
+            subsystem.start(&self.watch_values[k])?;
+            self.apply_changes(k);
+        }
+        Ok(())
+    }
+
+    /// Gives the drivers of subsystem `k` the changes of its outputs. Returns what
+    /// that did to them.
+    fn apply_changes(&mut self, k: usize) -> Driven {
+        let mut changes = std::mem::take(&mut self.changes);
+        changes.clear();
+        self.circuit.subsystems_mut()[k].take_changes(&mut changes);
+        let devices = self.circuit.devices_mut();
+        let mut driven = Driven::Nothing;
+        for &(output, segment) in &changes {
+            let (device, pin) = self.drivers[k][output];
+            if let Some(driver) = devices[device].as_driver_mut() {
+                let jumped = driver.push(pin, segment);
+                driven = driven.max(if jumped {
+                    Driven::Jumped
+                } else {
+                    Driven::Changed
+                });
+            }
+        }
+        self.changes = changes;
+        driven
+    }
+
+    /// Settles the subsystems at the DC solution `x`: each one whose watches read
+    /// something new settles with it. Returns the names of the parts whose drivers
+    /// changed, with the subsystem's name: if there are any, the circuit must be solved
+    /// again.
+    fn update_subsystems(&mut self, x: &[f64]) -> Result<Option<(String, Vec<String>)>, SimError> {
+        let solution = Solution::new(x);
+        let mut changing: Option<(String, Vec<String>)> = None;
+        for k in 0..self.watch_values.len() {
+            let subsystem = &mut self.circuit.subsystems_mut()[k];
+            // Drivers that changed with the supplies need settling again too.
+            let resampled = sample(subsystem.as_mut(), solution);
+            let mut new = false;
+            for (watch, value) in subsystem.watches().iter().zip(&mut self.watch_values[k]) {
+                let reads = watch.reads(solution, *value);
+                new |= reads != *value;
+                *value = reads;
+            }
+            if !new && resampled.is_empty() {
+                continue;
+            }
+            let mut parts = subsystem.settle(&self.watch_values[k], self.settling)?;
+            for part in resampled {
+                if !parts.contains(&part) {
+                    parts.push(part);
+                }
+            }
+            let name = subsystem.name().to_string();
+            self.apply_changes(k);
+            if !parts.is_empty() {
+                changing
+                    .get_or_insert_with(|| (name, Vec::new()))
+                    .1
+                    .extend(parts);
+            }
+        }
+        Ok(changing)
+    }
+
+    /// How many voltages the subsystems watch.
+    fn watch_count(&self) -> usize {
+        self.watch_values.iter().map(Vec::len).sum()
     }
 
     /// The rules whose trigger and guards hold at `x`, at `time`.
@@ -403,21 +545,38 @@ impl Simulator {
     /// Rules that are still changing the states after [`MAX_SETTLING_ROUNDS`] solutions
     /// are a cycle, such as a rule that flips a state whenever a voltage is high, or an
     /// astable circuit that has no operating point; they are an error that names them.
+    ///
+    /// Subsystems settle in the same rounds: each one whose watches read something new
+    /// settles with it, and if that changes a driver, the circuit is solved again. A
+    /// chain of parts that each read the last one through an analog node takes one
+    /// round per part, so the rounds allowed grow with the number of watches.
     fn settle(&mut self, x: &mut [f64], point: &Point<'_>, analysis: &str) -> Result<(), SimError> {
-        if self.circuit.rules().is_empty() {
+        if self.circuit.rules().is_empty() && self.watch_values.is_empty() {
             return Ok(());
         }
-        for round in 0..=MAX_SETTLING_ROUNDS {
+        let rounds = MAX_SETTLING_ROUNDS + 4 * self.watch_count();
+        for round in 0..=rounds {
             let fired = self.holding_rules(x, point.time);
-            if !self.apply_rules(&fired, x, point.time)? {
+            let rules_changed = self.apply_rules(&fired, x, point.time)?;
+            if rules_changed {
+                self.log_events(&fired, point.time);
+            }
+            let changing = self.update_subsystems(x)?;
+            if !rules_changed && changing.is_none() {
                 return Ok(());
             }
-            self.log_events(&fired, point.time);
-            if round == MAX_SETTLING_ROUNDS {
-                let rules = self.circuit.rules();
-                return Err(SimError::EventCycle {
-                    rules: fired.iter().map(|&i| rules[i].name().to_string()).collect(),
-                    time: (point.time > 0.0).then_some(point.time),
+            if round == rounds {
+                return Err(match changing {
+                    Some((subsystem, parts)) if !rules_changed => {
+                        SimError::SubsystemCycle { subsystem, parts }
+                    }
+                    _ => {
+                        let rules = self.circuit.rules();
+                        SimError::EventCycle {
+                            rules: fired.iter().map(|&i| rules[i].name().to_string()).collect(),
+                            time: (point.time > 0.0).then_some(point.time),
+                        }
+                    }
                 });
             }
             self.solve_dc_from(x, point, analysis)?;
@@ -519,7 +678,7 @@ impl Simulator {
 
     fn run_op(&mut self) -> Result<Dataset, SimError> {
         self.require_dc_path()?;
-        self.reset_states();
+        self.start_analysis()?;
         let mut x = vec![0.0; self.system.size];
         self.solve_dc(&mut x, &Point::DC, "DC operating point")?;
         self.settle(&mut x, &Point::DC, "DC operating point")?;
@@ -555,11 +714,14 @@ impl Simulator {
         let mut x = vec![0.0; self.system.size];
         let mut outcome = Ok(());
         // The states carry over from one point to the next, so hysteresis shows.
-        self.reset_states();
+        self.start_analysis()?;
         for (i, value) in values.into_iter().enumerate() {
             self.set_source_value(index, value);
             let logged = self.events.len();
             // The first point starts from scratch, the others from the previous one.
+            if i > 0 {
+                self.settling = Settling::FromLastPoint;
+            }
             let solved = if i == 0 {
                 self.solve_dc(&mut x, &Point::DC, "DC sweep")
             } else {
@@ -579,6 +741,7 @@ impl Simulator {
             self.record(&x, &Point::DC, &mut dataset);
         }
         self.set_source_value(index, original);
+        self.settling = Settling::FromScratch;
         outcome.map(|()| dataset)
     }
 
@@ -754,16 +917,41 @@ impl Simulator {
         Dataset {
             analysis,
             axis,
-            signals: voltages.chain(currents).collect(),
+            signals: voltages
+                .chain(
+                    self.subsystem_signal_names()
+                        .map(|name| Signal::new(name, SignalKind::Voltage)),
+                )
+                .chain(currents)
+                .collect(),
             events: Vec::new(),
         }
     }
 
-    /// Appends one point: every node voltage, then every device current.
+    /// The names of the signals the subsystems report, in order.
+    fn subsystem_signal_names(&self) -> impl Iterator<Item = String> + '_ {
+        self.circuit
+            .subsystems()
+            .iter()
+            .flat_map(|s| s.signals().iter().cloned())
+    }
+
+    /// Appends one point: every node voltage, the subsystems' signals, then every device
+    /// current.
     fn record(&self, x: &[f64], point: &Point<'_>, dataset: &mut Dataset) {
-        let (voltages, currents) = dataset.signals.split_at_mut(self.named_nodes);
+        let (voltages, rest) = dataset.signals.split_at_mut(self.named_nodes);
+        let (own, currents) = rest.split_at_mut(self.subsystem_signals);
         for (signal, &value) in voltages.iter_mut().zip(x) {
             signal.values.push(value);
+        }
+        if !own.is_empty() {
+            let mut values = Vec::with_capacity(own.len());
+            for subsystem in self.circuit.subsystems() {
+                subsystem.record(point.time, Solution::new(x), &mut values);
+            }
+            for (signal, value) in own.iter_mut().zip(values) {
+                signal.values.push(value);
+            }
         }
         let ctx = self.context(x, point, Iteration::Next);
         let mut values = Vec::with_capacity(currents.len());
@@ -779,6 +967,70 @@ impl Simulator {
             signal.values.push(value);
         }
     }
+}
+
+/// Gives `subsystem` the voltages of its supplies at `x` (see [`Subsystem::sample`]).
+/// Returns the names of its parts whose drivers changed with them.
+pub(crate) fn sample(subsystem: &mut dyn Subsystem, x: Solution<'_>) -> Vec<String> {
+    if subsystem.supplies().is_empty() {
+        return Vec::new();
+    }
+    let values: Vec<f64> = subsystem
+        .supplies()
+        .iter()
+        .map(|&(p, n)| x.voltage(p) - x.voltage(n))
+        .collect();
+    subsystem.sample(&values)
+}
+
+/// For every subsystem of a circuit: the device and output index of each of its
+/// outputs, and what each of its watches reads.
+type SubsystemLinks = (Vec<Vec<(usize, usize)>>, Vec<Vec<bool>>);
+
+/// Finds the drivers of every subsystem of `circuit` among its devices, and checks
+/// that its watches read nodes of the circuit. Every watch reads low, before any
+/// analysis.
+fn resolve_subsystems(circuit: &mut Circuit) -> Result<SubsystemLinks, SimError> {
+    let mut drivers = Vec::new();
+    let mut watch_values = Vec::new();
+    let nodes = circuit.node_count();
+    for k in 0..circuit.subsystems().len() {
+        let subsystem = &circuit.subsystems()[k];
+        if let Some(watch) = subsystem
+            .watches()
+            .iter()
+            .find(|w| w.p.index() >= nodes || w.n.index() >= nodes)
+        {
+            return Err(SimError::UnknownNode(format!(
+                "#{}",
+                watch.p.index().max(watch.n.index())
+            )));
+        }
+        watch_values.push(vec![false; subsystem.watches().len()]);
+        let outputs = subsystem.drivers().to_vec();
+        let mut indices = Vec::with_capacity(outputs.len());
+        for DriverOutput { device, output } in outputs {
+            let index = circuit
+                .device_index(&device)
+                .ok_or_else(|| SimError::UnknownDevice(device.clone()))?;
+            let reason = match circuit.devices_mut()[index].as_driver_mut() {
+                None => "a part simulated by events drives it, but it is not a digital driver",
+                Some(driver) if output >= driver.outputs() => {
+                    "a part simulated by events drives an output it does not have"
+                }
+                Some(_) => {
+                    indices.push((index, output));
+                    continue;
+                }
+            };
+            return Err(SimError::InvalidParameter {
+                device,
+                reason: reason.into(),
+            });
+        }
+        drivers.push(indices);
+    }
+    Ok((drivers, watch_values))
 }
 
 /// The context in which devices are loaded at the iterate `x` of `point`.

@@ -1,0 +1,21 @@
+* Gates: AND, OR and XOR with 2 to 5 inputs and their complements (pin 6), through the 32 combinations of five inputs, 10 ns each
+Va a 0 PULSE(0 5 10n 1n 1n 9n 20n)
+Vb b 0 PULSE(0 5 20n 1n 1n 19n 40n)
+Vc c 0 PULSE(0 5 40n 1n 1n 39n 80n)
+Vd d 0 PULSE(0 5 80n 1n 1n 79n 160n)
+Ve e 0 PULSE(0 5 160n 1n 1n 159n 320n)
+A1 a b 0 0 0 nand2 and2 0 AND Vhigh=5 Td=5n
+A2 a b c 0 0 nor3 or3 0 OR Vhigh=5 Td=5n
+A3 a b c d 0 xnor4 xor4 0 XOR Vhigh=5 Td=5n
+A4 a b c d e nand5 0 0 AND Vhigh=5 Td=5n
+A5 a b c d e 0 or5 0 OR Vhigh=5 Td=5n
+A6 a b c d e xnor5 xor5 0 XOR Vhigh=5 Td=5n
+* An input on a 0 V source is used, and false; pins tied to the common are unused.
+Vz z 0 0
+A7 a z 0 0 0 0 andz 0 AND Vhigh=5 Td=5n
+A8 a 0 c 0 e 0 or_gaps 0 OR Vhigh=5 Td=5n
+* Two outputs into loads, through the default 1 ohm.
+R1 and2 0 100
+R2 xor5 0 100
+.tran 0 340n 0 0.5n
+.end

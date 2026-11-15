@@ -1,0 +1,42 @@
+* Digital parts at the operating point: outputs behind Rout, Rhigh or Rlow; levels relative to the common;
+* a chain of gates through loaded nodes; flip-flops at Q = 0; Cout and Tau at their levels; a digital net
+V1 a 0 3
+V2 b 0 1
+A1 a b 0 0 0 nq1 q1 0 AND Vhigh=5 Rout=100
+R1 q1 0 1k
+R2 nq1 0 1k
+A2 a b 0 0 0 0 q2 0 OR Vhigh=5 Rhigh=200 Rlow=50
+R3 q2 0 1k
+* XOR of three inputs: exactly one is high.
+A3 a b b 0 0 nq3 q3 0 XOR Vhigh=3.3 Vlow=0.3 Rout=10
+R4 q3 0 1k
+R5 nq3 0 1k
+* The common at 1 V: the input is 2 V above it, over the threshold of 1.5 V, and the output is 1 + 3 V.
+V3 c 0 1
+A4 a c c c c nq4 q4 c BUF Vhigh=3 Rout=100
+R6 q4 0 1k
+R7 nq4 0 1k
+* A chain through loaded nodes: each stage reads the one before.
+A5 q1 0 0 0 0 n5 0 0 BUF Vhigh=5 Rout=500
+R8 n5 0 1k
+A6 n5 0 0 0 0 0 n6 0 BUF Vhigh=5 Rout=500
+R9 n6 0 1k
+A7 n6 0 0 0 0 n7 0 0 BUF Vhigh=5 Rout=500
+R10 n7 0 1k
+* Flip-flops sit at Q = 0: a clock that is high at the operating point is no edge.
+A8 a 0 a 0 0 nq8 q8 0 DFLOP Vhigh=5
+R11 q8 0 1k
+R12 nq8 0 1k
+A9 b b 0 0 0 nq9 q9 0 SRFLOP Vhigh=5
+R13 q9 0 1k
+* Tau and Cout: at DC each output is at its level.
+A10 a 0 0 0 0 0 q10 0 BUF Vhigh=5 Tau=10n Rout=100
+R14 q10 0 1k
+A11 a 0 0 0 0 0 q11 0 BUF Vhigh=5 Cout=1n Rout=100
+R15 q11 0 1k
+* d12 connects only digital pins.
+A12 a 0 0 0 0 0 d12 0 BUF Vhigh=5
+A13 d12 0 0 0 0 0 q13 0 BUF Vhigh=2 Rout=100
+R16 q13 0 1k
+.op
+.end

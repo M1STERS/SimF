@@ -1,0 +1,198 @@
+# 74HC164: 8-bit serial-in, parallel-out shift register with clear, high-speed CMOS.
+#
+# Typical values at 25 °C from TI's SN74HC164 datasheet, SCLS115G (December 1982,
+# revised September 2015), typed in by hand; links in datasheets.md. Into CL = 50 pF:
+#
+# - tpd (CLK to any Q): 115 ns at 2 V, 23 ns at 4.5 V, 20 ns at 6 V.
+# - tPHL (CLR̅ to any Q): 140, 28 and 24 ns.
+# - tt (transition time, 10 % to 90 %): 38, 8 and 6 ns.
+# - VOH: 1.998 V at -20 µA (2 V), 4.3 V at -4 mA (4.5 V), 5.8 V at -5.2 mA (6 V).
+# - VOL: 0.002 V at 20 µA (2 V), 0.17 V at 4 mA (4.5 V), 0.15 V at 5.2 mA (6 V).
+# - VIH and VIL: as the 74HC00's; the inputs switch at half the supply.
+#
+# Its function table:
+#
+#   CLR̅  CLK  A  B  | QA   QB   ...  QH
+#   L    X    X  X  | L    L         L      (asynchronous clear)
+#   H    L    X  X  | QA0  QB0       QH0    (hold)
+#   H    ↑    H  H  | H    QAn       QGn    (a 1 enters)
+#   H    ↑    L  X  | L    QAn       QGn    (a 0 enters)
+#   H    ↑    X  L  | L    QAn       QGn
+#
+# As its logic diagram: eight D flip-flops with no delay on one clock, the first one's D
+# being A·B (an AND gate with no delay) and each other's the one before; CLR̅ clears them
+# through an inverter. QA to QH come out through buffers that carry CLK's delay; the
+# clear's inverter adds the difference, 25, 5 and 4 ns, so that CLR̅ reaches the outputs
+# in the datasheet's time. A and B are read as the clock rises.
+#
+# Values are interpolated linearly between 2, 4.5 and 6 V. The delays are measured into
+# the datasheet's 50 pF test load, which the timing includes.
+#
+# Not modeled: setup and hold times, minimum pulse widths, the clear's recovery time and
+# fmax; input capacitance (3 pF); supply current (ICC, Cpd). The register starts cleared.
+#
+# The pins are in the order of the IC's pin numbers:
+#
+#   X1 a b qa qb qc qd 0 clk clr_n qe qf qg qh vcc 74hc164
+
+format = 1
+
+[component]
+name = "74hc164"
+description = "8-bit serial-in, parallel-out shift register with clear, high-speed CMOS (2 V to 6 V)"
+pins = ["a", "b", "qa", "qb", "qc", "qd", "gnd", "clk", "clr_n", "qe", "qf", "qg", "qh", "vcc"]
+nodes = [
+    "data", "clock", "clear",
+    "state_a", "state_b", "state_c", "state_d", "state_e", "state_f", "state_g", "state_h",
+]
+
+[logic]
+supply = "vcc"
+ground = "gnd"
+threshold = 0.5
+# CLK to any Q.
+tpd = "table(V(vcc, gnd), 2, 115n, 4.5, 23n, 6, 20n)"
+tt = "table(V(vcc, gnd), 2, 38n, 4.5, 8n, 6, 6n)"
+# From VOH and VOL at their test currents.
+rhigh = "table(V(vcc, gnd), 2, (2 - 1.998) / 20u, 4.5, (4.5 - 4.3) / 4m, 6, (6 - 5.8) / 5.2m)"
+rlow = "table(V(vcc, gnd), 2, 0.002 / 20u, 4.5, 0.17 / 4m, 6, 0.15 / 5.2m)"
+
+# Inputs.
+
+[[and]]
+name = "serial_in"
+inputs = ["a", "b"]
+output = "data"
+tpd = 0
+tt = 0
+
+[[buf]]
+name = "clock_in"
+input = "clk"
+output = "clock"
+tpd = 0
+tt = 0
+
+[[inv]]
+name = "clear_in"
+input = "clr_n"
+output = "clear"
+# CLR̅ to any Q, less CLK to any Q.
+tpd = "table(V(vcc, gnd), 2, 140n - 115n, 4.5, 28n - 23n, 6, 24n - 20n)"
+tt = 0
+
+# The register: stage A first.
+
+[[dflop]]
+name = "stage_a"
+d = "data"
+clk = "clock"
+clr = "clear"
+q = "state_a"
+tpd = 0
+tt = 0
+
+[[dflop]]
+name = "stage_b"
+d = "state_a"
+clk = "clock"
+clr = "clear"
+q = "state_b"
+tpd = 0
+tt = 0
+
+[[dflop]]
+name = "stage_c"
+d = "state_b"
+clk = "clock"
+clr = "clear"
+q = "state_c"
+tpd = 0
+tt = 0
+
+[[dflop]]
+name = "stage_d"
+d = "state_c"
+clk = "clock"
+clr = "clear"
+q = "state_d"
+tpd = 0
+tt = 0
+
+[[dflop]]
+name = "stage_e"
+d = "state_d"
+clk = "clock"
+clr = "clear"
+q = "state_e"
+tpd = 0
+tt = 0
+
+[[dflop]]
+name = "stage_f"
+d = "state_e"
+clk = "clock"
+clr = "clear"
+q = "state_f"
+tpd = 0
+tt = 0
+
+[[dflop]]
+name = "stage_g"
+d = "state_f"
+clk = "clock"
+clr = "clear"
+q = "state_g"
+tpd = 0
+tt = 0
+
+[[dflop]]
+name = "stage_h"
+d = "state_g"
+clk = "clock"
+clr = "clear"
+q = "state_h"
+tpd = 0
+tt = 0
+
+# Outputs.
+
+[[buf]]
+name = "out_a"
+input = "state_a"
+output = "qa"
+
+[[buf]]
+name = "out_b"
+input = "state_b"
+output = "qb"
+
+[[buf]]
+name = "out_c"
+input = "state_c"
+output = "qc"
+
+[[buf]]
+name = "out_d"
+input = "state_d"
+output = "qd"
+
+[[buf]]
+name = "out_e"
+input = "state_e"
+output = "qe"
+
+[[buf]]
+name = "out_f"
+input = "state_f"
+output = "qf"
+
+[[buf]]
+name = "out_g"
+input = "state_g"
+output = "qg"
+
+[[buf]]
+name = "out_h"
+input = "state_h"
+output = "qh"

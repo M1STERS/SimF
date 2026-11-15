@@ -22,6 +22,9 @@ pub struct ComponentDef {
     pub states: Vec<State>,
     /// The rules (`[[when]]`), in file order.
     pub rules: Vec<Rule>,
+    /// The `[logic]` table, which the digital parts follow; `None` without digital
+    /// parts.
+    pub logic: Option<LogicTable>,
     /// The file as errors name it: its path, or its name for a component shipped with
     /// SimF.
     pub file: String,
@@ -111,6 +114,136 @@ pub struct Rule {
     pub guards: Vec<Text>,
     /// The states it sets and their new values, in the order they are written.
     pub set: Vec<(String, Text)>,
+}
+
+/// The `[logic]` table: the supply that a component's digital parts follow, as the
+/// parts of a CMOS IC do, and the defaults of their electrical keys.
+///
+/// A digital part's levels are its ground and its supply: an output switches between
+/// those pins through `rlow` and `rhigh`. Its thresholds are fractions of the supply's
+/// voltage; they, its delays and its output resistances are formulas of it, `V(supply,
+/// ground)`, sampled at every solution (a change of an output takes the timing in effect
+/// when it starts).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LogicTable {
+    /// The supply pin or node.
+    pub supply: String,
+    /// The ground pin or node, which levels and thresholds are relative to.
+    pub ground: String,
+    /// The defaults of the digital parts' keys.
+    pub keys: LogicKeys,
+    /// The line of `[logic]`.
+    pub line: usize,
+}
+
+/// The electrical keys of digital parts: in `[logic]` for all of them, or on a part
+/// for that part alone. A key that neither gives takes its default.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LogicKeys {
+    /// Where an input switches, as a fraction of the supply (0.5). Like the timing, it
+    /// may be a formula of the supply's voltage.
+    pub threshold: Option<Text>,
+    /// The width of a Schmitt-trigger input's hysteresis, as a fraction of the supply: it
+    /// reads high from `threshold + hysteresis/2` up and low from `threshold -
+    /// hysteresis/2` down (0).
+    pub hysteresis: Option<Text>,
+    /// The propagation delay: from the input crossing its threshold to the output crossing
+    /// the middle of its swing, as datasheets give it (0).
+    pub tpd: Option<Text>,
+    /// The transition time: how long the output takes from 10 % to 90 % of its swing, as
+    /// datasheets give it (0).
+    pub tt: Option<Text>,
+    /// A tri-state output's enable time, as datasheets give it (tPZH, tPZL): from the
+    /// enable crossing its threshold to the output, turned on, crossing the middle of its
+    /// swing (`tpd`).
+    pub ten: Option<Text>,
+    /// A tri-state output's disable time, as datasheets give it (tPHZ, tPLZ): from the
+    /// enable crossing its threshold to the output letting go (`ten`).
+    pub tdis: Option<Text>,
+    /// The output resistance, high or low (1 Ω, as an `A` device's).
+    pub rout: Option<Text>,
+    /// The output resistance when high (`rout`).
+    pub rhigh: Option<Text>,
+    /// The output resistance when low (`rout`).
+    pub rlow: Option<Text>,
+}
+
+/// What a digital part does.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DigitalKind {
+    /// `[[buf]]`: its input.
+    Buf,
+    /// `[[inv]]`: the complement of its input.
+    Inv,
+    /// `[[and]]`.
+    And,
+    /// `[[nand]]`.
+    Nand,
+    /// `[[or]]`.
+    Or,
+    /// `[[nor]]`.
+    Nor,
+    /// `[[xor]]`, of two inputs.
+    Xor,
+    /// `[[xnor]]`, of two inputs.
+    Xnor,
+    /// `[[dflop]]`: a D flip-flop, with active-high PRE and CLR.
+    DFlop,
+    /// `[[srflop]]`: a set-reset flip-flop; R wins.
+    SrFlop,
+    /// `[[tristate]]`: its input while its enable is high, floating while it is low.
+    Tristate,
+    /// `[[expression]]`: a logic formula of its inputs.
+    Expression(BoolExpr),
+}
+
+impl DigitalKind {
+    /// The kind's table name, such as `nand`.
+    pub fn table(&self) -> &'static str {
+        match self {
+            DigitalKind::Buf => "buf",
+            DigitalKind::Inv => "inv",
+            DigitalKind::And => "and",
+            DigitalKind::Nand => "nand",
+            DigitalKind::Or => "or",
+            DigitalKind::Nor => "nor",
+            DigitalKind::Xor => "xor",
+            DigitalKind::Xnor => "xnor",
+            DigitalKind::DFlop => "dflop",
+            DigitalKind::SrFlop => "srflop",
+            DigitalKind::Tristate => "tristate",
+            DigitalKind::Expression(_) => "expression",
+        }
+    }
+}
+
+/// A logic formula of a part's inputs, as `[[expression]]` gives it: `&`, `|`, `!`,
+/// parentheses, 0 and 1.
+#[derive(Debug, Clone, PartialEq)]
+pub enum BoolExpr {
+    /// Input `k` of the part.
+    Input(usize),
+    /// 0 or 1.
+    Constant(bool),
+    /// `!a`.
+    Not(Box<BoolExpr>),
+    /// `a & b`.
+    And(Box<BoolExpr>, Box<BoolExpr>),
+    /// `a | b`.
+    Or(Box<BoolExpr>, Box<BoolExpr>),
+}
+
+impl BoolExpr {
+    /// Its value in row `row` of the truth table, where input `k` is bit `k`.
+    pub fn value(&self, row: usize) -> bool {
+        match self {
+            BoolExpr::Input(k) => row >> k & 1 == 1,
+            BoolExpr::Constant(b) => *b,
+            BoolExpr::Not(a) => !a.value(row),
+            BoolExpr::And(a, b) => a.value(row) && b.value(row),
+            BoolExpr::Or(a, b) => a.value(row) || b.value(row),
+        }
+    }
 }
 
 /// A part of the component.
@@ -251,6 +384,25 @@ pub enum PartKind {
         /// Its definition, once a [`Library`](crate::Library) has found it.
         definition: Option<Arc<ComponentDef>>,
     },
+    /// A digital part (`[[nand]]`, `[[dflop]]`...), which follows the supply of
+    /// [`ComponentDef::logic`].
+    Digital {
+        /// What it does.
+        kind: DigitalKind,
+        /// The node of each input, in the order of its kind: a gate's or an expression's
+        /// inputs; D, CLK, PRE and CLR of a D flip-flop (PRE and CLR may be unused,
+        /// `None`); S and R of an SR flip-flop; the input and the enable of a tri-state
+        /// buffer.
+        inputs: Vec<Option<String>>,
+        /// The node of the output (Q of a flip-flop), if it is used.
+        q: Option<String>,
+        /// The node of a flip-flop's complementary output, if it is used.
+        q_bar: Option<String>,
+        /// Whether a flip-flop starts with Q high: a formula of the parameters.
+        start_high: Option<Text>,
+        /// Its own electrical keys, over those of `[logic]`.
+        keys: Box<LogicKeys>,
+    },
 }
 
 impl PartKind {
@@ -267,6 +419,20 @@ impl PartKind {
             PartKind::Bjt { .. } => "a bipolar transistor",
             PartKind::Mosfet { .. } => "a MOSFET",
             PartKind::Subcomponent { .. } => "a subcomponent",
+            PartKind::Digital { kind, .. } => match kind {
+                DigitalKind::Buf => "a buffer",
+                DigitalKind::Inv => "an inverter",
+                DigitalKind::And => "an AND gate",
+                DigitalKind::Nand => "a NAND gate",
+                DigitalKind::Or => "an OR gate",
+                DigitalKind::Nor => "a NOR gate",
+                DigitalKind::Xor => "an XOR gate",
+                DigitalKind::Xnor => "an XNOR gate",
+                DigitalKind::DFlop => "a D flip-flop",
+                DigitalKind::SrFlop => "an SR flip-flop",
+                DigitalKind::Tristate => "a tri-state buffer",
+                DigitalKind::Expression(_) => "a logic expression",
+            },
         }
     }
 

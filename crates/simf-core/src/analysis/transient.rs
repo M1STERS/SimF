@@ -5,8 +5,10 @@
 //! exactly on every breakpoint. The first step after t = 0 and after every breakpoint
 //! uses Backward Euler, which stops the trapezoidal rule from ringing after a corner.
 
-use super::{MAX_SETTLING_ROUNDS, Point, Simulator, load_context};
-use crate::{AnalysisKind, Dataset, Integration, Iteration, Mode, Signal, SignalKind, SimError};
+use super::{Driven, MAX_SETTLING_ROUNDS, Point, Simulator, WatchCrossing, load_context, sample};
+use crate::{
+    AnalysisKind, Dataset, Integration, Iteration, Mode, Signal, SignalKind, SimError, Solution,
+};
 
 /// A step whose truncation error asks for less than this fraction of it is rejected
 /// and retried with the smaller step.
@@ -26,6 +28,12 @@ const FIRST_POINT_CUT: f64 = 10.0;
 const EVENT_TOLERANCE: f64 = 1e-9;
 /// At most this many retakes locate one crossing; then the rule fires where it is.
 const MAX_EVENT_RETAKES: usize = 10;
+/// After a driver's level or conductance jumps, or a signal a subsystem reports does,
+/// the next step is at most this fraction of the event tolerance: a node that jumps
+/// with the driver, such as one on a resistor, has jumped at its end, so a watch
+/// reading the node crosses within the tolerance, and the jump is drawn as a vertical
+/// edge.
+const AFTER_DRIVEN: f64 = 0.5;
 
 /// A transient analysis: `.tran tstep tstop [tstart [tmax]] [uic]`.
 #[derive(Debug, Clone, PartialEq)]
@@ -147,7 +155,11 @@ impl Simulator {
         let hmin = (1e-11 * tmax).max(1e-14 * spec.tstop);
         let method = self.options.method;
         let event_tolerance = EVENT_TOLERANCE * spec.tstop;
-        self.reset_states();
+        if spec.uic {
+            self.reset_analysis();
+        } else {
+            self.start_analysis()?;
+        }
 
         let mut dataset = self.empty_dataset(
             AnalysisKind::Transient,
@@ -169,6 +181,9 @@ impl Simulator {
             for device in self.circuit.devices() {
                 device.apply_initial_conditions(&mut x);
             }
+            // With no operating point, the subsystems start from what their watches
+            // read there.
+            self.start_subsystems(&x)?;
         } else {
             self.solve_dc(&mut x, &initial, "transient initial operating point")?;
             self.settle(&mut x, &initial, "transient initial operating point")?;
@@ -203,6 +218,10 @@ impl Simulator {
         // how many times the step was retaken to locate it.
         let mut event_target: Option<f64> = None;
         let mut retakes = 0;
+        let mut watched = Vec::new();
+        // After a jump, the step that was due after it, taken once the short step that
+        // shows the change has been accepted.
+        let mut after_change: Option<f64> = None;
 
         while t < spec.tstop {
             let breakpoint = self.next_breakpoint(t, spec, hmin);
@@ -255,17 +274,20 @@ impl Simulator {
                 continue;
             }
 
-            // A rule whose trigger became true during the step fires at the crossing:
-            // if that is well before the end of the step, the step is retaken to end
-            // just after it.
+            // A rule whose trigger became true during the step fires at the crossing,
+            // and a watched voltage that crossed a threshold is read there: if that is
+            // well before the end of the step, the step is retaken to end just after it.
             let crossing = self.first_crossing(&x, t, &next, new_t);
-            if let Some((time, _)) = &crossing
-                && *time < new_t - event_tolerance
-                && retakes < MAX_EVENT_RETAKES
-            {
+            self.watch_crossings(&x, t, &next, new_t, &mut watched);
+            let earliest = watched
+                .iter()
+                .map(|c| c.time)
+                .chain(crossing.as_ref().map(|(time, _)| *time))
+                .fold(f64::INFINITY, f64::min);
+            if earliest < new_t - event_tolerance && retakes < MAX_EVENT_RETAKES {
                 retakes += 1;
                 self.stats.rejected_steps += 1;
-                let target = time + 0.5 * event_tolerance;
+                let target = earliest + 0.5 * event_tolerance;
                 event_target = Some(target);
                 h = target - t;
                 continue;
@@ -290,16 +312,40 @@ impl Simulator {
                 }
                 None => false,
             };
-            if fired || target.is_some_and(|e| e <= t) {
+            // The subsystems sample their supplies here, read their watches' new values
+            // from the crossings on, then make every change due by now.
+            let solution = Solution::new(&x);
+            for subsystem in self.circuit.subsystems_mut() {
+                sample(subsystem.as_mut(), solution);
+            }
+            let read = !watched.is_empty();
+            for crossing in watched.drain(..) {
+                self.watch_values[crossing.subsystem][crossing.watch] = crossing.value;
+                self.circuit.subsystems_mut()[crossing.subsystem].input_changed(
+                    crossing.watch,
+                    crossing.value,
+                    crossing.time,
+                );
+                self.stats.events += 1;
+            }
+            let driven = self.advance_subsystems(t)?;
+            if fired || read || target.is_some_and(|e| e <= t) {
                 event_target = None;
                 retakes = 0;
             }
 
             // After an event the circuit has changed, as after a source's corner.
-            let corner = at_breakpoint || fired;
+            let corner = at_breakpoint || fired || driven != Driven::Nothing;
+            // This point was the short step after a jump: the steps go on as they would
+            // have from the change.
+            let resumed = after_change.take();
             if spec.fixed_step {
                 h = tmax;
                 order = if corner { 1 } else { method.max_order() };
+            } else if let Some(due) = resumed {
+                let gap = self.next_breakpoint(t, spec, hmin) - t;
+                h = due.min(gap);
+                order = 1;
             } else if corner {
                 let gap = self.next_breakpoint(t, spec, hmin) - t;
                 h = (MAX_GROWTH * step)
@@ -309,6 +355,14 @@ impl Simulator {
             } else {
                 h = (MAX_GROWTH * step).min(lte);
                 order = method.max_order();
+            }
+            if driven == Driven::Jumped && !spec.fixed_step {
+                // A node that follows the driver at once has jumped at the end of a
+                // short step, where a watch reading it then crosses (see
+                // `AFTER_DRIVEN`), instead of somewhere in a longer step, which a
+                // crossing's search would retake many times to find.
+                after_change = Some(resumed.unwrap_or(h));
+                h = h.min(AFTER_DRIVEN * event_tolerance);
             }
         }
         Ok(dataset)
@@ -420,9 +474,9 @@ impl Simulator {
         Ok(())
     }
 
-    /// The first breakpoint more than `hmin` after `t`: a device corner, `tstart` or
-    /// `tstop`.
-    fn next_breakpoint(&self, t: f64, spec: &Transient, hmin: f64) -> f64 {
+    /// The first breakpoint more than `hmin` after `t`: a device corner, the next change
+    /// a subsystem scheduled or a corner of its signals, `tstart` or `tstop`.
+    fn next_breakpoint(&mut self, t: f64, spec: &Transient, hmin: f64) -> f64 {
         let mut next = spec.tstop;
         if spec.tstart > t + hmin {
             next = next.min(spec.tstart);
@@ -437,7 +491,78 @@ impl Simulator {
                 from = corner;
             }
         }
+        for subsystem in self.circuit.subsystems_mut() {
+            let mut from = t;
+            while let Some(corner) = subsystem.next_corner(from) {
+                if corner > t + hmin {
+                    next = next.min(corner);
+                    break;
+                }
+                from = corner;
+            }
+            // A change scheduled within `hmin` of `t` is made at the end of the next
+            // step, as no step is that short.
+            if let Some(event) = subsystem.next_event()
+                && event > t + hmin
+            {
+                next = next.min(event);
+            }
+        }
         next
+    }
+
+    /// The watched voltages that crossed a threshold between the solution `x0` at `t0`
+    /// and `x1` at `t1`, each with the time it crossed: the root of the watch's
+    /// distance, interpolated linearly between the two points. Replaces `out`.
+    fn watch_crossings(
+        &self,
+        x0: &[f64],
+        t0: f64,
+        x1: &[f64],
+        t1: f64,
+        out: &mut Vec<WatchCrossing>,
+    ) {
+        out.clear();
+        let (before, after) = (Solution::new(x0), Solution::new(x1));
+        for (subsystem, (s, values)) in self
+            .circuit
+            .subsystems()
+            .iter()
+            .zip(&self.watch_values)
+            .enumerate()
+        {
+            for (watch, (w, &value)) in s.watches().iter().zip(values).enumerate() {
+                if w.reads(after, value) == value {
+                    continue;
+                }
+                let (d0, d1) = (w.distance(before, value), w.distance(after, value));
+                let fraction = if d1 > d0 {
+                    (-d0 / (d1 - d0)).clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
+                out.push(WatchCrossing {
+                    subsystem,
+                    watch,
+                    value: !value,
+                    time: t0 + fraction * (t1 - t0),
+                });
+            }
+        }
+    }
+
+    /// Makes every subsystem's changes due by `time` and gives its drivers their new
+    /// waveforms. Returns what that did to the drivers; a signal a subsystem reports
+    /// that jumped counts as a driver that did.
+    fn advance_subsystems(&mut self, time: f64) -> Result<Driven, SimError> {
+        let mut driven = Driven::Nothing;
+        for k in 0..self.watch_values.len() {
+            if self.circuit.subsystems_mut()[k].advance(time)? {
+                driven = Driven::Jumped;
+            }
+            driven = driven.max(self.apply_changes(k));
+        }
+        Ok(driven)
     }
 
     fn truncation_step(&self, x: &[f64], point: &Point<'_>) -> f64 {

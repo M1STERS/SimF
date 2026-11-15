@@ -1,0 +1,52 @@
+# 74HC10: triple 3-input NAND gates, high-speed CMOS.
+#
+# Typical values at 25 °C from TI's SN74HC10 datasheet, SCLS083E (December 1982,
+# revised April 2021), typed in by hand; links in datasheets.md:
+#
+# - tpd (A, B or C to Y): 35 ns at 2 V, 10 ns at 4.5 V, 9 ns at 6 V.
+# - tt (transition time, 10 % to 90 %): 23, 6 and 5 ns.
+# - VOH: 1.998 V at -20 µA (2 V), 4.3 V at -4 mA (4.5 V), 5.8 V at -5.2 mA (6 V).
+# - VOL: 0.002 V at 20 µA (2 V), 0.17 V at 4 mA (4.5 V), 0.15 V at 5.2 mA (6 V).
+# - VIH and VIL: as the 74HC00's; the inputs switch at half the supply.
+#
+# Values are interpolated linearly between 2, 4.5 and 6 V. The delays are measured into
+# the datasheet's 50 pF test load, which the timing includes.
+#
+# Not modeled: input capacitance (3 pF), supply current (ICC, Cpd).
+#
+# The pins are in the order of the IC's pin numbers (gate 1's output and third input
+# are pins 12 and 13):
+#
+#   X1 1a 1b 2a 2b 2c 2y 0 3y 3a 3b 3c 1y 1c vcc 74hc10
+
+format = 1
+
+[component]
+name = "74hc10"
+description = "Triple 3-input NAND gates, high-speed CMOS (2 V to 6 V)"
+pins = ["a1", "b1", "a2", "b2", "c2", "y2", "gnd", "y3", "a3", "b3", "c3", "y1", "c1", "vcc"]
+
+[logic]
+supply = "vcc"
+ground = "gnd"
+threshold = 0.5
+tpd = "table(V(vcc, gnd), 2, 35n, 4.5, 10n, 6, 9n)"
+tt = "table(V(vcc, gnd), 2, 23n, 4.5, 6n, 6, 5n)"
+# From VOH and VOL at their test currents.
+rhigh = "table(V(vcc, gnd), 2, (2 - 1.998) / 20u, 4.5, (4.5 - 4.3) / 4m, 6, (6 - 5.8) / 5.2m)"
+rlow = "table(V(vcc, gnd), 2, 0.002 / 20u, 4.5, 0.17 / 4m, 6, 0.15 / 5.2m)"
+
+[[nand]]
+name = "gate1"
+inputs = ["a1", "b1", "c1"]
+output = "y1"
+
+[[nand]]
+name = "gate2"
+inputs = ["a2", "b2", "c2"]
+output = "y2"
+
+[[nand]]
+name = "gate3"
+inputs = ["a3", "b3", "c3"]
+output = "y3"

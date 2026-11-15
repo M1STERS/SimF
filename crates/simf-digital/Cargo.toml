@@ -1,0 +1,14 @@
+[package]
+name = "simf-digital"
+description = "SimF's event-driven digital engine: logic values, gates, flip-flops, the event queue, and the bridges to the analog circuit"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+simf-core.workspace = true
+
+[lints]
+workspace = true

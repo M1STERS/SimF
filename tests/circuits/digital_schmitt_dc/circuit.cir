@@ -1,0 +1,15 @@
+* Schmitt triggers in a DC sweep: the state carries from one point to the next, so a rising input trips
+* at Vt + Vh and a falling one at Vt - Vh. B1 is the sweep run backwards, so one sweep goes both ways.
+V1 in 0 0
+B1 down 0 V=5-V(in)
+A1 in 0 0 0 0 nq q 0 SCHMITT Vhigh=5 Vt=2.5 Vh=0.503
+R1 q 0 1k
+A2 down 0 0 0 0 nq2 q2 0 SCHMITT Vhigh=5 Vt=2.5 Vh=0.503
+R2 q2 0 1k
+* The default hysteresis, 2.5 % of the swing: 2.625 V rising, 2.375 V falling.
+A3 in 0 0 0 0 0 qd 0 SCHMITT Vhigh=5 Rout=10
+R3 qd 0 1k
+A4 down 0 0 0 0 0 qd2 0 SCHMITT Vhigh=5 Rout=10
+R4 qd2 0 1k
+.dc V1 0 5 0.01
+.end

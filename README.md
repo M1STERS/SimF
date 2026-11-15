@@ -7,26 +7,30 @@ The goal is a mixed-signal simulator that can also run real microcontroller firm
 components easy to create, use every CPU core and, optionally, the GPU. The models
 follow the published equations and SPICE3 practice.
 
-> **Status: early development.** Phases 1 (linear DC analysis), 2 (transient analysis),
-> 3 and 4 are done. Phase 3 added Newton-Raphson for nonlinear devices; diodes, bipolar
-> transistors, MOSFETs and switches; parameters, subcircuits and included model files;
-> and AC small-signal analysis. SimF solves DC operating points, DC sweeps, transients
-> and frequency responses. Phase 4 made it faster. It added benchmarks and a sparse
-> solver: a 1,000-unknown inverter chain went from 43 s to 0.44 s. `.step` sweeps run
-> their steps in parallel, 5.65 times faster on 8 cores, and Monte Carlo analysis runs
-> on them. Evaluating devices in parallel was measured and left out: 1.03 to 1.11 times
-> faster on 8 threads, below the 1.2 it had to reach. Phase 5 added the component
-> system: behavioral sources whose formulas SimF differentiates itself, vendor
-> behavioral models such as Texas Instruments' LM358, and components written as TOML
-> files with no Rust, which can have memory (a 555's flip-flop, a relay's armature).
-> SimF ships four, a thermistor, a potentiometer, a 555 and a relay, each checked
-> against the equations it models. Phase 6, the digital engine, comes next. See the
-> [roadmap](docs/src/roadmap.md).
+> **Status: early development.** Phases 1 to 6 are done: phase 1 brought linear DC
+> analysis, and phase 2 transient analysis. Phase 3 added Newton-Raphson for nonlinear
+> devices; diodes, bipolar transistors, MOSFETs and switches; parameters, subcircuits
+> and included model files; and AC small-signal analysis. SimF solves DC operating
+> points, DC sweeps, transients and frequency responses. Phase 4 made it faster. It
+> added benchmarks and a sparse solver: a 1,000-unknown inverter chain went from 43 s to
+> 0.44 s. `.step` sweeps run their steps in parallel, 5.65 times faster on 8 cores, and
+> Monte Carlo analysis runs on them. Evaluating devices in parallel was measured and
+> left out: 1.03 to 1.11 times faster on 8 threads, below the 1.2 it had to reach. Phase
+> 5 added the component system: behavioral sources whose formulas SimF differentiates
+> itself, vendor behavioral models such as Texas Instruments' LM358, and components
+> written as TOML files with no Rust, which can have memory (a 555's flip-flop, a
+> relay's armature). SimF ships four, a thermistor, a potentiometer, a 555 and a relay,
+> each checked against the equations it models. Phase 6 added digital logic, simulated
+> by events and joined to the analog circuit wherever a logic pin meets an analog node.
+> LTspice's digital parts run unchanged, and 27 74HC logic ICs ship as component files
+> that follow their supply and match their datasheets. Phase 7, a microcontroller
+> running real firmware, is next. See the [roadmap](docs/src/roadmap.md).
 
 ## What works today
 
 - Netlists in LTspice-flavored SPICE: `R`, `C`, `L` (with `Rser`), `K`, `V`, `I`, `E`,
-  `G`, `F`, `H`, `D`, `Q`, `M`, `S`, `W`, `X`; `PULSE`, `SIN`, `EXP` and `PWL` sources;
+  `G`, `F`, `H`, `B`, `D`, `Q`, `M`, `S`, `W`, `X`, `A`; `PULSE`, `SIN`, `EXP` and `PWL`
+  sources;
   `.model` (`D`, `NPN`, `PNP`, `NMOS`, `PMOS`, `SW`, `CSW`), `.op`, `.dc`, `.tran`
   (with `uic`), `.ac`, `.ic`, `.nodeset`, `.options`; SPICE number suffixes (`1k`,
   `4.7u`, `1Meg`...).
@@ -58,9 +62,22 @@ follow the published equations and SPICE3 practice.
   (resistors, capacitors, inductors, sources, switches, diodes, transistors and other
   components) whose values are formulas. State variables and rules give it memory: a
   rule fires at the time its condition becomes true, located to a billionth of the
-  simulated time. An `X` line uses `<name>.toml` like a subcircuit. SimF ships `ntc`,
-  `potentiometer`, `timer555` and `relay`; [Writing components](docs/src/components.md)
-  shows how to write your own.
+  simulated time. Digital parts (gates, flip-flops, tri-state buffers and logic
+  expressions) follow a supply as a CMOS IC's do. An `X` line uses `<name>.toml` like a
+  subcircuit. SimF ships `ntc`, `potentiometer`, `timer555`, `relay` and 27 74HC logic
+  ICs, each checked against its datasheet: gates (00, 02, 04, 08, 10, 11, 20, 21, 27,
+  30, 32, 86, 4002, 4075), Schmitt triggers (14, 132), tri-state buffers (125, 126,
+  244), D and JK flip-flops (74, 73, 107, 112), shift registers (164, 165, 595) and a
+  BCD to 7-segment decoder (4511); [Writing components](docs/src/components.md) shows
+  how to write your own.
+- Digital logic, simulated by events: values 0, 1, X and Z, inertial delays, and
+  output ramps that each load reads at its own threshold. LTspice's `A` devices (gates,
+  Schmitt triggers, D and SR flip-flops) run unchanged. A net between logic pins adds
+  nothing to the circuit's equations; where a logic pin meets an analog node, SimF joins
+  the two itself: an input reads the node's voltage, its crossing located exactly in
+  time, and an output drives the node through its resistance, and its pin currents are reported. The logic's operating point is found with the circuit's (a loop with
+  none is an error naming its gates), `.dc` sweeps carry its state, and in `.ac` each
+  output is its resistance.
 - The SPICE3 diode: saturation current, emission coefficient, series resistance,
   junction and diffusion capacitance, reverse breakdown.
 - The Gummel-Poon bipolar transistor: Early effect, high injection, leakage currents,
@@ -237,7 +254,8 @@ cargo xtask bench --quick   # fewer samples, about 40 seconds
 ```
 
 The benchmarks simulate generated circuits (resistor grids, RC and diode ladders,
-CMOS inverter chains and ring oscillators, op-amp chains) of increasing size. See
+CMOS inverter chains and ring oscillators, op-amp chains, digital inverter chains) of
+increasing size. See
 [docs/src/performance.md](docs/src/performance.md) for the circuits and the current
 numbers.
 

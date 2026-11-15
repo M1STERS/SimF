@@ -1,0 +1,14 @@
+* Flip-flops: a D flip-flop on rising clock edges, with PRE and CLR (while both are high it holds), and an SR flip-flop, where R wins
+Vclk clk 0 PULSE(0 5 100n 1n 1n 99n 200n)
+Vd d 0 PWL(0 0 150n 0 151n 5 450n 5 451n 0 750n 0 751n 5)
+* PRE first, then CLR, at 1040 and 1080 ns: Q holds high. CLR first, then PRE, at 1240 and 1260 ns: Q holds low until CLR is released.
+Vpre pre 0 PWL(0 0 600n 0 601n 5 650n 5 651n 0 1040n 0 1041n 5 1120n 5 1121n 0 1260n 0 1261n 5 1290n 5 1291n 0)
+Vclr clr 0 PWL(0 0 950n 0 951n 5 1000n 5 1001n 0 1080n 0 1081n 5 1110n 5 1111n 0 1240n 0 1241n 5 1280n 5 1281n 0)
+A1 d 0 clk pre clr nq q 0 DFLOP Vhigh=5 Td=5n
+R1 q 0 1k
+* Set, reset, then S and R overlapping both ways round.
+Vs s 0 PWL(0 0 100n 0 101n 5 150n 5 151n 0 500n 0 501n 5 600n 5 601n 0 700n 0 701n 5 750n 5 751n 0)
+Vr r 0 PWL(0 0 300n 0 301n 5 350n 5 351n 0 520n 0 521n 5 580n 5 581n 0 690n 0 691n 5 720n 5 721n 0)
+A2 s r 0 0 0 nqs qs 0 SRFLOP Vhigh=5 Td=5n
+.tran 0 1.4u 0 0.5n
+.end

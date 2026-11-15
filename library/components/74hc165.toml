@@ -1,0 +1,307 @@
+# 74HC165: 8-bit parallel-load shift register with clock inhibit and complementary serial
+# outputs, high-speed CMOS.
+#
+# Typical values at 25 °C from TI's SN74HC165 datasheet, SCLS116H (December 1982,
+# revised December 2015), typed in by hand; links in datasheets.md. Into CL = 50 pF:
+#
+# - tpd (SH/LD̅ to QH or Q̅H): 80 ns at 2 V, 20 ns at 4.5 V, 16 ns at 6 V.
+# - tpd (CLK to QH or Q̅H, and H to QH or Q̅H): 75, 15 and 13 ns.
+# - tt (transition time, 10 % to 90 %): 38, 8 and 6 ns.
+# - VOH: 1.998 V at -20 µA (2 V), 4.3 V at -4 mA (4.5 V), 5.8 V at -5.2 mA (6 V).
+# - VOL: 0.002 V at 20 µA (2 V), 0.17 V at 4 mA (4.5 V), 0.15 V at 5.2 mA (6 V).
+# - VIH and VIL: as the 74HC00's; the inputs switch at half the supply.
+#
+# Its function table:
+#
+#   SH/LD̅  CLK INH  CLK  | the register
+#   L      X        X    | loads A to H (asynchronously)
+#   H      L        ↑    | shifts: SER into A, A into B, ..., G into H
+#   H      ↑        L    | shifts (CLK and CLK INH are interchangeable)
+#   H      H        X    | holds
+#   H      X        H    | holds
+#
+# QH is stage H, and Q̅H its complement. The datasheet asks for CLK INH to rise only while
+# CLK is high, so that it makes no edge.
+#
+# As its logic diagram: eight D flip-flops with no delay, clocked by CLK or CLK INH (an
+# OR gate with no delay), the first one's D being SER and each other's the one before.
+# While SH/LD̅ is low, each is set or cleared to its parallel input, by two expressions
+# with no delay: the load acts through an inverter. QH and Q̅H come out through a buffer
+# and an inverter that carry CLK's delay; the load's inverter adds the difference, 5, 5
+# and 3 ns, so that SH/LD̅ reaches QH in the datasheet's time. SER is read as the clock
+# rises.
+#
+# Values are interpolated linearly between 2, 4.5 and 6 V. The delays are measured into
+# the datasheet's 50 pF test load, which the timing includes.
+#
+# Not modeled: setup and hold times, minimum pulse widths and fmax; input capacitance
+# (3 pF); supply current (ICC, Cpd). The register starts cleared.
+#
+# The pins are in the order of the IC's pin numbers:
+#
+#   X1 sh_ld_n clk e f g h qh_n 0 qh ser a b c d clk_inh vcc 74hc165
+
+format = 1
+
+[component]
+name = "74hc165"
+description = "8-bit parallel-load shift register, complementary serial outputs, high-speed CMOS (2 V to 6 V)"
+pins = ["sh_ld_n", "clk", "e", "f", "g", "h", "qh_n", "gnd", "qh", "ser", "a", "b", "c", "d", "clk_inh", "vcc"]
+nodes = [
+    "load", "clock",
+    "set_a", "set_b", "set_c", "set_d", "set_e", "set_f", "set_g", "set_h",
+    "reset_a", "reset_b", "reset_c", "reset_d", "reset_e", "reset_f", "reset_g", "reset_h",
+    "state_a", "state_b", "state_c", "state_d", "state_e", "state_f", "state_g", "state_h",
+]
+
+[logic]
+supply = "vcc"
+ground = "gnd"
+threshold = 0.5
+# CLK to QH or Q̅H (and H to QH or Q̅H).
+tpd = "table(V(vcc, gnd), 2, 75n, 4.5, 15n, 6, 13n)"
+tt = "table(V(vcc, gnd), 2, 38n, 4.5, 8n, 6, 6n)"
+# From VOH and VOL at their test currents.
+rhigh = "table(V(vcc, gnd), 2, (2 - 1.998) / 20u, 4.5, (4.5 - 4.3) / 4m, 6, (6 - 5.8) / 5.2m)"
+rlow = "table(V(vcc, gnd), 2, 0.002 / 20u, 4.5, 0.17 / 4m, 6, 0.15 / 5.2m)"
+
+# Inputs.
+
+[[inv]]
+name = "load_in"
+input = "sh_ld_n"
+output = "load"
+# SH/LD̅ to QH, less CLK to QH.
+tpd = "table(V(vcc, gnd), 2, 80n - 75n, 4.5, 20n - 15n, 6, 16n - 13n)"
+tt = 0
+
+[[or]]
+name = "clock_in"
+inputs = ["clk", "clk_inh"]
+output = "clock"
+tpd = 0
+tt = 0
+
+# The parallel load: while it acts, each stage is set to its input or cleared.
+
+[[expression]]
+name = "set_in_a"
+inputs = ["load", "a"]
+output = "set_a"
+formula = "load & a"
+tpd = 0
+tt = 0
+
+[[expression]]
+name = "reset_in_a"
+inputs = ["load", "a"]
+output = "reset_a"
+formula = "load & !a"
+tpd = 0
+tt = 0
+
+[[expression]]
+name = "set_in_b"
+inputs = ["load", "b"]
+output = "set_b"
+formula = "load & b"
+tpd = 0
+tt = 0
+
+[[expression]]
+name = "reset_in_b"
+inputs = ["load", "b"]
+output = "reset_b"
+formula = "load & !b"
+tpd = 0
+tt = 0
+
+[[expression]]
+name = "set_in_c"
+inputs = ["load", "c"]
+output = "set_c"
+formula = "load & c"
+tpd = 0
+tt = 0
+
+[[expression]]
+name = "reset_in_c"
+inputs = ["load", "c"]
+output = "reset_c"
+formula = "load & !c"
+tpd = 0
+tt = 0
+
+[[expression]]
+name = "set_in_d"
+inputs = ["load", "d"]
+output = "set_d"
+formula = "load & d"
+tpd = 0
+tt = 0
+
+[[expression]]
+name = "reset_in_d"
+inputs = ["load", "d"]
+output = "reset_d"
+formula = "load & !d"
+tpd = 0
+tt = 0
+
+[[expression]]
+name = "set_in_e"
+inputs = ["load", "e"]
+output = "set_e"
+formula = "load & e"
+tpd = 0
+tt = 0
+
+[[expression]]
+name = "reset_in_e"
+inputs = ["load", "e"]
+output = "reset_e"
+formula = "load & !e"
+tpd = 0
+tt = 0
+
+[[expression]]
+name = "set_in_f"
+inputs = ["load", "f"]
+output = "set_f"
+formula = "load & f"
+tpd = 0
+tt = 0
+
+[[expression]]
+name = "reset_in_f"
+inputs = ["load", "f"]
+output = "reset_f"
+formula = "load & !f"
+tpd = 0
+tt = 0
+
+[[expression]]
+name = "set_in_g"
+inputs = ["load", "g"]
+output = "set_g"
+formula = "load & g"
+tpd = 0
+tt = 0
+
+[[expression]]
+name = "reset_in_g"
+inputs = ["load", "g"]
+output = "reset_g"
+formula = "load & !g"
+tpd = 0
+tt = 0
+
+[[expression]]
+name = "set_in_h"
+inputs = ["load", "h"]
+output = "set_h"
+formula = "load & h"
+tpd = 0
+tt = 0
+
+[[expression]]
+name = "reset_in_h"
+inputs = ["load", "h"]
+output = "reset_h"
+formula = "load & !h"
+tpd = 0
+tt = 0
+
+# The register: stage A first.
+
+[[dflop]]
+name = "stage_a"
+d = "ser"
+clk = "clock"
+pre = "set_a"
+clr = "reset_a"
+q = "state_a"
+tpd = 0
+tt = 0
+
+[[dflop]]
+name = "stage_b"
+d = "state_a"
+clk = "clock"
+pre = "set_b"
+clr = "reset_b"
+q = "state_b"
+tpd = 0
+tt = 0
+
+[[dflop]]
+name = "stage_c"
+d = "state_b"
+clk = "clock"
+pre = "set_c"
+clr = "reset_c"
+q = "state_c"
+tpd = 0
+tt = 0
+
+[[dflop]]
+name = "stage_d"
+d = "state_c"
+clk = "clock"
+pre = "set_d"
+clr = "reset_d"
+q = "state_d"
+tpd = 0
+tt = 0
+
+[[dflop]]
+name = "stage_e"
+d = "state_d"
+clk = "clock"
+pre = "set_e"
+clr = "reset_e"
+q = "state_e"
+tpd = 0
+tt = 0
+
+[[dflop]]
+name = "stage_f"
+d = "state_e"
+clk = "clock"
+pre = "set_f"
+clr = "reset_f"
+q = "state_f"
+tpd = 0
+tt = 0
+
+[[dflop]]
+name = "stage_g"
+d = "state_f"
+clk = "clock"
+pre = "set_g"
+clr = "reset_g"
+q = "state_g"
+tpd = 0
+tt = 0
+
+[[dflop]]
+name = "stage_h"
+d = "state_g"
+clk = "clock"
+pre = "set_h"
+clr = "reset_h"
+q = "state_h"
+tpd = 0
+tt = 0
+
+# Outputs.
+
+[[buf]]
+name = "out_qh"
+input = "state_h"
+output = "qh"
+
+[[inv]]
+name = "out_qh_n"
+input = "state_h"
+output = "qh_n"

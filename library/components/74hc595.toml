@@ -1,0 +1,309 @@
+# 74HC595: 8-bit shift register with a storage register and 3-state outputs, high-speed
+# CMOS.
+#
+# Typical values at 25 °C from TI's SN74HC595 datasheet, SCLS041J (December 1982,
+# revised October 2021), typed in by hand; links in datasheets.md. Into CL = 50 pF:
+#
+# - tpd (SRCLK to QH′, and RCLK to QA–QH): 50 ns at 2 V, 17 ns at 4.5 V, 14 ns at 6 V.
+# - tPHL (SRCLR̅ to QH′): 51, 18 and 15 ns.
+# - ten (OE̅ to QA–QH): 40, 15 and 13 ns.
+# - tdis (OE̅ to QA–QH): 42, 23 and 20 ns.
+# - tt (transition time, 10 % to 90 %): 28, 8 and 6 ns, for QA–QH and for QH′.
+# - VOH of QA–QH: 1.998 V at -20 µA (2 V), 4.3 V at -6 mA (4.5 V), 5.8 V at -7.8 mA
+#   (6 V); VOL: 0.002 V at 20 µA, 0.17 V at 6 mA, 0.15 V at 7.8 mA.
+# - VOH of QH′: 1.998 V at -20 µA, 4.3 V at -4 mA, 5.8 V at -5.2 mA; VOL: 0.002 V at
+#   20 µA, 0.17 V at 4 mA, 0.15 V at 5.2 mA.
+# - VIH and VIL: as the 74HC00's; the inputs switch at half the supply.
+#
+# The datasheet also gives tpd, ten and tt into 150 pF; the timing here is the 50 pF one.
+# It measures ten from OE̅ crossing half the supply to an output crossing half of it, and
+# tdis to an output moving 10 % of the supply, with 1 kΩ and 50 pF on it: the timing
+# includes that load. A disabled output floats (1 TΩ).
+#
+# Its function table:
+#
+#   SER  SRCLK  SRCLR̅  RCLK  OE̅  | function
+#   X    X      X      X     H   | QA–QH are disabled
+#   X    X      X      X     L   | QA–QH are enabled
+#   X    X      L      X     X   | the shift register is cleared
+#   L    ↑      H      X     X   | its first stage goes low, the others take the one before
+#   H    ↑      H      X     X   | its first stage goes high, the others take the one before
+#   X    X      X      ↑     X   | the shift register is stored in the storage register
+#
+# With SRCLK and RCLK tied together, the storage register is a clock behind the shift
+# register.
+#
+# As its logic diagram: eight D flip-flops with no delay on SRCLK (the shift register,
+# SER into the first, each into the next, cleared by SRCLR̅ through an inverter), and
+# eight on RCLK (the storage register, each taking its stage of the shift register). QA
+# to QH are tri-state buffers on the storage register, enabled by OE̅ through an inverter
+# with no delay; QH′ is a buffer on the shift register's last stage, with its own output
+# resistance. All carry the clocks' delay; the clear's inverter adds the difference,
+# 1 ns, so that SRCLR̅ reaches QH′ in the datasheet's time. SER is read as SRCLK rises.
+#
+# Values are interpolated linearly between 2, 4.5 and 6 V. The delays are measured into
+# the datasheet's 50 pF test load, which the timing includes.
+#
+# Not modeled: setup and hold times, minimum pulse widths and fmax; the outputs' leakage
+# while disabled (IOZ); input capacitance (3 pF); supply current (ICC, Cpd). Both
+# registers start cleared.
+#
+# The pins are in the order of the IC's pin numbers:
+#
+#   X1 qb qc qd qe qf qg qh 0 qh_prime srclr_n srclk rclk oe_n ser qa vcc 74hc595
+
+format = 1
+
+[component]
+name = "74hc595"
+description = "8-bit shift register with a storage register and 3-state outputs, high-speed CMOS (2 V to 6 V)"
+pins = ["qb", "qc", "qd", "qe", "qf", "qg", "qh", "gnd", "qh_prime", "srclr_n", "srclk", "rclk", "oe_n", "ser", "qa", "vcc"]
+nodes = [
+    "shift_clock", "store_clock", "clear", "enable",
+    "shifted_a", "shifted_b", "shifted_c", "shifted_d",
+    "shifted_e", "shifted_f", "shifted_g", "shifted_h",
+    "stored_a", "stored_b", "stored_c", "stored_d",
+    "stored_e", "stored_f", "stored_g", "stored_h",
+]
+
+[logic]
+supply = "vcc"
+ground = "gnd"
+threshold = 0.5
+# SRCLK to QH′, and RCLK to QA–QH.
+tpd = "table(V(vcc, gnd), 2, 50n, 4.5, 17n, 6, 14n)"
+tt = "table(V(vcc, gnd), 2, 28n, 4.5, 8n, 6, 6n)"
+ten = "table(V(vcc, gnd), 2, 40n, 4.5, 15n, 6, 13n)"
+tdis = "table(V(vcc, gnd), 2, 42n, 4.5, 23n, 6, 20n)"
+# QA–QH: from VOH and VOL at their test currents.
+rhigh = "table(V(vcc, gnd), 2, (2 - 1.998) / 20u, 4.5, (4.5 - 4.3) / 6m, 6, (6 - 5.8) / 7.8m)"
+rlow = "table(V(vcc, gnd), 2, 0.002 / 20u, 4.5, 0.17 / 6m, 6, 0.15 / 7.8m)"
+
+# Inputs.
+
+[[buf]]
+name = "shift_clock_in"
+input = "srclk"
+output = "shift_clock"
+tpd = 0
+tt = 0
+
+[[buf]]
+name = "store_clock_in"
+input = "rclk"
+output = "store_clock"
+tpd = 0
+tt = 0
+
+[[inv]]
+name = "clear_in"
+input = "srclr_n"
+output = "clear"
+# SRCLR̅ to QH′, less SRCLK to QH′.
+tpd = "table(V(vcc, gnd), 2, 51n - 50n, 4.5, 18n - 17n, 6, 15n - 14n)"
+tt = 0
+
+[[inv]]
+name = "enable_in"
+input = "oe_n"
+output = "enable"
+tpd = 0
+tt = 0
+
+# The shift register: stage A first.
+
+[[dflop]]
+name = "shift_a"
+d = "ser"
+clk = "shift_clock"
+clr = "clear"
+q = "shifted_a"
+tpd = 0
+tt = 0
+
+[[dflop]]
+name = "shift_b"
+d = "shifted_a"
+clk = "shift_clock"
+clr = "clear"
+q = "shifted_b"
+tpd = 0
+tt = 0
+
+[[dflop]]
+name = "shift_c"
+d = "shifted_b"
+clk = "shift_clock"
+clr = "clear"
+q = "shifted_c"
+tpd = 0
+tt = 0
+
+[[dflop]]
+name = "shift_d"
+d = "shifted_c"
+clk = "shift_clock"
+clr = "clear"
+q = "shifted_d"
+tpd = 0
+tt = 0
+
+[[dflop]]
+name = "shift_e"
+d = "shifted_d"
+clk = "shift_clock"
+clr = "clear"
+q = "shifted_e"
+tpd = 0
+tt = 0
+
+[[dflop]]
+name = "shift_f"
+d = "shifted_e"
+clk = "shift_clock"
+clr = "clear"
+q = "shifted_f"
+tpd = 0
+tt = 0
+
+[[dflop]]
+name = "shift_g"
+d = "shifted_f"
+clk = "shift_clock"
+clr = "clear"
+q = "shifted_g"
+tpd = 0
+tt = 0
+
+[[dflop]]
+name = "shift_h"
+d = "shifted_g"
+clk = "shift_clock"
+clr = "clear"
+q = "shifted_h"
+tpd = 0
+tt = 0
+
+# The storage register.
+
+[[dflop]]
+name = "store_a"
+d = "shifted_a"
+clk = "store_clock"
+q = "stored_a"
+tpd = 0
+tt = 0
+
+[[dflop]]
+name = "store_b"
+d = "shifted_b"
+clk = "store_clock"
+q = "stored_b"
+tpd = 0
+tt = 0
+
+[[dflop]]
+name = "store_c"
+d = "shifted_c"
+clk = "store_clock"
+q = "stored_c"
+tpd = 0
+tt = 0
+
+[[dflop]]
+name = "store_d"
+d = "shifted_d"
+clk = "store_clock"
+q = "stored_d"
+tpd = 0
+tt = 0
+
+[[dflop]]
+name = "store_e"
+d = "shifted_e"
+clk = "store_clock"
+q = "stored_e"
+tpd = 0
+tt = 0
+
+[[dflop]]
+name = "store_f"
+d = "shifted_f"
+clk = "store_clock"
+q = "stored_f"
+tpd = 0
+tt = 0
+
+[[dflop]]
+name = "store_g"
+d = "shifted_g"
+clk = "store_clock"
+q = "stored_g"
+tpd = 0
+tt = 0
+
+[[dflop]]
+name = "store_h"
+d = "shifted_h"
+clk = "store_clock"
+q = "stored_h"
+tpd = 0
+tt = 0
+
+# Outputs.
+
+[[tristate]]
+name = "out_a"
+input = "stored_a"
+enable = "enable"
+output = "qa"
+
+[[tristate]]
+name = "out_b"
+input = "stored_b"
+enable = "enable"
+output = "qb"
+
+[[tristate]]
+name = "out_c"
+input = "stored_c"
+enable = "enable"
+output = "qc"
+
+[[tristate]]
+name = "out_d"
+input = "stored_d"
+enable = "enable"
+output = "qd"
+
+[[tristate]]
+name = "out_e"
+input = "stored_e"
+enable = "enable"
+output = "qe"
+
+[[tristate]]
+name = "out_f"
+input = "stored_f"
+enable = "enable"
+output = "qf"
+
+[[tristate]]
+name = "out_g"
+input = "stored_g"
+enable = "enable"
+output = "qg"
+
+[[tristate]]
+name = "out_h"
+input = "stored_h"
+enable = "enable"
+output = "qh"
+
+[[buf]]
+name = "out_h_prime"
+input = "shifted_h"
+output = "qh_prime"
+# From VOH and VOL at QH′'s test currents.
+rhigh = "table(V(vcc, gnd), 2, (2 - 1.998) / 20u, 4.5, (4.5 - 4.3) / 4m, 6, (6 - 5.8) / 5.2m)"
+rlow = "table(V(vcc, gnd), 2, 0.002 / 20u, 4.5, 0.17 / 4m, 6, 0.15 / 5.2m)"

@@ -1,0 +1,179 @@
+# 74HC112: dual JK flip-flops with preset and clear, negative-edge triggered,
+# high-speed CMOS.
+#
+# Typical values at 25 °C from TI's SN74HC112 datasheet, SCLS099I (December 1982,
+# revised September 2024), typed in by hand; links in datasheets.md:
+#
+# - tpd (CLK to Q or Q̅): 56 ns at 2 V, 16 ns at 4.5 V, 13 ns at 6 V.
+# - tpd (PRE̅ or CLR̅ to Q or Q̅): 54, 16 and 13 ns.
+# - tt (transition time, 10 % to 90 %): 29, 9 and 8 ns.
+# - VOH: 1.998 V at -20 µA (2 V), 4.3 V at -4 mA (4.5 V), 5.8 V at -5.2 mA (6 V).
+# - VOL: 0.002 V at 20 µA (2 V), 0.17 V at 4 mA (4.5 V), 0.15 V at 5.2 mA (6 V).
+# - VIH and VIL: as the 74HC00's; the inputs switch at half the supply.
+#
+# Its function table, for each flip-flop:
+#
+#   PRE̅  CLR̅  CLK  J  K  | Q    Q̅
+#   L    H    X    X  X  | H    L
+#   H    L    X    X  X  | L    H
+#   L    L    X    X  X  | H    H     (does not persist when PRE̅ or CLR̅ is released)
+#   H    H    ↓    L  L  | Q0   Q̅0   (hold)
+#   H    H    ↓    H  L  | H    L
+#   H    H    ↓    L  H  | L    H
+#   H    H    ↓    H  H  | Q̅0   Q0    (toggle)
+#   H    H    H    X  X  | Q0   Q̅0
+#
+# (The datasheet's Table 7-1 prints Q̅ = H in the first row; the logic diagram and the
+# description give a preset Q̅ low.)
+#
+# Each flip-flop is a D flip-flop with no delay, clocked by CLK through an inverter (on
+# its falling edge), set and cleared by PRE̅ and CLR̅ through two more; its D is the
+# next state, J·Q̅ + K̅·Q, an expression with no delay. While PRE̅ and CLR̅ are both low
+# it holds, and its outputs go through two expressions that are high then, as the
+# 74HC74's do; they carry the delay from PRE̅ or CLR̅, and the clock's inverter adds the
+# difference, 2 ns at 2 V (0 at 4.5 and 6 V), so that CLK reaches Q in the datasheet's
+# time. J and K are read at the clock's edge (plus that difference). When PRE̅ and CLR̅
+# are released together, Q keeps what it had before.
+#
+# Values are interpolated linearly between 2, 4.5 and 6 V. The delays are measured into
+# the datasheet's 50 pF test load, which the timing includes.
+#
+# Not modeled: setup and hold times, minimum pulse widths and fmax; input capacitance
+# (3 pF); supply current (ICC, Cpd). Both flip-flops start with Q low.
+#
+# The pins are in the order of the IC's pin numbers:
+#
+#   X1 1clk 1k 1j 1pre 1q 1qbar 2qbar 0 2q 2pre 2j 2k 2clk 2clr 1clr vcc 74hc112
+
+format = 1
+
+[component]
+name = "74hc112"
+description = "Dual JK flip-flops with preset and clear, negative-edge triggered, high-speed CMOS (2 V to 6 V)"
+pins = [
+    "clk1", "k1", "j1", "pre1_n", "q1", "q1_n", "q2_n", "gnd",
+    "q2", "pre2_n", "j2", "k2", "clk2", "clr2_n", "clr1_n", "vcc",
+]
+nodes = [
+    "clock1", "set1", "reset1", "next1", "state1",
+    "clock2", "set2", "reset2", "next2", "state2",
+]
+
+[logic]
+supply = "vcc"
+ground = "gnd"
+threshold = 0.5
+# PRE̅ or CLR̅ to Q or Q̅.
+tpd = "table(V(vcc, gnd), 2, 54n, 4.5, 16n, 6, 13n)"
+tt = "table(V(vcc, gnd), 2, 29n, 4.5, 9n, 6, 8n)"
+# From VOH and VOL at their test currents.
+rhigh = "table(V(vcc, gnd), 2, (2 - 1.998) / 20u, 4.5, (4.5 - 4.3) / 4m, 6, (6 - 5.8) / 5.2m)"
+rlow = "table(V(vcc, gnd), 2, 0.002 / 20u, 4.5, 0.17 / 4m, 6, 0.15 / 5.2m)"
+
+# Flip-flop 1.
+
+[[inv]]
+name = "clock_in1"
+input = "clk1"
+output = "clock1"
+# CLK to Q, less PRE̅ or CLR̅ to Q.
+tpd = "table(V(vcc, gnd), 2, 56n - 54n, 4.5, 16n - 16n, 6, 13n - 13n)"
+tt = 0
+
+[[inv]]
+name = "preset_in1"
+input = "pre1_n"
+output = "set1"
+tpd = 0
+tt = 0
+
+[[inv]]
+name = "clear_in1"
+input = "clr1_n"
+output = "reset1"
+tpd = 0
+tt = 0
+
+[[expression]]
+name = "next_state1"
+inputs = ["j1", "k1", "state1"]
+output = "next1"
+formula = "j1 & !state1 | !k1 & state1"
+tpd = 0
+tt = 0
+
+[[dflop]]
+name = "flop1"
+d = "next1"
+clk = "clock1"
+pre = "set1"
+clr = "reset1"
+q = "state1"
+tpd = 0
+tt = 0
+
+[[expression]]
+name = "out_q1"
+inputs = ["state1", "pre1_n", "clr1_n"]
+output = "q1"
+formula = "state1 | !pre1_n & !clr1_n"
+
+[[expression]]
+name = "out_q1_n"
+inputs = ["state1", "pre1_n", "clr1_n"]
+output = "q1_n"
+formula = "!state1 | !pre1_n & !clr1_n"
+
+# Flip-flop 2.
+
+[[inv]]
+name = "clock_in2"
+input = "clk2"
+output = "clock2"
+# CLK to Q, less PRE̅ or CLR̅ to Q.
+tpd = "table(V(vcc, gnd), 2, 56n - 54n, 4.5, 16n - 16n, 6, 13n - 13n)"
+tt = 0
+
+[[inv]]
+name = "preset_in2"
+input = "pre2_n"
+output = "set2"
+tpd = 0
+tt = 0
+
+[[inv]]
+name = "clear_in2"
+input = "clr2_n"
+output = "reset2"
+tpd = 0
+tt = 0
+
+[[expression]]
+name = "next_state2"
+inputs = ["j2", "k2", "state2"]
+output = "next2"
+formula = "j2 & !state2 | !k2 & state2"
+tpd = 0
+tt = 0
+
+[[dflop]]
+name = "flop2"
+d = "next2"
+clk = "clock2"
+pre = "set2"
+clr = "reset2"
+q = "state2"
+tpd = 0
+tt = 0
+
+[[expression]]
+name = "out_q2"
+inputs = ["state2", "pre2_n", "clr2_n"]
+output = "q2"
+formula = "state2 | !pre2_n & !clr2_n"
+
+[[expression]]
+name = "out_q2_n"
+inputs = ["state2", "pre2_n", "clr2_n"]
+output = "q2_n"
+formula = "!state2 | !pre2_n & !clr2_n"

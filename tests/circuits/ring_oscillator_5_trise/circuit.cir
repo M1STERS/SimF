@@ -1,0 +1,11 @@
+* Ring oscillator of five stages with ramps: a NAND whose second input is an enable, and four inverters,
+* Td = 10 ns and Trise = Tfall = 4 ns. Each stage's ramp reaches the next one's threshold halfway, so a stage
+* takes 12 ns and the period is 120 ns once the enable rises at 50 ns.
+Ven en 0 PWL(0 0 50n 0 51n 5)
+A1 en n5 0 0 0 n1 0 0 AND Vhigh=5 Td=10n Trise=4n
+A2 n1 0 0 0 0 n2 0 0 BUF Vhigh=5 Td=10n Trise=4n
+A3 n2 0 0 0 0 n3 0 0 BUF Vhigh=5 Td=10n Trise=4n
+A4 n3 0 0 0 0 n4 0 0 BUF Vhigh=5 Td=10n Trise=4n
+A5 n4 0 0 0 0 n5 0 0 BUF Vhigh=5 Td=10n Trise=4n
+.tran 0 450n 0 0.1n
+.end

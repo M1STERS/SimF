@@ -1,0 +1,56 @@
+# 74HC08: quadruple 2-input AND gates, high-speed CMOS.
+#
+# Typical values at 25 °C from TI's SN74HC08 datasheet, SCLS081J (December 1982,
+# revised February 2025), typed in by hand; links in datasheets.md:
+#
+# - tpd (A or B to Y): 50 ns at 2 V, 10 ns at 4.5 V, 8 ns at 6 V.
+# - tt (transition time, 10 % to 90 %): 38, 8 and 6 ns.
+# - VOH: 1.998 V at -20 µA (2 V), 4.3 V at -4 mA (4.5 V), 5.8 V at -5.2 mA (6 V).
+# - VOL: 0.002 V at 20 µA (2 V), 0.17 V at 4 mA (4.5 V), 0.15 V at 5.2 mA (6 V).
+# - VIH and VIL: as the 74HC00's; the inputs switch at half the supply.
+#
+# Values are interpolated linearly between 2, 4.5 and 6 V. The delays are measured into
+# the datasheet's 50 pF test load, which the timing includes.
+#
+# Not modeled: input capacitance (3 pF), supply current (ICC, Cpd).
+#
+# The pins are in the order of the IC's pin numbers:
+#
+#   X1 1a 1b 1y 2a 2b 2y 0 3y 3a 3b 4y 4a 4b vcc 74hc08
+
+format = 1
+
+[component]
+name = "74hc08"
+description = "Quadruple 2-input AND gates, high-speed CMOS (2 V to 6 V)"
+pins = ["a1", "b1", "y1", "a2", "b2", "y2", "gnd", "y3", "a3", "b3", "y4", "a4", "b4", "vcc"]
+
+[logic]
+supply = "vcc"
+ground = "gnd"
+threshold = 0.5
+tpd = "table(V(vcc, gnd), 2, 50n, 4.5, 10n, 6, 8n)"
+tt = "table(V(vcc, gnd), 2, 38n, 4.5, 8n, 6, 6n)"
+# From VOH and VOL at their test currents.
+rhigh = "table(V(vcc, gnd), 2, (2 - 1.998) / 20u, 4.5, (4.5 - 4.3) / 4m, 6, (6 - 5.8) / 5.2m)"
+rlow = "table(V(vcc, gnd), 2, 0.002 / 20u, 4.5, 0.17 / 4m, 6, 0.15 / 5.2m)"
+
+[[and]]
+name = "gate1"
+inputs = ["a1", "b1"]
+output = "y1"
+
+[[and]]
+name = "gate2"
+inputs = ["a2", "b2"]
+output = "y2"
+
+[[and]]
+name = "gate3"
+inputs = ["a3", "b3"]
+output = "y3"
+
+[[and]]
+name = "gate4"
+inputs = ["a4", "b4"]
+output = "y4"

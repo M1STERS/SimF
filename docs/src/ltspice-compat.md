@@ -177,6 +177,7 @@ Runs use LTspice's idiom, `.step param run 1 N 1`.
 | PULSE `Tperiod` missing or 0 | A single pulse | A single pulse within the analysis (SPICE3's period is `tstop`) |
 | Rise + width + fall longer than `Tperiod` | Not measured | Each cycle is cut off where the next starts, as in SPICE3 |
 | SIN with fewer than 3 values, EXP with fewer than 6 | Not measured | SPICE3 defaults: SIN frequency `1/tstop`; EXP `Tau1` = `Tau2` = step, `Td2` = `Td1` + step |
+| `SINE(...)`, LTspice's other name for `SIN(...)` | Accepted | Not yet: an error that names it |
 
 ## AC analysis
 
@@ -228,6 +229,45 @@ values are to travel in SimF's own results format, which is planned.
 | First point after a ramp corner, `method=gear` | Gear keeps its history across the corner: a capacitor current overshoots at the first point | One Backward-Euler step after every corner |
 | The first time step | `1e-5·tmax`, then doubling | SPICE3's: `min(tstop/100, tstep)/10`, at most `tmax`, a tenth of `tstop/50` and of the gap to the first breakpoint, divided by 10 (see [Architecture](architecture.md#transient-analysis)) |
 | Step size where a current rises steeply (a rectifier diode turning on) | Smaller steps than SPICE3's truncation-error rule allows | SPICE3's truncation-error rule (`CKTterr`) |
+
+## Digital parts (`A` devices)
+
+LTspice's digital parts are its proprietary `A` devices. SimF reads their netlist
+lines into its own event-driven engine (see
+[Architecture](architecture.md#digital-engine)), joined to the analog circuit by
+bridges (see [Architecture](architecture.md#analogdigital-bridges)).
+
+| Situation | LTspice | SimF |
+| --- | --- | --- |
+| `Annn n1 ... n8 model`: inputs 1–5, /Q 6, Q 7, common 8; a pin tied to the common is unused | Documented | The same. An input on a 0 V source, a node other than the common, is a used input that is false |
+| The models `INV`, `NAND`, `NOR`, `XNOR`, `SCHMTBUF`, `SCHMTINV` | Names of symbols, not models: a netlist that uses them is an error ("Expected valid special function name") | Rejected, naming the model and pin to use: `BUF`, `AND`, `OR`, `XOR` or `SCHMITT`, with the output on pin 6 (or 7) |
+| `DFLOP` pin 2; `SRFLOP` pins 3–5; `SCHMITT` pins 2–5 | Not documented | Must be tied to the common: anything else is an error |
+| `COUNTER`, `PHASEDET` | Not documented | Rejected: matching them would mean copying undocumented behavior |
+| `VARISTOR`, `MODULATE`, the `OTA` family, `DIFFSCHMITT` | Analog special functions | Rejected: not supported yet |
+| `SCHMITT` without `Vt` or `Vh` | Not documented: trips at (Vhigh+Vlow)/2 ± 2.5 % of Vhigh−Vlow | The same defaults |
+| `Vt` or `Vh` on a gate, `Ref` on a `SCHMITT` | Not documented | Rejected: each belongs to the other |
+| `Trise`/`Tfall` together with `Tau` | "Not both", per its documentation | Rejected |
+| `tripdt` | The largest time step across a change | Accepted with no effect: SimF finds the time of every change |
+| `ic=1` on `DFLOP` or `SRFLOP` | Not LTspice's | SimF's own: the flip-flop starts with Q high (both start low otherwise, as in LTspice) |
+| A free ring of inverters | Its operating point fails, a pseudo-transient fallback ends with every node equal, and the ring switches in phase (20 ns instead of 60 ns for three stages of 10 ns) | An error naming the loop, which asks for `.ic` on one of its nodes, an enable input or `uic`. With `uic` every output starts low and the ring runs in phase, as LTspice's fallback does; with `.ic` on one node it runs with its period of 6 `Td` |
+| When an input crosses its threshold | Noticed at a time step, so a change starts up to about a step early or late, and a vertical edge (`Trise=0`) is drawn across one step: edges are up to 1.5 steps from their exact time | Located to 1e-9 of `tstop`, and the change starts exactly `Td` later. The point at a change is followed by a very short step, so a jump is drawn vertical |
+| A change `Td` after a clock edge, or where a slow input crosses | LTspice's steps are short only near a source's corners, so away from them a change comes up to a whole `tmax` late, and parts that read each other add their lags | Exact |
+| The end of a ramp | Linear to about 95 % of the way, then an exponential approach to the level, with a time constant of a twentieth to a thirtieth of the ramp | A straight line to the level |
+| PRE and CLR both high | Not documented: the flip-flop holds, so whichever came first wins, and releasing one lets the other act | The same |
+| A `DFLOP` or `SRFLOP` at the operating point | Sits at Q low whatever its inputs, even with `Td=0`: PRE or S held high is ignored there, and acts only at t = 0+ of a transient, `Td` later | Keeps its state too (no clock edge happens at an operating point), but PRE, CLR, S and R act there, as they do on a real part |
+| Digital parts in a `.dc` sweep | A part with `Td` above 0, even 1 ps, never changes after the first point: a buffer's output stays where it was while its input sweeps across its threshold. With `Td=0`, a flip-flop has no memory: a `DFLOP`'s Q follows D while CLK is high and falls when CLK falls back, an `SRFLOP`'s Q is S while R is low. A Schmitt trigger keeps its state from point to point | Each point is reached from the one before: every part follows its inputs whatever its `Td`, a Schmitt trigger keeps its state, and a clock that rose since the last point clocks D, while a falling one does nothing |
+| CLK high at t = 0 of a transient | Not an edge, unless `uic`, where every node starts at 0 V and so the clock rises at t = 0+ | The same: with `uic` nothing settles; the watches read the initial conditions and every output starts low |
+| An AC analysis | No signal passes through a gate; its output is its level behind its output resistance | The same: each output is its conductance at the operating point (`Rhigh` or `Rlow`) to the common, with `Cout` across |
+| Gates with more than 5 inputs | An `A` line has room for 5 | `A` lines: the same. Gates in component files take up to 8 (the `74hc30` has 8) |
+| Pin currents | `I1`, `I2`, `I6`, `I7` and `I8` of every A device, whichever pins it uses (never `I3` to `I5`), flowing into the pin. | The same names and sign, only where a current can flow: `I7` and `I6` of an output on an analog node, `Cout` included, and `I8` of its part, which carries what the outputs give out. Inputs take none; an output on a digital net drives nothing |
+
+### 74HC parts
+
+LTspice ships no 74HC models: its digital library is the `A` devices. SimF's
+74HC parts are component files (see
+[Writing components](components.md#building-a-logic-ic)) built from their datasheets'
+typical values, which follow their supply pins as a CMOS IC does; an `A` device has
+fixed levels and no supply. The tests check each part against its datasheet.
 
 ## What is the same
 

@@ -1,0 +1,14 @@
+* A 4-stage shift register of A devices: four DFLOPs on one clock, each Q into the next D. Data that changes 2 ns before an edge is taken by it; 2 ns after, it waits for the next edge; a low pulse between two edges is never taken; a clear empties the register between two edges.
+* The clock rises every 100 ns from 100 ns, crossing 2.5 V at 100.5 ns.
+Vclk clk 0 PULSE(0 5 100n 1n 1n 49n 100n)
+* Taken by the edges at 100 to 1000 ns: 1 1 1 0 0 1 1, the clear, then 0 0 1.
+Vd d 0 PWL(0 0 98n 0 99n 5 202n 5 203n 0 298n 0 299n 5 398n 5 399n 0 502n 0 503n 5 602n 5 603n 0 698n 0 699n 5 798n 5 799n 0 902n 0 903n 5)
+* Clear from 720 ns to 760 ns, between two edges, while the register holds 1s.
+Vclr clr 0 PWL(0 0 720n 0 721n 5 760n 5 761n 0)
+A1 d 0 clk 0 clr 0 q1 0 DFLOP Vhigh=5 Td=5n
+A2 q1 0 clk 0 clr 0 q2 0 DFLOP Vhigh=5 Td=5n
+A3 q2 0 clk 0 clr 0 q3 0 DFLOP Vhigh=5 Td=5n
+A4 q3 0 clk 0 clr nq4 q4 0 DFLOP Vhigh=5 Td=5n
+R1 q4 0 1k
+.tran 0 1.1u 0 0.5n
+.end

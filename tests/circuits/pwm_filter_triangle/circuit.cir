@@ -1,0 +1,8 @@
+* PWM filter: a 100 kHz triangle from 0 to 5 V into a buffer whose threshold is 1.25 V gives 75 % duty;
+* an RC with a time constant of 10 us averages it to 3.75 V.
+Vtri tri 0 PULSE(0 5 0 5u 5u 1p 10u)
+A1 tri 0 0 0 0 0 pwm 0 BUF Vhigh=5 Ref=1.25
+R1 pwm out 10k
+C1 out 0 1n
+.tran 0 60u 0 10n
+.end

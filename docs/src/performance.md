@@ -76,6 +76,7 @@ size against a property it must have (see `crates/simf-bench/tests`):
 | `inverter_chain_tran` | n CMOS inverters in a row | `.tran` | 5n + 4 | MOSFETs switching one after another |
 | `ring_oscillator_tran` | A ring of n CMOS inverters, 5 periods | `.tran` | 5n + 2 | MOSFETs switching all the time |
 | `opamp_chain_ac` | n op-amp buffers (`opamp_boyle.lib`) | `.ac` | 24n + 4 | Subcircuits, `POLY` sources, complex solves |
+| `digital_chain_tran` | A clock through n digital inverters (`A` devices), 10 periods | `.tran` | 2 | The digital engine: events, with almost no analog circuit (see [The digital chain](#the-digital-chain-phase-6c)) |
 | `parse/grid` | The n×n mesh's netlist | parsing | | The netlist reader |
 | `factor/dense`, `factor/sparse`, `solve/dense`, `solve/sparse` | The nodal matrix of an n×n grid (size = unknowns) | | | The two linear solvers alone |
 | `step_scaling/threads` | 64 runs of a 20-stage inverter chain (`.step param run 1 64 1`), size = threads | `.tran` | 104 | The runs of a `.step` on 1 to 16 threads |
@@ -454,3 +455,65 @@ residual per analysis. Of the benchmark circuits, the op-amp chain is badly scal
 its operating point (one more Newton iteration, one correction), and two time points
 of the 11-stage ring oscillator were solved again with refined solves; the grid, the
 ladders, the inverter chains and the larger ring oscillators are not refined at all.
+
+## Digital edges on analog nodes (Phase 6b)
+
+An input that watches an analog node is read where the node crosses its threshold,
+located like a rule's trigger by retaking the step (see
+[Architecture](architecture.md#analogdigital-bridges)). When an output steps the node
+it drives, a node on a resistor jumps at once. That made the search slow: after the
+step, the next one was a tenth of the gap to the next breakpoint, the jump lay at its
+start, and each retake ended the step at the interpolated crossing, which shrank it by
+a constant factor only, until the limit of 10 retakes. The input was then read up to
+30 fs late (at `tstop` = 1 µs, where the target is 1 fs). So after an output jumps, the
+next step is now half the crossing tolerance, and the steps then go on as before.
+
+Measured with `--stats` on chains of 20 buffers driven by a 10 MHz clock for 1 µs, so
+400 edges, each net loaded by 1 kΩ (R) or by 1 pF (C, 1 ps with the default 1 Ω
+`Rout`):
+
+| Chain | Newton iterations before | after | Steps retaken before | after |
+| --- | ---: | ---: | ---: | ---: |
+| R, `Td` = 1 ns, step | 9,887 | 2,688 | 3,820 | 20 |
+| R, `Td` = 0, step | 2,507 | 808 | 240 | 20 |
+| C, `Td` = 1 ns, step | 11,767 | 13,207 | 5,060 | 2,740 |
+| C, `Td` = 0, step | 5,018 | 4,943 | 1,510 | 1,365 |
+| R, `Td` = 1 ns, ramps of 1 ns | 4,667 | 4,667 | 400 | 400 |
+| C, `Td` = 1 ns, ramps of 1 ns | 11,427 | 11,427 | 1,620 | 1,620 |
+| No loads: digital nets, `Td` = 1 ns, step | 2,288 | 2,688 | 20 | 20 |
+
+With resistors, the edges are read within 0.25 fs per stage instead of 28 fs, for a
+quarter of the work. With 1 pF, the curve after the step is an RC of 1 ps: before, the
+step after the change was accepted across it (its truncation error looked only at the
+points before the change) and the crossing ended up 0.3 ps late per stage, 9.3 ps after
+20 stages; now the point just after the change lets the truncation error see the
+curve, which is followed in steps of about 15 fs, and the 20 stages are within 0.04 ps,
+for 12 % more Newton iterations. A ramp, or a `Tau` approach, starts without a jump,
+and takes no extra step. A digital net that jumps takes the short step too (Phase 6c),
+so that its edge is drawn vertical as well: one more point per edge, 400 here.
+
+## The digital chain (Phase 6c)
+
+`digital_chain_tran` (`simf-bench`'s `digital_chain`) is a 50 MHz clock through n
+digital inverters with `Td` = 1 ns, for 10 clock periods plus the chain's delay: every
+net after the clock is digital, so the analog circuit is one source, 2 unknowns, and
+the time goes to the digital engine and to the results. Measured with
+`cargo xtask bench digital_chain` (criterion, 10 samples) and `--stats`:
+
+| n | Time | Time points | Per point |
+| ---: | ---: | ---: | ---: |
+| 10 | 756 µs | 1,515 | 0.50 µs |
+| 100 | 5.59 ms | 2,453 | 2.3 µs |
+| 1,000 | 281 ms | 9,832 | 29 µs |
+
+The time grows about as n² at 1,000 stages, for two reasons:
+
+- **Points.** Every change of a digital net is a breakpoint, so the steps end there,
+  and the short step after it shows it as a vertical edge; between changes the steps
+  start again from a tenth of the gap. With changes 1 ns apart along the chain, that
+  is about 8 points per nanosecond, and the run, 205 + n ns, lengthens with n.
+- **Results.** Every digital net is recorded at every time point, from its waveform:
+  9.8 million values at 1,000 stages, about 26 ns each.
+
+Recording a digital net only where it changes, and leaving out the analog steps
+between changes when nothing analog moves, would remove both; neither is done yet.

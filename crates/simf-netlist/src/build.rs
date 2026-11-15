@@ -136,6 +136,10 @@ impl Netlist {
                 })?;
         }
         for element in &self.elements {
+            // Digital parts are built together, once every analog node is known.
+            if matches!(element.kind, ElementKind::Digital(_)) {
+                continue;
+            }
             let device = self.build_device(
                 &mut circuit,
                 &element.name,
@@ -157,6 +161,7 @@ impl Netlist {
                 error,
             })?;
         }
+        crate::digital::build::build(self, &mut circuit)?;
         Ok(circuit)
     }
 
@@ -554,6 +559,9 @@ impl Netlist {
                     }
                 })?;
                 Box::new(StateSwitch::new(name, nodes, closed, *ron, *roff)?)
+            }
+            ElementKind::Digital(_) => {
+                unreachable!("digital parts are built by `digital::build`, not one by one")
             }
         })
     }

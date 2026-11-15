@@ -443,12 +443,7 @@ pub(crate) fn parse_element(line: &Line) -> Result<Element, ParseError> {
             ));
         }
         't' | 'o' | 'u' => return Err(unsupported(line, "transmission lines are")),
-        'a' => {
-            return Err(unsupported(
-                line,
-                "digital (A) devices arrive in Phase 6; they are",
-            ));
-        }
+        'a' => crate::digital::parse(line)?,
         _ => {
             return Err(ParseError::new(
                 line.number,

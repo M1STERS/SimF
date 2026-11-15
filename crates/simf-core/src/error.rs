@@ -163,6 +163,24 @@ pub enum SimError {
         /// The time of the point, in seconds; `None` outside a transient.
         time: Option<f64>,
     },
+
+    /// A part simulated by events (see [`crate::subsystem`]) cannot go on, such as
+    /// digital gates in a loop with no operating point.
+    #[error("{0}")]
+    Subsystem(String),
+
+    /// Parts simulated by events kept changing at a DC solution: each time the circuit
+    /// was solved again with their new outputs, they changed again.
+    #[error(
+        "the {subsystem} {} keep changing at the operating point: through the analog circuit between them they form a loop with no operating point, as a ring of an odd number of inverters; start it with `.ic` on one of its nodes, an enable input, or `.tran ... uic`",
+        rule_list(parts)
+    )]
+    SubsystemCycle {
+        /// What the parts are, such as `digital parts`.
+        subsystem: String,
+        /// The parts whose outputs changed in the last round.
+        parts: Vec<String>,
+    },
 }
 
 /// `a`, `a` and `b`, or `a, b and c`, each in backquotes.

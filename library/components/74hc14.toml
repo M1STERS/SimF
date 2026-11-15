@@ -1,0 +1,74 @@
+# 74HC14: hex Schmitt-trigger inverters, high-speed CMOS.
+#
+# Typical values at 25 °C from TI's SN74HC14 datasheet, SCLS085L (December 1982,
+# revised February 2025), typed in by hand; links in datasheets.md:
+#
+# - tpd (A to Y): 55 ns at 2 V, 12 ns at 4.5 V, 11 ns at 6 V.
+# - tt (transition time, 10 % to 90 %): 38, 8 and 6 ns.
+# - VT+ (positive-going threshold): 1.2 V at 2 V, 2.5 V at 4.5 V, 3.3 V at 6 V.
+# - VT- (negative-going threshold): 0.6, 1.6 and 2.0 V.
+# - VOH: 1.998 V at -20 µA (2 V), 4.3 V at -4 mA (4.5 V), 5.8 V at -5.2 mA (6 V).
+# - VOL: 0.002 V at 20 µA (2 V), 0.17 V at 4 mA (4.5 V), 0.15 V at 5.2 mA (6 V).
+#
+# The trip points are not fixed fractions of the supply (VT+ is 0.6 of it at 2 V and
+# 0.55 at 6 V): the threshold, their middle, and the hysteresis, their difference, are
+# fractions that follow the supply. An input reads high from VT+ up and low from VT- down.
+#
+# Values are interpolated linearly between 2, 4.5 and 6 V. The delays are measured into
+# the datasheet's 50 pF test load, which the timing includes; they count from the input
+# crossing its trip point.
+#
+# Not modeled: input capacitance (3 pF), supply current (ICC, Cpd).
+#
+# The pins are in the order of the IC's pin numbers:
+#
+#   X1 1a 1y 2a 2y 3a 3y 0 4y 4a 5y 5a 6y 6a vcc 74hc14
+
+format = 1
+
+[component]
+name = "74hc14"
+description = "Hex Schmitt-trigger inverters, high-speed CMOS (2 V to 6 V)"
+pins = ["a1", "y1", "a2", "y2", "a3", "y3", "gnd", "y4", "a4", "y5", "a5", "y6", "a6", "vcc"]
+
+[logic]
+supply = "vcc"
+ground = "gnd"
+# From VT+ and VT-: the middle of the two, and the width between them.
+threshold = "table(V(vcc, gnd), 2, (1.2 + 0.6) / 2 / 2, 4.5, (2.5 + 1.6) / 2 / 4.5, 6, (3.3 + 2.0) / 2 / 6)"
+hysteresis = "table(V(vcc, gnd), 2, (1.2 - 0.6) / 2, 4.5, (2.5 - 1.6) / 4.5, 6, (3.3 - 2.0) / 6)"
+tpd = "table(V(vcc, gnd), 2, 55n, 4.5, 12n, 6, 11n)"
+tt = "table(V(vcc, gnd), 2, 38n, 4.5, 8n, 6, 6n)"
+# From VOH and VOL at their test currents.
+rhigh = "table(V(vcc, gnd), 2, (2 - 1.998) / 20u, 4.5, (4.5 - 4.3) / 4m, 6, (6 - 5.8) / 5.2m)"
+rlow = "table(V(vcc, gnd), 2, 0.002 / 20u, 4.5, 0.17 / 4m, 6, 0.15 / 5.2m)"
+
+[[inv]]
+name = "gate1"
+input = "a1"
+output = "y1"
+
+[[inv]]
+name = "gate2"
+input = "a2"
+output = "y2"
+
+[[inv]]
+name = "gate3"
+input = "a3"
+output = "y3"
+
+[[inv]]
+name = "gate4"
+input = "a4"
+output = "y4"
+
+[[inv]]
+name = "gate5"
+input = "a5"
+output = "y5"
+
+[[inv]]
+name = "gate6"
+input = "a6"
+output = "y6"

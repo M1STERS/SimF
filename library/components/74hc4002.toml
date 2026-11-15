@@ -1,0 +1,49 @@
+# 74HC4002: dual 4-input NOR gates, high-speed CMOS.
+#
+# Typical values at 25 °C from Nexperia's 74HC4002 datasheet, Rev. 8 (19 March 2024),
+# typed in by hand; links in datasheets.md. (TI's CD74HC4002 gives only maximums at 2,
+# 4.5 and 6 V.)
+#
+# - tpd (nA, nB, nC or nD to nY): 30 ns at 2 V, 11 ns at 4.5 V, 9 ns at 6 V.
+# - tt (transition time, 10 % to 90 %): 19, 7 and 6 ns.
+# - VOH: 4.32 V at -4 mA (4.5 V), 5.81 V at -5.2 mA (6 V).
+# - VOL: 0.15 V at 4 mA (4.5 V), 0.16 V at 5.2 mA (6 V).
+# - At 2 V, Nexperia rounds VOH and VOL at 20 µA to 2.0 V and 0 V, which give no output
+#   resistance: there, the resistance is TI's (1.998 V and 0.002 V at 20 µA, 100 Ω).
+# - VIH and VIL: the inputs switch at half the supply, between VIL max and VIH min.
+#
+# Values are interpolated linearly between 2, 4.5 and 6 V. The delays are measured into
+# the datasheet's 50 pF test load, which the timing includes.
+#
+# Not modeled: input capacitance (3.5 pF), supply current (ICC, Cpd).
+#
+# The pins are in the order of the IC's pin numbers; pins 6 and 8 are not connected:
+#
+#   X1 1y 1a 1b 1c 1d nc1 0 nc2 2a 2b 2c 2d 2y vcc 74hc4002
+
+format = 1
+
+[component]
+name = "74hc4002"
+description = "Dual 4-input NOR gates, high-speed CMOS (2 V to 6 V)"
+pins = ["y1", "a1", "b1", "c1", "d1", "nc1", "gnd", "nc2", "a2", "b2", "c2", "d2", "y2", "vcc"]
+
+[logic]
+supply = "vcc"
+ground = "gnd"
+threshold = 0.5
+tpd = "table(V(vcc, gnd), 2, 30n, 4.5, 11n, 6, 9n)"
+tt = "table(V(vcc, gnd), 2, 19n, 4.5, 7n, 6, 6n)"
+# From VOH and VOL at their test currents (at 2 V, TI's).
+rhigh = "table(V(vcc, gnd), 2, (2 - 1.998) / 20u, 4.5, (4.5 - 4.32) / 4m, 6, (6 - 5.81) / 5.2m)"
+rlow = "table(V(vcc, gnd), 2, 0.002 / 20u, 4.5, 0.15 / 4m, 6, 0.16 / 5.2m)"
+
+[[nor]]
+name = "gate1"
+inputs = ["a1", "b1", "c1", "d1"]
+output = "y1"
+
+[[nor]]
+name = "gate2"
+inputs = ["a2", "b2", "c2", "d2"]
+output = "y2"

@@ -1,0 +1,16 @@
+* A JK flip-flop made of A devices: a DFLOP whose D is J and not Q, or not K and Q (two ANDs into an OR, not K from a BUF's pin 6), through set, hold, reset, toggle and an asynchronous clear
+* The clock rises every 100 ns from 100 ns; J and K change 40 ns before an edge, away from it.
+Vclk clk 0 PULSE(0 5 100n 1n 1n 49n 100n)
+* Edges: 100 set, 200 hold, 300 reset, 400 500 600 toggle, 700 hold, 800 set, 900 reset, 1000 toggle.
+Vj j 0 PWL(0 5 160n 5 161n 0 360n 0 361n 5 660n 5 661n 0 760n 0 761n 5 860n 5 861n 0 960n 0 961n 5)
+Vk k 0 PWL(0 0 260n 0 261n 5 660n 5 661n 0 860n 0 861n 5)
+* Clear from 720 ns to 760 ns, between two edges, while Q is high.
+Vclr clr 0 PWL(0 0 720n 0 721n 5 760n 5 761n 0)
+A1 j nq 0 0 0 0 jq 0 AND Vhigh=5 Td=5n
+A2 k 0 0 0 0 kb 0 0 BUF Vhigh=5 Td=5n
+A3 kb q 0 0 0 0 kq 0 AND Vhigh=5 Td=5n
+A4 jq kq 0 0 0 0 d 0 OR Vhigh=5 Td=5n
+A5 d 0 clk 0 clr nq q 0 DFLOP Vhigh=5 Td=5n
+R1 q 0 1k
+.tran 0 1.1u 0 0.5n
+.end

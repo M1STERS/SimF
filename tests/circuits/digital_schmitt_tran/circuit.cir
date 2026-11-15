@@ -1,0 +1,17 @@
+* Schmitt triggers in a transient: trip points Vt + Vh rising and Vt - Vh falling, on an analog input and
+* on a ramping digital net; the default hysteresis; and a noisy input, where a Schmitt switches once per
+* pass and a plain buffer several times.
+V1 in 0 PWL(0 0 0.5u 5 1u 0)
+A1 in 0 0 0 0 0 q 0 SCHMITT Vhigh=5 Vt=2.5 Vh=0.5
+R1 q 0 1k
+A2 in 0 0 0 0 0 qd 0 SCHMITT Vhigh=5
+* A slow buffer drives the digital net d (100 ns ramps); the Schmitt reading it switches at 3.5 V rising
+* and 1.5 V falling, 70 ns into each ramp, where a buffer would switch halfway.
+A3 in 0 0 0 0 0 d 0 BUF Vhigh=5 Td=10n Trise=100n
+A4 d 0 0 0 0 nqs qs 0 SCHMITT Vhigh=5 Vt=2.5 Vh=1 Td=5n
+* 0.4 V of 40 MHz on the ramp: no peak or trough comes within 37 mV of a threshold.
+Vn noisy in SIN(0 0.4 40Meg)
+A5 noisy 0 0 0 0 0 qn 0 SCHMITT Vhigh=5 Vt=2.5 Vh=0.5
+A6 noisy 0 0 0 0 0 qb 0 BUF Vhigh=5
+.tran 0 1u 0 0.5n
+.end
