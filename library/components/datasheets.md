@@ -253,6 +253,15 @@ the difference: 36, 13 and 10 ns; 33, 12 and 10 ns; 20, 7 and 6 ns. The pins are
 in TI's datasheet (`d0` to `d3` for Nexperia's A to D, which would clash with the
 segments `a` to `d`), with Nexperia's BI̅ (`bi_n`, TI's BL̅).
 
+## The ATmega328P
+
+Microchip's datasheet DS40002061B, *ATmega48A/PA/88A/PA/168A/PA/328/P* (09/2020), on
+microchip.com under that number, and the *AVR Instruction Set Manual* DS40002198C
+(11/2024). File: `atmega328p.toml`, which is SimF's model `atmega328p`: its values (the
+pins' drive, pull-ups and thresholds over the supply, the reset levels and times, the
+start-up times) are in `crates/simf-avr/src/electrical.rs`, each with its figure and
+page, and `fuses.rs`, each with its table.
+
 ## Not shipped yet
 
 [CD74HC7266](https://www.ti.com/lit/ds/symlink/cd74hc7266.pdf) (quadruple 2-input XNOR,

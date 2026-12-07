@@ -42,6 +42,14 @@ impl ComponentDef {
             .find(|p| p.name.eq_ignore_ascii_case(name))
     }
 
+    /// The text parameter that `value`, a value of a part's `parameters`, passes on: the
+    /// one it names, if it is the name of a text parameter. Any other value is a
+    /// formula.
+    pub fn text_parameter(&self, value: &str) -> Option<&Parameter> {
+        self.parameter(value.trim())
+            .filter(|p| p.kind == ParameterKind::Text)
+    }
+
     /// The pin or internal node `name` (in any case), as declared.
     pub fn node(&self, name: &str) -> Option<&str> {
         self.pins
@@ -74,13 +82,26 @@ pub struct Text {
     pub key: String,
 }
 
+/// What a parameter holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParameterKind {
+    /// A number: its default and the values it is given are formulas.
+    Number,
+    /// A text, such as the name of a file: its default and the values it is given are
+    /// taken as written. Formulas cannot read it; a part passes it on by naming it.
+    Text,
+}
+
 /// A parameter of the component.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Parameter {
     /// Its name, as written.
     pub name: String,
-    /// Its default: a formula of the other parameters.
-    pub default: Text,
+    /// A number or a text.
+    pub kind: ParameterKind,
+    /// Its default: for a number, a formula of the other parameters; for a text, the
+    /// text. Only a text parameter may have none: every instance must then give it.
+    pub default: Option<Text>,
     /// Its unit, for display (`ohm`, `degC`...).
     pub unit: Option<String>,
     /// The smallest value it may have.
@@ -379,10 +400,26 @@ pub enum PartKind {
         component: String,
         /// Each of its pins and the node of this component it connects to.
         connect: Vec<(String, String)>,
-        /// Values for its parameters, formulas of this component's parameters.
+        /// Values for its parameters: formulas of this component's parameters, or, for
+        /// a text parameter, the name of one of this component's text parameters
+        /// ([`ComponentDef::text_parameter`]).
         parameters: Vec<(String, Text)>,
         /// Its definition, once a [`Library`](crate::Library) has found it.
         definition: Option<Arc<ComponentDef>>,
+    },
+    /// `[[mcu]]`: a microcontroller, which runs its program in the circuit. Its model,
+    /// pins and parameters are checked when an instance is built, where the model is
+    /// known.
+    Mcu {
+        /// The model, such as `atmega328p`.
+        model: String,
+        /// The model's pins that `connect` names, each with the node of this component it
+        /// connects to. A pin it does not name connects to the pin or internal node of
+        /// the same name.
+        connect: Vec<(String, String)>,
+        /// Values for the model's parameters, as for a subcomponent's: formulas, or the
+        /// name of a text parameter of this component, whose text they pass on.
+        parameters: Vec<(String, Text)>,
     },
     /// A digital part (`[[nand]]`, `[[dflop]]`...), which follows the supply of
     /// [`ComponentDef::logic`].
@@ -419,6 +456,7 @@ impl PartKind {
             PartKind::Bjt { .. } => "a bipolar transistor",
             PartKind::Mosfet { .. } => "a MOSFET",
             PartKind::Subcomponent { .. } => "a subcomponent",
+            PartKind::Mcu { .. } => "a microcontroller",
             PartKind::Digital { kind, .. } => match kind {
                 DigitalKind::Buf => "a buffer",
                 DigitalKind::Inv => "an inverter",

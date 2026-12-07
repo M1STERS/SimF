@@ -1,0 +1,1086 @@
+//! The subsystem of a microcontroller: its pins on drivers, its inputs on watches, and
+//! the scheduler that runs its program ahead of the circuit's solver.
+
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
+
+use simf_core::elements::{DigitalDriver, Resistor};
+use simf_core::{
+    AcSolution, Complex64, DriverOutput, NodeId, Segment, Settling, SimError, Solution, Subsystem,
+    Watch,
+};
+
+use crate::wiring::{Delay, ElectricalAt, Input, Probe};
+use crate::{Change, Drive, Electrical, Mcu, Ticks, Wiring};
+
+/// The conductance of a pin that drives nothing: 1 TΩ, as the digital parts' floating
+/// outputs, so that its node keeps a DC path.
+pub const FLOATING: f64 = 1e-12;
+
+/// A comparison ([`Input::Compare`]) changes only once the difference of its voltages
+/// passes ±1 µV: two nodes at the same voltage (two floating pins, say) differ by the
+/// solver's rounding, which would make an ideal comparison change at every step.
+pub const COMPARE_BAND: f64 = 1e-6;
+
+/// How much a sampled conductance must change, relatively, to count as a change: at a DC
+/// solution the circuit is then solved again.
+const RESAMPLE_TOLERANCE: f64 = 1e-9;
+
+/// A time within this fraction of a tick of it (relatively, past one tick) is that tick:
+/// the rounding of the time points, which is about 1e-16 of the time.
+const TICK_ROUNDING: f64 = 1e-12;
+
+/// A time for a message: `seconds` to 12 significant digits, so that a tick's time reads
+/// as it is (2e-5, not 1.9999999999999998e-5) and a tick at 20 MHz over a minute still
+/// shows.
+fn readable(seconds: f64) -> f64 {
+    format!("{seconds:.11e}").parse().unwrap_or(seconds)
+}
+
+/// How far the processor runs ahead of the circuit's solver.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Speculation {
+    /// Never past the solver: each instruction runs once the solver has reached its
+    /// start, so the solver steps at every instruction (and at the wake of a sleep that
+    /// the inputs given foretell). Much slower; for checking the other mode.
+    Off,
+    /// Ahead to the end of the solver's next step, to the first change of a pin, or to
+    /// `horizon` ticks past the solver's time, whichever is first, with a snapshot
+    /// every `snapshot` ticks; an input that changes at a tick it has passed sends it
+    /// back to the last snapshot before that tick. While it waits (asleep, or held in
+    /// reset), it goes to its wake or the step's end, with neither: the horizon then
+    /// counts from where it waited.
+    Ahead {
+        /// The ticks between snapshots.
+        snapshot: Ticks,
+        /// The furthest it runs past the solver's time, in ticks.
+        horizon: Ticks,
+    },
+}
+
+impl Speculation {
+    /// Snapshots every 2¹⁶ clock cycles of `cycle` ticks, at most 2²⁰ cycles ahead.
+    pub fn default_for(cycle: Ticks) -> Self {
+        Speculation::Ahead {
+            snapshot: cycle << 16,
+            horizon: cycle << 20,
+        }
+    }
+}
+
+/// What a microcontroller's scheduler did in the last analysis: the counts, and, when
+/// recording, the changes it made and the inputs it was given.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Activity {
+    /// Whether `changes` and `inputs` are recorded ([`McuSystem::recording`]).
+    pub record: bool,
+    /// The pins' changes of drive, as made, in time order.
+    pub changes: Vec<Change>,
+    /// The inputs' changes, as given: tick, input, level.
+    pub inputs: Vec<(Ticks, usize, bool)>,
+    /// Inputs that changed at or after the earliest tick the processor had not read,
+    /// running ahead: no rollback.
+    pub inputs_ahead: usize,
+    /// Rollbacks to the oldest snapshot, the one at or before the solver's time.
+    pub rollbacks_to_base: usize,
+    /// Rollbacks to a later snapshot.
+    pub rollbacks_to_snapshot: usize,
+    /// Snapshots taken.
+    pub snapshots: usize,
+    /// Runs ahead that stopped at the horizon.
+    pub horizon_stops: usize,
+    /// Errors found ahead that a rollback cleared (running again may find them again).
+    pub undone_errors: usize,
+    /// Changes made after the solver had passed their time: it accepted a point after
+    /// them, as when a crossing could not be located finely enough. None in the tests.
+    pub late_changes: usize,
+    /// Inputs given at a tick before the earliest that can still take them (without
+    /// speculation, one the processor has read; running ahead, one before the solver's
+    /// last time): read late, from there.
+    pub late_inputs: usize,
+    /// The most snapshots held at once.
+    pub most_held: usize,
+    /// The ticks of running that rollbacks threw away: from each restored snapshot to
+    /// where the processor had run.
+    pub replayed: Ticks,
+    /// Samples given to the processor (again after a rollback that needs them again).
+    pub samples: usize,
+    /// Samples whose instant the solver had passed without a time point there: read off
+    /// the straight line between the time points around it.
+    pub late_samples: usize,
+}
+
+/// A domain and what its supply now sets.
+struct DomainState {
+    /// The index of its supply in the sampled voltages.
+    supply: usize,
+    electrical: ElectricalAt,
+    now: Electrical,
+    /// Its supply's voltage at the last sample.
+    volts: f64,
+}
+
+impl std::fmt::Debug for DomainState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DomainState")
+            .field("supply", &self.supply)
+            .field("now", &self.now)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A microcontroller in a circuit, as a [`Subsystem`]: its pins switch drivers supplied
+/// by their domains, its inputs read watches, and a scheduler runs its program ahead of
+/// the solver (see [`Speculation`]).
+///
+/// At a DC solution (`.op`, `.dc`, `.ac`, and a transient's operating point) it is held
+/// in reset: it does not run, and its pins drive what they drive at reset. A transient
+/// starts it at time 0 from what its inputs read there.
+#[derive(Debug)]
+pub struct McuSystem<M: Mcu> {
+    name: String,
+    /// The processor as it starts.
+    pristine: M,
+    /// The processor running.
+    mcu: M,
+    speculation: Speculation,
+    tick: f64,
+    resolution: f64,
+    ground: NodeId,
+    watches: Vec<Watch>,
+    /// The input each watch reads, and the domain whose thresholds it takes, if any.
+    watch_inputs: Vec<(usize, Option<usize>)>,
+    /// Each watch's delay, if any: what it reads changes that long after the crossing.
+    watch_delays: Vec<Option<Delay>>,
+    /// The index in the sampled voltages of each node of [`Wiring::analog`].
+    analog: Vec<usize>,
+    /// The analog nodes that are neither a pin's nor a supply's nor the ground: each
+    /// gets a floating pin's 1 TΩ to the ground ([`McuSystem::leaks`]).
+    leaky: Vec<NodeId>,
+    /// The analog nodes' voltages at the last sample, until the solver's time is known.
+    latest: Option<Vec<f64>>,
+    /// The analog nodes' voltages at the solver's time points, oldest first: from the
+    /// last one at or before what a snapshot may still need on.
+    history: VecDeque<(f64, Vec<f64>)>,
+    driver_outputs: Vec<DriverOutput>,
+    /// Each pin's node and domain.
+    pins: Vec<(NodeId, usize)>,
+    /// Each domain's device and supply node.
+    devices: Vec<(String, NodeId)>,
+    domains: Vec<DomainState>,
+    supplies: Vec<(NodeId, NodeId)>,
+    changes: Vec<(usize, Segment)>,
+    activity: Arc<Mutex<Activity>>,
+    /// Snapshots of the processor, oldest first, each with how many of `given` it had
+    /// and how many events it had found: the first is at or before the solver's time.
+    snapshots: Vec<(M, usize, u64)>,
+    /// The inputs given since the first snapshot: tick, input, level.
+    given: Vec<(Ticks, usize, bool)>,
+    /// The changes found ahead and not made yet, in time order.
+    pending: VecDeque<Change>,
+    /// The solver's time, in ticks: the changes up to it are made.
+    committed: Ticks,
+    /// Where running ahead stopped at the horizon: the limit it reached.
+    horizon_stop: Option<Ticks>,
+    /// Where the processor last waited (asleep, or held in reset): the horizon counts
+    /// from there or from the solver's time, whichever is later.
+    woke: Ticks,
+    /// An error found ahead, at the tick of the instruction that failed.
+    failed: Option<(Ticks, String)>,
+    found: Vec<Change>,
+    /// The warnings found ahead and not given yet, in time order; scratch space for
+    /// them; and those given, for the simulation.
+    pending_warnings: VecDeque<(Ticks, String)>,
+    found_warnings: Vec<(Ticks, String)>,
+    warnings: Vec<String>,
+    /// The solver's time at the end of the last advance: the warnings up to it are
+    /// given. None before the first.
+    delivered: Option<Ticks>,
+    /// The events found and not given yet, in time order, each with its number: the
+    /// order in which the processor found it, counted from the start. A peripheral may
+    /// find an event after its time (brought up to date late), so the events are told
+    /// apart by number, not time: a rollback finds those numbered from its snapshot's
+    /// count on again.
+    pending_events: VecDeque<(u64, Ticks, String)>,
+    found_events: Vec<(Ticks, String)>,
+    /// The events given, for the simulation: (time, the processor's name and words).
+    events: Vec<(f64, String)>,
+    /// The number of the next event the processor finds.
+    events_found: u64,
+    /// The numbers of the events given that a rollback may find again (from the first
+    /// snapshot's count on).
+    events_given: Vec<u64>,
+}
+
+impl<M: Mcu> McuSystem<M> {
+    /// `mcu`, as it starts, wired into a circuit by `wiring`, running ahead as
+    /// [`Speculation::default_for`] its clock.
+    pub fn new(mcu: M, wiring: Wiring) -> Result<Self, SimError> {
+        let invalid = |reason: String| SimError::InvalidParameter {
+            device: wiring.name.clone(),
+            reason,
+        };
+        if wiring.pins.len() != mcu.pins() {
+            return Err(invalid(format!(
+                "it has {} pins, but {} are wired",
+                mcu.pins(),
+                wiring.pins.len()
+            )));
+        }
+        if wiring.inputs.len() != mcu.inputs() {
+            return Err(invalid(format!(
+                "it has {} inputs, but {} are wired",
+                mcu.inputs(),
+                wiring.inputs.len()
+            )));
+        }
+        if let Some(&(_, d)) = wiring
+            .pins
+            .iter()
+            .find(|&&(_, d)| d >= wiring.domains.len())
+        {
+            return Err(invalid(format!(
+                "a pin is in domain {d}, which does not exist"
+            )));
+        }
+        let tick = mcu.tick();
+        if !(tick.is_finite() && tick > 0.0) || mcu.cycle() == 0 {
+            return Err(invalid(format!(
+                "its tick must be a positive time, got {tick} s, and its clock period at least one tick"
+            )));
+        }
+        let mut supplies: Vec<(NodeId, NodeId)> = Vec::new();
+        let domains: Vec<DomainState> = wiring
+            .domains
+            .iter()
+            .map(|d| {
+                let pair = (d.supply, wiring.ground);
+                let supply = match supplies.iter().position(|&s| s == pair) {
+                    Some(k) => k,
+                    None => {
+                        supplies.push(pair);
+                        supplies.len() - 1
+                    }
+                };
+                DomainState {
+                    supply,
+                    electrical: Arc::clone(&d.electrical),
+                    now: (d.electrical)(0.0),
+                    volts: 0.0,
+                }
+            })
+            .collect();
+        // Each analog node has its own place, after the domains' supplies.
+        let analog = wiring
+            .analog
+            .iter()
+            .map(|&node| {
+                supplies.push((node, wiring.ground));
+                supplies.len() - 1
+            })
+            .collect();
+        let mut leaky: Vec<NodeId> = Vec::new();
+        for &node in &wiring.analog {
+            let known = node == wiring.ground
+                || wiring.pins.iter().any(|&(n, _)| n == node)
+                || wiring.domains.iter().any(|d| d.supply == node)
+                || leaky.contains(&node);
+            if !known {
+                leaky.push(node);
+            }
+        }
+        let mut watches = Vec::new();
+        let mut watch_inputs = Vec::new();
+        let mut watch_delays = Vec::new();
+        for (k, input) in wiring.inputs.iter().enumerate() {
+            let Some(input) = input else { continue };
+            let mut delay = None;
+            let (watch, domain) = match *input {
+                Input::Pin(pin) => {
+                    let Some(&(node, domain)) = wiring.pins.get(pin) else {
+                        return Err(invalid(format!(
+                            "input {k} reads pin {pin}, which it does not have"
+                        )));
+                    };
+                    // As at 0 V until the first sample, which every analysis takes
+                    // before it reads a watch.
+                    let now = domains[domain].now;
+                    let watch = Watch {
+                        p: node,
+                        n: wiring.ground,
+                        supply: Some(wiring.domains[domain].supply),
+                        rising: now.rising,
+                        falling: now.falling,
+                    };
+                    (watch, Some(domain))
+                }
+                Input::Level {
+                    node,
+                    rising,
+                    falling,
+                } => {
+                    let watch = Watch {
+                        p: node,
+                        n: wiring.ground,
+                        supply: None,
+                        rising,
+                        falling,
+                    };
+                    (watch, None)
+                }
+                Input::Compare {
+                    plus,
+                    minus,
+                    delay: d,
+                } => {
+                    // V(p) - V(n) against a threshold: plus - minus against 0, with a
+                    // fixed side moved into the threshold.
+                    let ground = wiring.ground;
+                    let (p, n, threshold) = match (plus, minus) {
+                        (Probe::Node(a), Probe::Node(b)) => (a, b, 0.0),
+                        (Probe::Node(a), Probe::Volts(v)) => (a, ground, v),
+                        (Probe::Volts(v), Probe::Node(b)) => (ground, b, -v),
+                        (Probe::Volts(_), Probe::Volts(_)) => {
+                            return Err(invalid(format!(
+                                "input {k} compares two fixed voltages: one side must be a node"
+                            )));
+                        }
+                    };
+                    if let Some(d) = d {
+                        if d.domain >= wiring.domains.len() {
+                            return Err(invalid(format!(
+                                "input {k}'s delay follows domain {}, which does not exist",
+                                d.domain
+                            )));
+                        }
+                        let [(low, _), (high, _)] = d.points;
+                        if low.partial_cmp(&high) != Some(std::cmp::Ordering::Less) {
+                            return Err(invalid(format!(
+                                "input {k}'s delay must give its points the lower voltage first"
+                            )));
+                        }
+                    }
+                    delay = d;
+                    let watch = Watch {
+                        p,
+                        n,
+                        supply: None,
+                        rising: threshold + COMPARE_BAND,
+                        falling: threshold - COMPARE_BAND,
+                    };
+                    (watch, None)
+                }
+            };
+            watches.push(watch);
+            watch_inputs.push((k, domain));
+            watch_delays.push(delay);
+        }
+        let mut counts = vec![0; wiring.domains.len()];
+        let driver_outputs = wiring
+            .pins
+            .iter()
+            .map(|&(_, d)| {
+                counts[d] += 1;
+                DriverOutput {
+                    device: wiring.domains[d].device.clone(),
+                    output: counts[d] - 1,
+                }
+            })
+            .collect();
+        let resolution = tick * mcu.cycle() as f64 / 4.0;
+        Ok(Self {
+            name: wiring.name,
+            speculation: Speculation::default_for(mcu.cycle()),
+            mcu: mcu.clone(),
+            pristine: mcu,
+            tick,
+            resolution,
+            ground: wiring.ground,
+            watches,
+            watch_inputs,
+            watch_delays,
+            analog,
+            leaky,
+            latest: None,
+            history: VecDeque::new(),
+            driver_outputs,
+            pins: wiring.pins.clone(),
+            devices: wiring
+                .domains
+                .iter()
+                .map(|d| (d.device.clone(), d.supply))
+                .collect(),
+            domains,
+            supplies,
+            changes: Vec::new(),
+            activity: Arc::new(Mutex::new(Activity::default())),
+            snapshots: Vec::new(),
+            given: Vec::new(),
+            pending: VecDeque::new(),
+            committed: 0,
+            horizon_stop: None,
+            woke: 0,
+            failed: None,
+            found: Vec::new(),
+            pending_warnings: VecDeque::new(),
+            found_warnings: Vec::new(),
+            warnings: Vec::new(),
+            delivered: None,
+            pending_events: VecDeque::new(),
+            found_events: Vec::new(),
+            events: Vec::new(),
+            events_found: 0,
+            events_given: Vec::new(),
+        })
+    }
+
+    /// Runs ahead as `speculation` says instead.
+    ///
+    /// # Panics
+    /// If its snapshots or its horizon are 0 ticks apart.
+    pub fn with_speculation(mut self, speculation: Speculation) -> Self {
+        if let Speculation::Ahead { snapshot, horizon } = speculation {
+            assert!(
+                snapshot > 0 && horizon > 0,
+                "snapshots and the horizon must be at least a tick apart"
+            );
+        }
+        self.speculation = speculation;
+        self
+    }
+
+    /// Records the changes it makes and the inputs it is given in its
+    /// [`activity`](Self::activity).
+    pub fn recording(self) -> Self {
+        self.activity.lock().unwrap().record = true;
+        self
+    }
+
+    /// What its scheduler did in the last analysis, shared: it stays readable once the
+    /// subsystem is in a circuit.
+    pub fn activity(&self) -> Arc<Mutex<Activity>> {
+        Arc::clone(&self.activity)
+    }
+
+    /// The driver devices of its pins, one per domain, to add to the circuit with it:
+    /// CMOS stages supplied by their domain's supply, against its ground.
+    pub fn devices(&self) -> Result<Vec<DigitalDriver>, SimError> {
+        let mut devices: Vec<DigitalDriver> = self
+            .devices
+            .iter()
+            .map(|(name, supply)| {
+                DigitalDriver::new(name.clone(), self.ground).supplied_by(*supply)
+            })
+            .collect();
+        for &(node, domain) in &self.pins {
+            devices[domain].add_output(node, 0.0)?;
+        }
+        Ok(devices)
+    }
+
+    /// The resistors to add to the circuit with it: 1 TΩ from each analog node that is
+    /// not a pin's or a supply's (an ADC's external reference, say) to its ground, as a
+    /// floating pin has, so that a node only on it keeps a DC path.
+    pub fn leaks(&self) -> Result<Vec<Resistor>, SimError> {
+        self.leaky
+            .iter()
+            .enumerate()
+            .map(|(k, &node)| {
+                Resistor::new(
+                    format!("{} analog {k}", self.name),
+                    node,
+                    self.ground,
+                    1.0 / FLOATING,
+                )
+            })
+            .collect()
+    }
+
+    /// The segment of a pin that drives `drive` from `start` on, with its domain's
+    /// values now.
+    fn segment(&self, pin: usize, drive: Drive, start: f64) -> Segment {
+        let e = self.domains[self.pins[pin].1].now;
+        let (level, conductance) = match drive {
+            Drive::High => (1.0, 1.0 / e.rhigh),
+            Drive::Low => (0.0, 1.0 / e.rlow),
+            Drive::Input { pull_up: true } => (1.0, 1.0 / e.pull_up),
+            Drive::Input { pull_up: false } => (0.0, FLOATING),
+        };
+        Segment {
+            start,
+            from: level,
+            to: level,
+            duration: 0.0,
+            tau: 0.0,
+            conductance,
+        }
+    }
+
+    /// Puts the processor back as it starts, with nothing run ahead.
+    fn rewind(&mut self) {
+        self.mcu = self.pristine.clone();
+        self.snapshots.clear();
+        self.given.clear();
+        self.pending.clear();
+        self.committed = 0;
+        self.horizon_stop = None;
+        self.woke = 0;
+        self.failed = None;
+        self.pending_warnings.clear();
+        self.warnings.clear();
+        self.delivered = None;
+        self.pending_events.clear();
+        self.events.clear();
+        self.events_found = 0;
+        self.events_given.clear();
+        self.history.clear();
+    }
+
+    /// Puts the processor back as it starts, with each watched input reading what its
+    /// watch reads (`inputs`), from before the start, and every pin's drive constant
+    /// from time 0. The analog nodes' last sample is their voltages at time 0.
+    fn restart(&mut self, inputs: &[bool]) {
+        self.rewind();
+        if let Some(values) = self.latest.take() {
+            self.history.push_back((0.0, values));
+        }
+        for (&(input, _), &high) in self.watch_inputs.iter().zip(inputs) {
+            self.mcu.set_initial_input(input, high);
+        }
+        self.snapshots.push((self.mcu.clone(), 0, 0));
+        for pin in 0..self.pins.len() {
+            let segment = self.segment(pin, self.mcu.drive(pin), 0.0);
+            self.changes.push((pin, segment));
+        }
+    }
+
+    /// The time of `ticks`, in seconds.
+    fn seconds(&self, ticks: Ticks) -> f64 {
+        ticks as f64 * self.tick
+    }
+
+    /// The tick of `time`: the first at or after it (`up`), or the last at or before it.
+    /// A time within rounding of a tick is that tick.
+    fn ticks(&self, time: f64, up: bool) -> Ticks {
+        let x = (time / self.tick).max(0.0);
+        let nearest = x.round();
+        if (x - nearest).abs() <= TICK_ROUNDING * x.max(1.0) {
+            nearest as Ticks
+        } else if up {
+            x.ceil() as Ticks
+        } else {
+            x.floor() as Ticks
+        }
+    }
+
+    /// Runs the processor from where it is up to `until` (the instructions that start
+    /// before it), its next change, or an error, whichever comes first, with a snapshot
+    /// every so many ticks; ahead of the solver (`ahead`), also no further than the
+    /// horizon past the solver's time, and with a snapshot where it starts, so that a
+    /// rollback replays about one step of the solver.
+    ///
+    /// While the processor waits (asleep, or held in reset: its next step is not now),
+    /// running is cheap and so is running again: it goes to its known wake or to
+    /// `until`, with no horizon and no snapshots on the way, and the horizon then counts
+    /// from where it waited.
+    fn run_ahead(&mut self, until: Ticks, ahead: bool) {
+        let Speculation::Ahead { snapshot, horizon } = self.speculation else {
+            return;
+        };
+        let mut limit = until;
+        let mut first = true;
+        while self.failed.is_none() && self.pending.is_empty() {
+            let now = self.mcu.now();
+            let wake = self.mcu.next_step();
+            let waiting = wake != Some(now);
+            limit = if ahead && !waiting {
+                self.committed.max(self.woke).saturating_add(horizon)
+            } else {
+                until
+            };
+            let end = until.min(limit);
+            if now >= end {
+                break;
+            }
+            if first {
+                first = false;
+                if ahead && self.snapshots.last().is_none_or(|(m, ..)| m.now() < now) {
+                    self.take_snapshot();
+                }
+            }
+            if waiting {
+                self.step(wake.map_or(end, |w| w.min(end)));
+                if self.mcu.now() == now {
+                    // A processor that does not move while it waits (outside the trait's
+                    // contract): what it has run is what there is.
+                    break;
+                }
+                self.woke = self.mcu.now();
+                continue;
+            }
+            let last = self.snapshots.last().map_or(0, |(m, ..)| m.now());
+            if now >= last.saturating_add(snapshot) {
+                self.take_snapshot();
+            }
+            let last = self.snapshots.last().map_or(0, |(m, ..)| m.now());
+            let stop = end.min(last.saturating_add(snapshot));
+            self.step(stop);
+            if self.mcu.now() == now && self.pending.is_empty() && self.failed.is_none() {
+                // It waits for a sample the solver has not reached: it goes on once the
+                // solver gives it.
+                break;
+            }
+        }
+        if ahead {
+            let stopped = self.pending.is_empty()
+                && self.failed.is_none()
+                && self.mcu.now() >= limit
+                && limit < until;
+            if stopped && self.horizon_stop != Some(limit) {
+                self.activity.lock().unwrap().horizon_stops += 1;
+            }
+            self.horizon_stop = stopped.then_some(limit);
+        }
+    }
+
+    /// Keeps a snapshot of the processor as it is now.
+    fn take_snapshot(&mut self) {
+        self.snapshots
+            .push((self.mcu.clone(), self.given.len(), self.events_found));
+        let mut activity = self.activity.lock().unwrap();
+        activity.snapshots += 1;
+        activity.most_held = activity.most_held.max(self.snapshots.len());
+    }
+
+    /// Runs, without speculation, every instruction that starts at or before `until`:
+    /// what they read is known. Stops after one that changes a pin, or an error.
+    fn run_in_step(&mut self, until: Ticks) {
+        while self.failed.is_none() && self.pending.is_empty() && self.mcu.now() <= until {
+            let before = self.mcu.now();
+            self.step(until + 1);
+            if self.mcu.now() == before {
+                break;
+            }
+        }
+    }
+
+    /// Runs the processor to `until` or its next change, keeping what it changes, or
+    /// the error that stopped it.
+    ///
+    /// Running ahead, a change at or before the solver's time is made already: running
+    /// again after a rollback to a snapshot before such a change would find it again,
+    /// the same, as what it read before the input that sent it back is the same. It is
+    /// dropped. (A guard: a look-ahead after a change takes a snapshot at or after it
+    /// that can take any later input, so the transient never sends it back that far.)
+    /// In lockstep nothing is run again: such a change is new, made by an input read
+    /// at its own tick after the processor passed it (an asynchronous clock on a pin),
+    /// and it is made late.
+    fn step(&mut self, until: Ticks) {
+        self.feed();
+        if let Err(e) = self.mcu.run(until) {
+            self.failed = Some((self.mcu.now(), e.to_string()));
+        }
+        self.mcu.take_changes(&mut self.found);
+        let made = match self.speculation {
+            Speculation::Off => None,
+            Speculation::Ahead { .. } => Some(self.committed),
+        };
+        self.pending.extend(
+            self.found
+                .drain(..)
+                .filter(|c| made.is_none_or(|m| c.ticks > m)),
+        );
+        // Warnings likewise: one up to the last advance was given, and found again after
+        // a rollback to a snapshot before it.
+        self.mcu.take_warnings(&mut self.found_warnings);
+        let given = self.delivered;
+        self.pending_warnings.extend(
+            self.found_warnings
+                .drain(..)
+                .filter(|(at, _)| given.is_none_or(|g| *at > g)),
+        );
+        // Events by number: one given before a rollback is found again with its number.
+        self.mcu.take_events(&mut self.found_events);
+        for (at, words) in self.found_events.drain(..) {
+            let n = self.events_found;
+            self.events_found += 1;
+            if self.events_given.contains(&n) {
+                continue;
+            }
+            let k = self.pending_events.partition_point(|&(_, t, _)| t <= at);
+            self.pending_events.insert(k, (n, at, words));
+        }
+    }
+
+    /// Whether `time` is tick `ticks`, within rounding.
+    fn is_tick(&self, time: f64, ticks: Ticks) -> bool {
+        self.ticks(time, false) == ticks && self.ticks(time, true) == ticks
+    }
+
+    /// The tick of the solver's last time point the analog nodes were sampled at.
+    fn sampled_to(&self) -> Option<Ticks> {
+        self.history.back().map(|&(t, _)| self.ticks(t, false))
+    }
+
+    /// The sample the processor needs, if the solver has passed its instant: the time
+    /// point's there, or (late) the straight line's between the two around it.
+    fn feed(&mut self) {
+        let Some(at) = self.mcu.sample_needed() else {
+            return;
+        };
+        if self.sampled_to().is_none_or(|last| last < at) {
+            return;
+        }
+        let k = self
+            .history
+            .partition_point(|&(t, _)| self.ticks(t, false) < at);
+        let (t1, v1) = &self.history[k];
+        let exact = self.is_tick(*t1, at);
+        let volts = if exact || k == 0 {
+            v1.clone()
+        } else {
+            let (t0, v0) = &self.history[k - 1];
+            let x = (self.seconds(at) - t0) / (t1 - t0);
+            v0.iter().zip(v1).map(|(a, b)| a + (b - a) * x).collect()
+        };
+        self.mcu.set_sample(at, &volts);
+        let mut activity = self.activity.lock().unwrap();
+        activity.samples += 1;
+        if !exact {
+            activity.late_samples += 1;
+        }
+    }
+
+    /// Makes the changes found up to `until`, the solver's time `time` in ticks: each
+    /// pin's driver gets its new drive from its tick on. A change before `time` is late:
+    /// the solver has passed it. Returns whether one was made.
+    fn commit(&mut self, until: Ticks, time: f64) -> bool {
+        let mut made = false;
+        let passed = self.ticks(time, true);
+        while let Some(&change) = self.pending.front()
+            && change.ticks <= until
+        {
+            self.pending.pop_front();
+            let segment = self.segment(change.pin, change.drive, self.seconds(change.ticks));
+            self.changes.push((change.pin, segment));
+            let mut activity = self.activity.lock().unwrap();
+            if change.ticks < passed {
+                activity.late_changes += 1;
+            }
+            if activity.record {
+                activity.changes.push(change);
+            }
+            made = true;
+        }
+        while let Some((at, _)) = self.pending_warnings.front()
+            && *at <= until
+        {
+            let (at, message) = self.pending_warnings.pop_front().unwrap();
+            self.warnings.push(format!(
+                "{}: at t = {:e} s, {message}",
+                self.name,
+                readable(self.seconds(at))
+            ));
+        }
+        // An event found after the solver passed its time is given now, at its time.
+        while let Some((_, at, _)) = self.pending_events.front()
+            && *at <= until
+        {
+            let (n, at, words) = self.pending_events.pop_front().unwrap();
+            self.events
+                .push((self.seconds(at), format!("{} {words}", self.name)));
+            self.events_given.push(n);
+        }
+        made
+    }
+
+    /// The error found at or before `until`, as the simulation's.
+    fn error_by(&self, until: Ticks) -> Result<(), SimError> {
+        match &self.failed {
+            Some((at, message)) if *at <= until => Err(SimError::Subsystem(format!(
+                "{}: {message}, at t = {:e} s",
+                self.name,
+                readable(self.seconds(*at))
+            ))),
+            _ => Ok(()),
+        }
+    }
+
+    /// Goes back to the last snapshot that may still take an input at tick `at`, and
+    /// gives it the inputs given since it was taken.
+    fn roll_back(&mut self, at: Ticks) {
+        let k = self
+            .snapshots
+            .iter()
+            .rposition(|(m, ..)| m.earliest_input() <= at)
+            .unwrap_or(0);
+        self.snapshots.truncate(k + 1);
+        let (snapshot, seen, found) = &self.snapshots[k];
+        // The events it had not found when it was taken, it finds again.
+        self.pending_events.retain(|&(n, _, _)| n < *found);
+        self.events_found = *found;
+        let replayed = self.mcu.now().saturating_sub(snapshot.now());
+        // Where it waited, as far as the snapshot knows.
+        self.woke = self.woke.min(snapshot.now());
+        self.mcu = snapshot.clone();
+        for &(tick, input, high) in &self.given[*seen..] {
+            self.mcu.set_input(input, high, tick);
+        }
+        // Every change and error found ahead came after the snapshot: they stop running
+        // ahead, so no snapshot is taken past one. A warning does not: one found before
+        // the snapshot stays, as the snapshot has warned of it and will not again.
+        let resumed = self.mcu.now();
+        self.pending.clear();
+        self.pending_warnings.retain(|(at, _)| *at < resumed);
+        self.horizon_stop = None;
+        let mut activity = self.activity.lock().unwrap();
+        activity.replayed += replayed;
+        if self.failed.take().is_some() {
+            activity.undone_errors += 1;
+        }
+        if k == 0 {
+            activity.rollbacks_to_base += 1;
+        } else {
+            activity.rollbacks_to_snapshot += 1;
+        }
+    }
+
+    /// Takes the supply voltages `values`: each domain's electrical values, and its
+    /// watches' thresholds. Returns whether a pin's conductances changed.
+    fn apply_samples(&mut self, values: &[f64]) -> bool {
+        let mut changed = false;
+        for domain in &mut self.domains {
+            let now = (domain.electrical)(values[domain.supply]);
+            let differs =
+                |a: f64, b: f64| (a - b).abs() > RESAMPLE_TOLERANCE * a.abs().max(b.abs());
+            changed |= differs(now.rhigh, domain.now.rhigh)
+                || differs(now.rlow, domain.now.rlow)
+                || differs(now.pull_up, domain.now.pull_up);
+            domain.now = now;
+            domain.volts = values[domain.supply];
+        }
+        if !self.analog.is_empty() {
+            self.latest = Some(self.analog.iter().map(|&k| values[k]).collect());
+        }
+        for (watch, &(_, domain)) in self.watches.iter_mut().zip(&self.watch_inputs) {
+            if let Some(d) = domain {
+                watch.rising = self.domains[d].now.rising;
+                watch.falling = self.domains[d].now.falling;
+            }
+        }
+        changed
+    }
+}
+
+impl<M: Mcu> Subsystem for McuSystem<M> {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn watches(&self) -> &[Watch] {
+        &self.watches
+    }
+
+    fn drivers(&self) -> &[DriverOutput] {
+        &self.driver_outputs
+    }
+
+    fn signals(&self) -> &[String] {
+        &[]
+    }
+
+    fn reset(&mut self) {
+        self.rewind();
+        self.latest = None;
+        self.snapshots.push((self.mcu.clone(), 0, 0));
+        self.changes.clear();
+        let mut activity = self.activity.lock().unwrap();
+        *activity = Activity {
+            record: activity.record,
+            ..Activity::default()
+        };
+    }
+
+    fn settle(&mut self, inputs: &[bool], _settling: Settling) -> Result<Vec<String>, SimError> {
+        // Held in reset: it does not run.
+        // Its drives do not follow its inputs; a change of its pins' values with the
+        // supply is what `sample` reports.
+        self.restart(inputs);
+        Ok(Vec::new())
+    }
+
+    fn start(&mut self, inputs: &[bool]) -> Result<(), SimError> {
+        self.restart(inputs);
+        Ok(())
+    }
+
+    fn input_changed(&mut self, watch: usize, value: bool, time: f64) {
+        let input = self.watch_inputs[watch].0;
+        // A comparator's output follows its inputs' crossing after its delay, at the
+        // supply's voltage now.
+        let delay = self.watch_delays[watch].map_or(0.0, |d| d.at(self.domains[d.domain].volts));
+        let mut at = self.ticks(time + delay, true);
+        // A crossing comes after the solver's last time, where everything is made: one
+        // before it (located less finely than the time resolution asks) is read late,
+        // from the earliest tick that still can.
+        let floor = match self.speculation {
+            Speculation::Off => self.mcu.earliest_input(),
+            Speculation::Ahead { .. } => self.committed,
+        };
+        if at < floor {
+            self.activity.lock().unwrap().late_inputs += 1;
+            at = floor;
+        }
+        if let Speculation::Ahead { .. } = self.speculation {
+            if at < self.mcu.earliest_input() {
+                self.roll_back(at);
+            } else {
+                self.activity.lock().unwrap().inputs_ahead += 1;
+            }
+            self.given.push((at, input, value));
+        }
+        let mut activity = self.activity.lock().unwrap();
+        if activity.record {
+            activity.inputs.push((at, input, value));
+        }
+        drop(activity);
+        self.mcu.set_input(input, value, at);
+    }
+
+    fn look_ahead(&mut self, until: f64) -> Result<(), SimError> {
+        match self.speculation {
+            // Only what starts by the solver's time: at the start of a transient, the
+            // instruction at tick 0, whose end is then the first breakpoint.
+            Speculation::Off => self.run_in_step(self.committed),
+            Speculation::Ahead { .. } => self.run_ahead(self.ticks(until, true), true),
+        }
+        Ok(())
+    }
+
+    fn time_resolution(&self) -> Option<f64> {
+        Some(self.resolution)
+    }
+
+    fn next_event(&mut self) -> Option<f64> {
+        // An error found ahead is not one: it stands once the solver reaches its time.
+        let at = match self.pending.front() {
+            Some(change) => Some(change.ticks),
+            None => match self.speculation {
+                Speculation::Off => self.mcu.next_step(),
+                Speculation::Ahead { .. } => self.horizon_stop.map(|_| self.mcu.now()),
+            },
+        };
+        // A sample the solver has not reached: a time point there, the sample's own.
+        let sample = self
+            .mcu
+            .sample_needed()
+            .filter(|&s| self.sampled_to().is_none_or(|last| s > last));
+        let at = match (at, sample) {
+            (Some(a), Some(s)) => Some(a.min(s)),
+            (a, s) => a.or(s),
+        };
+        at.map(|at| self.seconds(at))
+    }
+
+    fn next_corner(&mut self, _time: f64) -> Option<f64> {
+        None
+    }
+
+    fn advance(&mut self, time: f64) -> Result<bool, SimError> {
+        // The analog nodes' voltages sampled at this time point.
+        if let Some(values) = self.latest.take() {
+            self.history.push_back((time, values));
+            // A processor waiting ahead for this instant has it now.
+            self.feed();
+        }
+        let until = self.ticks(time, false);
+        let mut made = self.commit(until, time);
+        // Every instruction that starts by now runs (after a rollback it is behind: it
+        // runs again, whatever the horizon, which only bounds how far it runs past the
+        // solver).
+        while self.failed.is_none() && self.pending.is_empty() && self.mcu.now() <= until {
+            let before = self.mcu.now();
+            match self.speculation {
+                Speculation::Off => self.run_in_step(until),
+                Speculation::Ahead { .. } => self.run_ahead(until + 1, false),
+            }
+            made |= self.commit(until, time);
+            if self.mcu.now() == before && self.pending.is_empty() {
+                break;
+            }
+        }
+        self.error_by(until)?;
+        self.committed = until;
+        self.delivered = Some(until);
+        if self.horizon_stop.is_some() && until >= self.mcu.now() {
+            // The solver has reached where it stopped.
+            self.horizon_stop = None;
+        }
+        // The snapshots the solver has passed are dropped, but the last of them.
+        let k = self
+            .snapshots
+            .iter()
+            .rposition(|(m, ..)| m.now() <= until)
+            .unwrap_or(0);
+        if k > 0 {
+            self.snapshots.drain(..k);
+            let seen = self.snapshots[0].1;
+            self.given.drain(..seen);
+            for (_, count, _) in &mut self.snapshots {
+                *count -= seen;
+            }
+            // No rollback finds the events before the first snapshot's again.
+            let found = self.snapshots[0].2;
+            self.events_given.retain(|&n| n >= found);
+        }
+        // The time points nothing can need: the processor needs samples from the instant
+        // it waits for on, and running ahead a snapshot from its own time on, or from the
+        // instant it still waits for (which may lie before it). In lockstep nothing goes
+        // back to a snapshot.
+        let snapshots = match self.speculation {
+            Speculation::Off => &[][..],
+            Speculation::Ahead { .. } => &self.snapshots[..],
+        };
+        let needed = snapshots
+            .iter()
+            .map(|(m, ..)| m.sample_needed().map_or(m.now(), |s| s.min(m.now())))
+            .chain(self.mcu.sample_needed())
+            .min()
+            .map_or(until, |t| t.min(until));
+        let keep = self
+            .history
+            .partition_point(|&(t, _)| self.ticks(t, true) <= needed);
+        if keep > 1 {
+            self.history.drain(..keep - 1);
+        }
+        Ok(made)
+    }
+
+    fn take_changes(&mut self, out: &mut Vec<(usize, Segment)>) {
+        out.append(&mut self.changes);
+    }
+
+    fn take_warnings(&mut self, out: &mut Vec<String>) {
+        out.append(&mut self.warnings);
+    }
+
+    fn take_events(&mut self, out: &mut Vec<(f64, String)>) {
+        out.append(&mut self.events);
+    }
+
+    fn record(&self, _time: f64, _x: Solution<'_>, _out: &mut Vec<f64>) {}
+
+    fn record_ac(&self, _x: AcSolution<'_>, _out: &mut Vec<Complex64>) {}
+
+    fn supplies(&self) -> &[(NodeId, NodeId)] {
+        &self.supplies
+    }
+
+    fn sample(&mut self, values: &[f64]) -> Vec<String> {
+        if self.apply_samples(values) {
+            vec![self.name.clone()]
+        } else {
+            Vec::new()
+        }
+    }
+}

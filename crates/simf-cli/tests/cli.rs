@@ -409,6 +409,42 @@ fn simf_in(dir: &Path, args: &[&str]) -> Output {
 }
 
 #[test]
+fn shows_a_microcontroller_with_its_text_parameters() {
+    let dir = scratch_dir("atmega328p");
+    let out = simf_in(&dir, &["components", "atmega328p"]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // A text parameter with no default must be given; the others show their default.
+    assert!(
+        stdout.contains(
+            "usage: Xname pc6 pd0 pd1 pd2 pd3 pd4 vcc gnd pb6 pb7 pd5 pd6 pd7 pb0 pb1 pb2 pb3 \
+             pb4 pb5 avcc aref gnd2 pc0 pc1 pc2 pc3 pc4 pc5 atmega328p firmware=<text> \
+             [board=arduino:avr:uno] [clock=16Meg] [tosc=32.768k] [lfuse=0xFF] [hfuse=0xDF] [efuse=0xFD]"
+        ),
+        "{stdout}"
+    );
+    let row = |name: &str| {
+        stdout
+            .lines()
+            .find(|l| l.trim_start().starts_with(&format!("{name} ")))
+            .unwrap_or_else(|| panic!("no row {name}: {stdout}"))
+            .split_whitespace()
+            .take(2)
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    assert_eq!(row("firmware"), "firmware (text,");
+    assert_eq!(row("board"), "board arduino:avr:uno");
+    assert_eq!(row("lfuse"), "lfuse 0xFF");
+    assert_eq!(row("tosc"), "tosc 32.768k");
+    assert!(stdout.contains("(text, required)"), "{stdout}");
+}
+
+#[test]
 fn lists_and_shows_component_files() {
     let dir = scratch_dir("components");
     let library = dir.join("parts");
@@ -524,6 +560,114 @@ fn prints_the_events_of_each_analysis_on_request() {
         out.stdout.is_empty(),
         "{}",
         String::from_utf8_lossy(&out.stdout)
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// An ATmega328P's `X` line (its I/O pins on nodes of their names, 5 V) with
+/// `parameters`.
+fn chip_line(parameters: &str) -> String {
+    const PINS: [&str; 28] = [
+        "pc6", "pd0", "pd1", "pd2", "pd3", "pd4", "vcc", "0", "pb6", "pb7", "pd5", "pd6", "pd7",
+        "pb0", "pb1", "pb2", "pb3", "pb4", "pb5", "vcc", "aref", "0", "pc0", "pc1", "pc2", "pc3",
+        "pc4", "pc5",
+    ];
+    format!("X1 {} atmega328p {parameters}\n", PINS.join(" "))
+}
+
+#[test]
+fn a_missing_arduino_cli_given_is_an_error() {
+    let dir = scratch_dir("missing-cli");
+    write(&dir, "blink.ino", "void setup() {}\nvoid loop() {}\n");
+    let netlist = write(
+        &dir,
+        "main.cir",
+        &format!(
+            "t\nVCC vcc 0 5\n{}.tran 0 1u\n",
+            chip_line("firmware=blink.ino")
+        ),
+    );
+    let missing = dir.join("nowhere").join("arduino-cli");
+    let missing = missing.to_string_lossy();
+    for command in ["run", "build"] {
+        let out = simf(&[command, &netlist, "--arduino-cli", &missing]);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{command}: {stderr}");
+        assert!(
+            stderr.contains(&format!(
+                "the firmware `blink.ino`: `--arduino-cli` names `{missing}`, which does not exist"
+            )),
+            "{command}: {stderr}"
+        );
+    }
+    // A source given to `simf build` directly.
+    let out = simf(&[
+        "build",
+        &dir.join("blink.ino").to_string_lossy(),
+        "--arduino-cli",
+        &missing,
+    ]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains(&format!(
+            "`--arduino-cli` names `{missing}`, which does not exist"
+        )),
+        "{stderr}"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn build_says_that_a_hex_firmware_needs_no_build() {
+    let dir = scratch_dir("build-hex");
+    let blink = Path::new(env!("CARGO_MANIFEST_DIR")).join("../simf-netlist/tests/avr/blink.hex");
+    std::fs::copy(blink, dir.join("blink.hex")).unwrap();
+    let netlist = write(
+        &dir,
+        "main.cir",
+        &format!(
+            "t\nVCC vcc 0 5\n{}.tran 0 1u\n",
+            chip_line("firmware=blink.hex")
+        ),
+    );
+    let out = simf(&["build", &netlist]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        stdout.contains(&format!(
+            "X1:chip runs `{}`, which needs no build",
+            dir.join("blink.hex").display()
+        )),
+        "{stdout}"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn build_needs_a_microcontroller_and_takes_no_board_for_a_netlist() {
+    let dir = scratch_dir("build-errors");
+    let divider = write(
+        &dir,
+        "divider.cir",
+        "divider\nV1 in 0 10\nR1 in 0 1k\n.op\n",
+    );
+    let out = simf(&["build", &divider]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(
+        stderr.contains("has no microcontroller to build firmware for"),
+        "{stderr}"
+    );
+    let out = simf(&["build", &divider, "--board", "arduino:avr:nano"]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(
+        stderr.contains("--board is for source code given directly"),
+        "{stderr}"
     );
     let _ = std::fs::remove_dir_all(dir);
 }

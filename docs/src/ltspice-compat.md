@@ -178,6 +178,7 @@ Runs use LTspice's idiom, `.step param run 1 N 1`.
 | Rise + width + fall longer than `Tperiod` | Not measured | Each cycle is cut off where the next starts, as in SPICE3 |
 | SIN with fewer than 3 values, EXP with fewer than 6 | Not measured | SPICE3 defaults: SIN frequency `1/tstop`; EXP `Tau1` = `Tau2` = step, `Td2` = `Td1` + step |
 | `SINE(...)`, LTspice's other name for `SIN(...)` | Accepted | Not yet: an error that names it |
+| `uart("text" baud=…)`, text typed as a serial line | Not a waveform | A SimF extension, built as a PWL (see [Microcontrollers](microcontrollers.md#talking-to-the-chip)) |
 
 ## AC analysis
 

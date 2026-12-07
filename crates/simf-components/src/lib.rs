@@ -35,11 +35,14 @@
 //! - `[component]`: `name` (the file must be called `<name>.toml`), `description`,
 //!   `pins` in the order an `X` line connects them, and `nodes`, the internal nodes.
 //! - `[parameters]`: each a default (`r = "1k"`), or a table with `default`, `unit`,
-//!   `min`, `max` and `description`. Defaults may use the other parameters.
+//!   `min`, `max` and `description`. Defaults may use the other parameters. A table with
+//!   `type = "text"` makes a text parameter, such as the name of a file
+//!   ([`ParameterKind`]), which may have no default.
 //! - Parts, each a `[[kind]]` table with a `name`: `resistor`, `capacitor`,
 //!   `inductor`, `voltage_source`, `current_source` and `switch` connect `between`
 //!   two nodes; `diode`, `npn`, `pnp`, `nmos` and `pmos` name their terminals and take
-//!   an inline `model`; a `subcomponent` uses another component file.
+//!   an inline `model`; a `subcomponent` uses another component file; an `mcu` is a
+//!   microcontroller of a model SimF has, which runs its program.
 //! - Memory: `[state]` gives state variables their initial values, and each `[[when]]`
 //!   rule sets states (`set`) when its trigger (`if`) becomes true while the conditions
 //!   in `while` hold.
@@ -55,7 +58,7 @@
 //!
 //! | Key | May read |
 //! | --- | --- |
-//! | parameter defaults, state initial values, `capacitor`/`inductor` values and `ic`, `ron`, `roff`, models, MOSFET `l`/`w`, a subcomponent's parameters | parameters |
+//! | parameter defaults, state initial values, `capacitor`/`inductor` values and `ic`, `ron`, `roff`, models, MOSFET `l`/`w`, a subcomponent's and an mcu's parameters | parameters (not text parameters, which formulas cannot read) |
 //! | a switch's `closed` | parameters and states |
 //! | `resistor`, `voltage_source` and `current_source` values, `if`, `while`, `set` | parameters, states, `time`, `V(node)`, `V(a, b)` and `I(part)` of a voltage source or an inductor |
 //! | digital parts' `start_high` | parameters |
@@ -70,8 +73,8 @@ mod library;
 mod read;
 
 pub use def::{
-    BoolExpr, ComponentDef, DigitalKind, LogicKeys, LogicTable, Origin, Parameter, Part, PartKind,
-    Polarity, Rule, State, Text,
+    BoolExpr, ComponentDef, DigitalKind, LogicKeys, LogicTable, Origin, Parameter, ParameterKind,
+    Part, PartKind, Polarity, Rule, State, Text,
 };
 pub use error::ComponentError;
 pub use library::{Library, SHIPPED, Shipped};

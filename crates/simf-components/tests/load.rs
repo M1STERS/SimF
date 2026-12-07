@@ -113,14 +113,15 @@ fn parameters_keep_their_file_order_and_their_text() {
     let names: Vec<_> = def.parameters.iter().map(|p| p.name.as_str()).collect();
     assert_eq!(names, ["r", "gain", "c0"]);
     let r = &def.parameters[0];
-    assert_eq!(r.default.text, "10k");
-    assert_eq!(r.default.line, 10);
+    let default = |k: usize| def.parameters[k].default.clone().unwrap();
+    assert_eq!(default(0).text, "10k");
+    assert_eq!(default(0).line, 10);
     assert_eq!(r.unit.as_deref(), Some("ohm"));
     assert_eq!((r.min, r.max), (Some(0.0), None));
     assert_eq!(r.description.as_deref(), Some("The resistance"));
     // A number is kept as written.
-    assert_eq!(def.parameters[1].default.text, "2");
-    assert_eq!(def.parameters[2].default.text, "1e-9");
+    assert_eq!(default(1).text, "2");
+    assert_eq!(default(2).text, "1e-9");
     assert_eq!(
         (def.parameters[2].min, def.parameters[2].max),
         (Some(1e-12), Some(1.0))
@@ -412,7 +413,7 @@ fn parameter_and_state_errors() {
         (
             "[parameters]\nr = { unit = \"ohm\" }\n",
             6,
-            "missing key `default`",
+            "the parameter `r` needs a `default`",
         ),
         (
             "[parameters]\nr = \"V(a)\"\n",

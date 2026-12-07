@@ -1,0 +1,9 @@
+Sketch button: three presses on PD2 toggle PB5 through INT0
+* The chip's I/O pins on nodes of their names, at 5 V; 16 MHz from an external clock
+* (lfuse 0xC0: 6 + 14 CK start-up).
+VCC vcc 0 5
+X1 pc6 pd0 pd1 pd2 pd3 pd4 vcc 0 pb6 pb7 pd5 pd6 pd7 pb0 pb1 pb2 pb3 pb4 pb5 vcc aref 0 pc0 pc1 pc2 pc3 pc4 pc5 atmega328p firmware=button.ino lfuse=0xC0
+* The button: a clean pulse, low for 5 ms from 10, 30 and 50 ms, edges of 10 ns.
+VBTN pd2 0 PULSE(5 0 10m 10n 10n 5m 20m 3)
+RLED pb5 0 1k
+.tran 0 60m

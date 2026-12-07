@@ -31,7 +31,7 @@ fn transient(netlist: &str) -> (Dataset, Vec<Event>) {
 fn times(events: &[Event], name: &str) -> Vec<f64> {
     events
         .iter()
-        .filter(|e| e.rule == name && e.time > 0.0)
+        .filter(|e| e.what == name && e.time > 0.0)
         .map(|e| e.time)
         .collect()
 }

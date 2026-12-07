@@ -1,0 +1,18 @@
+[package]
+name = "simf-avr"
+description = "SimF's AVR microcontroller emulator: the ATmega328P's core, memories and I/O, instruction by instruction with their cycles, and the chip in a circuit"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+simf-core.workspace = true
+simf-mcu.workspace = true
+
+[dev-dependencies]
+simf-devices.workspace = true
+
+[lints]
+workspace = true

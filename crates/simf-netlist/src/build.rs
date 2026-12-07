@@ -124,6 +124,12 @@ impl Run {
 impl Netlist {
     /// Creates the circuit described by the elements.
     pub fn build(&self) -> Result<Circuit, BuildError> {
+        self.build_with(&RunSettings::default())
+    }
+
+    /// Creates the circuit described by the elements, as `settings` say (whether its
+    /// microcontrollers run ahead of the solver).
+    pub fn build_with(&self, settings: &RunSettings) -> Result<Circuit, BuildError> {
         let defaults = self.waveform_defaults();
         let models = Models::read(&self.models)?;
         let mut circuit = Circuit::new();
@@ -136,8 +142,9 @@ impl Netlist {
                 })?;
         }
         for element in &self.elements {
-            // Digital parts are built together, once every analog node is known.
-            if matches!(element.kind, ElementKind::Digital(_)) {
+            // Digital parts are built together, once every analog node is known, and
+            // microcontrollers just before them.
+            if matches!(element.kind, ElementKind::Digital(_) | ElementKind::Mcu(_)) {
                 continue;
             }
             let device = self.build_device(
@@ -161,6 +168,7 @@ impl Netlist {
                 error,
             })?;
         }
+        crate::mcu::build(self, &mut circuit, settings.mcu_lockstep)?;
         crate::digital::build::build(self, &mut circuit)?;
         Ok(circuit)
     }
@@ -563,6 +571,9 @@ impl Netlist {
             ElementKind::Digital(_) => {
                 unreachable!("digital parts are built by `digital::build`, not one by one")
             }
+            ElementKind::Mcu(_) => {
+                unreachable!("microcontrollers are built by `mcu::build`, with their drivers")
+            }
         })
     }
 
@@ -698,6 +709,11 @@ pub struct RunSettings {
     /// [rayon](https://docs.rs/rayon) thread pool, which by default has one thread per
     /// logical core. The results do not depend on it.
     pub jobs: Option<usize>,
+    /// Run microcontrollers in step with the solver instead of ahead of it (no
+    /// speculation, no rollbacks), to check the scheduler. The results are the same,
+    /// except that an input crossing on a slope may land a tick apart, within the
+    /// solver's accuracy.
+    pub mcu_lockstep: bool,
 }
 
 /// Builds the circuit and runs every analysis in file order, once per combination of
@@ -728,7 +744,7 @@ pub(crate) type Results = (Vec<Dataset>, Vec<String>, Statistics);
 
 /// Builds the circuit and runs every analysis once, whatever the `.step` lines say.
 pub(crate) fn run_once(netlist: &Netlist, settings: &RunSettings) -> Result<Results, RunError> {
-    let circuit = netlist.build()?;
+    let circuit = netlist.build_with(settings)?;
     netlist.check_initial_currents()?;
     if netlist.analyses.is_empty() {
         return Err(RunError::NoAnalysis);
@@ -783,7 +799,15 @@ pub(crate) fn run_once(netlist: &Netlist, settings: &RunSettings) -> Result<Resu
             })
         })
         .collect::<Result<_, _>>()?;
-    Ok((datasets, netlist.warnings(), *simulator.stats()))
+    // The netlist's, then those its subsystems gave as it ran, such as a program writing
+    // to a peripheral SimF does not model.
+    let mut warnings = netlist.warnings();
+    for warning in simulator.warnings() {
+        if !warnings.contains(warning) {
+            warnings.push(warning.clone());
+        }
+    }
+    Ok((datasets, warnings, *simulator.stats()))
 }
 
 #[cfg(test)]

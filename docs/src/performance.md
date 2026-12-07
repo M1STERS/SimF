@@ -517,3 +517,44 @@ The time grows about as n² at 1,000 stages, for two reasons:
 
 Recording a digital net only where it changes, and leaving out the analog steps
 between changes when nothing analog moves, would remove both; neither is done yet.
+
+## The microcontroller (Phase 7h)
+
+Three of the sketches of `tests/sketches`, run longer: blink for 10 s,
+fade for 1 s, and sleep for 10 s with its sketch changed so that it never stops waking
+(each one's `circuit.cir` with a longer `.tran`). Each was run with
+`simf run <netlist> --quiet --stats` from one release build, on the adaptor, once to
+warm arduino-cli's build cache, then in two sets of three interleaved rounds, and
+twice more on its own: eight runs each. The last row's variant was run four times.
+The times are the "simulating ... in total" lines, fastest to slowest.
+
+The same binary on the same netlist ran up to 1.9 times faster in some runs than in
+others (blink: 17.6 s once, 28.9–34.0 s the other seven times): the laptop changes
+speed by itself. So the table gives the range, and only the slow end is typical.
+
+| Run | Simulated | Simulating | Simulated per wall second | Time points |
+| --- | ---: | ---: | ---: | ---: |
+| blink: `delay(50)`, PB5 toggled | 10 s | 17.6–34.0 s | 0.29–0.57 | 1,089 |
+| fade: two PWM outputs into RC filters, one fading | 1 s | 1.95–3.46 s | 0.29–0.51 | 21,108 |
+| sleep: Power-down, a watchdog wake every 16 ms, an EEPROM write and a printed count each | 10 s | 14.8–27.3 s | 0.37–0.68 | 93,245 |
+| the same, only toggling PB5 at each wake | 10 s | 0.043–0.048 s | about 220 | 3,368 |
+
+Where the time goes:
+
+- **The chip.** Blink's circuit takes about 8 ms (writing, factoring and solving its
+  1,089 time points); the rest is the ATmega328P executing 160 million clock cycles,
+  110 to 210 ns each. `delay()` keeps the chip busy all the time, reading `micros()` in
+  a loop, so a quiet sketch costs as much as a busy one.
+- **Sleeping costs almost nothing.** With the oscillator stopped the chip skips to its
+  next wake: 10 s of Power-down with a wake every 16 ms takes under 50 ms. What the
+  sleep case spends is its time awake: the EEPROM write that it waits for (3.4 ms) and
+  the count it prints at 9600 baud and waits for (`Serial.flush()`), up to about 5 ms, about
+  half of each 16 ms. Printing costs more than blink's `delay()` loop: each bit on TX
+  is a change the circuit steps to.
+- **Before simulating,** about 2.7 s go to arduino-cli, which SimF runs on every
+  netlist that names a sketch, and which finds its build up to date
+  ([Microcontrollers](microcontrollers.md#the-firmware)).
+
+The target was real time for a sketch whose pins are quiet; SimF runs at about a third
+of it (a half in the laptop's fast runs). Making the chip faster is left for after the
+MVP.

@@ -191,6 +191,25 @@ pub trait Subsystem: fmt::Debug + Send + Sync {
     /// In a transient, watch `watch` reads `value` from `time` on.
     fn input_changed(&mut self, watch: usize, value: bool, time: f64);
 
+    /// In a transient, before each step: the step will end at `until` at the latest. A
+    /// subsystem that finds its changes by computing ahead, such as a processor running
+    /// its program, computes up to there, so that [`next_event`](Self::next_event)
+    /// reports a change before it, which the step then ends at. Nothing by default.
+    ///
+    /// What it computes ahead is not final: a crossing delivered later, at a time it has
+    /// passed, may change it.
+    fn look_ahead(&mut self, until: f64) -> Result<(), SimError> {
+        let _ = until;
+        Ok(())
+    }
+
+    /// The precision to which the crossings of its watches must be located, if finer
+    /// than a transient's own (a billionth of `tstop`): a crossing is read at the first
+    /// time point after it, at most this much later. None by default.
+    fn time_resolution(&self) -> Option<f64> {
+        None
+    }
+
     /// The time of the next change it has scheduled, if any.
     fn next_event(&mut self) -> Option<f64>;
 
@@ -207,6 +226,23 @@ pub trait Subsystem: fmt::Debug + Send + Sync {
     /// segment replaces those that start at the same time or later. After
     /// [`settle`](Self::settle), it pushes every output's level, constant from time 0.
     fn take_changes(&mut self, out: &mut Vec<(usize, Segment)>);
+
+    /// Pushes the warnings it has given since the last call, for the simulation's
+    /// messages: what it was asked to do and does not model, say. They are taken after
+    /// each [`advance`](Self::advance). None by default.
+    fn take_warnings(&mut self, out: &mut Vec<String>) {
+        let _ = out;
+    }
+
+    /// Pushes the events it has to report since the last call, each (time, words), for
+    /// the transient's results ([`Dataset::events`](crate::Dataset::events)): a byte a
+    /// microcontroller sent, say. The words name the part. Taken after each
+    /// [`advance`](Self::advance); an event may be dated before the time advanced to
+    /// (the results list the events in time order), but it must be final: given once,
+    /// and never taken back. None by default.
+    fn take_events(&mut self, out: &mut Vec<(f64, String)>) {
+        let _ = out;
+    }
 
     /// Pushes the value of each of its signals at `time`, where the circuit's solution
     /// is `x`.

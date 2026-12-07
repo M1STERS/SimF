@@ -6,9 +6,10 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
 use simf_core::{AnalysisKind, Dataset, SolverKind};
+use simf_netlist::{ElementKind, McuSpec, arduino};
 
 mod format;
 
@@ -26,8 +27,35 @@ struct Cli {
 enum Command {
     /// Simulate a SPICE netlist and print the results.
     Run(RunArgs),
+    /// Compile firmware from source code with arduino-cli and write its `.hex`, for
+    /// a board: a netlist's microcontrollers' firmware, or a sketch.
+    Build(BuildArgs),
     /// List the component files a netlist in this folder can use, or show one.
     Components(ComponentsArgs),
+}
+
+#[derive(Debug, Args)]
+struct BuildArgs {
+    /// A netlist, whose microcontrollers' firmware is compiled as `simf run` compiles
+    /// it; or source code: a sketch folder, a `.ino`, `.cpp` or `.c` file.
+    input: PathBuf,
+    /// The `.hex` to write, when there is one firmware. By default each is written
+    /// beside its source: `blink/blink.ino` and the folder `blink` give `blink/blink.hex`,
+    /// `motor.cpp` gives `motor.hex`.
+    #[arg(short, long, value_name = "FILE")]
+    output: Option<PathBuf>,
+    /// The board a source given directly is compiled for (its FQBN); by default an
+    /// Arduino Uno. A netlist's chips name their own (`board=` on the `X` line).
+    #[arg(long, value_name = "FQBN")]
+    board: Option<String>,
+    /// arduino-cli's program, if SimF does not find it (in SIMF_ARDUINO_CLI, PATH or
+    /// the Arduino IDE 2).
+    #[arg(long = "arduino-cli", value_name = "PATH")]
+    arduino_cli: Option<PathBuf>,
+    /// A folder to look in for files the netlist includes, as with `simf run --lib`.
+    /// Can be given several times.
+    #[arg(long = "lib", value_name = "DIR")]
+    libraries: Vec<PathBuf>,
 }
 
 #[derive(Debug, Args)]
@@ -74,12 +102,17 @@ struct RunArgs {
     /// The results are the same with any number.
     #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
     jobs: Option<u32>,
+    /// arduino-cli's program, to compile a microcontroller's firmware given as source
+    /// code, if SimF does not find it (in SIMF_ARDUINO_CLI, PATH or the Arduino IDE 2).
+    #[arg(long = "arduino-cli", value_name = "PATH")]
+    arduino_cli: Option<PathBuf>,
 }
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let result = match cli.command {
         Command::Run(args) => run(&args),
+        Command::Build(args) => build(&args),
         Command::Components(args) => components(&args),
     };
     match result {
@@ -95,12 +128,24 @@ fn run(args: &RunArgs) -> Result<()> {
     let path = args.netlist.as_path();
     let (raw, csv, quiet) = (args.raw.as_deref(), args.csv.as_deref(), args.quiet);
     let started = Instant::now();
-    let netlist = simf_netlist::parse_file_with_libraries(path, &args.libraries)
+    let options = simf_netlist::ParseOptions {
+        libraries: args.libraries.clone(),
+        firmware: arduino::Settings {
+            cli: args.arduino_cli.clone(),
+            ..arduino::Settings::default()
+        },
+    };
+    let netlist = simf_netlist::parse_file_with(path, &options)
         .with_context(|| path.display().to_string())?;
+    // On stderr, like the warnings: what compiled the firmware, say.
+    for note in netlist.notes() {
+        eprintln!("note: {note}");
+    }
     let parsed = started.elapsed();
     let settings = simf_netlist::RunSettings {
         solver: args.solver,
         jobs: args.jobs.map(|n| n as usize),
+        ..simf_netlist::RunSettings::default()
     };
     let simulation = simf_netlist::simulate_with(&netlist, &settings)
         .with_context(|| path.display().to_string())?;
@@ -180,6 +225,126 @@ fn run(args: &RunArgs) -> Result<()> {
     Ok(())
 }
 
+/// `simf build`: compiles firmware and writes its `.hex`, beside its source or where
+/// `-o` says, so that a board runs the very program SimF runs.
+fn build(args: &BuildArgs) -> Result<()> {
+    let input = args.input.as_path();
+    let settings = arduino::Settings {
+        cli: args.arduino_cli.clone(),
+        ..arduino::Settings::default()
+    };
+    if arduino::is_source(input) {
+        let board = args.board.as_deref().unwrap_or(simf_netlist::DEFAULT_BOARD);
+        let compiled = arduino::Compiler::new(&settings)
+            .and_then(|compiler| compiler.compile(input, board))
+            .with_context(|| input.display().to_string())?;
+        eprintln!(
+            "note: compiled `{}` {}",
+            input.display(),
+            compiled.summary()
+        );
+        let target = args.output.clone().unwrap_or_else(|| beside(input));
+        write_hex(&compiled.hex, &target)?;
+        return Ok(());
+    }
+    if args.board.is_some() {
+        bail!(
+            "--board is for source code given directly; a netlist's chips name their own board, with `board=` on their `X` line"
+        );
+    }
+    let options = simf_netlist::ParseOptions {
+        libraries: args.libraries.clone(),
+        firmware: settings,
+    };
+    let netlist = simf_netlist::parse_file_with(input, &options)
+        .with_context(|| input.display().to_string())?;
+    for note in netlist.notes() {
+        eprintln!("note: {note}");
+    }
+    // Each firmware once: a build, whose `.hex` is its own (a source and a board), and
+    // the source it is written beside.
+    let mut built: Vec<(PathBuf, &arduino::Build)> = Vec::new();
+    let mut chips = 0;
+    for element in &netlist.elements {
+        let ElementKind::Mcu(spec) = &element.kind else {
+            continue;
+        };
+        chips += 1;
+        let firmware = match &**spec {
+            McuSpec::Atmega328p { firmware, .. } => firmware,
+        };
+        match firmware.build() {
+            None => println!(
+                "{} runs `{}`, which needs no build",
+                element.name,
+                firmware.path().display()
+            ),
+            Some(compiled) => {
+                if !built.iter().any(|(_, b)| b.hex == compiled.hex) {
+                    built.push((firmware.path().to_path_buf(), compiled));
+                }
+            }
+        }
+    }
+    if chips == 0 {
+        bail!(
+            "`{}` has no microcontroller to build firmware for",
+            input.display()
+        );
+    }
+    if args.output.is_some() && built.len() != 1 {
+        bail!(
+            "-o names one file, but the netlist has {} firmwares to build: leave it out to write each beside its source",
+            built.len()
+        );
+    }
+    let targets: Vec<PathBuf> = built
+        .iter()
+        .map(|(source, _)| args.output.clone().unwrap_or_else(|| beside(source)))
+        .collect();
+    // Two programs for one file: a source compiled for two boards.
+    let absolute = |p: &Path| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+    for (k, target) in targets.iter().enumerate() {
+        if let Some(j) = targets[..k]
+            .iter()
+            .position(|t| absolute(t) == absolute(target))
+        {
+            bail!(
+                "`{}` is compiled for two boards ({} and {}), whose programs would both be written to {}: build each board's from a netlist of its own",
+                built[k].0.display(),
+                built[j].1.board,
+                built[k].1.board,
+                target.display()
+            );
+        }
+    }
+    for ((_, compiled), target) in built.iter().zip(&targets) {
+        write_hex(&compiled.hex, target)?;
+    }
+    Ok(())
+}
+
+/// Where `simf build` writes the `.hex` of `source` by default: beside it, named after
+/// it (a sketch folder's inside it, after the folder).
+fn beside(source: &Path) -> PathBuf {
+    if source.is_dir() {
+        // Its name from its absolute path: `.` has none.
+        let absolute = std::path::absolute(source).unwrap_or_else(|_| source.to_path_buf());
+        let name = absolute.file_name().unwrap_or_default().to_string_lossy();
+        source.join(format!("{name}.hex"))
+    } else {
+        source.with_extension("hex")
+    }
+}
+
+/// Copies arduino-cli's `.hex` to `target`, byte for byte.
+fn write_hex(hex: &Path, target: &Path) -> Result<()> {
+    std::fs::copy(hex, target)
+        .with_context(|| format!("cannot write {} (from {})", target.display(), hex.display()))?;
+    println!("wrote {}", target.display());
+    Ok(())
+}
+
 /// `simf components [name]`: the components a netlist in the working folder can use,
 /// looked up as `simf run` looks them up.
 fn components(args: &ComponentsArgs) -> Result<()> {
@@ -234,10 +399,14 @@ fn print_component(component: &simf_components::ComponentDef) {
         _ => component.file.clone(),
     };
     println!("  from: {from}");
+    // A text parameter with no default must be given.
     let parameters: Vec<String> = component
         .parameters
         .iter()
-        .map(|p| format!("[{}={}]", p.name, p.default.text))
+        .map(|p| match &p.default {
+            Some(default) => format!("[{}={}]", p.name, default.text),
+            None => format!("{}=<text>", p.name),
+        })
         .collect();
     let usage = ["Xname".to_string()]
         .into_iter()
@@ -264,7 +433,9 @@ fn print_component(component: &simf_components::ComponentDef) {
             };
             [
                 p.name.clone(),
-                p.default.text.clone(),
+                p.default
+                    .as_ref()
+                    .map_or_else(|| "(text, required)".to_string(), |d| d.text.clone()),
                 p.unit.clone().unwrap_or_default(),
                 range,
                 p.description.clone().unwrap_or_default(),
@@ -376,7 +547,7 @@ fn print_events(dataset: &Dataset) {
     let places: Vec<String> = dataset.events.iter().map(place).collect();
     let width = places.iter().map(String::len).max().unwrap_or(0);
     for (place, event) in places.iter().zip(&dataset.events) {
-        println!("  {place:>width$}  {}", event.rule);
+        println!("  {place:>width$}  {}", event.what);
     }
 }
 

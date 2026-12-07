@@ -145,6 +145,8 @@ pub struct Simulator {
     states: Vec<f64>,
     /// The rules that fired in the last analysis.
     events: Vec<Event>,
+    /// The subsystems' warnings, over every analysis, each once.
+    warnings: Vec<String>,
     /// For evaluating the rules' formulas.
     formulas: FormulaScratch,
     /// For every subsystem of the circuit, the device index of each of its outputs,
@@ -346,6 +348,7 @@ impl Simulator {
             badly_scaled: false,
             states,
             events: Vec::new(),
+            warnings: Vec::new(),
             formulas: FormulaScratch::default(),
             drivers,
             watch_values,
@@ -371,6 +374,12 @@ impl Simulator {
     /// each crossing, at the time it was found.
     pub fn events(&self) -> &[Event] {
         &self.events
+    }
+
+    /// The warnings the circuit's subsystems gave, over every analysis this simulator
+    /// ran, in the order they came, each once (see [`Subsystem::take_warnings`]).
+    pub fn warnings(&self) -> &[String] {
+        &self.warnings
     }
 
     /// The state variables' values now: after an analysis, those at its last point.
@@ -531,7 +540,7 @@ impl Simulator {
             self.events.push(Event {
                 time,
                 sweep: None,
-                rule: self.circuit.rules()[i].name().to_string(),
+                what: self.circuit.rules()[i].name().to_string(),
             });
         }
         self.stats.events += fired.len() as u64;

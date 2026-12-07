@@ -912,6 +912,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "simf-avr"
+version = "0.1.0"
+dependencies = [
+ "simf-core",
+ "simf-devices",
+ "simf-mcu",
+]
+
+[[package]]
 name = "simf-bench"
 version = "0.1.0"
 dependencies = [
@@ -979,15 +988,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "simf-mcu"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "simf-core",
+]
+
+[[package]]
 name = "simf-netlist"
 version = "0.1.0"
 dependencies = [
  "rayon",
+ "simf-avr",
  "simf-components",
  "simf-core",
  "simf-devices",
  "simf-digital",
  "simf-expr",
+ "simf-mcu",
  "thiserror 2.0.21",
 ]
 

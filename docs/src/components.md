@@ -76,7 +76,9 @@ sweep the temperature, give the `X` line a parameter of the netlist:
 - **Parameters** given on the `X` line are evaluated in the netlist, like the
   parameters of a subcircuit instance, so they can use `.param`s, `.step` and the
   Monte Carlo functions (`temp={mc(40, 0.05)}`). A parameter the component does not
-  have, or a value outside its `min` and `max`, is an error at the `X` line.
+  have, or a value outside its `min` and `max`, is an error at the `X` line. A text
+  parameter's value is taken as written, without its quotes
+  (`firmware="my program.hex"`); a number in quotes is an error.
 - **A component sees only its own parameters**, never the netlist's: it means the
   same in every netlist. Pass what it needs on the `X` line.
 - **Results** are named as for subcircuits: an internal node `mid` of `X1` is
@@ -120,7 +122,8 @@ ntc: NTC thermistor, B-parameter equation
 A value is a TOML number (`3950`, `0.5`, `1e-9`) or a formula in quotes (`"10k"`,
 `"r25 * 2"`). Numbers with SPICE suffixes (`10k`, `4.7u`, `1Meg`) are formulas, so
 they need quotes. `true` and `false` are allowed where a state is set, and mean 1
-and 0.
+and 0. A text parameter's default is a text instead (see
+[`[parameters]`](#parameters)).
 
 Names of pins, nodes, parts, parameters, states and rules use letters, digits and
 `_`, and start with a letter or `_`; a component's own name may also start with a
@@ -149,7 +152,8 @@ r = { default = "10k", unit = "ohm", min = 0, max = 1e6, description = "Load" }
 
 | Key | Required | What it is |
 | --- | --- | --- |
-| `default` | yes | Its value when the `X` line gives none: a formula of the other parameters. |
+| `default` | yes, but for a text | Its value when the `X` line gives none: a formula of the other parameters. |
+| `type` | no | `"number"` (the default) or `"text"`. |
 | `unit` | no | Shown by `simf components`: `ohm`, `V`, `degC`... |
 | `min`, `max` | no | Plain numbers (`1e6`, not `"1Meg"`); every instance's value must be within them. |
 | `description` | no | Shown by `simf components`. |
@@ -157,6 +161,24 @@ r = { default = "10k", unit = "ohm", min = 0, max = 1e6, description = "Load" }
 Defaults are evaluated in file order and may use each other, in any order: a
 parameter defined in terms of itself is an error. A default may use the Monte Carlo
 functions (`"mc(10k, 0.01)"`); each instance then draws its own value.
+
+A **text parameter** (`type = "text"`) holds a text, such as the name of a file:
+
+```toml
+[parameters]
+firmware = { type = "text", description = "The program" }
+fuse = { type = "text", default = "0xC0", description = "The low fuse byte" }
+```
+
+Its default is taken as written, and may be empty (`default = ""`), for a text that is
+optional, such as a file the model can do without; without a default, every `X` line
+must give it (`firmware="blink.hex"`, in quotes if the text has spaces or an `=`). A
+number's default is never empty. Formulas cannot
+read a text parameter, and it has no `min`, `max` or `unit`. A part passes it on by
+naming it: in a subcomponent's or an mcu's `parameters`, a value that is the name of a
+text parameter gives that parameter its text (`parameters = { firmware = "firmware" }`).
+A file a text names is looked for next to the file that wrote the text: the netlist (or
+included file) of the `X` line, or the component file for a default.
 
 ### Parts
 
@@ -176,6 +198,7 @@ Every node is a pin, an internal node or `0`.
 | `[[npn]]`, `[[pnp]]` | `name`, `collector`, `base`, `emitter`, `model` | A Gummel-Poon bipolar transistor. |
 | `[[nmos]]`, `[[pmos]]` | `name`, `drain`, `gate`, `source`, `bulk`, `l`, `w`, `model` | A level-1 MOSFET. `bulk` is the source if not given. |
 | `[[subcomponent]]` | `name`, `component`, `connect`, `parameters` | Another component. |
+| `[[mcu]]` | `name`, `model`, `connect`, `parameters` | A microcontroller that runs its program (see [`mcu`](#mcu)). |
 | `[[nand]]`, `[[dflop]]`... | see [Digital parts](#digital-parts) | Logic gates, flip-flops, tri-state buffers and logic expressions, which follow the supply of `[logic]`. |
 
 A part's `value` that uses only parameters gives a plain element. One that reads the
@@ -198,8 +221,40 @@ parameters = { r25 = "2 * rbase", temp = "temp" }
 
 `connect` gives each pin of the other component a node of this one; every pin must be
 connected. `parameters` sets some of its parameters from this component's
-parameters. A component that contains itself, directly or through others, is an
-error.
+parameters; a text parameter of the other component, one it has no default for
+included, gets the name of a text parameter of this one. A component that contains
+itself, directly or through others, is an error.
+
+#### `mcu`
+
+```toml
+[[mcu]]
+name = "chip"
+model = "atmega328p"
+connect = { avcc = "vcc" }
+parameters = { firmware = "firmware", lfuse = "fuse", clock = "8Meg" }
+```
+
+A microcontroller of a model SimF has, which runs its program in the circuit (see
+[Microcontrollers](microcontrollers.md)). The only model is `atmega328p`:
+
+- its pins are `pc6`, `pd0` to `pd7`, `pb0` to `pb7` and `pc0` to `pc5` (the I/O pins),
+  `vcc`, `avcc`, `gnd` and `aref` (the ADC's external reference: optional, the chip's
+  ground when the component neither connects it nor has a pin or node of that name);
+- its parameters are `firmware` (text, required: source code or a `.hex`), `board`
+  (text, `arduino:avr:uno` if not given), `clock` (a number, 16 MHz if not given),
+  `tosc` (a number, 32.768 kHz if not given), `lfuse`, `hfuse` and `efuse` (text, an
+  Uno's if not given), and `eeprom` (text: an Intel HEX file of the EEPROM's contents;
+  empty or not given, the EEPROM is erased).
+
+`connect` gives a pin of the model a node of this component; a pin it leaves out
+connects to the pin or internal node of the same name. `parameters` gives the model's
+parameters: a formula for a number, the name of a text parameter for a text. The model,
+its pins and its parameters are checked when an instance is built, with errors in the
+file: at the `[[mcu]]` table for a pin, at a parameter's line for a parameter. Most
+circuits use the shipped
+[`atmega328p`](#atmega328p-microcontroller) instead, on an `X` line or as a
+subcomponent.
 
 ### `[state]` and `[[when]]`
 
@@ -581,8 +636,9 @@ the `X` line.
 ## The shipped components
 
 The files are in `library/components/`, and SimF has them built in. Each was checked
-against the equation it models (`crates/simf-netlist/tests/shipped_components.rs`), and the
-logic ICs against their datasheets (`crates/simf-netlist/tests/logic_ics.rs`).
+against the equation it models (`crates/simf-netlist/tests/shipped_components.rs`), the logic
+ICs against their datasheets (`crates/simf-netlist/tests/logic_ics.rs`), and the
+ATmega328P by the netlist tests (`crates/simf-netlist/tests/mcu.rs`).
 
 The 74HC logic ICs, each detailed below, with typical values at 25 °C from the
 datasheet named (`library/components/datasheets.md` links each one and lists every
@@ -812,6 +868,27 @@ typical part lights an LED a little more. The latches start at code 0.
 Checked: all 16 codes, lamp test over blanking, blanking, the latch holding while the
 code changes (with LT̅ and BI̅ acting on it) and letting it through again; each delay,
 from every data input, within 1 % at 2, 4.5 and 6 V; VOH (the minimum) and VOL.
+
+### `atmega328p`: microcontroller
+
+`X1 pc6 pd0 pd1 pd2 pd3 pd4 vcc gnd pb6 pb7 pd5 pd6 pd7 pb0 pb1 pb2 pb3 pb4 pb5 avcc aref
+gnd2 pc0 pc1 pc2 pc3 pc4 pc5 atmega328p firmware=<text> [board=arduino:avr:uno]
+[clock=16Meg] [tosc=32.768k] [lfuse=0xFF] [hfuse=0xDF] [efuse=0xFD] [eeprom=<text>]`
+
+The ATmega328P in its 28-pin DIP, running the program `firmware`: source code (a
+sketch folder, a `.ino`, `.cpp` or `.c`), which SimF compiles with arduino-cli for
+`board`, or an Intel HEX file. One `[[mcu]]` of the model `atmega328p`, whose pins have
+the component's names. Its fuses are text, in hexadecimal or decimal; their defaults and
+the clock's are an Arduino Uno's. [Microcontrollers](microcontrollers.md) describes it, and its values come from
+Microchip's datasheet DS40002061B (`library/components/datasheets.md`). The netlist
+tests (`crates/simf-netlist/tests/mcu.rs`) run our programs on it: an LED blinking at
+the program's period to the cycle, interrupts from edges at their exact delays and from
+an RC button within a cycle of its crossing, the pins' levels under load and their thresholds at 3 and 5 V, power-up
+through the brown-out detector, two chips, and the same results running ahead of the
+solver and in step with it, an `eeprom` file read back; the Arduino sketch tests
+(`tests/arduino.rs`) read its ADC inputs (AREF too) and its comparator, write and read
+its EEPROM (with and without an `eeprom` file), and run its watchdog as an interrupt
+waking Idle and as a reset loop.
 
 ### `ntc`: thermistor
 

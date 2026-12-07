@@ -10,7 +10,8 @@
                         simf-core
           /             |              \             \
   simf-devices     simf-digital     simf-mcu      simf-gpu
-                                    (planned)     (planned)
+                                        |         (planned)
+                                    simf-avr
 
   simf-expr (expressions)   simf-io (.raw, CSV)
 ```
@@ -25,6 +26,15 @@
 - **simf-digital**: the event-driven digital engine: logic values, gates, flip-flops
   and the event queue (see [Digital engine](#digital-engine)), and its bridges to the
   analog circuit (see [Analog–digital bridges](#analogdigital-bridges)).
+- **simf-mcu**: microcontrollers in a circuit, whatever their core: the `Mcu` trait,
+  the wiring of a processor's pins and inputs, and `McuSystem`, the subsystem that runs
+  its program ahead of the solver and rolls it back (see [In a
+  circuit](#in-a-circuit)); and compiling firmware from source code with arduino-cli
+  (see [Compiling the firmware](#compiling-the-firmware)).
+- **simf-avr**: the ATmega328P emulator: its core, memories and ports, running the
+  program in its flash an instruction at a time, each with its cycles, and the chip
+  behind `simf-mcu`'s trait: its pins' electrical values, its fuses, its reset logic
+  and its clock (see [Microcontrollers](#microcontrollers)).
 - **simf-netlist**: turns SPICE text into a `Circuit` and runs its analyses (see
   [From netlist to circuit](#from-netlist-to-circuit)).
 - **simf-components**: component files, components written in TOML as a list of
@@ -139,7 +149,7 @@ on how the component is used is made:
 
   | Key | May read |
   | --- | --- |
-  | parameter defaults, state initial values, capacitor and inductor values, `ic`, `ron`, `roff`, models, MOSFET `l`/`w`, a subcomponent's parameters | parameters |
+  | parameter defaults, state initial values, capacitor and inductor values, `ic`, `ron`, `roff`, models, MOSFET `l`/`w`, a subcomponent's and an mcu's parameters | parameters (not text parameters) |
   | a switch's `closed` | parameters and states |
   | resistor and source values, `if`, `while`, `set` | parameters, states, `time`, `V(node)`, `V(a, b)`, and `I(part)` of a voltage source or an inductor |
   | digital parts' `start_high` | parameters |
@@ -169,6 +179,16 @@ component that contains itself, directly or not, is an error.
   are evaluated in file order and checked against `min` and `max`. An instance's value
   out of range is reported at its `X` line; a default that fails for an instance (one
   that divides by zero, say) at its line in the file.
+- **Text parameters** (`type = "text"`, `ParameterKind::Text`) hold a text, which
+  formulas cannot read. An instance keeps each with where it was written (a
+  `TextValue`): the folder of that file, where a file the text names is looked for, and
+  the line, for errors. On an `X` line (whose `split_assignments` keeps an `=` inside
+  quotes) the value is the text without its quotes, from the folder of the line's file;
+  a default is from the component file's folder. One without a default must be given,
+  by the `X` line or by the subcomponent's `parameters`, where a value that names a
+  text parameter of the outer component passes its text on; the library checks that a
+  text goes to a text parameter and a formula to a number once it has found the
+  subcomponent.
 - **Parts.** Each becomes an element:
 
   | Part | Element |
@@ -179,6 +199,7 @@ component that contains itself, directly or not, is an error.
   | `switch` | a switch closed while its formula of states is above 0.5, 1 Ω closed and 1 TΩ open unless `ron` and `roff` say otherwise (SPICE3's defaults) |
   | `diode`, `npn`, `pnp`, `nmos`, `pmos` | the device, its inline model becoming a `.model` named after the part (`X1:d1`) |
   | `subcomponent` | the other component's parts, one level deeper |
+  | `mcu` | a microcontroller (`ElementKind::Mcu`), its model checked (see [In a netlist](#in-a-netlist)) |
   | `buf`, `inv`, `and` ... `xnor`, `dflop`, `srflop`, `tristate`, `expression` | a digital element, as an `A` line gives (an inverting gate is the other through /Q, an expression a truth table), with the supply of `[logic]` (below) |
 
 - **Digital parts** follow the supply that `[logic]` names (see
@@ -751,8 +772,9 @@ Each analysis starts with the states at their initial values:
 
 The results of each analysis list the rules that fired in it (`Dataset::events`, also
 `Simulator::events`), with their times, and in a DC sweep the swept source's value at
-the point where each fired. `simf run --events` prints them, and `--stats` counts
-them. An RC circuit's crossing is found to 1e-9 of the run, and an astable built from
+the point where each fired; in a transient, what subsystems report joins them in time
+order (`Subsystem::take_events`: a microcontroller's bytes, `Event::what` holding the
+words). `simf run --events` prints them, and `--stats` counts them. An RC circuit's crossing is found to 1e-9 of the run, and an astable built from
 one state and two rules keeps the period `2RC·ln((1+β)/(1−β))` to 1e-5 (at
 `reltol=1e-6`).
 
@@ -836,8 +858,8 @@ XOR, SCHMITT, DFLOP and SRFLOP.
 
 `simf-core` knows nothing of logic. It simulates parts by events through a small
 interface, `Subsystem` (`simf_core::subsystem`), which `simf-digital`'s
-`DigitalSystem` implements for the digital engine; Phase 7's microcontroller will
-implement it too. A subsystem keeps its own state and queue, reads analog voltages
+`DigitalSystem` implements for the digital engine and `simf-mcu`'s `McuSystem` for a
+microcontroller. A subsystem keeps its own state and queue, reads analog voltages
 through **watches**, and sets analog nodes through **driver** devices.
 
 The netlist decides which nets are digital (`simf-netlist`'s `digital/build.rs`):
@@ -858,7 +880,9 @@ The pieces:
   formulas, since the thresholds change with it). A transient finds where a watched voltage crosses as it
   finds a rule's trigger (see [States and events](#states-and-events)): the crossing is
   interpolated within the step, and the step retaken to end just after it, to 1e-9 of
-  `tstop`. The engine gets the new value at the interpolated time.
+  `tstop`, or to the subsystem's time resolution if it asks for a finer one
+  (`Subsystem::time_resolution`: a microcontroller asks for a quarter of its clock
+  period). The engine gets the new value at the interpolated time.
 - **Drivers.** An output on an analog node drives an engine net of its own, and a
   `DigitalDriver` device puts that net's level on the node: a level from the common to
   the node behind a conductance, 1/`Rhigh` while high, 1/`Rlow` while low and 1/`Rout`
@@ -872,13 +896,19 @@ The pieces:
   in the results, whose points are joined by straight lines. The point at a change is
   solved with the level before it; the new level applies from the next step on, taken
   as after a source's corner. When an output jumps (a step, or a change of its
-  conductance), that next step is very short, half the crossing tolerance (1e-9 of
-  `tstop`): a node that follows the driver at once, such as one on a resistor, has
+  conductance), that next step is very short, half the finest crossing tolerance (1e-9
+  of `tstop`, or a subsystem's finer resolution): a node that follows the driver at
+  once, such as one on a resistor, has
   jumped at its end, so an input watching it crosses there, where a longer step would
   need about ten retakes to find the crossing. The steps then go on as after a corner.
   A digital net that jumps gets the same short step, so that its edge is drawn
   vertical too. A ramp or a `Tau` approach starts without a jump, and needs no such
   step.
+- **Looking ahead.** Before each step the transient tells every subsystem where the
+  step will end at the latest (`Subsystem::look_ahead`): one that finds its changes by
+  computing ahead, as a processor running its program, computes up to there, so that
+  its next change before then is a breakpoint. The digital engine schedules its
+  changes as its inputs change, and ignores it.
 - **Parts that follow a supply,** as a CMOS IC's do:
   - Their levels are fractions of the supply: 0 for low, 1 for high.
   - A watch reads its voltage against fractions of `V(supply) − V(com)`, and reads low
@@ -932,6 +962,599 @@ built in their files; two ring oscillators
 (`ring_oscillator_3`, `ring_oscillator_5_trise`) and two PWM filters
 (`pwm_filter_divider`, `pwm_filter_triangle`). The 74HC component files are checked against their datasheets
 (`crates/simf-netlist/tests/logic_ics.rs`).
+
+## Microcontrollers
+
+An ATmega328P runs its program inside SimF (`simf-avr`), from the AVR Instruction Set
+Manual (DS40002198C) and the datasheet (DS40002061B). Phase 7 builds it in steps. The
+core runs on its own, without a circuit; the chip (`Atmega328p`) runs it in a
+circuit (see [The chip](#the-chip) and [In a circuit](#in-a-circuit)), which a netlist
+places with the shipped component `atmega328p` (see [In a netlist](#in-a-netlist), and
+[Microcontrollers](microcontrollers.md) for users).
+
+- **The program** is the flash image of an Intel HEX file (`Program::from_hex`; a bad
+  checksum, a malformed line, data past the 32 KB of flash, an address written twice
+  or a missing end-of-file record is an error naming its line). Each word is decoded
+  once, when the program is loaded, into a table of instructions.
+- **The core** is AVRe+: every instruction the ATmega328P has, with the timing of the
+  manual's AVRe column (16-bit program counter): 2 cycles for loads, stores, PUSH and
+  POP, 3 for LPM, RCALL and ICALL, 4 for CALL, RET and RETI, and so on. The tests
+  check every instruction's cycles, and the arithmetic, logic and multiply
+  instructions' results and flags against the manual's formulas for every value of
+  their register operands (the word instructions for every word, with K of 0, 1 and
+  63). An encoding the chip does not have (ELPM, EIJMP and EICALL, which the 328P
+  lacks; DES, XCH and the other AVRxm instructions; the unassigned ones) stops the
+  program with an error naming its address and what it is, and so does a form whose
+  result the manual leaves undefined (`LD r26, X+`), a data address past SRAM, or
+  erased flash (0xffff: the program ran past its end). SPM, the flash's
+  self-programming, is not modeled and stops it too.
+- **Memory** is the data space of the datasheet: 32 registers, 64 I/O registers
+  (`IN`/`OUT`, and `LD`/`ST` 0x20 higher), 160 extended I/O registers and 2 KB of SRAM,
+  up to 0x08ff, where the stack pointer starts. The registers and SRAM start at 0 (the
+  datasheet leaves them undefined). Every write to an I/O register goes through one
+  path with a mask of the bits it writes: all eight for a store, one for SBI and CBI,
+  which operate on that bit alone (DS40002061B §8). An interrupt flag (in TIFR0–2,
+  PCIFR, EIFR, ACSR, WDTCSR, ADCSRA, and the serial interfaces' TXC0 and TWINT) is
+  cleared by writing 1 to it and kept by writing 0, so SBI on a flag clears that flag
+  and no other. The
+  reserved bits of the registers SimF implements read 0 and ignore writes (EIMSK,
+  EICRA, PCICR, PCMSK1, and the flag registers PCIFR and EIFR, which have no other
+  bits).
+- **The registers SimF does not model yet** (`registers::UNMODELED`, 2 of the 87
+  registers of 0x20–0xFF: OSCCAL and SPMCSR)
+  keep what is written to them, with the reset value, read-only and
+  reserved bits and write-1 flags of each one's description in the datasheet, so that
+  a program polling one reads what the chip would; nothing else happens. The datasheet gives a few reset bits as X and OSCCAL's value
+  as "device specific": 0 here. The first write that sets a bit of a peripheral's
+  registers gives a `Warning` naming the register and the peripheral,
+  once per peripheral per run, at the first tick of the instruction; writing 0,
+  clearing a flag or rewriting the same value gives none. So does any write to a
+  reserved address (137 of them; "should never be written", §36 note 1), once per
+  address, the byte being kept as before. A copy keeps what has been warned of, and
+  `reset` forgets it.
+- **Interrupts**: a pending interrupt is taken between instructions while I is set,
+  the lowest vector first: four cycles push the program counter (low byte first, so
+  the return address sits high byte first above the stack pointer), clear I and jump
+  to the vector, 2 words per vector. After RETI, and after any instruction that turns
+  I on (SEI, or OUT, ST or STS to SREG), one more instruction runs before the next
+  interrupt; the datasheet describes this for SEI and RETI, and SimF gives a store to
+  SREG the same rule. Setting I when it is already set adds nothing. CLI acts at
+  once. SLEEP with SE set sleeps until an interrupt, which takes four more cycles to
+  wake (§10.1), in the mode SM2:0 selects (see the sleep modes below). On its own,
+  a step while it sleeps lets time pass to the next thing its timers or serial
+  interfaces do that can be seen (a pin they change, or an interrupt they request,
+  which it then enters); with
+  none coming no time passes, so only an interrupt already requested wakes it. The
+  prescaled timers are periodic and read nothing from outside, so the search looks
+  4·(MAX + 1) + 1 timer clocks of the slowest ahead (1025·N I/O clocks for an 8-bit
+  timer: a transient of up to MAX + 1 timer clocks, then a whole period of up to 2·(MAX
+  + 1)): what is not seen by then never is. What the pins drive (the counts of a timer
+  clocked by T0 or T1, input captures, and the noise canceler's fourth sample of a run,
+  which no pin change marks) comes only from inputs given, and is waited for whatever
+  the distance. In a circuit time passes (see [The chip](#the-chip)).
+- **External and pin change interrupts** (DS40002061B §13): INT0 on PD2 and INT1 on
+  PD3, on a low level, any change, a falling or a rising edge (EICRA, EIMSK, EIFR), and
+  a pin change interrupt per port for the pins its mask selects (PCICR, PCMSK0–2,
+  PCIFR), whether a pin is an input or an output (a software interrupt). The interrupt
+  logic latches the pins at the falling edges of the clock, as the synchronizer does
+  for PINx; a change latched at one sets its flag three rising edges later, two cycles
+  after PINx shows it, as Figure 13-1 shows for PCIF. The datasheet gives no figure for
+  INT0 and INT1, so their flags take as long. A pulse between two falling edges is not
+  seen. A flag is set whether its interrupt is enabled or not, and cleared by entering
+  its vector or by writing 1 to it. A flag set at or before the end of an instruction
+  can interrupt after it. In low-level mode INTn has no flag (INTFn is kept clear) and
+  requests its interrupt for as long as its pin is latched low. Only the edges where a
+  pin may have changed, an outside change or the end of a write to its port, are
+  sampled, so an idle program pays nothing for this; the outside changes are
+  forgotten once sampled.
+
+  Two rulings where the datasheet says nothing more: a change is sampled at the start
+  of the next instruction, with PCMSKn and EICRA as they are then, so a write to them
+  by the instruction during which the change was latched already counts (Figure 13-1
+  gates PCMSK a clock after the latch); and a flag that comes due during an
+  instruction is set when the next one starts, so a store during that instruction
+  that clears the flag leaves it set.
+- **Timers** (`timer.rs`, `prescaler.rs`; DS40002061B §15 to §18): Timer/Counter0,
+  Timer/Counter1 and Timer/Counter2 (on the I/O clock unless asynchronous, below), one
+  engine for all three: a
+  `Spec` per timer gives its MAX, its registers, its sixteen-entry mode table, its
+  vectors and its few differences (Timer1's TEMP, FOC1x in TCCR1C, its toggling modes).
+  A timer clock is a tap of a prescaler, an edge of the I/O clock, or an edge of its
+  T0/T1 pin: the edges are numbered from the program's start (`Clock::edge` and
+  `Clock::edges_until`, through CLKPR's stretches), and tap N fires at the edges
+  `reset + k·N` (PSRSYNC or PSRASY moves `reset`; N = 1 does not go through the
+  prescaler, Figures 17-2 and 18-12). Each timer clock ends a slot, the time TCNTn
+  holds one value, and what that value decides happens at that clock (the datasheet's
+  timing figures, 15-8 to 15-11, 16-10 to 16-13 and 18-8 to 18-11): a compare match
+  sets its flag and acts on OCnx, TOP and BOTTOM take the double buffer and set their
+  flags, then the counter counts, clears or turns. **Lazily**: between events the
+  counter moves by one per timer clock, so a timer keeps its state at an edge (`base`)
+  and the next edge that ends an eventful slot (a compare value, TOP, BOTTOM, MAX, or
+  the slot after a TCNTn write), found by arithmetic; the core brings it up to date
+  only when that edge has passed (a comparison per instruction otherwise) or a
+  register is read or written. A store to a timer's register (or GTCCR) is kept until
+  the instruction ends: the timers count up to its end as they were, then take it. The compare outputs
+  override PORTx in the port (`Port::set_override`), DDRx still deciding the
+  direction; on its own, a pin keeps a short history of its direction and output, so
+  PINx and the interrupt logic see every edge a timer makes, even inside a long
+  instruction. The flags request vectors 7–9 (Timer2), 10–13 (Timer1) and 14–16
+  (Timer0), Table 12-6's 0x000E–0x0020. The rulings where the datasheet is silent are
+  in [Microcontrollers](microcontrollers.md#timers).
+- **The timers' pins** (T0 on PD4, T1 on PD5, ICP1 on PB0): each has a synchronizer of
+  its own in the core, with its own place in the port's history (`Latched`): a change
+  latched at a falling edge is queued, as an `Edges` entry, at the third rising edge
+  after it, where a timer clocked by that pin counts it (if its clock select then takes
+  that sense) or where Timer1 captures it. They are sampled with the interrupt logic, at
+  each instruction's start up to the tick before; ICP1's change also goes through the
+  noise canceler's model, four equal samples. A count can fall inside a long
+  instruction: while a timer counts its pin, the core reads that pin ahead before each
+  catch-up inside the instruction (with T1, Timer0 and Timer2 brought up to the last
+  latch read first, since Timer0's OC0B is PD5), and moves `sampled` (the chip's `earliest_input`)
+  past what it read, so that the scheduler rolls back if the circuit later changes it
+  there (in lockstep it is read late; `sampled` is one tick for every input, so any pin
+  crossing there is). With T1 clocking Timer1, ICP1 is read ahead with it. Otherwise a
+  capture needs no reading ahead: one found after
+  Timer1 has passed its edge takes TCNT1 from the `anchor`, a copy of Timer1 and its
+  prescaler kept where the pins were last sampled, caught up to the edge. (An
+  instruction long enough to hide a capture's edge writes no timer register, so no
+  write can come between the edge and the capture taken late.)
+- **Timer2 asynchronous** (`tosc.rs`; §18.9, §18.11.8): with ASSR's AS2 set, Timer2's
+  engine and its prescaler count edges of another clock. The engine does not change:
+  only what its edge numbers mean changes, through each timer's domain (`timer_tick`,
+  `timer_edges_until` in the core).
+  - **The crystal** is a `TimerOscillator`: its period in ticks as an exact fraction
+    p/q (2·clock/`tosc`, by continued fractions within 1e-12, else a power-of-two
+    denominator). Edge k is at ⌈k·p/q⌉ from power-up, so the edges never drift: at
+    8 MHz, 256 edges are exactly 125 000 ticks.
+  - **With EXCLK**, the edges are PB6's rising crossings from the circuit, numbered
+    from power-up in a queue (`ExternalClock`) and read ahead like a T pin's: `sampled`
+    moves past what was read.
+  - **The five latched registers** (TCNT2, OCR2A/B, TCCR2A/B) keep a pending value
+    and the edge where it lands. The core applies it at that edge as a write there, in
+    edge order with the counting.
+  - **Flags** found in asynchronous mode are not set at once. The engine reports them
+    (`Report::flags`), and the core queues them in `flags_due` at the third rising CPU
+    edge after their TOSC1 edge, where `sample_pins` sets them.
+  - **PB6 and PB7** are taken from the port with a date (`Port::take`/`give`, a
+    `taken_at` schedule per pin), so a read whose sample falls after the AS2 write sees
+    them as 0.
+  - **The datasheet's prohibitions** are errors (`AvrError::Forbidden`): a write
+    while busy, EXCLK changed while AS2 is set, AS2 without the RC oscillator, a CPU
+    clock not more than 4·`tosc`, and EXCLK edges too close. An error found during a
+    catch-up is kept in `fault` and returned by `step`.
+- **Power reduction** (§10.11.3): PRR is the core's register. Its PRTIMn bits set
+  `Timer::frozen`: the engine's clock source is then stopped and it takes no capture,
+  while `base` moves on, so the clocks of the frozen time are lost. The register access
+  of a frozen timer reads 0 and ignores writes, with `Warning::Frozen` once per timer.
+  PRTIM2 stops Timer2 only while AS2 is clear, re-evaluated at each PRR or ASSR write
+  (`refreeze`). PRUSART0, PRSPI and PRTWI stop a serial interface likewise
+  (`Serial::set_power`): it is not brought up to date nor reads its pins while stopped,
+  its registers read 0 and ignore writes (`Warning::Frozen`, once per interface), and
+  when let go its time anchors (USART0's counter, SPI's next SCK edge, TWI's half) move
+  by the stopped time (`thaw`), its pins followed again from then. PRADC stops the ADC
+  (`Adc::set_power`) the same way, and takes the ADC's multiplexer from the comparator.
+- **The ADC and the analog comparator** (`analog.rs`; §23, §24) are engines like the
+  timers, counting CPU clock edges. The ADC (`Adc`) keeps the edge its prescaler counts
+  from, a conversion's sample and end edges (Table 24-1), and the rises of the flag its
+  auto trigger listens to: a timer reports the rises of a watched flag in its `Report`
+  (`Timer::set_watched`), INTF0's come from the core's `flags_due` (applied up to the
+  catch-up, `apply_eifr_due`), ACI's from the comparator. A conversion's voltages are
+  read at its sample's tick: on its own from `Avr::set_analog_source`; joined, the
+  chip gives `Mcu::sample_needed` and waits (`sample_blocked`: it does not run past
+  the sample's tick) until the scheduler calls `set_sample`. The result is computed at
+  the end. The comparator (`Comparator`) keeps its 14 comparisons (AIN0 or the bandgap
+  against AIN1 or ADC0–5) as `Schedule`s given from outside, the selection in time
+  (ACD, ACBG, ACME, ADEN, PRADC, MUX2:0, changed at a write's end), and its
+  synchronizer (`synced`, `seen`): a change of the output is latched at the falling
+  edge at or after it and seen two rising edges later. Through ACIC its output replaces
+  ICP1 in Timer1's capture front end (`timer_pin_level` and its neighbours). Their
+  vectors are 21 (ADC) and 23 (ANALOG_COMP), words 0x2A and 0x2E. DIDR0 and DIDR1 are
+  the ports': a disabled pin reads 0 from the write's end (`Port::set_disabled`), a
+  change the latch samples like an outside one.
+- **The EEPROM and the watchdog** (`eeprom.rs`, `watchdog.rs`; §8.4, §11.8) are lazy
+  engines too. The EEPROM has no due tick: whether a write runs is worked out where it
+  is read (`busy(t)`), and while the chip sleeps the write's end is where EE_READY may
+  wake it (`next_request`). The watchdog has one (`watchdog_due`, its next time-out's
+  edge), checked once per step, at a store to its registers and while the chip sleeps;
+  a time-out seen at a store's end comes before the store, and one that resets leaves
+  the store nothing to do. The
+  EEPROM's contents are an `Arc<[u8; 1024]>`, written through `Arc::make_mut`, so a
+  snapshot copies a pointer. A store to their registers takes effect at the
+  instruction's end (`io_writes`); a store that starts a write or a read halts the CPU
+  2 or 4 cycles more (`Outcome::halt`, added to the instruction's cycles), the
+  peripherals running on. The timed sequences (EEMPE then EEPE, WDCE with WDE then the
+  new WDE and WDP3:0) count their four cycles as CLKPR's does. The watchdog's time-out
+  is `restart` + N cycles of 128 kHz, in ticks of the source clock, seen at the CPU's
+  next rising edge; WDR is a pseudo-store (address `u16::MAX`), so it costs nothing to
+  the steps that do not use it. A time-out that resets stops the core there
+  (`Step::Reset`): on its own it resets itself and starts again a cycle later; in a
+  chip, the chip resets it (WDRF, a one-cycle pulse, the start-up). EE_READY and WDT
+  are vectors 22 and 6 (Table 12-6's No. 23 and No. 7).
+- **Sleep modes** (§10; `Sleep`, `SleepMode` in `cpu.rs`): SLEEP
+  records the mode, the tick its sleep starts and, in the four deeper modes, the
+  clamp. Gating is lazy like the rest: the engines a mode stops (Table 10-1) are
+  brought up to the SLEEP's end and then given no clock edges until the wake, so a
+  sleep costs nothing per tick. The clock itself is a list of stretches (`clock.rs`),
+  and a stretch of period 0 is a stopped oscillator: Power-down and Power-save stop
+  it, and the wake-up's restart puts a stretch back. The restart r is decided once, at
+  the tick an interrupt is first requested (`wake_edge`), and kept in `Sleep::restart`:
+  Power-down and Power-save, the oscillator's first edge at or after it plus its
+  start-up "from Power-down and Power-save" (Tables 9-4 to 9-16, as the fuses select
+  it; with the BOD off, 60 µs at least); Standby and Extended Standby, six clock cycles
+  from that edge, at the CPU clock's next edge; ADC Noise Reduction, the next rising
+  edge. From r the CPU is halted four cycles, then enters the interrupt in four more;
+  reaching r with nothing pending (a level released before it) runs the four-cycle
+  halt and the next instruction. The start-up is counted in the core, not in the
+  chip's reset phases: the datasheet times it from the wake, and the core alone must
+  wake from Power-down too. At the SLEEP's end the changes the synchronizer latched
+  while the clock ran are taken, unclamped (their flags due at the ticks the running
+  clock gave them); from there, while the I/O clock is stopped, the interrupt logic
+  reads the pins asynchronously (`latch_pins`): a change whose falling edge is at or
+  after the SLEEP's end sets INT0/1's and the pin change flags at its own tick and
+  decides the wake there, so the wait's candidates are each queued change's next tick,
+  besides the engines' due ticks and r. With the oscillator stopped, the last falling
+  edge stays the one before the SLEEP, so the port could fold nothing a long sleep
+  brings; instead `sample_pins` keeps only the last change of each pin and comparator
+  input between that edge and r (`Schedule::squash`): the interrupt logic has taken them
+  at their own ticks, and every synchronizer latches them at the first falling edge
+  after r, which reads only the level they leave. The clamp (§10.10.6, §14.2.5) holds
+  the latched levels of the pins no enabled interrupt reads at 0 from the SLEEP to r,
+  where their real levels are taken, with the flags a 0→1 sets. BODS (`write_bods`, §10.11.2) is MCUCR's timed
+  sequence of 4 then 3 cycles; a SLEEP while it reads 1, into a deep mode with the BOD
+  on, opens a window from the SLEEP to r (`Avr::bod_off`) in which the reset logic does
+  not see a brown-out (`Monitor::activation`): one still there at its end acts then.
+  Timer2 asynchronous in Power-save keeps counting from its own crystal; its flag is
+  seen at the timer clock's next edge, and TCNT2 reads its pre-SLEEP value until the
+  first timer-clock edge after r (§18.9's "after wake-up").
+- **The serial interfaces** (`serial.rs`, `usart.rs`, `spi.rs`, `twi.rs`; §19 to §22)
+  are engines like the timers, counting CPU clock edges and brought up to date lazily
+  (`Serial::catch_up`): at their next event (`next_event`, folded into the core's
+  `serial_due`), at an access to their registers, and while the chip sleeps. A store
+  to their registers takes effect at the instruction's end (`io_writes`), after they
+  are brought up to it. Each returns a `SerialReport`: the overrides of its pins at
+  their edges (`Override`: direction, level and pull-up, each replacing the port's or
+  not, Tables 14-4 to 14-11), its events, its warnings, and a clock too fast from
+  outside (`AvrError::Forbidden`). They read their input pins through `Inputs`, the
+  core's `PinView`: a sample at an edge reads the level latched at the falling edge
+  before it, as PINx does; a pin they react to (RXD, a slave's XCK, SS and SCK, SDA and
+  SCL) is followed as a `Watch`, whose next seen change is a due event. Four rules
+  keep them exact while the port forgets each pin's past (`sample_pins` folds what lies
+  before the last latch): (1) before folding, the core brings them up to now if one of
+  their pins changed since they last read it (`serial_read`), and each catch-up reads
+  every sample up to its edge (USART0's receiver its idle samples too); (2) while they
+  read pins, `sampled` (the chip's `earliest_input`) moves to the latch before each
+  step's end, since they react inside an instruction: the scheduler rolls back for an
+  input before it (lockstep reads it late, by up to an instruction); (3) an input given
+  on one of their pins, and a store that enables one, makes it due at the edge that
+  will see the change, and USART0's idle receiver is due at the sample that reads
+  RXD's next known change (a break given last of all is still received); (4) they are
+  brought up to date one event at a time (`advance_serial`), the pins each event
+  changes given to the ports before they read on, since a TWI reads back the lines it
+  drives (its own SCL rising, its own bit on SDA). Their vectors are 17 (SPI_STC), 18–20 (USART_RX, UDRE, TX) and
+  24 (TWI), words 0x22–0x28 and 0x30 of Table 12-6. The rulings where the datasheet is
+  silent are in [Microcontrollers](microcontrollers.md#usart0).
+- **Time** is counted in ticks, half periods of the clock source, whose rising edges
+  are the even ticks. Undivided, a CPU cycle is 2 ticks: on its own, from reset, cycle
+  k spans ticks 2k to 2k + 2 and its falling edge, where the synchronizer latches, is
+  at 2k + 1. The system clock prescaler (CLKPR, §9.12.2) divides the clock by N = 1 …
+  256: a cycle is then 2N ticks, its falling edge in its middle, and the divided
+  clock's edges are every 2N ticks from the program's start (the prescaler's counter).
+  CLKPCE is set by a store that writes 0 to the other bits, and a store that ends in
+  the four cycles after it writes CLKPS (a reserved value, 1001–1111, is an error);
+  rewriting CLKPCE neither extends the window nor clears it. The datasheet puts the
+  new clock between T1 + T2 and T1 + 2·T2 after the write, two edges in between, and
+  says the moment cannot be predicted; SimF's rule: one more cycle of the old clock,
+  then a cycle that ends at the first edge of the new divided clock at least T2 later.
+- **The ports** B, C and D (PC7 does not exist): each pin drives low, high, its pull-up
+  (PORTx set on an input, unless MCUCR's PUD) or nothing. A pin's drive changes at the
+  end of the instruction that writes it; writing 1 to a PINx bit toggles PORTx. The
+  program reads PINx through the synchronizer: an instruction starting at a rising
+  edge reads the pins as they were at the falling edge before it (t − 1 undivided), so
+  an external change is seen ½ to 1½ cycles later and a written output one cycle
+  later, as the datasheet's Figure 14-4 shows. SBI and CBI change one bit only, so on
+  a PINx bit they toggle that pin alone. Outside, an input is driven by a list of
+  changes per pin, each from its tick on, which may lie ahead of the processor. On its
+  own, an output reads what it drives and nothing else drives an input: it reads low
+  unless that list says otherwise, even with its pull-up on. In a circuit every pin
+  reads its node, an output too (Figure 14-2), so a pin pulled the other way by its
+  load reads that.
+- **Snapshots**: the flash is shared behind an `Arc`, so a copy of a processor is
+  cheap (about 2.5 KB), which the scheduler that joins it to the circuit uses to run
+  ahead and roll back.
+
+### The chip
+
+`Atmega328p` (`crates/simf-avr/src/chip.rs`) is the ATmega328P with its fuses and its
+clock, behind `simf-mcu`'s `Mcu` trait (see [In a circuit](#in-a-circuit)). Its tests
+are circuits built in Rust (`crates/simf-avr/tests`: `electrical`, `fuses`, `clock`,
+`reset`, `sleep`, `circuits`).
+
+- **Pins and inputs** (`PINOUT`): its 23 I/O pins in the order of the 28-pin PDIP
+  (Figure 1-1), pin k of the trait being the k-th: 1 PC6, 2–6 PD0–PD4, 9–10 PB6–PB7,
+  11–13 PD5–PD7, 14–19 PB0–PB5, 23–28 PC0–PC5. Inputs 0–22 read those pins, input 23
+  the power-on reset (VCC against 1.4 V rising, 1.3 V falling) and input 24 the
+  brown-out detector (VCC against its level; unwired with the BOD off). VCC (7), GND (8
+  and 22), AVCC (20) and AREF (21) are supplies. `Atmega328p::wiring` places it in a
+  circuit: three domains, VCC (ports B and D, PC5:4, and PC6 with RSTDISBL
+  programmed), AVCC (PC3:0, §1.1.7) and the RESET pin (PC6 otherwise, on VCC). The
+  pins an oscillator takes float, and their inputs are unwired.
+- **Electrical values** (`electrical`): typical, at 25 °C, read off the datasheet's
+  plots (§31.8), each with its figure and page in the code. Between a table's points
+  they are linear in the supply, and outside them held (thresholds as fractions of the
+  supply), so the pull-ups hold from 5 V up; the output resistances, plotted at 3 V
+  and 5 V only, follow their line from 1.8 to 5.5 V and hold outside.
+
+  | Value | From |
+  | --- | --- |
+  | Output resistances | least squares through the origin over the plots' 5–20 mA points: 23.43 Ω low and 25.93 Ω high at 5 V, 33.60 Ω and 40.00 Ω at 3 V (Figs 31-352 to 31-355); linear in VCC, extended to 1.8 and 5.5 V (there is no plot below 3 V). Every plot point is within 1 % of VCC plus the plots' 0.01 V; the 3 V high side bends (36 Ω at 5 mA, 42 Ω at 20 mA), its worst point 35 mV off. |
+  | Pull-up | 37.9 kΩ at 1.8 V, 35.8 kΩ at 2.7 V, 36.6 kΩ at 5 V: where the currents at 0 V and at VCC/2 both lie in the plots' bands (Figs 31-346 to 31-348). |
+  | Input thresholds | VIH and VIL at twelve supplies from 1.8 to 5.5 V (Figs 31-356, 31-357); their difference is within 0.02 V of the hysteresis plot (Fig 31-358) except at 2.2 V, where the plots disagree (0.42 V against 0.36 V). |
+  | RESET pin | VIL (Fig 31-360) and VIL plus the hysteresis (Fig 31-361, whose curves are labelled); its pull-up 51.1, 49.1 and 46.1 kΩ at 1.8, 2.7 and 5 V from its current at 0 V (Figs 31-349 to 31-351: the curves bend to 0 near VCC). |
+  | BOD | rising and falling 1.829/1.797 V, 2.760/2.688 V, 4.350/4.274 V (Figs 31-362 to 31-364, whose midpoints are Table 29-12's typical VBOT; Table 29-11 prints a 50 mV hysteresis). |
+- **Fuses** (`Fuses`; `Fuses::UNO`, which `Config::uno()` takes, are an Uno's without
+  its boot loader: lfuse 0xFF, hfuse 0xDF, efuse 0xFD). CKSEL3:0 selects the source (Table 9-1): a crystal takes PB6 and
+  PB7, an external clock PB6 (their DDRB, PORTB and PINB bits read 0, and the pins
+  float); the internal oscillators run at exactly 8 MHz or 128 kHz (OSCCAL changes
+  nothing), and a clock given otherwise is an error. SUT1:0 and CKSEL0 select the
+  start-up (Tables 9-4 to 9-16, the time-outs at the 5 V values they print). CKDIV8
+  divides the clock by 8 from reset. BODLEVEL2:0 sets the BOD; RSTDISBL makes PC6 an
+  I/O pin (with the other VCC pins' values: the datasheet has none for it), and
+  otherwise it is the RESET pin: always its pull-up, DDC6, PORTC6 and PINC6 read 0, so
+  PCINT14 never fires. BOOTRST with BOOTSZ1:0 starts the program at the boot section
+  (Table 27-13). WDTON keeps the watchdog on in system reset mode (`Setup::wdton`).
+  CKOUT and DWEN programmed, and the reserved codes, are errors: SimF does not model
+  them. So is a write that sets MCUCR's IVCE or IVSEL.
+- **Reset** (§11): the power-on reset acts a tick after VCC falls through 1.3 V; the
+  BOD once VCC has stayed below its falling level for tBOD (2 µs); the RESET pin once
+  it has stayed low for tRST (2.5 µs, printed in the Max column: the width every chip
+  resets at, whatever VCC). Each lets go when its input is high again; while any is
+  active the chip is held in reset, and the start-up counts from when the last lets go
+  (with the BOD on, VBOT+ on a rising supply, §11.5), from the clock source's next
+  rising edge: the time-out, then the oscillator's start-up and 14 CK (§9.2.2: from a
+  reset "the start-up sequence for the clock includes both the time-out delay and the
+  start-up time"). With the Uno's fuses at 16 MHz that is 65 ms + 16 398 CK. A source
+  that comes back during the count stops it. A transient's start is a power-up: the
+  count starts at 0 if every source is let go then.
+- **At a reset** the I/O registers take their initial values, the program counter the
+  reset vector, and every pin floats at that tick (the RESET pin keeps its pull-up),
+  with the changes that makes; a reset whose moment falls inside an instruction acts
+  at its end, at most an instruction late (the trait's causality: an instruction's
+  effects depend only on the inputs before its start). A power-on reset clears the
+  registers and SRAM; the others keep them (the datasheet resets only the I/O
+  registers). MCUSR (bits 3:0) gets PORF from a power-on reset, which clears the other
+  flags, and BORF, EXTRF or WDRF from a reset that starts while VCC is above VPOT; a
+  source already active at power-up sets none, so a power-up shows PORF alone. The
+  watchdog's reset comes at the end of the instruction its time-out fell in (or at the
+  edge, asleep), a pulse of one clock cycle (Figure 11-6), after which the start-up
+  counts as after the others. The EEPROM keeps its contents through every reset; a
+  write under way completes, except through a power-on reset, which is an error
+  (`AvrError::Unspecified`: the datasheet does not say what the byte becomes).
+- **Asleep** time passes: `run` lets the interrupt logic latch the inputs it has
+  been given and the timers the mode leaves running count, and wakes where its restart
+  is (see the core's sleep modes above), stops where a timer changes a pin, or lets
+  time pass to its limit;
+  `next_step` reports the first of those, or a reset that the inputs foretell, so the
+  scheduler steps the solver only there.
+- **For the scheduler**: its tick is half the source's period, its shortest clock
+  period 2 ticks (undivided), so its inputs' crossings are located to half a tick.
+  Running, it has read its inputs up to the start of its last instruction; asleep or in
+  reset, up to where it has run. In reset `next_step` reports where the program will
+  start.
+
+### In a circuit
+
+`simf-mcu` joins a microcontroller to the circuit, whatever its core. The scheduler is
+built and checked with a small test processor (`crates/simf-mcu/tests`), and with the
+ATmega328P ([The chip](#the-chip)).
+
+- **What it needs of a processor** (the `Mcu` trait): its time in ticks and the length
+  of a tick, the ticks of its clock period, its pins (what each drives: high, low, its
+  pull-up or nothing) and its inputs (logic levels it reads), running to a tick or to
+  its next change of a pin, an input's change from a tick on, and the earliest tick
+  whose inputs it may not have read yet (an input may still change from there on
+  without changing what it has done). A copy is a snapshot.
+- **Where it is** (`Wiring`): each pin's node and supply domain, and what each input
+  reads, a pin's node against fractions of its domain's supply, or a node such as a
+  supply against fixed thresholds in volts, as a power-on or brown-out detector does.
+- **Pins** are the outputs of `DigitalDriver` devices supplied by their domain, one
+  device per domain: high through `rhigh` to the supply, low through `rlow` to the
+  ground, the pull-up through its resistor to the supply, an input through 1 TΩ. The
+  resistances, and the inputs' thresholds, are a function of the domain's supply
+  (`Electrical`), sampled at every solution as for the 74HC parts; a pin's change takes
+  the values in effect when it is made.
+- **Inputs** are watches, whose crossings are located to a quarter of the clock
+  period. A crossing at time t is the input's change from the first tick at or after
+  t (a time within 1e-12 of a tick, relatively, is that tick). A comparison
+  (`Input::Compare`) is a watch of one node against another or a fixed voltage, with a
+  numerical band of ±1 µV (`COMPARE_BAND`) so two nodes at the same voltage do not
+  chatter on the solver's rounding; with a `Delay`, its change is given that long after
+  the crossing, at the delay's supply voltage at the last sample.
+- **Samples** (`Wiring::analog`): nodes whose voltages the processor reads as numbers
+  at an instant it names (`Mcu::sample_needed`), such as an ADC's sample-and-hold.
+  They are sampled with the supplies at every accepted time point (`Subsystem::sample`,
+  paired with the time in `advance`) and kept as long as a snapshot may need them. An
+  instant the solver has not reached is a breakpoint (`next_event`), so a time point
+  lands on it and the voltages there are exact; the processor stops before using them
+  and goes on once given (`set_sample`). An instant already passed (lockstep reading an
+  input late, a rollback within the last step) is read off the straight line between
+  the time points around it (`Activity::late_samples`). An analog node that is not a
+  pin's or a supply's gets a floating pin's 1 TΩ to ground (`McuSystem::leaks`), so a
+  node only on it keeps a DC path.
+- **The scheduler.** Before each step of the solver the processor runs ahead to the
+  step's end at the latest, and stops at its first change of a pin, which becomes a
+  breakpoint; the change is made when the solver reaches it, so the point there is
+  solved with the drive before it, as for the digital parts. It runs at most a
+  horizon past the solver's time (2²⁰ clock cycles), whose end is then a breakpoint,
+  and takes a snapshot where each look-ahead starts and every 2¹⁶ cycles after it, so
+  that a rollback replays about one step of the solver. While it waits (asleep, or held
+  in reset: its next step is not now), running is cheap and so is running again: it
+  goes to its known wake or to the step's end, with no horizon and no snapshots on the
+  way, and the horizon counts from where it waited, so a long wait makes no
+  breakpoints. An input that changes at a tick it may already have read sends it back
+  to the last snapshot that may still take it, with the inputs given since; it runs again from there, and does not make twice the changes
+  up to the solver's time, which come out the same. Snapshots the solver has passed
+  are dropped, but the last. Right after a change the solver's step is very short (see
+  [Breakpoints](#analogdigital-bridges)), so a pin that reads back its own output, as
+  PINx does, sees the change at the next tick without a rollback. An error found ahead,
+  such as an instruction the chip does not have, stands once the solver reaches its
+  time; a rollback before then undoes it. An input given before the solver's last
+  time is read late, from there; a transient never gives one, as its crossings lie in
+  the step it accepts (the guard is for other callers).
+- **The contract** (on the `Mcu` trait): a change at a tick depends only on the inputs
+  before it; the earliest unread tick does not go back as it runs; an input's level at
+  the operating point is given as its level from before the start
+  (`set_initial_input`), not as a change; `next_step` includes a wake that the inputs
+  given foretell; `run` stops at any change of a pin, whatever makes it.
+- **Without speculation** (`Speculation::Off`), each instruction runs once the solver
+  has reached its start (the one at tick 0 before the first step), so the solver steps
+  at every instruction: much slower, and the same results, which the tests check
+  (`running_ahead_gives_what_running_in_step_gives`, with the paths of the scheduler
+  taken, and at 16 MHz from the start; for the ATmega328P with a reset, sleep and the
+  prescaler in the program). The inputs there are sources whose edges are straight
+  lines, which the solver follows exactly whatever its steps. An input through an RC
+  crosses where the solver's integration puts it, to about 10 ns at the default
+  tolerances, and the two modes step differently: at 16 MHz, whose ticks are 31 ns, a
+  crossing can then fall a tick later in one mode than in the other.
+- **At a DC solution** (`.op`, `.dc`, `.ac`, and a transient's operating point) the
+  processor is held in reset: it does not run, and its pins drive what they drive at
+  reset. A transient starts it at time 0, from what its inputs read at the operating
+  point, or at the initial conditions with `uic`.
+- **Warnings** (`Mcu::take_warnings`: a tick and a sentence, such as the ATmega328P's
+  write to a register it does not model) are handled much as the pins' changes: one
+  found ahead is given when the solver reaches its tick, and one found again after a
+  rollback, up to where they were given, is not given twice. Unlike a change, a
+  warning does not stop the processor running ahead, so a snapshot may come after one
+  not given yet: a rollback keeps the warnings before the snapshot it goes back to
+  (the snapshot has warned of them, and will not again) and drops those after. They
+  are not breakpoints. The subsystem gives them to the transient
+  (`Subsystem::take_warnings`, after each advance), which keeps each once in
+  `Simulator::warnings`; a netlist's run adds them to its warnings, each once over the
+  runs of a `.step`. The time in a message (here and in an error found ahead) is
+  rounded to 12 significant digits, so a tick reads as it is (`2e-5 s`).
+- **Events** (`Mcu::take_events`: a tick and words, such as the ATmega328P's "USART0
+  sent 0x48 'H'") are given at their ticks too, but told apart by number, in the order
+  the processor finds them, not by time: a peripheral brought up to date lazily dates
+  an event before the step that finds it, so a time filter would drop one or give it
+  twice. Each snapshot keeps how many it had found; a rollback drops the ones found
+  after, and the processor finds them again with the same numbers, which are not given
+  twice. The subsystem gives them to the transient (`Subsystem::take_events`), which
+  puts each among the dataset's events (`Dataset::events`) by its time, prefixed with
+  the instance's name.
+- **Several processors** are several subsystems, each on its own clock.
+- **What it did** (`Activity`): the rollbacks, snapshots and late changes of the last
+  analysis, and, when asked, every change it made and every input it was given, with
+  their ticks.
+
+### In a netlist
+
+A netlist places a microcontroller through a component file, whose `[[mcu]]` part names
+a model (`PartKind::Mcu`): the shipped `library/components/atmega328p.toml` has one,
+with its pins in DIP order and its parameters (users' guide:
+[Microcontrollers](microcontrollers.md)). `simf-netlist` knows the models
+(`crates/simf-netlist/src/mcu.rs`; `atmega328p` is the only one).
+
+- **Expansion.** The model's pins are the ATmega328P's I/O pins by port name (`pc6` …
+  `pc5`, in `PINOUT`'s order) and `vcc`, `avcc` and `gnd`; each connects to the node
+  `connect` gives it or to the component's node of its name. Its parameters are
+  `firmware` (text, required), `board` (text, `arduino:avr:uno` if not given), `clock`
+  (a number) and `lfuse`, `hfuse`, `efuse` (text, `0x` hex or decimal, 0 to 255); those
+  not given are `Config::uno()`'s, and a test checks that the shipped file's defaults
+  are the same. An unknown model, pin or
+  parameter, a pin left unconnected, or a text where a number goes (or the other way)
+  is an error in the component file: at the `[[mcu]]` table for a pin, at its line for
+  a parameter. A fuse that is not a byte is an error where its text was written. The
+  chip is then made once (`Atmega328p::new`), so that its fuses and clock are checked
+  when the netlist is read. An error there is reported where the byte it comes from was
+  written, the first of the three that is wrong with the other two at the Uno's values
+  (an `X` line, or a default in a component file), or else at the instance, and names
+  the three bytes and the clock.
+- **The firmware** is read when the netlist is read, from the folder of the file that
+  wrote its name (the library folders are not searched): a `.hex` (any case), parsed
+  by `Program::from_hex`, whose error is reported in the `.hex` file at its line; or
+  source code (a folder, `.ino`, `.cpp`, `.c`), compiled for `board` (see [Compiling
+  the firmware](#compiling-the-firmware)), whose errors are reported at the line that
+  names it. A folder without its `.ino` is an error before arduino-cli is looked for.
+  Any other file is not firmware. The netlist as read (`Source`, which every run of a
+  `.step` evaluates again from) holds the programs (`Firmwares`): each `.hex` read
+  once, each source compiled once per board, and arduino-cli looked for once, when a
+  source first needs it, so a `.step` compiles once. A compiled program is then
+  checked against the chip: the board's `build.mcu` must be `atmega328p` (else an
+  error at `board`), and its F_CPU the CPU's clock after a reset, `clock` divided by 8
+  with CKDIV8 programmed (`Config::cpu_clock`; else an error at the instance), since
+  the program's delays assume it. The first compile of each adds a note to the netlist
+  (`Netlist::notes`: the board, its MCU and F_CPU, the versions of arduino-cli, the
+  core and the compiler, the program's size), which `simf run` and `simf build` print.
+  The element (`McuSpec::Atmega328p`) holds the program behind an `Arc` (`Firmware`,
+  whose `Debug` shows only its path, and whose `build` says how it was compiled), the
+  `Config`, and its nodes.
+- **The build** (`Netlist::build_with`) adds the microcontrollers after the analog
+  elements and rules and before the digital parts: each is an `Atmega328p` with its
+  `wiring`, in an `McuSystem` whose driver devices go into the circuit. Its nodes then
+  exist, so a net it shares with a digital part is an analog node, and the digital
+  engine bridges it as it does any analog net. `RunSettings::mcu_lockstep` runs them
+  without speculation, which the netlist tests compare with running ahead
+  (`crates/simf-netlist/tests/mcu.rs`: the pins' crossings and the nodes' values are
+  the same; the solver's time points are not, since in step it stops where the
+  processor's next step is).
+- **Test programs** are our own assembly, `crates/simf-netlist/tests/avr/*.S`, whose
+  `.hex` files are committed, assembled with avr-gcc's binutils (`avr-as`, `avr-ld`,
+  `avr-objcopy`).
+
+### Compiling the firmware
+
+`simf_mcu::arduino` compiles source code with arduino-cli, which the user installs with
+the core of the board (SimF ships no compiler); nothing in it is AVR's, so the ESP32-C3
+will use it too.
+
+- **Finding arduino-cli** (`Lookup`): the path given (`--arduino-cli`), then the
+  variable `SIMF_ARDUINO_CLI`, then the folders of `PATH`, then the copy inside the
+  Arduino IDE 2 (`resources/app/lib/backend/resources` of its folder, per user and for
+  all users on Windows, in `/Applications` on macOS). A path given that does not exist
+  is an error, without looking further (on Windows, a path given without `.exe` finds
+  the `.exe`). The IDE's copy reads the IDE's settings
+  (`~/.arduinoIDE/arduino-cli.yaml`, `--config-file`) when they exist, so it finds the
+  IDE's sketchbook and libraries. Finding nothing is an error that says how to install
+  it.
+- **What it compiles** (`prepare`): a sketch folder (`blink/blink.ino` and its tabs),
+  given as the folder or as its main `.ino`; any other file, a `.ino` whose folder has
+  another name, a `.cpp` or a `.c`, in a sketch folder that SimF writes in its cache:
+  a copy of the file (named so that arduino-cli takes it: letters, digits, `_`, `-`,
+  `.`), beside an empty `.ino` for a `.cpp` or `.c`. A copy is rewritten only when the
+  file changes, so that arduino-cli's incremental build holds. The file's folder is put
+  on the include path (`--build-property compiler.c.extra_flags="-I<folder>"`, and
+  `compiler.cpp`'s), so its headers are found, and the compiler's messages name the
+  file, not its copy. A `.cpp` with its own `main()` needs nothing more: the core's
+  `main` is in its library (`core.a`), which the linker does not take it from.
+- **The cache** is `SIMF_CACHE_DIR`, else `%LOCALAPPDATA%\SimF\cache`,
+  `~/Library/Caches/SimF` or `$XDG_CACHE_HOME/simf` (`~/.cache/simf`). Each source has
+  a folder there per board, named after it and an FNV-1a hash of its absolute path and
+  the board, with its build folder (`--build-path`) and, for a lone file, its sketch.
+- **The command**: `arduino-cli compile --fqbn <board> --build-path <folder> --format
+  json [--config-file …] [--build-property …] <sketch>`, and `arduino-cli version
+  --format json` once. Its JSON output gives `success`, the build properties
+  (`build.mcu`, `build.f_cpu`, `build.project_name`, `name`, `compiler.path` and the
+  `runtime.tools.*.path` that give the compiler's version), the platform's id and
+  version, the program's size, and the compiler's `diagnostics`, each with its file,
+  line, column and context, which SimF prints as the compiler does (`file:line:col:
+  error: message`); a file is recognized as a copy or as one of the sketch folder's as
+  written, else as the file system resolves both paths (another spelling of the same
+  file, `..` or resolved links), and the cache folder is made absolute first. Without
+  diagnostics it prints what the compiler wrote, else arduino-cli's error (a platform
+  not installed, with arduino-cli's own hint to install it), and when that says only
+  "exit status 1", how to see the step that failed. The `.hex` is `<build
+  folder>/<project>.hex`, without the boot loader.
+- **One compile at a time** in a process: arduino-cli 1.5.1 on Windows fails now and
+  then when several compile at once (at its prototype step, ctags, with "exit status 1"
+  and no message, whatever their folders). SimF compiles a netlist's programs one after
+  the other anyway; the lock is for callers on several threads, such as tests.
+- **Tests**: those without arduino-cli read its outputs recorded by `cargo xtask
+  regen-arduino` (`crates/simf-mcu/tests/arduino`, from our sketches, in the Docker
+  image of `tools/arduino`: arduino-cli 1.5.1 and `arduino:avr` 1.8.8), with only the
+  build properties SimF reads kept (and the board's FQBN, the build folder and the
+  core's version, to read the record by), and stand in for arduino-cli with a `Runner`
+  that gives them. The tests named `arduino` compile with arduino-cli itself, and say they
+  were skipped without it; `cargo xtask test-arduino` runs them in that image, where
+  they must not be skipped.
 
 ## AC analysis
 

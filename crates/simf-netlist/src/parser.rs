@@ -9,6 +9,8 @@ use crate::ast::{
 };
 use simf_expr::parse_value;
 
+use crate::uart::Uart;
+
 /// A syntax error, or a feature the parser does not support yet.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParseError {
@@ -62,7 +64,28 @@ pub(crate) struct Line {
 /// named by `.include` or `.lib` are read relative to the current directory; use
 /// [`parse_file`] to read them relative to the netlist instead.
 pub fn parse(source: &str) -> Result<Netlist, ParseError> {
-    crate::elaborate::elaborate(source, Path::new("."), &[])
+    crate::elaborate::elaborate(source, Path::new("."), &ParseOptions::default())
+}
+
+/// How a netlist file is read: what is not part of it.
+#[derive(Debug, Clone, Default)]
+pub struct ParseOptions {
+    /// Folders to look in for the files the netlist includes that are not next to the
+    /// file that names them, in order (as [`parse_file_with_libraries`] takes them).
+    pub libraries: Vec<PathBuf>,
+    /// How a microcontroller's firmware is compiled from source code: where arduino-cli
+    /// is, and SimF's cache folder (see [`simf_mcu::arduino`]).
+    pub firmware: simf_mcu::arduino::Settings,
+}
+
+/// Reads and parses the netlist file `path` as `options` say. A microcontroller's
+/// firmware given as source code is compiled now, once for every run of a `.step`.
+pub fn parse_file_with(
+    path: impl AsRef<Path>,
+    options: &ParseOptions,
+) -> Result<Netlist, ParseError> {
+    let (source, dir) = read_netlist(path.as_ref())?;
+    crate::elaborate::elaborate(&source, &dir, options)
 }
 
 /// Reads and parses the netlist file `path`. Files it names with `.include` or `.lib`
@@ -78,8 +101,13 @@ pub fn parse_file_with_libraries(
     path: impl AsRef<Path>,
     libraries: &[PathBuf],
 ) -> Result<Netlist, ParseError> {
-    let (source, dir) = read_netlist(path.as_ref())?;
-    crate::elaborate::elaborate(&source, &dir, libraries)
+    parse_file_with(
+        path,
+        &ParseOptions {
+            libraries: libraries.to_vec(),
+            ..ParseOptions::default()
+        },
+    )
 }
 
 /// The files the netlist `path` includes, directly or through other included files, in
@@ -108,15 +136,25 @@ fn read_netlist(path: &Path) -> Result<(String, PathBuf), ParseError> {
 }
 
 /// Splits on whitespace and commas, and makes `(`, `)` and `=` separate tokens. Text in
-/// double quotes is one token, without the quotes (such as `mfg="Central Semi"`), and
-/// an `{expression}` is one token, with its braces.
+/// double quotes is one token, without the quotes (such as `mfg="Central Semi"`), as
+/// written; in `uart()`'s text (right after `uart(`) a backslash keeps the next
+/// character, a quote too, for its escapes. An `{expression}` is one token, with its
+/// braces.
 pub(crate) fn tokenize(text: &str) -> Vec<String> {
-    let mut tokens = Vec::new();
+    let mut tokens: Vec<String> = Vec::new();
     let mut current = String::new();
     let mut quoted = false;
+    let mut escapes = false;
+    let mut escaped = false;
     let mut braces = 0usize;
     for c in text.chars() {
-        if braces > 0 {
+        if escaped {
+            current.push(c);
+            escaped = false;
+        } else if quoted && escapes && c == '\\' {
+            current.push(c);
+            escaped = true;
+        } else if braces > 0 {
             current.push(c);
             match c {
                 '{' => braces += 1,
@@ -138,6 +176,9 @@ pub(crate) fn tokenize(text: &str) -> Vec<String> {
                 tokens.push(std::mem::take(&mut current));
             }
             quoted = !quoted;
+            escapes = quoted
+                && matches!(tokens.as_slice(), [.., name, open]
+                    if name.eq_ignore_ascii_case("uart") && open == "(");
         } else if quoted {
             current.push(c);
         } else if c.is_whitespace() || c == ',' {
@@ -801,6 +842,19 @@ fn parse_source_value(line: &Line, tokens: &[String]) -> Result<SourceSpec, Pars
                 value.waveform = Some(waveform(line, &lower, args)?);
                 rest = tail;
             }
+            "uart" => {
+                // A SimF extension: text typed as a serial line, as a PWL.
+                if value.waveform.is_some() {
+                    return Err(ParseError::new(
+                        line.number,
+                        "a source can have only one waveform",
+                    ));
+                }
+                let (uart, tail) =
+                    Uart::parse(&rest[1..]).map_err(|m| ParseError::new(line.number, m))?;
+                value.waveform = Some(WaveformSpec::PiecewiseLinear(uart.points()));
+                rest = tail;
+            }
             "sffm" | "am" | "wavefile" => {
                 return Err(unsupported(line, &format!("`{first}` waveforms are")));
             }
@@ -1459,6 +1513,164 @@ V3 d 0 PWL(0 0 1m 1 2m 1)
             waveform(&n, 3),
             &WaveformSpec::PiecewiseLinear(vec![(0.0, 0.0), (1e-3, 1.0), (2e-3, 1.0)])
         );
+    }
+
+    /// The points of a source's PWL.
+    fn points(netlist: &Netlist, i: usize) -> &[(f64, f64)] {
+        match waveform(netlist, i) {
+            WaveformSpec::PiecewiseLinear(points) => points,
+            other => panic!("not a PWL: {other:?}"),
+        }
+    }
+
+    /// The PWL `points`' value at `t`.
+    fn level_at(points: &[(f64, f64)], t: f64) -> f64 {
+        let k = points.partition_point(|&(at, _)| at <= t);
+        if k == 0 {
+            return points[0].1;
+        }
+        if k == points.len() {
+            return points[k - 1].1;
+        }
+        let ((t0, v0), (t1, v1)) = (points[k - 1], points[k]);
+        v0 + (v1 - v0) * (t - t0) / (t1 - t0)
+    }
+
+    #[test]
+    fn a_uart_waveform_is_a_pwl_of_its_frames() {
+        // 'A' = 0x41 at 1 MBd (a bit of 1 µs), 8N1 from t = 0, edges 10 ns, idle at 5 V:
+        // start (low), LSB first 1 0 0 0 0 0 1 0, stop (high). Each change begins at a
+        // bit's start and takes 10 ns.
+        let n = parse("t\nV1 rx 0 uart(\"A\" baud=1Meg)\n").unwrap();
+        let got = points(&n, 0);
+        let expected = [
+            (0.0, 5.0),
+            (10e-9, 0.0),
+            (1e-6, 0.0),
+            (1e-6 + 10e-9, 5.0),
+            (2e-6, 5.0),
+            (2e-6 + 10e-9, 0.0),
+            (7e-6, 0.0),
+            (7e-6 + 10e-9, 5.0),
+            (8e-6, 5.0),
+            (8e-6 + 10e-9, 0.0),
+            (9e-6, 0.0),
+            (9e-6 + 10e-9, 5.0),
+        ];
+        assert_eq!(got.len(), expected.len(), "{got:?}");
+        for (&(t, v), (te, ve)) in got.iter().zip(expected) {
+            assert!((t - te).abs() < 1e-15 && v == ve, "{got:?}");
+        }
+    }
+
+    #[test]
+    fn a_uart_waveform_takes_every_option() {
+        // 0x55 and '\n' (0x0A) as 7 data bits, even parity, two stop bits, at 9600 Bd,
+        // from 1 ms, half a millisecond between frames, between 0.1 V and 3.3 V.
+        let n = parse(
+            "t\nV1 rx 0 uart(\"\\x55\\n\" baud=9600 v=3.3 low=0.1 bits=7 parity=even stop=2 \
+             delay=1m gap=0.5m tr=1u)\n",
+        )
+        .unwrap();
+        let p = points(&n, 0);
+        let bit = 1.0 / 9600.0;
+        let frame = |data: u8| {
+            let mut levels = vec![false];
+            levels.extend((0..7).map(|k| data >> k & 1 != 0));
+            levels.push(data.count_ones() % 2 == 1);
+            levels.extend([true, true]);
+            levels
+        };
+        let mut start = 1e-3;
+        assert_eq!(level_at(p, start / 2.0), 3.3, "idle before the delay");
+        for data in [0x55u8, 0x0a] {
+            for (k, high) in frame(data).into_iter().enumerate() {
+                let t = start + (k as f64 + 0.5) * bit;
+                let want = if high { 3.3 } else { 0.1 };
+                assert_eq!(level_at(p, t), want, "{data:#04x} bit {k}");
+            }
+            start += 11.0 * bit + 0.5e-3;
+        }
+        assert_eq!(level_at(p, start + 1.0), 3.3, "idle after");
+    }
+
+    #[test]
+    fn a_uart_text_takes_escapes() {
+        // a, tab, b, backslash, c, quote, d, 0x41: eight frames, each starting with a
+        // falling edge at 1 kBd, one after the other.
+        let n = parse("t\nV1 rx 0 uart(\"a\\tb\\\\c\\\"d\\x41\" baud=1k)\n").unwrap();
+        let p = points(&n, 0);
+        let bytes = [b'a', b'\t', b'b', b'\\', b'c', b'"', b'd', 0x41];
+        for (f, &byte) in bytes.iter().enumerate() {
+            let start = f as f64 * 10e-3;
+            assert_eq!(level_at(p, start + 0.5e-3), 0.0, "start bit of frame {f}");
+            for k in 0..8 {
+                let t = start + (1.5 + k as f64) * 1e-3;
+                let want = if byte >> k & 1 != 0 { 5.0 } else { 0.0 };
+                assert_eq!(level_at(p, t), want, "frame {f} bit {k}");
+            }
+        }
+    }
+
+    #[test]
+    fn only_uarts_text_takes_escapes_other_quoted_text_is_as_written() {
+        // A Windows folder ending in a backslash stays one token, the quote closing it.
+        assert_eq!(
+            tokenize(r#".include "C:\models\" x"#),
+            [".include", r"C:\models\", "x"]
+        );
+        assert_eq!(
+            tokenize(r#"X1 a b c firmware="sketches\blink\" clock=16Meg"#),
+            [
+                "X1",
+                "a",
+                "b",
+                "c",
+                "firmware",
+                "=",
+                r"sketches\blink\",
+                "clock",
+                "=",
+                "16Meg"
+            ]
+        );
+        // uart()'s text keeps its escapes (the backslash stays for its own reading).
+        assert_eq!(
+            tokenize(r#"V1 rx 0 uart("say \"hi\"" baud=1k)"#),
+            [
+                "V1",
+                "rx",
+                "0",
+                "uart",
+                "(",
+                r#"say \"hi\""#,
+                "baud",
+                "=",
+                "1k",
+                ")"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_wrong_uart_waveform_is_an_error_naming_the_cause() {
+        for (source, message) in [
+            ("uart(\"A\")", "baud"),
+            ("uart(\"A\" baud=0)", "baud"),
+            ("uart(\"A\" baud=9600 bits=10)", "bits"),
+            ("uart(\"\\x80\" baud=9600 bits=7)", "does not fit"),
+            ("uart(\"A\" baud=9600 parity=mark)", "parity"),
+            ("uart(\"A\" baud=9600 stop=3)", "stop"),
+            ("uart(\"A\" baud=9600 speed=1)", "speed"),
+            ("uart(\"A\" baud=1Meg tr=1u)", "tr"),
+            ("uart(\"A\" baud=9600 delay=-1)", "delay"),
+            ("uart(\"\\q\" baud=9600)", "\\q"),
+            ("uart(\"A\" baud=9600", "missing `)`"),
+            ("uart baud=9600", "uart(\"text\""),
+        ] {
+            let err = parse(&format!("t\nV1 rx 0 {source}\n")).unwrap_err();
+            assert!(err.to_string().contains(message), "{source}: {err}");
+        }
     }
 
     #[test]

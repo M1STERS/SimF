@@ -1,0 +1,13 @@
+Sketch fade: PWM on pins 6 and 9 through RC filters, pin 5 fading
+* The chip's I/O pins on nodes of their names, at 5 V; 16 MHz from an external clock
+* (lfuse 0xC0: 6 + 14 CK start-up).
+VCC vcc 0 5
+X1 pc6 pd0 pd1 pd2 pd3 pd4 vcc 0 pb6 pb7 pd5 pd6 pd7 pb0 pb1 pb2 pb3 pb4 pb5 vcc aref 0 pc0 pc1 pc2 pc3 pc4 pc5 atmega328p firmware=fade.ino lfuse=0xC0
+* RC filters of 100 kOhm and 1 uF (0.1 s): the PWM's average, with a ripple of about
+* 10 mV peak to peak on F6 and 19 mV on F9, settled within 0.3 % by 0.6 s.
+R6 pd6 f6 100k
+C6 f6 0 1u
+R9 pb1 f9 100k
+C9 f9 0 1u
+R5 pd5 0 10k
+.tran 0 0.8

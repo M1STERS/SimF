@@ -21,14 +21,18 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::ast::{
-    DigitalModel, DigitalParams, DigitalSpec, DigitalSupply, Element, ElementKind, ModelDef,
-    Netlist, PolyControls, PolyOutput, RuleDef, SourceSpec, StateDef, SwitchControl,
+    DigitalModel, DigitalParams, DigitalSpec, DigitalSupply, Element, ElementKind, McuSpec,
+    ModelDef, Netlist, PolyControls, PolyOutput, RuleDef, SourceSpec, StateDef, SwitchControl,
 };
 use crate::behavioral::{self, is_behavioral};
-use crate::parser::{Line, ParseError, parse_command, parse_element, parse_model, tokenize};
+use crate::mcu::Firmwares;
+use crate::parser::{
+    Line, ParseError, ParseOptions, parse_command, parse_element, parse_model, tokenize,
+};
 use crate::step::{MAX_STEPS, Step, StepTarget, parse_step};
 use simf_components::{
-    ComponentDef, ComponentError, DigitalKind, Library, PartKind, Polarity, Text,
+    ComponentDef, ComponentError, DigitalKind, Library, Origin, ParameterKind, PartKind, Polarity,
+    Text,
 };
 use simf_expr::parse_value;
 use simf_expr::{BinaryOp, DEFAULT_SEED, Draws, Expr, Function, Input, Names};
@@ -44,6 +48,9 @@ struct SourceLine {
     number: usize,
     /// The included file it comes from; `None` for the main netlist.
     file: Option<Arc<str>>,
+    /// The folder of its file, where a file it names is looked for (as `.include`
+    /// does).
+    dir: Arc<Path>,
     /// The line of the main netlist it belongs to: its own, or the `.include` that
     /// brought its file in.
     anchor: usize,
@@ -87,6 +94,8 @@ pub(crate) struct Source {
     seed: u64,
     /// The component files the `X` lines may use, read once for every run.
     components: Components,
+    /// The microcontrollers' programs, read or compiled once for every run.
+    firmwares: Firmwares,
 }
 
 /// The component files a netlist's `X` lines may use. They are looked for when the
@@ -156,9 +165,9 @@ fn instance_target(text: &str) -> Option<String> {
 pub(crate) fn elaborate(
     source: &str,
     dir: &Path,
-    libraries: &[PathBuf],
+    options: &ParseOptions,
 ) -> Result<Netlist, ParseError> {
-    let source = Arc::new(read(source, dir, libraries)?);
+    let source = Arc::new(read(source, dir, options)?);
     let draws = Draws::new(source.seed, 0);
     let steps = steps(&source.top, &Env::new(&draws, None, &source.top)?)?;
     let first: Vec<(String, f64)> = steps
@@ -176,7 +185,8 @@ pub(crate) fn elaborate(
 
 /// Steps 1 and 2: reads the netlist `source` and the files it includes, and groups the
 /// lines into scopes.
-fn read(source: &str, dir: &Path, libraries: &[PathBuf]) -> Result<Source, ParseError> {
+fn read(source: &str, dir: &Path, options: &ParseOptions) -> Result<Source, ParseError> {
+    let libraries = &options.libraries[..];
     let title = source
         .lines()
         .next()
@@ -190,6 +200,7 @@ fn read(source: &str, dir: &Path, libraries: &[PathBuf]) -> Result<Source, Parse
         top,
         seed,
         components,
+        firmwares: Firmwares::new(options.firmware.clone()),
     })
 }
 
@@ -248,6 +259,7 @@ pub(crate) fn evaluate(
         rules: Vec::new(),
         source: None,
         random: false,
+        notes: Vec::new(),
     };
     let draws = Draws::new(source.seed, run);
     let env = Env::new(&draws, None, top)?;
@@ -274,6 +286,7 @@ pub(crate) fn evaluate(
         anchor: None,
         depth: 0,
         components: &source.components,
+        firmwares: &source.firmwares,
     };
     expand(top, &context, &mut netlist)?;
     netlist.random = draws.count() > 0;
@@ -354,6 +367,7 @@ impl Reader<'_> {
             }
         }
 
+        let folder: Arc<Path> = Arc::from(dir);
         for (number, text) in logical {
             let tokens = tokenize(&text);
             if tokens.is_empty() {
@@ -362,6 +376,7 @@ impl Reader<'_> {
             let line = SourceLine {
                 number,
                 file: file.cloned(),
+                dir: Arc::clone(&folder),
                 anchor: anchor.unwrap_or(number),
                 text,
                 tokens,
@@ -570,14 +585,19 @@ fn group(lines: Vec<SourceLine>) -> Result<Scope, ParseError> {
 type Assignments = Vec<(String, String)>;
 
 /// Splits `head name1=expr1 name2=expr2 ...` into the head and the assignments. An
-/// expression runs to the name of the next assignment, so it may contain spaces.
+/// expression runs to the name of the next assignment, so it may contain spaces; an `=`
+/// in double quotes is part of its value (`firmware="a=b.hex"`).
 pub(crate) fn split_assignments(text: &str) -> Result<(&str, Assignments), String> {
     let bytes = text.as_bytes();
-    // Positions of every `=` outside parentheses and braces that is an assignment.
+    // Positions of every `=` outside parentheses, braces and quotes that is an
+    // assignment.
     let mut equals = Vec::new();
     let mut depth = 0usize;
+    let mut quoted = false;
     for (i, &b) in bytes.iter().enumerate() {
         match b {
+            b'"' => quoted = !quoted,
+            _ if quoted => {}
             b'(' | b'{' => depth += 1,
             b')' | b'}' => depth = depth.saturating_sub(1),
             b'=' if depth == 0 => {
@@ -591,6 +611,9 @@ pub(crate) fn split_assignments(text: &str) -> Result<(&str, Assignments), Strin
             }
             _ => {}
         }
+    }
+    if quoted {
+        return Err(format!("missing closing quote in `{}`", text.trim()));
     }
     // The name before each `=`.
     let mut names = Vec::new();
@@ -689,15 +712,22 @@ impl<'a> Env<'a> {
         Ok(env)
     }
 
-    /// The parameters of an instance of the component `def`: its defaults, which see
-    /// only each other.
+    /// The number parameters of an instance of the component `def`: their defaults,
+    /// which see only each other. Its text parameters are the instance's
+    /// [`TextValue`]s.
     fn component(def: &ComponentDef, draws: &'a Draws) -> Self {
         Self {
             outer: None,
             definitions: def
                 .parameters
                 .iter()
-                .map(|p| (p.name.to_ascii_lowercase(), p.default.text.clone()))
+                .filter(|p| p.kind == ParameterKind::Number)
+                .filter_map(|p| {
+                    Some((
+                        p.name.to_ascii_lowercase(),
+                        p.default.as_ref()?.text.clone(),
+                    ))
+                })
                 .collect(),
             values: RefCell::new(HashMap::new()),
             evaluating: RefCell::new(Vec::new()),
@@ -851,6 +881,8 @@ struct Context<'a> {
     depth: usize,
     /// The component files `X` lines may use.
     components: &'a Components,
+    /// The microcontrollers' programs.
+    firmwares: &'a Firmwares,
 }
 
 impl Context<'_> {
@@ -1089,6 +1121,7 @@ fn instance(
         anchor: Some(ctx.anchor.unwrap_or(source.anchor)),
         depth: ctx.depth + 1,
         components: ctx.components,
+        firmwares: ctx.firmwares,
     };
     expand(&subcircuit.body, &inner, netlist)
 }
@@ -1109,11 +1142,67 @@ fn component_error(source: &SourceLine, error: &ComponentError) -> ParseError {
     }
 }
 
+/// The value of a text parameter, and where it was written: the folder of that file,
+/// where a file it names is looked for, and the place for errors about it.
+#[derive(Debug, Clone)]
+pub(crate) struct TextValue {
+    /// The text, without quotes.
+    pub(crate) text: String,
+    /// The folder of the file it was written in.
+    pub(crate) folder: PathBuf,
+    /// That file, as errors name it (`None` for the netlist), and the line.
+    pub(crate) file: Option<String>,
+    pub(crate) line: usize,
+}
+
+impl TextValue {
+    /// An error about this value, at the place it was written.
+    pub(crate) fn error(&self, message: impl Into<String>) -> ParseError {
+        ParseError {
+            line: self.line,
+            file: self.file.clone(),
+            message: message.into(),
+        }
+    }
+}
+
+/// Adds to `texts` the defaults of the text parameters of `def` that it does not give,
+/// each written in `def`'s file: a file it names is looked for next to it, or in
+/// `folder` for a component that has no folder (one shipped with SimF).
+fn text_defaults(def: &ComponentDef, texts: &mut HashMap<String, TextValue>, folder: &Path) {
+    let own = match &def.origin {
+        Origin::File(path) => path.parent().map(Path::to_path_buf),
+        Origin::Shipped | Origin::Text => None,
+    }
+    .unwrap_or_else(|| folder.to_path_buf());
+    for parameter in &def.parameters {
+        let key = parameter.name.to_ascii_lowercase();
+        if parameter.kind != ParameterKind::Text || texts.contains_key(&key) {
+            continue;
+        }
+        if let Some(default) = &parameter.default {
+            texts.insert(
+                key,
+                TextValue {
+                    text: default.text.clone(),
+                    folder: own.clone(),
+                    file: Some(def.file.clone()),
+                    line: default.line,
+                },
+            );
+        }
+    }
+}
+
 /// An instance of a component being expanded.
 struct Instance<'a> {
     def: &'a ComponentDef,
-    /// Its parameters: the values it was given over the component's defaults.
+    /// Its number parameters: the values it was given over the component's defaults.
     env: &'a Env<'a>,
+    /// Its text parameters, by lowercased name: those it was given, then the defaults.
+    texts: HashMap<String, TextValue>,
+    /// The folder of the netlist file whose `X` line it comes from.
+    folder: PathBuf,
     /// The lowercased names of the parameters it was given values for.
     given: HashSet<String>,
     /// The instance path with a trailing `:`, such as `X1:` or `X1:x2:`.
@@ -1127,6 +1216,8 @@ struct Instance<'a> {
     /// Where the values it was given are written, for errors about them: the file
     /// (`None` for the netlist itself) and the line.
     used_at: (Option<String>, usize),
+    /// The microcontrollers' programs.
+    firmwares: &'a Firmwares,
 }
 
 /// Expands `Xname node1 node2 ... component [name=value ...]`, where `component` is a
@@ -1154,24 +1245,56 @@ fn component_instance(
             "subcircuits and components are nested more than {MAX_DEPTH} deep"
         )));
     }
-    // The values given on the `X` line are evaluated by the caller.
+    // The values given on the `X` line are evaluated by the caller; a text is taken as
+    // written, without its quotes.
     let env = Env::component(def, ctx.env.draws);
     let mut given = HashSet::new();
+    let mut texts = HashMap::new();
     for (parameter, expression) in overrides {
-        if def.parameter(parameter).is_none() {
+        let Some(declared) = def.parameter(parameter) else {
             return Err(source.error(format!(
                 "the component `{}` has no parameter `{parameter}`; {}",
                 def.name,
                 parameter_list(def)
+            )));
+        };
+        let key = parameter.to_ascii_lowercase();
+        given.insert(key.clone());
+        if declared.kind == ParameterKind::Text {
+            let text = expression
+                .strip_prefix('"')
+                .and_then(|t| t.strip_suffix('"'))
+                .unwrap_or(expression);
+            texts.insert(
+                key,
+                TextValue {
+                    text: text.to_string(),
+                    folder: source.dir.to_path_buf(),
+                    file: source.file.as_deref().map(str::to_string),
+                    line: source.number,
+                },
+            );
+            continue;
+        }
+        if expression.starts_with('"') {
+            return Err(source.error(format!(
+                "`{parameter}` is a number: write it without quotes"
             )));
         }
         let value = ctx
             .env
             .evaluate(expression)
             .map_err(|e| source.error(format!("`{parameter}={expression}`: {e}")))?;
-        let key = parameter.to_ascii_lowercase();
-        env.values.borrow_mut().insert(key.clone(), value);
-        given.insert(key);
+        env.values.borrow_mut().insert(key, value);
+    }
+    text_defaults(def, &mut texts, &source.dir);
+    if let Some(missing) = def.parameters.iter().find(|p| {
+        p.kind == ParameterKind::Text && !texts.contains_key(&p.name.to_ascii_lowercase())
+    }) {
+        return Err(source.error(format!(
+            "`{name}` needs `{}=`: the component `{}` has no default for it",
+            missing.name, def.name
+        )));
     }
     let ports = def
         .pins
@@ -1182,12 +1305,15 @@ fn component_instance(
     let instance = Instance {
         def,
         env: &env,
+        texts,
+        folder: source.dir.to_path_buf(),
         given,
         prefix: format!("{}{name}:", ctx.prefix),
         ports,
         anchor: ctx.anchor.unwrap_or(source.anchor),
         depth: ctx.depth + 1,
         used_at: (source.file.as_deref().map(str::to_string), source.number),
+        firmwares: ctx.firmwares,
     };
     expand_component(&instance, netlist)
 }
@@ -1219,15 +1345,20 @@ fn expand_component(inst: &Instance<'_>, netlist: &mut Netlist) -> Result<(), Pa
         message,
     };
 
-    // Every parameter, in file order, so that an error in a default is reported at its
-    // own line; and each within its range.
+    // Every number parameter, in file order, so that an error in a default is reported
+    // at its own line; and each within its range.
     for parameter in &def.parameters {
-        let value = inst.env.define(&parameter.name).map_err(|e| {
-            at(
-                &parameter.default,
-                format!("{}: {e}", parameter.default.key),
-            )
-        })?;
+        let Some(default) = parameter
+            .default
+            .as_ref()
+            .filter(|_| parameter.kind == ParameterKind::Number)
+        else {
+            continue;
+        };
+        let value = inst
+            .env
+            .define(&parameter.name)
+            .map_err(|e| at(default, format!("{}: {e}", default.key)))?;
         let bound = match (parameter.min, parameter.max) {
             (Some(min), _) if value < min => Some(format!("at least {min}")),
             (_, Some(max)) if value > max => Some(format!("at most {max}")),
@@ -1246,7 +1377,7 @@ fn expand_component(inst: &Instance<'_>, netlist: &mut Netlist) -> Result<(), Pa
                         message,
                     }
                 } else {
-                    at(&parameter.default, format!("{message} (its default)"))
+                    at(default, format!("{message} (its default)"))
                 },
             );
         }
@@ -1495,17 +1626,35 @@ fn expand_component(inst: &Instance<'_>, netlist: &mut Netlist) -> Result<(), Pa
                         message: format!("components are nested more than {MAX_DEPTH} deep"),
                     });
                 }
-                // Its parameters are formulas of this component's parameters.
+                // Its parameters are formulas of this component's parameters; a text
+                // parameter names one of this component's (as the library checked).
                 let env = Env::component(nested, inst.env.draws);
                 let mut given = HashSet::new();
+                let mut texts = HashMap::new();
                 for (parameter, text) in parameters {
                     let key = parameter.to_ascii_lowercase();
-                    env.values.borrow_mut().insert(key.clone(), number(text)?);
+                    let is_text = nested
+                        .parameter(parameter)
+                        .is_some_and(|p| p.kind == ParameterKind::Text);
+                    if is_text {
+                        let passed = def
+                            .text_parameter(&text.text)
+                            .and_then(|p| inst.texts.get(&p.name.to_ascii_lowercase()))
+                            .ok_or_else(|| {
+                                at(text, format!("{}: `{}` has no text", text.key, text.text))
+                            })?;
+                        texts.insert(key.clone(), passed.clone());
+                    } else {
+                        env.values.borrow_mut().insert(key.clone(), number(text)?);
+                    }
                     given.insert(key);
                 }
+                text_defaults(nested, &mut texts, &inst.folder);
                 let inner = Instance {
                     def: nested,
                     env: &env,
+                    texts,
+                    folder: inst.folder.clone(),
                     given,
                     prefix: format!("{name}:"),
                     ports: connect
@@ -1515,9 +1664,30 @@ fn expand_component(inst: &Instance<'_>, netlist: &mut Netlist) -> Result<(), Pa
                     anchor: inst.anchor,
                     depth: inst.depth + 1,
                     used_at: (Some(def.file.clone()), part.line),
+                    firmwares: inst.firmwares,
                 };
                 expand_component(&inner, netlist)?;
                 continue;
+            }
+            PartKind::Mcu {
+                model,
+                connect,
+                parameters,
+            } => {
+                let mcu = crate::mcu::McuPart {
+                    def,
+                    part,
+                    model,
+                    connect,
+                    parameters,
+                    texts: &inst.texts,
+                    used_at: inst.used_at.clone(),
+                    instance: inst.prefix.trim_end_matches(':'),
+                    firmwares: inst.firmwares,
+                };
+                let (kind, note) = crate::mcu::expand(&mcu, node, number)?;
+                netlist.notes.extend(note);
+                kind
             }
             PartKind::Digital {
                 kind,
@@ -1805,6 +1975,18 @@ fn rename(kind: &mut ElementKind, ctx: &Context<'_>) {
             node(p);
             node(n);
         }
+        ElementKind::Mcu(spec) => match &mut **spec {
+            McuSpec::Atmega328p {
+                vcc,
+                avcc,
+                ground,
+                pins,
+                ..
+            } => {
+                [vcc, avcc, ground].into_iter().for_each(node);
+                pins.iter_mut().for_each(node);
+            }
+        },
         ElementKind::Digital(spec) => {
             spec.inputs.iter_mut().flatten().for_each(node);
             spec.q

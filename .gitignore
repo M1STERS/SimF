@@ -1,6 +1,10 @@
 /target
 /docs/book
 
+# A sketch's compiled program (`simf build` writes it beside the sketch) is never
+# tracked: it holds the Arduino core's code.
+/crates/simf-mcu/tests/arduino/sketches/**/*.hex
+
 # Simulation outputs. Test fixtures are tracked.
 *.raw
 !/crates/simf-io/tests/fixtures/*.raw

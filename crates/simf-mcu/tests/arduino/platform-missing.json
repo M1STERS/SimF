@@ -1,0 +1,8 @@
+{
+  "builder_result": null,
+  "compiler_err": "",
+  "compiler_out": "",
+  "error": "Error during build: Platform 'arduino:megaavr' not found: platform not installed\nTry running `arduino-cli core install arduino:megaavr`",
+  "success": false,
+  "upload_result": {}
+}

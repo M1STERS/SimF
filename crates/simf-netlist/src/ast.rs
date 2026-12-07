@@ -34,6 +34,16 @@ pub struct Netlist {
     /// Whether evaluating the netlist drew random numbers (Monte Carlo functions), so
     /// that every run of a `.step` evaluates it again with the run's own numbers.
     pub(crate) random: bool,
+    /// What reading it did that the user should know of (see [`Netlist::notes`]).
+    pub(crate) notes: Vec<String>,
+}
+
+impl Netlist {
+    /// What reading the netlist did that is worth saying, such as each firmware it
+    /// compiled from source code, with the versions of what compiled it.
+    pub fn notes(&self) -> &[String] {
+        &self.notes
+    }
 }
 
 /// A state variable of a component instance (see `simf_core::events`).
@@ -323,6 +333,8 @@ pub enum ElementKind {
     },
     /// `Annn n1 ... n8 model [name=value ...]`: one of LTspice's digital parts.
     Digital(DigitalSpec),
+    /// A microcontroller of a component file (`[[mcu]]`), with its program.
+    Mcu(Box<McuSpec>),
     /// A switch of a component, closed while a formula of state variables is true
     /// (above 0.5).
     StateSwitch {
@@ -337,6 +349,85 @@ pub enum ElementKind {
         /// Ohms when open.
         roff: f64,
     },
+}
+
+/// A microcontroller: its model and what the model needs, checked when the netlist is
+/// read.
+#[derive(Debug, Clone, PartialEq)]
+pub enum McuSpec {
+    /// An ATmega328P (`simf_avr::Atmega328p`).
+    Atmega328p {
+        /// Its program.
+        firmware: Firmware,
+        /// Its clock and fuses.
+        config: simf_avr::Config,
+        /// The EEPROM's contents read from the file `eeprom` names
+        /// ([`simf_avr::EEPROM_BYTES`] bytes), or `None`: erased.
+        eeprom: Option<Arc<[u8]>>,
+        /// The node of VCC.
+        vcc: String,
+        /// The node of AVCC, which supplies PC3:0.
+        avcc: String,
+        /// The node of AREF, the ADC's external reference (the ground's when the
+        /// component does not connect it).
+        aref: String,
+        /// The node of GND, its ground.
+        ground: String,
+        /// The node of each I/O pin, in the order of `simf_avr::PINOUT`.
+        pins: Vec<String>,
+    },
+}
+
+/// A program: read from its `.hex` file, or compiled from its source code.
+#[derive(Clone, PartialEq)]
+pub struct Firmware {
+    path: std::path::PathBuf,
+    program: Arc<simf_avr::Program>,
+    build: Option<Arc<simf_mcu::arduino::Build>>,
+}
+
+impl Firmware {
+    /// The program read from `path`.
+    pub fn new(path: std::path::PathBuf, program: simf_avr::Program) -> Self {
+        Self::shared(path, Arc::new(program), None)
+    }
+
+    /// `program`, from `path`: a `.hex` file, or the source code that `build` compiled.
+    pub(crate) fn shared(
+        path: std::path::PathBuf,
+        program: Arc<simf_avr::Program>,
+        build: Option<Arc<simf_mcu::arduino::Build>>,
+    ) -> Self {
+        Self {
+            path,
+            program,
+            build,
+        }
+    }
+
+    /// The file the firmware names: its `.hex` file, or its source code (a sketch
+    /// folder, a `.ino`, `.cpp` or `.c` file).
+    pub fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+
+    /// The flash image.
+    pub fn program(&self) -> &simf_avr::Program {
+        &self.program
+    }
+
+    /// How it was compiled, if from source code: the `.hex` arduino-cli wrote, the board,
+    /// the versions.
+    pub fn build(&self) -> Option<&simf_mcu::arduino::Build> {
+        self.build.as_deref()
+    }
+}
+
+impl std::fmt::Debug for Firmware {
+    /// Its file: the flash image is 32 KB.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Firmware").field(&self.path).finish()
+    }
 }
 
 /// What a digital part does: the models of LTspice's `A` devices that SimF reads, and

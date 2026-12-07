@@ -3,6 +3,9 @@
 //! - `bench [criterion options]`: run the benchmarks and print a Markdown table.
 //! - `check-docs`: check that every relative link of the Markdown files leads to a
 //!   file and a heading that exist (also a test, so `cargo test` checks it).
+//! - `regen-arduino`: record arduino-cli's outputs on our sketches, in the Docker image
+//!   of `tools/arduino`, for the tests that parse them (`crates/simf-mcu/tests/arduino`).
+//! - `test-arduino`: run the tests that need arduino-cli, in that image.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -10,6 +13,7 @@ use std::process::ExitCode;
 
 use anyhow::{Context, Result};
 
+mod arduino;
 mod bench;
 mod docs;
 
@@ -30,6 +34,8 @@ fn main() -> ExitCode {
     let result = match args.first().map(String::as_str) {
         Some("bench") => bench::run(&workspace_root(), &args[1..]),
         Some("check-docs") => check_docs(),
+        Some("regen-arduino") if args.len() == 1 => arduino::regen(&workspace_root()),
+        Some("test-arduino") if args.len() == 1 => arduino::test(&workspace_root()),
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::FAILURE;
@@ -64,3 +70,10 @@ fn workspace_root() -> PathBuf {
         .to_path_buf()
 }
 
+/// A folder's absolute path as Docker takes it for a bind mount (on Windows, without
+/// the `\\?\` prefix that canonicalizing adds).
+fn host_path(path: &Path) -> Result<String> {
+    let full = fs::canonicalize(path).with_context(|| format!("finding {}", path.display()))?;
+    let text = full.to_string_lossy();
+    Ok(text.strip_prefix(r"\\?\").unwrap_or(&text).to_string())
+}

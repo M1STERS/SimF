@@ -40,6 +40,13 @@ struct Follower {
     g: f64,
     /// When given, the conductance is this many siemens per volt of the sampled supply.
     g_per_volt: Option<f64>,
+    /// The precision it asks its crossings to be located to.
+    resolution: Option<f64>,
+    /// A warning for each change of its output, until taken.
+    warnings: Vec<String>,
+    /// For each change of its output, the events "F1 went high" (or low) at the change
+    /// and, after it, "F1 saw high" at the crossing that caused it, until taken.
+    events: Vec<(f64, String)>,
 }
 
 fn level(value: bool) -> f64 {
@@ -63,6 +70,8 @@ impl Subsystem for Follower {
         self.value = false;
         self.pending = None;
         self.changes.clear();
+        self.warnings.clear();
+        self.events.clear();
     }
     fn settle(&mut self, inputs: &[bool], settling: Settling) -> Result<Vec<String>, SimError> {
         self.log.lock().unwrap().settles.push(settling);
@@ -115,6 +124,11 @@ impl Subsystem for Follower {
                 },
             ));
             self.value = value;
+            let went = if value { "high" } else { "low" };
+            self.warnings.push(format!("F1 went {went}"));
+            self.events.push((at, format!("F1 went {went}")));
+            let saw = if value ^ self.invert { "high" } else { "low" };
+            self.events.push((at - self.td, format!("F1 saw {saw}")));
             // V(state) jumps.
             return Ok(true);
         }
@@ -122,6 +136,12 @@ impl Subsystem for Follower {
     }
     fn take_changes(&mut self, out: &mut Vec<(usize, Segment)>) {
         out.append(&mut self.changes);
+    }
+    fn take_warnings(&mut self, out: &mut Vec<String>) {
+        out.append(&mut self.warnings);
+    }
+    fn take_events(&mut self, out: &mut Vec<(f64, String)>) {
+        out.append(&mut self.events);
     }
     fn record(&self, _time: f64, _x: Solution<'_>, out: &mut Vec<f64>) {
         out.push(level(self.value));
@@ -131,6 +151,9 @@ impl Subsystem for Follower {
     }
     fn supplies(&self) -> &[(NodeId, NodeId)] {
         &self.supplies
+    }
+    fn time_resolution(&self) -> Option<f64> {
+        self.resolution
     }
     fn sample(&mut self, values: &[f64]) -> Vec<String> {
         self.log.lock().unwrap().samples.push(values[0]);
@@ -148,6 +171,18 @@ impl Subsystem for Follower {
 /// `V(in)` from `input`; the follower drives `out`, loaded by 1 Ω. Its watch reads
 /// `watched`.
 fn circuit(input: SourceValue, watched: &str, td: f64, invert: bool) -> (Simulator, Shared) {
+    resolved(input, watched, td, invert, None)
+}
+
+/// As [`circuit`], with a follower that asks for its crossings to be located to
+/// `resolution`.
+fn resolved(
+    input: SourceValue,
+    watched: &str,
+    td: f64,
+    invert: bool,
+    resolution: Option<f64>,
+) -> (Simulator, Shared) {
     let mut c = Circuit::new();
     let (input_node, out) = (c.node("in"), c.node("out"));
     c.add_device(VoltageSource::with_value("V1", input_node, NodeId::GROUND, input).unwrap())
@@ -183,6 +218,9 @@ fn circuit(input: SourceValue, watched: &str, td: f64, invert: bool) -> (Simulat
         supplies: Vec::new(),
         g: 1.0,
         g_per_volt: None,
+        resolution,
+        warnings: Vec::new(),
+        events: Vec::new(),
     }));
     (Simulator::new(c).unwrap(), log)
 }
@@ -231,6 +269,9 @@ fn supplied(
         supplies: vec![(supply, NodeId::GROUND)],
         g: 1.0,
         g_per_volt,
+        resolution: None,
+        warnings: Vec::new(),
+        events: Vec::new(),
     }));
     (Simulator::new(c).unwrap(), log)
 }
@@ -274,6 +315,75 @@ fn a_crossing_is_located_and_the_change_it_schedules_is_a_breakpoint() {
     // The reported signal follows the value the follower drives.
     let state = values(&tran, "V(state)");
     assert_eq!((state[k], state[k + 1]), (0.0, 1.0));
+}
+
+#[test]
+fn a_subsystems_warnings_are_the_simulators_each_once() {
+    // V(in) is a 1 V pulse from 1 to 3 µs: the follower goes high and low, a warning
+    // each. A second transient gives the same warnings, which are not repeated.
+    let pulse = SourceValue::waveform(Waveform::PiecewiseLinear(PiecewiseLinear {
+        points: vec![
+            (0.0, 0.0),
+            (1e-6, 0.0),
+            (1.1e-6, 1.0),
+            (3e-6, 1.0),
+            (3.1e-6, 0.0),
+        ],
+    }));
+    let (mut sim, _) = circuit(pulse, "in", 100e-9, false);
+    sim.op().unwrap();
+    assert!(sim.warnings().is_empty(), "{:?}", sim.warnings());
+    sim.transient(&Transient::new(0.0, 5e-6)).unwrap();
+    assert_eq!(sim.warnings(), ["F1 went high", "F1 went low"]);
+    sim.transient(&Transient::new(0.0, 5e-6)).unwrap();
+    assert_eq!(sim.warnings(), ["F1 went high", "F1 went low"]);
+}
+
+#[test]
+fn a_subsystems_events_are_the_transients_in_time_order() {
+    // The same pulse: V(in) crosses 0.25 V at 1.025 µs and 3.075 µs, and the follower
+    // changes 100 ns after each. It gives each change's event before the event of its
+    // crossing, dated earlier: the results list them in time order. A second transient
+    // lists the same events, and the operating point none.
+    let pulse = SourceValue::waveform(Waveform::PiecewiseLinear(PiecewiseLinear {
+        points: vec![
+            (0.0, 0.0),
+            (1e-6, 0.0),
+            (1.1e-6, 1.0),
+            (3e-6, 1.0),
+            (3.1e-6, 0.0),
+        ],
+    }));
+    let (mut sim, _) = circuit(pulse, "in", 100e-9, false);
+    let expected = [
+        (1.025e-6, "F1 saw high"),
+        (1.125e-6, "F1 went high"),
+        (3.075e-6, "F1 saw low"),
+        (3.175e-6, "F1 went low"),
+    ];
+    for _ in 0..2 {
+        let tran = sim.transient(&Transient::new(0.0, 5e-6)).unwrap();
+        assert_eq!(tran.events.len(), expected.len(), "{:?}", tran.events);
+        for (event, (time, what)) in tran.events.iter().zip(expected) {
+            assert_eq!((event.what.as_str(), event.sweep), (what, None));
+            assert!((event.time - time).abs() < 1e-12, "{event:?}");
+        }
+    }
+    assert!(sim.op().unwrap().events.is_empty());
+}
+
+#[test]
+fn events_at_the_same_time_keep_the_order_they_were_given_in() {
+    // With no delay, the follower's change and its crossing are at the same time: it
+    // gives "went" first, then "saw", and the results keep that order.
+    let pulse = SourceValue::waveform(Waveform::PiecewiseLinear(PiecewiseLinear {
+        points: vec![(0.0, 0.0), (1e-6, 0.0), (1.1e-6, 1.0)],
+    }));
+    let (mut sim, _) = circuit(pulse, "in", 0.0, false);
+    let tran = sim.transient(&Transient::new(0.0, 2e-6)).unwrap();
+    let got: Vec<&str> = tran.events.iter().map(|e| e.what.as_str()).collect();
+    assert_eq!(got, ["F1 went high", "F1 saw high"], "{:?}", tran.events);
+    assert_eq!(tran.events[0].time, tran.events[1].time);
 }
 
 #[test]
@@ -416,4 +526,260 @@ fn the_subsystems_sample_their_supplies() {
     let points = tran.axis.as_ref().unwrap().values.len();
     let samples = log.lock().unwrap().samples.len();
     assert!(samples >= points - 1, "{samples} samples, {points} points");
+}
+
+/// The time points of a transient.
+fn times(ds: &Dataset) -> &[f64] {
+    &ds.axis.as_ref().unwrap().values
+}
+
+#[test]
+fn a_subsystem_may_ask_for_its_crossings_to_be_located_more_finely() {
+    // V(in) ramps from 0 to 1 V over 1 s and crosses 0.25 V at 250 ms. A crossing is
+    // read at the first point after it, which must be within 1e-9 of tstop (1 ns) of it,
+    // or within what the subsystem asks for, if that is finer: 10 ps here.
+    let ramp = SourceValue::waveform(Waveform::PiecewiseLinear(PiecewiseLinear {
+        points: vec![(0.0, 0.0), (1.0, 1.0)],
+    }));
+    let mut gaps = Vec::new();
+    for resolution in [None, Some(10e-12)] {
+        let (mut sim, log) = resolved(ramp.clone(), "in", 1e-3, false, resolution);
+        let tran = sim.transient(&Transient::new(0.0, 1.0)).unwrap();
+        let crossings = log.lock().unwrap().crossings.clone();
+        assert_eq!(crossings.len(), 1, "{crossings:?}");
+        let at = crossings[0].0;
+        assert!((at - 0.25).abs() < 1e-12, "{at}");
+        let after = times(&tran)
+            .iter()
+            .copied()
+            .find(|&t| t >= at)
+            .expect("a point after the crossing");
+        gaps.push(after - at);
+    }
+    // Without a resolution the step ends within 1 ns, but not within 10 ps.
+    assert!(gaps[0] <= 1e-9 && gaps[0] > 10e-12, "{gaps:?}");
+    assert!(gaps[1] <= 10e-12, "{gaps:?}");
+}
+
+#[test]
+fn after_a_jump_the_step_is_short_enough_for_the_finest_resolution() {
+    // The output jumps 1 ms after the crossing: the step after it is at most half the
+    // tolerance, so that a watch on a node that jumped with it crosses within it.
+    let ramp = SourceValue::waveform(Waveform::PiecewiseLinear(PiecewiseLinear {
+        points: vec![(0.0, 0.0), (1.0, 1.0)],
+    }));
+    for (resolution, tolerance) in [(None, 1e-9), (Some(10e-12), 10e-12)] {
+        let (mut sim, _) = resolved(ramp.clone(), "in", 1e-3, false, resolution);
+        let tran = sim.transient(&Transient::new(0.0, 1.0)).unwrap();
+        let time = times(&tran);
+        let out = values(&tran, "V(out)");
+        let k = (1..out.len())
+            .find(|&k| out[k] != out[k - 1])
+            .expect("the output jumps");
+        let step = time[k] - time[k - 1];
+        assert!(
+            step <= 0.5 * tolerance * (1.0 + 1e-6),
+            "{resolution:?}: step {step} after the jump"
+        );
+    }
+}
+
+/// What a planner was asked: where each look-ahead ends, the time of each advance, and
+/// each change it made, with the time of the advance that made it.
+#[derive(Debug, Default, Clone)]
+struct Plan {
+    looks: Vec<f64>,
+    advances: Vec<f64>,
+    made: Vec<(f64, f64)>,
+    /// Advances past the furthest look-ahead.
+    beyond: Vec<f64>,
+}
+
+/// A part that toggles its output at the times `toggles`, but finds each one only once
+/// it has looked ahead to it, as a processor finds its next pin change by running its
+/// program ahead.
+#[derive(Debug)]
+struct Planner {
+    drivers: Vec<DriverOutput>,
+    toggles: Vec<f64>,
+    next: usize,
+    seen: f64,
+    value: bool,
+    changes: Vec<(usize, Segment)>,
+    plan: Arc<Mutex<Plan>>,
+}
+
+impl Subsystem for Planner {
+    fn name(&self) -> &str {
+        "planners"
+    }
+    fn watches(&self) -> &[Watch] {
+        &[]
+    }
+    fn drivers(&self) -> &[DriverOutput] {
+        &self.drivers
+    }
+    fn signals(&self) -> &[String] {
+        &[]
+    }
+    fn reset(&mut self) {
+        self.next = 0;
+        self.seen = 0.0;
+        self.value = false;
+        self.changes.clear();
+    }
+    fn settle(&mut self, _inputs: &[bool], _settling: Settling) -> Result<Vec<String>, SimError> {
+        self.changes.push((0, Segment::constant(0.0, 1.0)));
+        Ok(Vec::new())
+    }
+    fn start(&mut self, _inputs: &[bool]) -> Result<(), SimError> {
+        self.changes.push((0, Segment::constant(0.0, 1.0)));
+        Ok(())
+    }
+    fn input_changed(&mut self, _watch: usize, _value: bool, _time: f64) {
+        unreachable!("a planner watches nothing")
+    }
+    fn look_ahead(&mut self, until: f64) -> Result<(), SimError> {
+        self.plan.lock().unwrap().looks.push(until);
+        self.seen = self.seen.max(until);
+        Ok(())
+    }
+    fn next_event(&mut self) -> Option<f64> {
+        self.toggles
+            .get(self.next)
+            .copied()
+            .filter(|&at| at <= self.seen)
+    }
+    fn next_corner(&mut self, _time: f64) -> Option<f64> {
+        None
+    }
+    fn advance(&mut self, time: f64) -> Result<bool, SimError> {
+        let mut plan = self.plan.lock().unwrap();
+        plan.advances.push(time);
+        if time > self.seen {
+            plan.beyond.push(time);
+        }
+        let mut jumped = false;
+        while let Some(&at) = self.toggles.get(self.next)
+            && at <= time
+            && at <= self.seen
+        {
+            self.value = !self.value;
+            self.changes.push((
+                0,
+                Segment {
+                    start: at,
+                    from: level(!self.value),
+                    to: level(self.value),
+                    duration: 0.0,
+                    tau: 0.0,
+                    conductance: 1.0,
+                },
+            ));
+            plan.made.push((at, time));
+            self.next += 1;
+            jumped = true;
+        }
+        Ok(jumped)
+    }
+    fn take_changes(&mut self, out: &mut Vec<(usize, Segment)>) {
+        out.append(&mut self.changes);
+    }
+    fn record(&self, _time: f64, _x: Solution<'_>, _out: &mut Vec<f64>) {}
+    fn record_ac(&self, _x: AcSolution<'_>, _out: &mut Vec<Complex64>) {}
+}
+
+#[test]
+fn a_subsystem_looks_ahead_to_the_end_of_each_step() {
+    // The planner finds each toggle only by looking ahead to it: the transient tells it,
+    // before each step, where the step will end at the latest, so each toggle becomes a
+    // breakpoint and is made exactly at its time, and no step ends beyond what it saw.
+    let toggles = vec![123.4e-6, 456.7e-6, 789.1e-6];
+    let mut c = Circuit::new();
+    let out = c.node("out");
+    c.add_device(Resistor::new("R1", out, NodeId::GROUND, 1.0).unwrap())
+        .unwrap();
+    let mut driver = DigitalDriver::new("P1", NodeId::GROUND);
+    driver.add_output(out, 0.0).unwrap();
+    c.add_device(driver).unwrap();
+    let plan = Arc::new(Mutex::new(Plan::default()));
+    c.add_subsystem(Box::new(Planner {
+        drivers: vec![DriverOutput {
+            device: "P1".into(),
+            output: 0,
+        }],
+        toggles: toggles.clone(),
+        next: 0,
+        seen: 0.0,
+        value: false,
+        changes: Vec::new(),
+        plan: Arc::clone(&plan),
+    }));
+    let mut sim = Simulator::new(c).unwrap();
+    let tran = sim.transient(&Transient::new(0.0, 1e-3)).unwrap();
+    let plan = plan.lock().unwrap().clone();
+    assert!(!plan.looks.is_empty());
+    assert!(plan.beyond.is_empty(), "advanced beyond: {:?}", plan.beyond);
+    let made: Vec<(f64, f64)> = toggles.iter().map(|&t| (t, t)).collect();
+    assert_eq!(plan.made, made);
+    let (time, v) = (times(&tran), values(&tran, "V(out)"));
+    for (k, &at) in toggles.iter().enumerate() {
+        let i = time
+            .iter()
+            .position(|&t| t == at)
+            .expect("a point at the toggle");
+        // Half the drive across the 1 Ω load once it is high.
+        let high = if k % 2 == 0 { 0.5 } else { 0.0 };
+        assert!((v[i + 1] - high).abs() < 1e-12, "after {at}: {}", v[i + 1]);
+    }
+}
+
+#[test]
+fn a_look_ahead_covers_a_step_that_ends_on_a_corner_just_past_it() {
+    // Fixed steps of `tmax`: the step from 99·tmax wants to end at 100·tmax, but a
+    // source's corner lies within `hmin` after it, so the step ends on the corner. The
+    // planner's toggle between the two is covered by the look-ahead, which reaches
+    // `hmin` past the step's end, and is made at its time.
+    let tmax = 2f64.powi(-20);
+    let tstop = 2f64.powi(-12);
+    let hmin = (1e-11 * tmax).max(1e-14 * tstop);
+    let end = 100.0 * tmax;
+    let (corner, toggle) = (end + 0.5 * hmin, end + 0.25 * hmin);
+    let mut c = Circuit::new();
+    let (out, src) = (c.node("out"), c.node("src"));
+    c.add_device(Resistor::new("R1", out, NodeId::GROUND, 1.0).unwrap())
+        .unwrap();
+    let pwl = SourceValue::waveform(Waveform::PiecewiseLinear(PiecewiseLinear {
+        points: vec![(0.0, 0.0), (corner, 0.0), (tstop, 1.0)],
+    }));
+    c.add_device(VoltageSource::with_value("V1", src, NodeId::GROUND, pwl).unwrap())
+        .unwrap();
+    c.add_device(Resistor::new("R2", src, NodeId::GROUND, 1.0).unwrap())
+        .unwrap();
+    let mut driver = DigitalDriver::new("P1", NodeId::GROUND);
+    driver.add_output(out, 0.0).unwrap();
+    c.add_device(driver).unwrap();
+    let plan = Arc::new(Mutex::new(Plan::default()));
+    c.add_subsystem(Box::new(Planner {
+        drivers: vec![DriverOutput {
+            device: "P1".into(),
+            output: 0,
+        }],
+        toggles: vec![toggle],
+        next: 0,
+        seen: 0.0,
+        value: false,
+        changes: Vec::new(),
+        plan: Arc::clone(&plan),
+    }));
+    let mut sim = Simulator::new(c).unwrap();
+    let spec = Transient {
+        tmax: Some(tmax),
+        fixed_step: true,
+        ..Transient::new(0.0, tstop)
+    };
+    sim.transient(&spec).unwrap();
+    let plan = plan.lock().unwrap().clone();
+    assert!(plan.beyond.is_empty(), "advanced beyond: {:?}", plan.beyond);
+    assert_eq!(plan.made, [(toggle, toggle)]);
 }

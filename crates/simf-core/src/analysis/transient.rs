@@ -7,7 +7,8 @@
 
 use super::{Driven, MAX_SETTLING_ROUNDS, Point, Simulator, WatchCrossing, load_context, sample};
 use crate::{
-    AnalysisKind, Dataset, Integration, Iteration, Mode, Signal, SignalKind, SimError, Solution,
+    AnalysisKind, Dataset, Event, Integration, Iteration, Mode, Signal, SignalKind, SimError,
+    Solution,
 };
 
 /// A step whose truncation error asks for less than this fraction of it is rejected
@@ -24,13 +25,15 @@ const NEWTON_CUT: f64 = 8.0;
 /// breakpoint (see [`initial_step`]).
 const FIRST_POINT_CUT: f64 = 10.0;
 /// A rule fires at a time point when its trigger crossed less than this fraction of
-/// `tstop` before it; otherwise the step is retaken to end at the crossing.
+/// `tstop` before it; otherwise the step is retaken to end at the crossing. A watch of a
+/// subsystem is read the same way, within the subsystem's time resolution if that is
+/// finer.
 const EVENT_TOLERANCE: f64 = 1e-9;
 /// At most this many retakes locate one crossing; then the rule fires where it is.
 const MAX_EVENT_RETAKES: usize = 10;
 /// After a driver's level or conductance jumps, or a signal a subsystem reports does,
-/// the next step is at most this fraction of the event tolerance: a node that jumps
-/// with the driver, such as one on a resistor, has jumped at its end, so a watch
+/// the next step is at most this fraction of the finest event tolerance: a node that
+/// jumps with the driver, such as one on a resistor, has jumped at its end, so a watch
 /// reading the node crosses within the tolerance, and the jump is drawn as a vertical
 /// edge.
 const AFTER_DRIVEN: f64 = 0.5;
@@ -155,6 +158,18 @@ impl Simulator {
         let hmin = (1e-11 * tmax).max(1e-14 * spec.tstop);
         let method = self.options.method;
         let event_tolerance = EVENT_TOLERANCE * spec.tstop;
+        // Each subsystem's watches are read within its time resolution, if finer.
+        let tolerances: Vec<f64> = self
+            .circuit
+            .subsystems()
+            .iter()
+            .map(|s| {
+                s.time_resolution()
+                    .filter(|r| *r > 0.0)
+                    .map_or(event_tolerance, |r| r.min(event_tolerance))
+            })
+            .collect();
+        let finest = tolerances.iter().copied().fold(event_tolerance, f64::min);
         if spec.uic {
             self.reset_analysis();
         } else {
@@ -224,12 +239,18 @@ impl Simulator {
         let mut after_change: Option<f64> = None;
 
         while t < spec.tstop {
+            let wanted = h.min(tmax);
+            // The step ends at `t + wanted` at the latest (or on a corner within `hmin`
+            // after it): a subsystem that computes its changes ahead computes them up to
+            // there, so that its next change before it is a breakpoint.
+            for subsystem in self.circuit.subsystems_mut() {
+                subsystem.look_ahead(t + wanted + hmin)?;
+            }
             let breakpoint = self.next_breakpoint(t, spec, hmin);
             // A crossing being located is a corner the steps must end on, like a
             // breakpoint, until it is reached.
             let target = event_target.filter(|&e| e < breakpoint - hmin);
             let corner = target.unwrap_or(breakpoint);
-            let wanted = h.min(tmax);
             let mut step = wanted;
             let mut at_corner = false;
             if t + step >= corner - hmin {
@@ -276,20 +297,22 @@ impl Simulator {
 
             // A rule whose trigger became true during the step fires at the crossing,
             // and a watched voltage that crossed a threshold is read there: if that is
-            // well before the end of the step, the step is retaken to end just after it.
+            // further before the end of the step than its tolerance, the step is retaken
+            // to end just after it.
             let crossing = self.first_crossing(&x, t, &next, new_t);
             self.watch_crossings(&x, t, &next, new_t, &mut watched);
-            let earliest = watched
+            let retake = watched
                 .iter()
-                .map(|c| c.time)
-                .chain(crossing.as_ref().map(|(time, _)| *time))
+                .map(|c| (c.time, tolerances[c.subsystem]))
+                .chain(crossing.as_ref().map(|(time, _)| (*time, event_tolerance)))
+                .filter(|&(time, tolerance)| time < new_t - tolerance)
+                .map(|(time, tolerance)| time + 0.5 * tolerance)
                 .fold(f64::INFINITY, f64::min);
-            if earliest < new_t - event_tolerance && retakes < MAX_EVENT_RETAKES {
+            if retake.is_finite() && retakes < MAX_EVENT_RETAKES {
                 retakes += 1;
                 self.stats.rejected_steps += 1;
-                let target = earliest + 0.5 * event_tolerance;
-                event_target = Some(target);
-                h = target - t;
+                event_target = Some(retake);
+                h = retake - t;
                 continue;
             }
 
@@ -362,7 +385,7 @@ impl Simulator {
                 // `AFTER_DRIVEN`), instead of somewhere in a longer step, which a
                 // crossing's search would retake many times to find.
                 after_change = Some(resumed.unwrap_or(h));
-                h = h.min(AFTER_DRIVEN * event_tolerance);
+                h = h.min(AFTER_DRIVEN * finest);
             }
         }
         Ok(dataset)
@@ -556,11 +579,35 @@ impl Simulator {
     /// that jumped counts as a driver that did.
     fn advance_subsystems(&mut self, time: f64) -> Result<Driven, SimError> {
         let mut driven = Driven::Nothing;
+        let mut given = Vec::new();
+        let mut events = Vec::new();
         for k in 0..self.watch_values.len() {
-            if self.circuit.subsystems_mut()[k].advance(time)? {
+            let subsystem = &mut self.circuit.subsystems_mut()[k];
+            let jumped = subsystem.advance(time)?;
+            subsystem.take_warnings(&mut given);
+            subsystem.take_events(&mut events);
+            if jumped {
                 driven = Driven::Jumped;
             }
             driven = driven.max(self.apply_changes(k));
+        }
+        for warning in given {
+            if !self.warnings.contains(&warning) {
+                self.warnings.push(warning);
+            }
+        }
+        for (time, what) in events {
+            // In time order: an event may be dated before others already listed; at the
+            // same time, after them.
+            let at = self.events.partition_point(|e| e.time <= time);
+            self.events.insert(
+                at,
+                Event {
+                    time,
+                    sweep: None,
+                    what,
+                },
+            );
         }
         Ok(driven)
     }

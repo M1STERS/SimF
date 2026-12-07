@@ -1,0 +1,15 @@
+[package]
+name = "simf-mcu"
+description = "SimF's microcontrollers in a circuit: the Mcu trait, and the subsystem that runs a program ahead of the circuit's solver and rolls it back"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+serde_json.workspace = true
+simf-core.workspace = true
+
+[lints]
+workspace = true

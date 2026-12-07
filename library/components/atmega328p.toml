@@ -1,0 +1,72 @@
+# ATmega328P: 8-bit AVR microcontroller (32 KB flash, 2 KB SRAM), in its 28-pin PDIP.
+#
+# Microchip's datasheet DS40002061B (ATmega48A/PA/88A/PA/168A/PA/328/P, 09/2020; see
+# datasheets.md). The chip is SimF's model `atmega328p` (crates/simf-avr), which runs
+# the program `firmware` cycle by cycle against the circuit:
+#
+# - the AVR core, every instruction with its cycles; the I/O ports with their
+#   synchronizer; the external interrupts INT0 and INT1 and the pin change interrupts;
+#   the three timer/counters with their prescalers, every mode and their compare
+#   outputs, Timer1's input capture and the T0/T1 clock pins, Timer2 clocked
+#   asynchronously from its 32.768 kHz crystal or an external clock on TOSC1; USART0
+#   (asynchronous, synchronous, and as an SPI master), SPI and TWI on their pins; the
+#   ADC (ideal: the voltage at its sample's instant, against AREF, AVCC or the 1.1 V
+#   bandgap) and the analog comparator (ideal, with its typical propagation delay);
+#   the digital input disables; the power reduction register's bits for all of these;
+#   the EEPROM (its write times from Table 8-1, in seconds), erased or loaded from
+#   `eeprom`; the watchdog (its 128 kHz oscillator, its interrupt and its system reset,
+#   and the WDTON fuse); the six sleep modes (Idle, ADC Noise Reduction, Power-down,
+#   Power-save, Standby, Extended Standby) with their wake-up times, the clamp of the
+#   inputs, and BODS turning the BOD off while asleep;
+# - each pin's drive, pull-up and Schmitt-trigger thresholds over its supply, PC3:0 on
+#   AVCC and the others on VCC, typical values at 25 °C from the datasheet's plots;
+# - the power-on reset, the brown-out detector and the RESET pin (PC6), the clock
+#   source, CKDIV8 and the clock prescaler, and the start-up times the fuses select.
+#
+# Not modeled: the TWI waking the chip on its address match. AREF (pin 21) is only
+# read, as the ADC's external reference: an internal reference does not drive it, and
+# it has a floating pin's 1 TΩ to ground. The second GND (pin 22) connects to nothing
+# inside: SimF takes the chip's ground at pin 8.
+#
+# The clock is ideal: `clock` is the frequency of the crystal or of the external clock,
+# whose pins (PB6 and PB7, or PB6) are then the oscillator's; the internal oscillators
+# run at 8 MHz or 128 kHz, which `clock` must then be. The timer crystal `tosc` is ideal
+# too, running from power-up; Timer2 can use it only when the calibrated RC oscillator
+# clocks the CPU (lfuse CKSEL = 0010, as 0xE2). The fuses are written in
+# hexadecimal (0xFF) or decimal (255). Their defaults are an Arduino Uno's without its
+# boot loader: a crystal, the BOD at 2.7 V, and the slowest start-up, 65 ms then 16K +
+# 14 clock cycles; with `lfuse=0xDF` the program starts about 1 ms after power-up.
+#
+# The pins are in the order of the IC's pin numbers:
+#
+#   X1 pc6 pd0 pd1 pd2 pd3 pd4 vcc gnd pb6 pb7 pd5 pd6 pd7 pb0 pb1 pb2 pb3 pb4 pb5 avcc
+#   + aref gnd2 pc0 pc1 pc2 pc3 pc4 pc5 atmega328p firmware="blink.ino"
+#
+# The firmware is source code, which SimF compiles with arduino-cli (installed with its
+# core, arduino:avr) for `board`, or an Intel HEX file. The EEPROM's contents are lost
+# after a run: nothing writes them back to the file. Registers not modeled yet
+# (OSCCAL, SPMCSR) keep what the program writes, and the first write to each
+# peripheral's gives a warning.
+
+format = 1
+
+[component]
+name = "atmega328p"
+description = "8-bit AVR microcontroller in its 28-pin PDIP, running its program (source code SimF compiles, or an Intel HEX file)"
+pins = ["pc6", "pd0", "pd1", "pd2", "pd3", "pd4", "vcc", "gnd", "pb6", "pb7", "pd5", "pd6", "pd7", "pb0", "pb1", "pb2", "pb3", "pb4", "pb5", "avcc", "aref", "gnd2", "pc0", "pc1", "pc2", "pc3", "pc4", "pc5"]
+
+[parameters]
+firmware = { type = "text", description = "The program, relative to the file of the X line: source code (a sketch folder, a .ino, .cpp or .c file), which SimF compiles with arduino-cli, or an Intel HEX file (.hex)" }
+board = { type = "text", default = "arduino:avr:uno", description = "The board a source is compiled for (its FQBN), whose F_CPU must be the chip's clock" }
+clock ={ default = "16Meg", unit = "Hz", min = 0, description = "The clock source's frequency: the crystal's or the external clock's, or 8 MHz or 128 kHz for the internal oscillators" }
+tosc = { default = "32.768k", unit = "Hz", min = 0, description = "The timer crystal's frequency, on TOSC1/TOSC2 (PB6/PB7), which clocks Timer2 asynchronously when the calibrated RC oscillator clocks the CPU" }
+lfuse = { type = "text", default = "0xFF", description = "The low fuse byte: CKDIV8, CKOUT, SUT1:0, CKSEL3:0" }
+hfuse = { type = "text", default = "0xDF", description = "The high fuse byte: RSTDISBL, DWEN, SPIEN, WDTON, EESAVE, BOOTSZ1:0, BOOTRST" }
+efuse = { type = "text", default = "0xFD", description = "The extended fuse byte: BODLEVEL2:0" }
+eeprom = { type = "text", default = "", description = "The EEPROM's contents, relative to the file of the X line: an Intel HEX file (a .eep, as avr-objcopy writes it), or empty for an erased EEPROM (every byte 0xFF)" }
+
+# The model's pins have the names of the component's.
+[[mcu]]
+name = "chip"
+model = "atmega328p"
+parameters = { firmware = "firmware", board = "board", clock = "clock", tosc = "tosc", lfuse = "lfuse", hfuse = "hfuse", efuse = "efuse", eeprom = "eeprom" }

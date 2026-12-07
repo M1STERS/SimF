@@ -17,8 +17,8 @@ use toml::Spanned;
 
 use crate::ComponentError;
 use crate::def::{
-    BoolExpr, ComponentDef, DigitalKind, LogicKeys, LogicTable, Origin, Parameter, Part, PartKind,
-    Polarity, Rule, State, SubcomponentLines, Text,
+    BoolExpr, ComponentDef, DigitalKind, LogicKeys, LogicTable, Origin, Parameter, ParameterKind,
+    Part, PartKind, Polarity, Rule, State, SubcomponentLines, Text,
 };
 
 /// The version of the format this crate reads.
@@ -140,7 +140,9 @@ enum RawParameter {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawParameterTable {
-    default: Spanned<Raw>,
+    default: Option<Spanned<Raw>>,
+    #[serde(rename = "type")]
+    kind: Option<Spanned<String>>,
     unit: Option<String>,
     min: Option<f64>,
     max: Option<f64>,
@@ -155,7 +157,7 @@ impl<'de> Deserialize<'de> for RawParameter {
 
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 f.write_str(
-                    "a default value, or a table with `default`, `unit`, `min`, `max` and `description`",
+                    "a default value, or a table with `default`, `type`, `unit`, `min`, `max` and `description`",
                 )
             }
 
@@ -259,6 +261,8 @@ struct RawFile {
     pmos: Vec<Spanned<RawMosfet>>,
     #[serde(default)]
     subcomponent: Vec<Spanned<RawSubcomponent>>,
+    #[serde(default)]
+    mcu: Vec<Spanned<RawMcu>>,
     #[serde(default)]
     when: Vec<Spanned<RawWhen>>,
     logic: Option<Spanned<RawLogic>>,
@@ -495,6 +499,15 @@ struct RawMosfet {
 struct RawSubcomponent {
     name: Spanned<String>,
     component: Spanned<String>,
+    connect: Option<Spanned<Entries<String>>>,
+    parameters: Option<Spanned<Entries<Raw>>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawMcu {
+    name: Spanned<String>,
+    model: Spanned<String>,
     connect: Option<Spanned<Entries<String>>>,
     parameters: Option<Spanned<Entries<Raw>>>,
 }
@@ -804,13 +817,39 @@ impl Reader<'_> {
             let parameter = match value.get_ref() {
                 RawParameter::Short(raw) => Parameter {
                     name: n,
-                    default: self.text_at(raw, span, key, false)?,
+                    kind: ParameterKind::Number,
+                    default: Some(self.text_at(raw, span, key, false)?),
                     unit: None,
                     min: None,
                     max: None,
                     description: None,
                 },
                 RawParameter::Full(table) => {
+                    let kind = match &table.kind {
+                        None => ParameterKind::Number,
+                        Some(kind) => match kind.get_ref().as_str() {
+                            "number" => ParameterKind::Number,
+                            "text" => ParameterKind::Text,
+                            other => {
+                                return Err(self.at(
+                                    kind,
+                                    format!(
+                                        "the parameter `{n}`: `type` is \"number\" or \"text\", not \"{other}\""
+                                    ),
+                                ));
+                            }
+                        },
+                    };
+                    if kind == ParameterKind::Text
+                        && (table.min.is_some() || table.max.is_some() || table.unit.is_some())
+                    {
+                        return Err(self.at(
+                            name,
+                            format!(
+                                "the text parameter `{n}` cannot have `min`, `max` or `unit`: they are for numbers"
+                            ),
+                        ));
+                    }
                     if let (Some(min), Some(max)) = (table.min, table.max)
                         && min > max
                     {
@@ -819,8 +858,33 @@ impl Reader<'_> {
                             format!("the parameter `{n}`: `min` ({min}) is above `max` ({max})"),
                         ));
                     }
+                    let default = match &table.default {
+                        // An empty text is "none": a model's optional file, for one.
+                        Some(default)
+                            if kind == ParameterKind::Text
+                                && matches!(default.get_ref(), Raw::Text(t) if t.trim().is_empty()) =>
+                        {
+                            let line = self.line(default.span().start);
+                            Some(Text {
+                                text: String::new(),
+                                line,
+                                key,
+                            })
+                        }
+                        Some(default) => Some(self.text(default, key, false)?),
+                        None if kind == ParameterKind::Text => None,
+                        None => {
+                            return Err(self.at(
+                                name,
+                                format!(
+                                    "the parameter `{n}` needs a `default`; only a text parameter may have none"
+                                ),
+                            ));
+                        }
+                    };
                     Parameter {
-                        default: self.text(&table.default, key, false)?,
+                        default,
+                        kind,
                         name: n,
                         unit: table.unit.clone(),
                         min: table.min,
@@ -1120,6 +1184,53 @@ impl Reader<'_> {
                 definition: None,
             };
             add(item.span().start, &r.name, kind, lines)?;
+        }
+        for item in &raw.mcu {
+            let r = item.get_ref();
+            let part = label("mcu", &r.name);
+            let model = self.component_name(&r.model)?;
+            let mut connect: Vec<(String, String)> = Vec::new();
+            if let Some(raw_connect) = &r.connect {
+                let key = format!("the `connect` of {part}");
+                for (pin, node) in &raw_connect.get_ref().0 {
+                    let pin_name = self.name(pin)?;
+                    if connect
+                        .iter()
+                        .any(|(p, _)| p.eq_ignore_ascii_case(&pin_name))
+                    {
+                        return Err(self.at(
+                            pin,
+                            format!("{key}: the pin `{pin_name}` is connected twice"),
+                        ));
+                    }
+                    let node = Spanned::new(node.span(), node.get_ref().clone());
+                    connect.push((pin_name, self.node(def, &node, &key)?));
+                }
+            }
+            let mut parameters: Vec<(String, Text)> = Vec::new();
+            if let Some(raw_parameters) = &r.parameters {
+                for (name, value) in &raw_parameters.get_ref().0 {
+                    let n = self.name(name)?;
+                    if parameters.iter().any(|(p, _)| p.eq_ignore_ascii_case(&n)) {
+                        return Err(
+                            self.at(name, format!("{part}: the parameter `{n}` is set twice"))
+                        );
+                    }
+                    let key = format!("the parameter `{n}` of {part}");
+                    parameters.push((n, self.text(value, key, false)?));
+                }
+            }
+            let kind = PartKind::Mcu {
+                model,
+                connect,
+                parameters,
+            };
+            add(
+                item.span().start,
+                &r.name,
+                kind,
+                SubcomponentLines::default(),
+            )?;
         }
         for (start, name, kind) in self.digital_parts(raw, def)? {
             add(start, name, kind, SubcomponentLines::default())?;
@@ -1479,7 +1590,11 @@ impl Reader<'_> {
     fn check_formulas(&self, def: &ComponentDef) -> Result<(), ComponentError> {
         use Reads::*;
         for parameter in &def.parameters {
-            self.formula(def, &parameter.default, Parameters)?;
+            if parameter.kind == ParameterKind::Number
+                && let Some(default) = &parameter.default
+            {
+                self.formula(def, default, Parameters)?;
+            }
         }
         for state in &def.states {
             self.formula(def, &state.initial, Parameters)?;
@@ -1507,8 +1622,16 @@ impl Reader<'_> {
                     texts.extend(l.iter().chain(w).map(|t| (t, Parameters)));
                     texts.extend(model.iter().map(|(_, t)| (t, Parameters)));
                 }
-                PartKind::Subcomponent { parameters, .. } => {
-                    texts.extend(parameters.iter().map(|(_, t)| (t, Parameters)));
+                // A value that names a text parameter passes it on; the others are
+                // formulas.
+                PartKind::Subcomponent { parameters, .. } | PartKind::Mcu { parameters, .. } => {
+                    texts.extend(
+                        parameters
+                            .iter()
+                            .map(|(_, t)| t)
+                            .filter(|t| def.text_parameter(&t.text).is_none())
+                            .map(|t| (t, Parameters)),
+                    );
                 }
                 PartKind::Digital {
                     keys, start_high, ..
@@ -1622,6 +1745,11 @@ fn check_use(def: &ComponentDef, expr: &Expr, reads: Reads) -> Option<Problem> {
     match expr {
         Expr::Name(name) => {
             let lower = name.to_ascii_lowercase();
+            if def.text_parameter(name).is_some() {
+                return Some(Problem::Other(format!(
+                    "`{name}` is a text parameter; formulas read numbers"
+                )));
+            }
             if def.parameter(name).is_some() || lower == "pi" || lower == "e" {
                 return None;
             }

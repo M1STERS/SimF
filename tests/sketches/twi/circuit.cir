@@ -1,0 +1,12 @@
+Sketch twi: a master and a slave over TWI, with pull-ups
+* Two chips at 5 V, 16 MHz from an external clock (lfuse 0xC0: 6 + 14 CK start-up).
+* The master's pins are on nodes
+* m_<pin>, the slave's on s_<pin>; both chips' SDA (PC4) and SCL (PC5) on sda and scl.
+VCC vcc 0 5
+X1 m_pc6 m_pd0 m_pd1 m_pd2 m_pd3 m_pd4 vcc 0 m_pb6 m_pb7 m_pd5 m_pd6 m_pd7 m_pb0 m_pb1 m_pb2 m_pb3 m_pb4 m_pb5 vcc m_aref 0 m_pc0 m_pc1 m_pc2 m_pc3 sda scl atmega328p firmware=master.ino lfuse=0xC0
+X2 s_pc6 s_pd0 s_pd1 s_pd2 s_pd3 s_pd4 vcc 0 s_pb6 s_pb7 s_pd5 s_pd6 s_pd7 s_pb0 s_pb1 s_pb2 s_pb3 s_pb4 s_pb5 vcc s_aref 0 s_pc0 s_pc1 s_pc2 s_pc3 sda scl atmega328p firmware=slave.ino lfuse=0xC0
+* The bus's pull-ups.
+RSDA vcc sda 4.7k
+RSCL vcc scl 4.7k
+RTX m_pd1 0 100k
+.tran 0 20m

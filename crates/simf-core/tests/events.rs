@@ -238,7 +238,7 @@ fn the_results_of_an_analysis_list_its_events() {
     let fired: Vec<(&str, f64, Option<f64>)> = dc
         .events
         .iter()
-        .map(|e| (e.rule.as_str(), e.time, e.sweep))
+        .map(|e| (e.what.as_str(), e.time, e.sweep))
         .collect();
     assert_eq!(fired, [("rise", 0.0, Some(5.0)), ("fall", 0.0, Some(1.0))]);
     assert_eq!(dc.events, sim.events());
@@ -248,7 +248,7 @@ fn the_results_of_an_analysis_list_its_events() {
     let fired: Vec<(&str, Option<f64>)> = op
         .events
         .iter()
-        .map(|e| (e.rule.as_str(), e.sweep))
+        .map(|e| (e.what.as_str(), e.sweep))
         .collect();
     assert_eq!(fired, [("rise", None)]);
 }
@@ -281,7 +281,7 @@ fn an_event_is_located_at_the_crossing() {
     let tran = sim.transient(&spec).unwrap();
     let events = sim.events();
     assert_eq!(events.len(), 1, "{events:?}");
-    assert_eq!(events[0].rule, "half");
+    assert_eq!(events[0].what, "half");
     assert_eq!(events[0].sweep, None);
     // The transient's results list it too.
     assert_eq!(tran.events, events);
@@ -349,7 +349,7 @@ fn a_relaxation_oscillator_has_its_analytic_period() {
     let falls: Vec<f64> = sim
         .events()
         .iter()
-        .filter(|e| e.rule == "fall")
+        .filter(|e| e.what == "fall")
         .map(|e| e.time)
         .collect();
     assert!(falls.len() >= 5, "{:?}", sim.events());
@@ -362,7 +362,7 @@ fn a_relaxation_oscillator_has_its_analytic_period() {
     }
     // The rules alternate.
     for pair in sim.events().windows(2) {
-        assert_ne!(pair[0].rule, pair[1].rule, "{:?}", sim.events());
+        assert_ne!(pair[0].what, pair[1].what, "{:?}", sim.events());
     }
 }
 
@@ -389,7 +389,7 @@ fn rules_cascade_at_an_event() {
     let events = sim.events();
     assert_eq!(events.len(), 2, "{events:?}");
     assert_eq!(
-        (events[0].rule.as_str(), events[1].rule.as_str()),
+        (events[0].what.as_str(), events[1].what.as_str()),
         ("first", "second")
     );
     assert_eq!(events[0].time, events[1].time);

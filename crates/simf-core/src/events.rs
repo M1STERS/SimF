@@ -330,7 +330,9 @@ impl Rule {
     }
 }
 
-/// A rule that fired.
+/// Something that happened: a rule that fired, or what a part simulated by events
+/// reports (see [`Subsystem::take_events`](crate::Subsystem::take_events)), such as a
+/// byte a microcontroller sent.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Event {
     /// When, in seconds; 0 outside a transient.
@@ -338,6 +340,6 @@ pub struct Event {
     /// In a DC sweep, the swept source's value at the point where it fired; `None` in
     /// the other analyses.
     pub sweep: Option<f64>,
-    /// The rule's name.
-    pub rule: String,
+    /// What: the rule's name, or the part's words.
+    pub what: String,
 }

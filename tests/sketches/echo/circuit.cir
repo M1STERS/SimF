@@ -1,0 +1,9 @@
+Sketch echo: a terminal types a line, the sketch sends it back
+* The chip's I/O pins on nodes of their names, at 5 V; 16 MHz from an external clock
+* (lfuse 0xC0: 6 + 14 CK start-up).
+VCC vcc 0 5
+X1 pc6 pd0 pd1 pd2 pd3 pd4 vcc 0 pb6 pb7 pd5 pd6 pd7 pb0 pb1 pb2 pb3 pb4 pb5 vcc aref 0 pc0 pc1 pc2 pc3 pc4 pc5 atmega328p firmware=echo.ino lfuse=0xC0
+* The terminal's transmit line into RXD (PD0), 8N1 at 9600 Bd, from 2 ms.
+VRX pd0 0 uart("hello, simf" baud=9600 delay=2m)
+RTX pd1 0 100k
+.tran 0 20m

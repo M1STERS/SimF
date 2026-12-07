@@ -23,8 +23,33 @@ follow the published equations and SPICE3 practice.
 > each checked against the equations it models. Phase 6 added digital logic, simulated
 > by events and joined to the analog circuit wherever a logic pin meets an analog node.
 > LTspice's digital parts run unchanged, and 27 74HC logic ICs ship as component files
-> that follow their supply and match their datasheets. Phase 7, a microcontroller
-> running real firmware, is next. See the [roadmap](docs/src/roadmap.md).
+> that follow their supply and match their datasheets. Phase 7 added a microcontroller
+> running real firmware: an ATmega328P core, the scheduler that runs a program ahead of
+> the circuit's solver and rolls it back, and the chip in circuits: its pins' levels and
+> thresholds from the datasheet over the supply, its fuses and start-up, the power-on
+> reset, the brown-out detector and the RESET pin. Netlists place it as the shipped
+> component `atmega328p`, running a program written as an Arduino sketch, a `.cpp` or a
+> `.c`, which SimF compiles with arduino-cli, or a `.hex`; `simf build` writes the
+> `.hex` for another simulator or a board
+> ([Microcontrollers](docs/src/microcontrollers.md)). The three timer/counters run in
+> every mode with their PWM outputs, Timer1's input capture and the T0/T1 clock pins,
+> Timer2 also from its 32.768 kHz watch crystal, and PRR stops each one (Timer2 only
+> while it runs from the CPU's clock), so a sketch's `delay()`, `millis()` and
+> `analogWrite()` (on all six PWM pins) work. USART0 (also synchronous and as an SPI
+> master), SPI and TWI run on their pins, so `Serial`, `SPI` and `Wire` work, two chips
+> talk over a netlist, and a `uart()` source types into one; `simf run --events` lists
+> the bytes they exchange. The ADC converts a pin's voltage at its sample's instant,
+> where the solver puts a time point (`analogRead()`, `analogReference()`), and the
+> analog comparator runs with its propagation delay. The EEPROM writes with the
+> datasheet's times (and can start from an `eeprom` file), and the watchdog interrupts
+> or resets the chip (WDTON too). The six sleep modes stop what the datasheet says they
+> stop and wake with its start-up times, from INT0/INT1, a pin change, the watchdog,
+> Timer2 in Power-save or the ADC; `sleep_bod_disable()` turns the BOD off while asleep.
+> Six Arduino sketches (a blink, PWM through RC filters, an interrupt from a button,
+> `analogRead()`, a Serial echo, Power-down with the watchdog and the EEPROM) give in
+> SimF what the datasheet's arithmetic gives, and so does a seventh (two chips over
+> `Wire`). SimF runs a sketch at about a third of real time. See the
+> [roadmap](docs/src/roadmap.md).
 
 ## What works today
 
@@ -184,6 +209,12 @@ ntc: NTC thermistor, B-parameter equation
     temp  25       degC  -55 to 150  Temperature of the thermistor
 ```
 
+A microcontroller runs its program in the circuit: `X1 ... atmega328p
+firmware="blink/blink.ino"` names an Arduino sketch, which SimF compiles with
+arduino-cli (install it, or the Arduino IDE 2, with the board's core). `simf build
+circuit.cir` writes each program's `.hex` beside its source, for another simulator or a board.
+See [Microcontrollers](docs/src/microcontrollers.md).
+
 ## Monte Carlo
 
 Random functions give parts a tolerance, and `.step` runs the circuit many times:
@@ -233,14 +264,19 @@ SimF has three kinds of component models:
 | --- | --- |
 | `crates/simf-core` | The engine: circuit model, MNA equations, solvers, analyses, ideal elements |
 | `crates/simf-devices` | Semiconductor models: SPICE3 diode, Gummel-Poon BJT, level-1 MOSFET, switches |
-| `crates/simf-netlist` | SPICE netlist parser (parameters, subcircuits, included files, component instances) and runner |
+| `crates/simf-digital` | The event-driven digital engine and its bridges to the analog circuit |
+| `crates/simf-mcu` | Microcontrollers in a circuit: the `Mcu` trait, pins and inputs, the scheduler that runs a program ahead of the solver; compiling firmware with arduino-cli |
+| `crates/simf-avr` | The ATmega328P emulator: core, memories, I/O ports, the three timer/counters (Timer2 also asynchronous), USART0, SPI, TWI, the ADC, the analog comparator, the EEPROM, the watchdog, the sleep modes and PRR; the chip in a circuit (pins, fuses, reset, clock) |
+| `crates/simf-netlist` | SPICE netlist parser (parameters, subcircuits, included files, component instances, microcontrollers with their firmware) and runner |
 | `crates/simf-expr` | The expression language: parameters, formulas and their derivatives |
 | `crates/simf-components` | Component files: components written in TOML, read and checked |
 | `crates/simf-io` | `.raw` (LTspice/ngspice) reader and writer, CSV output |
 | `crates/simf-cli` | The `simf` command-line tool |
 | `crates/simf-bench` | Generated circuits of any size, and the benchmarks |
-| `xtask` | Developer tasks: `bench`, `check-docs` |
+| `xtask` | Developer tasks: `bench`, `check-docs`, `regen-arduino`, `test-arduino` |
 | `tests/circuits` | Test circuits |
+| `tests/sketches` | Arduino sketches the tests run |
+| `tools/arduino` | The Docker image with arduino-cli for the tests that compile firmware |
 | `tests/models` | Model files written for SimF that test circuits include |
 | `library/components` | The component files shipped with SimF (built into the program) |
 | `library/third-party` | Where you put vendor models you download (not in the repository) |

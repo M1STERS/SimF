@@ -1,0 +1,18 @@
+Sketch analog: four dividers read by the ADC and printed on Serial
+* The chip's I/O pins on nodes of their names, at 5 V; 16 MHz from an external clock
+* (lfuse 0xC0: 6 + 14 CK start-up).
+VCC vcc 0 5
+X1 pc6 pd0 pd1 pd2 pd3 pd4 vcc 0 pb6 pb7 pd5 pd6 pd7 pb0 pb1 pb2 pb3 pb4 pb5 vcc aref 0 pc0 pc1 pc2 pc3 pc4 pc5 atmega328p firmware=analog.ino lfuse=0xC0
+* The dividers (top to VCC, bottom to ground), none on a code's edge (the nearest code's
+* transitions are at k + 0.5 LSB; the closest, A0 and A3, are 0.10 LSB, 0.49 mV, away):
+* A0 10k/4.7k 1.5986 V, A1 4.7k/1k 0.8772 V, A2 1k/10k 4.5455 V, A3 3.3k/4.7k 2.9375 V.
+RT0 vcc pc0 10k
+RB0 pc0 0 4.7k
+RT1 vcc pc1 4.7k
+RB1 pc1 0 1k
+RT2 vcc pc2 1k
+RB2 pc2 0 10k
+RT3 vcc pc3 3.3k
+RB3 pc3 0 4.7k
+RTX pd1 0 100k
+.tran 0 40m

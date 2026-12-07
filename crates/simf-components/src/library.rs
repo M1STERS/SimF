@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::ComponentError;
-use crate::def::{ComponentDef, Origin, PartKind};
+use crate::def::{ComponentDef, Origin, ParameterKind, PartKind};
 use crate::read::is_component;
 
 /// How deep components may nest. Deeper than this is almost certainly a component that
@@ -34,6 +34,7 @@ pub struct Shipped {
 /// The components shipped with SimF, built into the program so that they work from
 /// any folder: the files of `library/components`.
 pub static SHIPPED: &[Shipped] = &[
+    shipped!("atmega328p.toml"),
     shipped!("74hc00.toml"),
     shipped!("74hc02.toml"),
     shipped!("74hc04.toml"),
@@ -226,6 +227,13 @@ impl Library {
     ) -> Result<(), ComponentError> {
         let origin = def.origin.clone();
         let file = def.file.clone();
+        let own = def.name.clone();
+        let texts: Vec<String> = def
+            .parameters
+            .iter()
+            .filter(|p| p.kind == ParameterKind::Text)
+            .map(|p| p.name.clone())
+            .collect();
         for part in &mut def.parts {
             let lines = part.lines.clone();
             let label = format!("[[subcomponent]] `{}`", part.name);
@@ -312,6 +320,48 @@ impl Library {
                         ),
                     ));
                 }
+            }
+            // A text goes to a text parameter, named; a formula to a number.
+            for (k, (name, value)) in parameters.iter().enumerate() {
+                let line = lines.parameters.get(k).copied().unwrap_or(part.line);
+                let target = nested.parameter(name).map(|p| p.kind);
+                let passed = texts
+                    .iter()
+                    .find(|t| t.eq_ignore_ascii_case(value.text.trim()));
+                match (target, passed) {
+                    (Some(ParameterKind::Text), None) => {
+                        return Err(error(
+                            line,
+                            format!(
+                                "the parameter `{name}` of {label} is text: give it the name of a text parameter of `{own}`"
+                            ),
+                        ));
+                    }
+                    (Some(ParameterKind::Number), Some(text)) => {
+                        return Err(error(
+                            line,
+                            format!(
+                                "the parameter `{name}` of {label} is a number, but `{text}` is a text parameter"
+                            ),
+                        ));
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(missing) = nested.parameters.iter().find(|p| {
+                p.kind == ParameterKind::Text
+                    && p.default.is_none()
+                    && !parameters
+                        .iter()
+                        .any(|(n, _)| n.eq_ignore_ascii_case(&p.name))
+            }) {
+                return Err(error(
+                    part.line,
+                    format!(
+                        "{label} gives no value to the text parameter `{}` of `{}`, which has no default; give it in `parameters`",
+                        missing.name, nested.name
+                    ),
+                ));
             }
             *definition = Some(nested);
         }
