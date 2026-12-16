@@ -84,3 +84,4 @@ pub use fuses::{ClockSource, Config, ConfigError, Fuses, Setup, StartUp};
 pub use hex::{EEPROM_BYTES, FLASH_BYTES, Program, eeprom_from_hex};
 pub use port::{Drive, Pin, PinChange, PortId, Ticks};
 pub use registers::Warning;
+pub use usart::usart_sent;

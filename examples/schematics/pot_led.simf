@@ -1,0 +1,92 @@
+format = 1
+title = "ATmega328P: a potentiometer on A0 sets an LED's brightness on D9"
+
+[simulation]
+command = ".tran 0 100m"
+directives = [
+    "* A rough stand-in for a red LED (about 1.9 V at 10 mA), until SimF has an LED part",
+    ".model led D(Is=1e-20 N=1.7 Rs=5)",
+]
+
+[[part]]
+name = "V1"
+element = "V"
+at = [-10, 6]
+value = "5"
+
+[[part]]
+name = "XU1"
+component = "atmega328p"
+at = [0, 0]
+parameters = { firmware = "pot_led/pot_led.ino", lfuse = "0xDF" }
+
+[[part]]
+name = "XPOT"
+component = "potentiometer"
+at = [14, 2]
+parameters = { position = "0.5", r = "10k" }
+
+[[part]]
+name = "R1"
+element = "R"
+at = [10, 13]
+rotation = 270
+value = "220"
+
+[[part]]
+name = "D1"
+element = "D"
+at = [14, 13]
+rotation = 270
+value = "led"
+
+[[wire]]
+from = [-10, 6]
+to = [0, 6]
+
+[[wire]]
+from = [6, 5]
+to = [10, 5]
+
+[[wire]]
+from = [10, 5]
+to = [10, 8]
+
+[[wire]]
+from = [10, 8]
+to = [16, 8]
+
+[[wire]]
+from = [16, 8]
+to = [16, 4]
+
+[[wire]]
+from = [6, 13]
+to = [10, 13]
+
+[[label]]
+name = "vcc"
+at = [0, 6]
+
+[[label]]
+name = "vcc"
+at = [6, 8]
+
+[[label]]
+name = "vcc"
+at = [14, 2]
+
+[[ground]]
+at = [-10, 10]
+
+[[ground]]
+at = [0, 7]
+
+[[ground]]
+at = [6, 6]
+
+[[ground]]
+at = [14, 6]
+
+[[ground]]
+at = [18, 13]

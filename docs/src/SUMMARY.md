@@ -2,6 +2,11 @@
 
 [Introduction](introduction.md)
 
+- [The window](gui.md)
+  - [Schematics](schematics.md)
+  - [Waveforms](waveforms.md)
+  - [Running simulations](gui-running.md)
+  - [Live runs](gui-live.md)
 - [Writing components](components.md)
 - [Microcontrollers](microcontrollers.md)
 - [Architecture](architecture.md)

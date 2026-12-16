@@ -31,6 +31,8 @@ pub struct VoltageSource {
     p: NodeId,
     n: NodeId,
     value: SourceValue,
+    /// The value before points were added during a run, to be restored for the next.
+    original: Option<SourceValue>,
     branch: VoltageBranch,
 }
 
@@ -54,6 +56,7 @@ impl VoltageSource {
             p,
             n,
             value,
+            original: None,
             branch: VoltageBranch::UNSET,
         })
     }
@@ -126,6 +129,19 @@ impl IndependentSource for VoltageSource {
     fn quantity(&self) -> SignalKind {
         SignalKind::Voltage
     }
+
+    fn append_waveform(&mut self, now: f64, points: &[(f64, f64)]) -> Result<(), String> {
+        let before = self.value.clone();
+        self.value.append(now, points)?;
+        self.original.get_or_insert(before);
+        Ok(())
+    }
+
+    fn restore_waveform(&mut self) {
+        if let Some(original) = self.original.take() {
+            self.value = original;
+        }
+    }
 }
 
 /// An ideal independent current source (`I`). A positive value flows from `p`, through
@@ -136,6 +152,8 @@ pub struct CurrentSource {
     p: NodeId,
     n: NodeId,
     value: SourceValue,
+    /// The value before points were added during a run, to be restored for the next.
+    original: Option<SourceValue>,
 }
 
 impl CurrentSource {
@@ -153,7 +171,13 @@ impl CurrentSource {
     ) -> Result<Self, SimError> {
         let name = name.into();
         let value = checked(&name, value)?;
-        Ok(Self { name, p, n, value })
+        Ok(Self {
+            name,
+            p,
+            n,
+            value,
+            original: None,
+        })
     }
 }
 
@@ -221,5 +245,18 @@ impl IndependentSource for CurrentSource {
 
     fn quantity(&self) -> SignalKind {
         SignalKind::Current
+    }
+
+    fn append_waveform(&mut self, now: f64, points: &[(f64, f64)]) -> Result<(), String> {
+        let before = self.value.clone();
+        self.value.append(now, points)?;
+        self.original.get_or_insert(before);
+        Ok(())
+    }
+
+    fn restore_waveform(&mut self) {
+        if let Some(original) = self.original.take() {
+            self.value = original;
+        }
     }
 }

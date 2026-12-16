@@ -7,7 +7,7 @@ The goal is a mixed-signal simulator that can also run real microcontroller firm
 components easy to create, use every CPU core and, optionally, the GPU. The models
 follow the published equations and SPICE3 practice.
 
-> **Status: early development.** Phases 1 to 6 are done: phase 1 brought linear DC
+> **Status: early development.** Phases 1 to 8 are done: phase 1 brought linear DC
 > analysis, and phase 2 transient analysis. Phase 3 added Newton-Raphson for nonlinear
 > devices; diodes, bipolar transistors, MOSFETs and switches; parameters, subcircuits
 > and included model files; and AC small-signal analysis. SimF solves DC operating
@@ -48,8 +48,16 @@ follow the published equations and SPICE3 practice.
 > Six Arduino sketches (a blink, PWM through RC filters, an interrupt from a button,
 > `analogRead()`, a Serial echo, Power-down with the watchdog and the EEPROM) give in
 > SimF what the datasheet's arithmetic gives, and so does a seventh (two chips over
-> `Wire`). SimF runs a sketch at about a third of real time. See the
-> [roadmap](docs/src/roadmap.md).
+> `Wire`). SimF runs a sketch at about a third of real time. Phase 8 added the window,
+> `simf-gui` ([The window](docs/src/gui.md)): a schematic editor whose `.simf` files
+> `simf` runs too, through the same netlist; a waveform viewer for SimF's and LTspice's
+> `.raw` files; simulations run from the window; and live runs paced to real time or
+> slower, in which a potentiometer's knob, a push button and a toggle switch are worked
+> with the pointer, LEDs glow with their current, and a serial terminal talks to an
+> Arduino Uno. Its exit check builds an Uno, a potentiometer and an LED with the
+> pointer, runs the sketch live, and checks the LED's current against the datasheet's
+> arithmetic to 0.5 % at three positions of the knob (0.014 % in the recorded run). See
+> the [roadmap](docs/src/roadmap.md).
 
 ## What works today
 
@@ -155,6 +163,14 @@ opening the `.raw` file in LTspice:
 cargo run --release -p simf-cli -- run tests/circuits/tran_rlc_underdamped/circuit.cir --raw rlc.raw
 ```
 
+The window opens a schematic (it needs Rust 1.95; the engine alone builds on 1.88).
+With arduino-cli installed, this one runs an Arduino sketch live: press **Live** and
+turn the potentiometer with the mouse wheel:
+
+```sh
+cargo run --release -p simf-gui -- examples/schematics/uno_pot_led.simf
+```
+
 An AC analysis prints each phasor as magnitude and phase. For an RC low-pass filter
 with its corner at 159 Hz:
 
@@ -182,7 +198,9 @@ iterations, factorizations, time steps) and where the time went. `--events` prin
 rules of components that fired, and when (see
 [Writing components](docs/src/components.md#memory-states-and-rules)). `--solver dense` or
 `--solver sparse` forces a linear solver; the default is the sparse one, and the
-results are the same either way.
+results are the same either way. `--pin-current x1.a` records the current into pin `a`
+of the subcircuit or component instance `X1` as `I(X1:a)` (through a 0 V source in
+series with the pin); it can be given several times.
 
 A netlist's `.include` and `.lib` files are looked up next to it. Give other folders
 with `--lib <dir>`, which can be repeated:

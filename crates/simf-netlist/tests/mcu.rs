@@ -99,6 +99,8 @@ fn parse_with(
             lookup: Some(lookup),
             runner,
         },
+        live: Vec::new(),
+        pin_currents: Vec::new(),
     };
     parse_file_with(dir.join("main.cir"), &options)
 }

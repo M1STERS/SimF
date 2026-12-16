@@ -1,0 +1,15 @@
+# Ground: node 0 at its point.
+#
+# Drawn for SimF in the usual ANSI style. Grid units, y down; see
+# docs/src/schematics.md for the pin positions.
+
+format = 1
+
+[symbol]
+pins = [{ name = "g", at = [0, 0] }]
+lines = [
+  [[0, 0], [0, 0.5]],
+  [[-0.6, 0.5], [0.6, 0.5]],
+  [[-0.4, 0.7], [0.4, 0.7]],
+  [[-0.2, 0.9], [0.2, 0.9]],
+]

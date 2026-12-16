@@ -1,0 +1,14 @@
+# Independent voltage source (V): a circle, + at p.
+#
+# Drawn for SimF in the usual ANSI style. Grid units, y down; see
+# docs/src/schematics.md for the pin positions.
+
+format = 1
+
+[symbol]
+pins = [{ name = "p", at = [0, 0] }, { name = "n", at = [0, 4] }]
+lines = [[[0, 0], [0, 1]], [[0, 3], [0, 4]]]
+circles = [{ center = [0, 2], radius = 1 }]
+texts = [{ at = [0, 1.45], text = "+", size = 0.7 }, { at = [0, 2.5], text = "−", size = 0.7 }]
+name = { at = [1.4, 1.5] }
+value = { at = [1.4, 2.5] }

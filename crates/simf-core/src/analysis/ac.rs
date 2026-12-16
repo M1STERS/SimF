@@ -179,7 +179,9 @@ impl Simulator {
         let mut matrix = vec![Complex64::new(0.0, 0.0); conductances.len()];
         let mut x = vec![Complex64::new(0.0, 0.0); size];
         let mut device_currents = Vec::with_capacity(self.current_names.len());
-        for frequency in frequencies {
+        let count = frequencies.len();
+        for (i, frequency) in frequencies.into_iter().enumerate() {
+            self.check_stop()?;
             let omega = TAU * frequency;
             for ((entry, &g), &c) in matrix.iter_mut().zip(&conductances).zip(&reactive) {
                 *entry = Complex64::new(g, omega * c);
@@ -223,6 +225,7 @@ impl Simulator {
             for (signal, &value) in currents.iter_mut().zip(&device_currents) {
                 signal.push_complex(value);
             }
+            self.report((i + 1) as f64 / count as f64);
         }
         Ok(dataset)
     }

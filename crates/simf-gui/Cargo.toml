@@ -1,0 +1,31 @@
+[package]
+name = "simf-gui"
+description = "Graphical interface of the SimF electronics simulator"
+version.workspace = true
+edition.workspace = true
+# The GUI alone needs a newer Rust than the engine: eframe 0.37 needs 1.95. The engine
+# crates stay on the workspace's rust-version.
+rust-version = "1.95"
+license.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "simf-gui"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+eframe.workspace = true
+rfd.workspace = true
+simf-avr.workspace = true
+simf-components.workspace = true
+simf-core.workspace = true
+simf-io.workspace = true
+simf-netlist.workspace = true
+simf-schematic.workspace = true
+
+[dev-dependencies]
+egui_kittest.workspace = true
+
+[lints]
+workspace = true

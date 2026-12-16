@@ -3,8 +3,10 @@
 ## Crates
 
 ```text
-        simf-gui (planned)            simf-cli
+             simf-gui                simf-cli
                   \                    /
+                    simf-schematic
+                            |
              simf-netlist  →  simf-components
                             |
                         simf-core
@@ -35,16 +37,27 @@
   program in its flash an instruction at a time, each with its cycles, and the chip
   behind `simf-mcu`'s trait: its pins' electrical values, its fuses, its reset logic
   and its clock (see [Microcontrollers](#microcontrollers)).
-- **simf-netlist**: turns SPICE text into a `Circuit` and runs its analyses (see
+- **simf-netlist**: turns SPICE text into a `Circuit`, runs its analyses and writes
+  their results as `.raw` plots (see
   [From netlist to circuit](#from-netlist-to-circuit)).
 - **simf-components**: component files, components written in TOML as a list of
   parts with formula values; it reads and checks them, and finds them (see
-  [Component files](#component-files)). The GUI will read pins and parameters from
-  it too.
+  [Component files](#component-files)). The schematic reads pins and parameters
+  from it too.
 - **simf-expr**: the expression language: parameter values, user functions (`.func`),
   the random functions, and formulas of the circuit with their derivatives (see
   [Expressions](#expressions)).
 - **simf-io**: waveform file formats.
+- **simf-schematic**: schematic documents: `.simf` files, undo and redo, which pins
+  the wires connect, and the netlist text a schematic is simulated from (see
+  [Schematics](#schematics)). It has no GUI dependency, and needs the engine's Rust.
+- **simf-gui**: the `simf-gui` window (egui and eframe): the canvas, the tools, the
+  property pane, the waveform viewer (see [Waveforms](#waveforms)), running
+  simulations (see [Running from the window](#running-from-the-window)) and live runs
+  (see [Live runs from the window](#live-runs-from-the-window)). Its tests drive the
+  window headless with `egui_kittest`. It alone needs
+  Rust 1.95 (its own `rust-version`), for eframe 0.37;
+  the other crates stay on 1.88.
 - **simf-cli**: the `simf` command.
 
 ## From netlist to circuit
@@ -283,6 +296,183 @@ numbers from SimF's own generator (`random.rs` in `simf-expr`).
 The netlist `parse` returns is run 0. It records whether it drew any number. If so,
 every run of a `.step` evaluates it again, even when no parameter is stepped, so each
 run draws its own values.
+
+## Schematics
+
+A schematic reaches the engine **as netlist text**: `simf-schematic` writes the
+netlist (`generate`) and `simf_netlist::parse_with` reads it as if it were a file in
+the schematic's folder, so components, included files and firmware are found as for a
+netlist there. `simf run x.simf` and the GUI's Run go this way, and "export
+netlist" writes the very text that is simulated: a schematic cannot mean something its
+netlist does not.
+
+- **The document** (`Schematic`): parts (an element letter or a component name, a
+  position, a rotation, a mirror, the element's value or the component's parameters),
+  wires, junctions, labels, grounds, the simulation command and free directive lines.
+  Items have ids while open (selection, errors), never written to the file.
+- **Pins** come from the part's symbol, placed, mirrored and turned
+  (`symbol.rs`): an element's from `library/symbols` (built in, read by
+  `simf_components::SymbolDef::parse`), a component's from its file's `[symbol]`
+  (`ComponentDef::symbol`, checked with the file: every pin once, on grid points), or
+  a box made from its pin list. The engine ignores symbols. A `Catalog` finds
+  component files as the netlist will (the schematic's folder, the `--lib` folders,
+  the shipped components) and keeps what it read and the symbols it made; the GUI
+  draws every symbol with one function (`canvas.rs`), which turns their fractional
+  coordinates with `place_f`.
+- **Connections** (`connect.rs`) are geometric: grid points joined by union-find.
+  A wire joins its ends; a wire end, pin, junction, label or ground joins any wire
+  passing through its point; two crossing wires join only at a junction; labels join
+  by name, grounds and the label `0` are node `0`. Net names: the label, `0`,
+  `nc_<part>_<pin>` in lower case for a pin alone (`_2`, `_3`, ... added if that name
+  is taken), else `n1`, `n2`, ... in reading order of the net's topmost-leftmost point,
+  skipping label names. Ties are broken by the sheet (reading order, then the label's
+  spelling), so the order of items in the file never changes a name.
+- **The netlist** (`netlist.rs`) has a line per part, in file order, then the
+  directives, the command and `.end`, and a map from each line to what it comes from.
+  An error from `simf-netlist` in a part's line is reported as that part's
+  (`part R1: ...`, by `parse` and so by the CLI); the GUI marks the parts of the
+  schematic's own mistakes.
+- **Coordinates** are within ±1,000,000 grid units (`MAX_COORDINATE`, checked when a
+  file is read), so placing and comparing points cannot overflow.
+- **Editing** (`edit.rs`) is plain functions on a `Schematic`: what is under a point
+  (`hit`) or inside a box (`items_in`), placing parts, drawing wires (joined when they
+  overlap, unless that would undo a T), moving (wire ends follow, corners keep wires
+  square, a stretching wire is first cut at what connects on it, new wires keep
+  pin-to-pin connections and what lay on a wire moved whole; a test moves every part of
+  the examples and checks that no connection is lost), turning about a kept `Pivot`, mirroring, deleting, copying
+  and pasting as `.simf` text. The GUI (`editor.rs`) only turns the pointer and keys
+  into these calls, each inside one `Document::change`, so every edit is tested without
+  a window and is one undo step.
+- **Checks while editing** use the netlist's own code: `name_problem` and
+  `label_name_problem` give `generate`'s messages, and
+  `simf_netlist::check_parameters` runs the range and formula checks of a component
+  instance (the same functions elaboration calls, reading the directives and the files
+  they include as parsing does) without building anything, so no firmware is compiled
+  while a value is typed; the property pane keeps the last result until the document
+  or the typed values change.
+- **Undo** keeps the whole schematic as it was before each change (200 levels). Item
+  ids are never given twice in a document, even after an undo. A copy
+  of a few hundred items is cheap, and restoring a copy cannot go wrong as undoing by an
+  inverse edit can. Every state has a revision number, which tells the saved state and
+  lets the GUI keep the netlist of a state it has seen.
+
+The user's side, the file format and the rules, is in [Schematics](schematics.md).
+
+## Waveforms
+
+The viewer (`simf-gui/src/waves/`) keeps egui out of everything but its drawing:
+
+- `load.rs` turns each plot of a `.raw` file (`simf_io::read_raw`) into signals and
+  runs: a stepped plot is split with `RawPlot::runs`, a complex signal becomes two
+  columns (dB and degrees), a downward sweep is turned round, an operating point
+  becomes one run per point. Results of a simulation go the same way, through
+  `RawPlot::from_dataset`.
+- `store.rs` holds each run as a `Table`: the x values and, per signal, its values
+  and a min/max pyramid over blocks of 16, 32, 64 … points. `Table::extremes(s, a, b)`
+  gives what the drawn (piecewise-linear) line does over `[a, b]`: its value entering
+  and leaving, and its lowest and highest values, in O(log n), equal to a scan of every
+  point. `Table::edges` finds where a frame's pixel columns fall among the points once
+  per run (galloping from one column to the next), and `Table::column` reads a column
+  for any signal from it, so ten signals of a run cost one search. `Table::push` adds
+  points (amortized O(1), the pyramid kept up to date), and a point budget thins the
+  oldest half when exceeded (see [Waveforms](waveforms.md#live-runs)).
+- `scale.rs`: linear and logarithmic axes, 1-2-5 and decade ticks, labels with SI
+  prefixes (the CLI's rule), dB and phase.
+- `view.rs` (egui): panes, legends, axes, cursors, the picker. A run with more than two
+  points per pixel column in view is drawn as one mesh of per-column bands; otherwise
+  as anti-aliased lines through its points. The trace colours are a fixed list of
+  eight (one set per theme), checked for colour-blind separation and contrast against
+  egui's plot backgrounds; a pane holds at most eight traces, so no colour repeats.
+
+The user's side is in [Waveforms](waveforms.md).
+
+## Running from the window
+
+The GUI runs the netlist text as `simf run` does, on a thread of its own, and nothing
+of the engine is written for the window:
+
+- **Stop and progress** (`simf_core::RunControl`): flags and counters shared through an
+  `Arc`, which `RunSettings::control` hands to every simulator of a run. The simulator
+  checks the stop flag at each Newton iteration (so in every analysis, and within a
+  time step that is not converging) and at each AC frequency, and returns
+  `SimError::Stopped`, which the netlist layer passes on as `RunError::Stopped`. It
+  reports how far it is: a transient its time over `tstop` at each accepted step, a DC
+  sweep its point, an AC analysis its frequency; the netlist layer sets the analysis
+  being run, and a `.step` counts its runs as they finish. A control that is never
+  stopped changes nothing: a test runs every circuit of `tests/circuits` with and without one and
+  compares the results bit for bit.
+- **The worker** (`simf-gui/src/run/worker.rs`): a `Job` parses and runs on its thread
+  (so a firmware build does not freeze the window either), and the window polls it each
+  frame for the progress and, once it is done, its `Outcome`: finished, stopped, or the
+  parse or run error. A panic in the engine is caught and reported as a problem.
+- **Problems** (`runner.rs`, `run/sheet.rs`): an error or warning about `line N` of the
+  generated netlist is turned back into the part, the command or the directive written
+  there (from the line map `generate` keeps), and every name the message quotes
+  (`` `R2` ``, `` `X1:D1` ``, a node) is looked up on the sheet, as a part (or the part
+  before the `:`) or a net other than ground, whose wires are drawn in red. A quoted
+  name that is not a node but matches a net (a parameter named `vcc`) marks that net
+  too. In a netlist edited as text the line itself is marked.
+- **Pin currents** (`elaborate.rs`): a subcircuit or component instance has no current
+  of its own, so a current into one of its pins is recorded only when asked
+  (`ParseOptions::pin_currents`, `simf run --pin-current`, the GUI's probes). While
+  the instance is expanded, the pin's port is moved to a new inner node `X1:a` and a
+  0 V source named `X1:a` is put from the outer node to it: its current, `I(X1:a)`, is
+  the current into the pin. The circuit behaves the same (its matrix gains a node and
+  a current), but the other results may differ from a run without it in the last
+  digits.
+- **Results** are kept as the `Simulation` the run returned; the viewer gets them
+  through `Waves::from_simulation`, and **Save results** writes them with
+  `simf_netlist::raw_plot` and `output_path`, the CLI's own functions, so the files are
+  the ones `simf run --raw` writes.
+
+The user's side is in [Running simulations](gui-running.md).
+
+### Live runs from the window
+
+A live run is a [transient run in pieces](#transient-runs-in-pieces) with the window
+working its [live inputs](#live-inputs); nothing of the engine is written for it, and
+simf-core is unchanged by it.
+
+- **The worker** (`simf-gui/src/run/live.rs`): a `LiveJob`'s thread parses the netlist
+  (with every live parameter of the schematic's parts asked for, `ParseOptions::live`,
+  and the glow pins' currents, `pin_currents`), refuses anything but one `.tran`
+  without `.step`, and owns the `Simulator` and the open-ended `TransientRun`. Commands
+  come over an `mpsc` channel (set a live parameter, type bytes into a `uart()` source,
+  pause, resume, stop) and are applied between pieces, at the run's time. Each piece
+  goes to `min(allowed, t + piece)`, the piece adapting so that it takes about 5 ms of
+  real time, so a command waits at most about that long. The points, events and
+  notices of each piece go into a buffer behind a `Mutex` that the window empties each
+  frame; the worker keeps none, and stops advancing while the buffer holds more than
+  2^24 values, times and signal values counted (a window that is not drawn, minimized,
+  takes none). The serial terminal keeps the newest 64 KiB of each part.
+- **Pacing** (`Pacer`): the run may go to `run₀ + (now − wall₀)`, the time since it
+  started less the time paused; when it is behind by more than `MAX_LEAD` (50 ms),
+  `run₀` and `wall₀` are moved up so that it never races to catch up. The speed shown
+  is the run's time over real time across about the last second. Real time comes from
+  a `Clock`: `WallClock` in the window, `ManualClock` in the tests, which set it by
+  hand so that a run goes exactly as far as they say.
+- **The viewer** (`waves/load.rs`, `waves/view.rs`): `Waves::live` makes tables whose
+  budget of points depends on the number of signals (2^24 values in all, at most
+  `LIVE_BUDGET` points a table), and `Waves::push` appends each piece by signal name,
+  thinning as `Table::push` does. The view follows the newest `.tran`-stop-time of x
+  while its scale is the one it set; a zoom or pan changes the scale, which ends it.
+- **Parts** (`app/live_mode.rs`, `canvas.rs`): the component files' `control` and
+  `[glow]` say which parts are worked and which glow; the canvas turns the pointer into
+  `LiveAction`s, the window into `LiveJob::set`. A glow (`run/glow.rs`) keeps the glow
+  pin's current over the last 20 ms of run time and averages it by the trapezoid rule,
+  the window's start interpolated.
+- **The serial terminal** (`run/serial.rs`, `app/serial_pane.rs`): the chips' output is
+  read from the run's events with `simf_avr::usart_sent`, the reader of the very texts
+  the USART writes (kept beside the code that writes them). A part whose component has
+  `[serial]` gets, in the live netlist only, a `uart("" baud=…)` source behind the
+  table's resistance to its pin (`add_usb_lines`, its lines mapped back to the part for
+  errors); typed bytes are `Uart::frames` appended with `append_waveform`.
+- **Rebuild on save** (`app/rebuild.rs`): the window compares the modification times
+  of the schematic's `file = true` parameters' files (and of the sketch files beside
+  source code) once a second; no file-watching crate. A change restarts a live run, or
+  compiles the source on a thread of its own with the CLI's `Compiler`.
+
+The user's side is in [Live runs](gui-live.md).
 
 ## Expressions
 
@@ -777,6 +967,74 @@ order (`Subsystem::take_events`: a microcontroller's bytes, `Event::what` holdin
 words). `simf run --events` prints them, and `--stats` counts them. An RC circuit's crossing is found to 1e-9 of the run, and an astable built from
 one state and two rules keeps the period `2RC·ln((1+β)/(1−β))` to 1e-5 (at
 `reltol=1e-6`).
+
+## Transient runs in pieces
+
+A program that shows a circuit while it runs, as the GUI will, cannot wait for
+`Simulator::transient` to return. `Simulator::begin_transient` computes the initial
+point and returns a `TransientRun`, which holds everything the loop carries from one
+step to the next: the time and solution, the last three steps, the order, the next step
+wanted, an event being located, and the points and events not yet taken.
+`Simulator::advance(&mut run, until)` takes steps while the run's time is before
+`until`. The last step may end after `until`: **where the pieces end is not a
+breakpoint**, so the steps never depend on how the caller cuts the run (pieces that
+follow the wall clock, one step at a time, or one call). `run.take_points()` and
+`run.take_events()` hand over what was accepted since the last call, and the run keeps
+none of it, so a long run's memory is the caller's to bound. Events are handed over in
+the order they were logged; a part may report one dated before an event already taken
+(a microcontroller tells of a byte once it is sent), so a caller wanting time order
+sorts them.
+
+`Simulator::transient` is `begin_transient`, then `advance` to `tstop`. The tests cut
+test circuits, the relay and the ATmega328P into one-step and random pieces and get
+the batch run's points and events bit for bit.
+
+- **Open-ended runs.** With `Transient::open_ended`, `tstop` is not a breakpoint and
+  the run goes on until the caller stops advancing it. `tstop` still sets the run's
+  scale: the default `tmax` (`tstop/50`), the first step and the tolerance of events.
+  Far past `tstop`, `hmin` grows with the time (1e-14·t), so that `t + h` stays apart
+  from `t`. Netlists cannot ask for this; the GUI's live mode does.
+- **One analysis at a time.** Every analysis raises a counter as it starts. A run
+  whose simulator has started another analysis since it began is finished: `advance`
+  returns an error once, then `Progress::Finished`, as after any error.
+
+### Live inputs
+
+Two kinds of input can change while a run is in pieces, both at the run's time and
+never before it, so what was simulated stays as it was:
+
+- **States set from outside.** `Simulator::set_state(&mut run, name, value)` does what
+  a rule firing at that instant does: the last point keeps the value it was solved
+  with, the change is logged as an event (`x1:position = 0.75`, the instance's name as the netlist writes it), rules that the new
+  value makes true fire at once, and the next step is a tenth of the last one at most,
+  with Backward Euler. Setting the value a state already has changes nothing.
+- **Points added to a PWL.** `Simulator::append_waveform(&mut run, source, points)`
+  adds points after the waveform's last one, from the run's time on. If the waveform
+  ended before then, its last value is held up to the run's time first, so that it
+  does not ramp across time already simulated. Points at the run's time must have the
+  waveform's value there (a jump there would be in a step already taken). The new
+  corners are breakpoints like any other. The points stay for this run only: the next
+  analysis on the simulator starts with the waveform the circuit was built with.
+
+**Live parameters** build on states. A component file marks a parameter that may
+change during a run with `live = true` (the potentiometer's `position`). It stays an
+ordinary parameter unless the program reading the netlist names it in
+`ParseOptions::live` (`x1.position`): only then does the instance get a state of that
+name, starting at the parameter's value, and the parts' formulas read the state
+instead of the value (`HideLive` hides the parameter from them). Formulas that read
+states are behavioral, so the made-live potentiometer's two resistors become
+behavioral sources: its results equal the fixed one's within Newton's tolerance, not
+bit for bit. Without the option, as in `simf run`, nothing
+changes. The component reader lets only formulas that may read states read a live
+parameter, so nothing computed once at the start (another parameter's default, a
+capacitance, a model) can depend on it. `LiveParameter::set` checks the value against
+the parameter's `min` and `max`, then sets the state.
+
+For a serial terminal, `Netlist::uart(source)` gives a `uart()` source's line, and
+`Uart::frames(bytes, start)` the points of more bytes' frames from `start`, with the
+time the last one ends; appended to the source, they reach the line as the same bytes
+in a `uart()` source with that `delay` would. They start no earlier than the end of
+the netlist's own text (`Uart::text_end`), so that its last stop bit keeps its length.
 
 ## Digital engine
 

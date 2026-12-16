@@ -4,6 +4,7 @@ use simf_core::{AcSweep, DcSweep, Transient};
 
 use crate::elaborate::Source;
 use crate::step::Step;
+use crate::uart::Uart;
 
 /// A parsed netlist, before it becomes a [`simf_core::Circuit`].
 #[derive(Debug, Clone, PartialEq)]
@@ -28,6 +29,9 @@ pub struct Netlist {
     pub states: Vec<StateDef>,
     /// The rules of the component instances, in file order.
     pub rules: Vec<RuleDef>,
+    /// The parameters made live for the run ([`ParseOptions::live`](crate::ParseOptions)),
+    /// in the order of the instances. Each is also one of [`Netlist::states`].
+    pub live: Vec<LiveParameter>,
     /// The netlist as read, before its parameters were evaluated: a stepped parameter
     /// evaluates them again for each run.
     pub(crate) source: Option<Arc<Source>>,
@@ -43,6 +47,77 @@ impl Netlist {
     /// compiled from source code, with the versions of what compiled it.
     pub fn notes(&self) -> &[String] {
         &self.notes
+    }
+
+    /// The live parameter `name` (`instance.parameter`, in any case), if it was made
+    /// live.
+    pub fn live_parameter(&self, name: &str) -> Option<&LiveParameter> {
+        self.live
+            .iter()
+            .find(|p| p.name.eq_ignore_ascii_case(name.trim()))
+    }
+
+    /// The serial line of the `uart()` source `source` (named in any case), which
+    /// makes the frames of bytes typed into it while a transient runs.
+    pub fn uart(&self, source: &str) -> Option<&Uart> {
+        self.elements.iter().find_map(|e| match &e.kind {
+            ElementKind::VoltageSource { value, .. } | ElementKind::CurrentSource { value, .. }
+                if e.name.eq_ignore_ascii_case(source) =>
+            {
+                value.uart.as_ref()
+            }
+            _ => None,
+        })
+    }
+}
+
+/// A component parameter made live for a run: marked `live = true` in its component
+/// file and named in [`ParseOptions::live`](crate::ParseOptions), it is a state of the
+/// circuit that [`LiveParameter::set`] changes while a transient runs in pieces.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LiveParameter {
+    /// `instance.parameter`, lowercased, such as `x1.position`.
+    pub name: String,
+    /// The state it is, lowercased, such as `x1:position`.
+    pub state: String,
+    /// The smallest value it may have, from its component file.
+    pub min: Option<f64>,
+    /// The largest value it may have.
+    pub max: Option<f64>,
+    /// Its value when the run starts: the instance's, or the default.
+    pub initial: f64,
+}
+
+impl LiveParameter {
+    /// Sets it to `value` at the run's time (see
+    /// [`Simulator::set_state`](simf_core::Simulator::set_state)), within its component's
+    /// `min` and `max`.
+    pub fn set(
+        &self,
+        simulator: &mut simf_core::Simulator,
+        run: &mut simf_core::TransientRun,
+        value: f64,
+    ) -> Result<(), simf_core::SimError> {
+        let fail = |reason: String| simf_core::SimError::LiveInput {
+            what: self.name.clone(),
+            reason,
+        };
+        if !value.is_finite() {
+            return Err(fail(format!(
+                "the value must be a finite number, got {value}"
+            )));
+        }
+        if let Some(min) = self.min
+            && value < min
+        {
+            return Err(fail(format!("it must be at least {min}, got {value}")));
+        }
+        if let Some(max) = self.max
+            && value > max
+        {
+            return Err(fail(format!("it must be at most {max}, got {value}")));
+        }
+        simulator.set_state(run, &self.state, value)
     }
 }
 
@@ -658,6 +733,8 @@ pub struct SourceSpec {
     /// The stimulus of an AC analysis (`AC magnitude [phase]`), if given: the
     /// magnitude, and the phase in degrees.
     pub ac: Option<(f64, f64)>,
+    /// For a `uart()` waveform (a PWL), its serial line (see [`Netlist::uart`]).
+    pub uart: Option<Uart>,
 }
 
 impl SourceSpec {

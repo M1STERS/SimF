@@ -1,0 +1,18 @@
+//! The waveform viewer.
+//!
+//! - [`store`]: the points of each run and the min/max pyramid every pixel column is
+//!   drawn from, with appends and thinning for live runs.
+//! - [`scale`]: axis ticks, number formats, dB and phase.
+//! - [`load`]: `.raw` files (SimF's and LTspice's) turned into plots.
+//! - `view`: the egui part, which draws and turns the pointer and keys into calls.
+//!
+//! Only `view` uses egui, so the rest is tested without a window.
+
+pub mod load;
+pub mod scale;
+pub mod store;
+mod view;
+
+pub use load::{Plot, PlotKind, Run, SignalInfo, Waves};
+pub use store::{BLOCK, Extremes, LIVE_BUDGET, Table, TableError};
+pub use view::{MAX_TRACES, Viewer};

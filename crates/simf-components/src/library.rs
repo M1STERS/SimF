@@ -34,6 +34,7 @@ pub struct Shipped {
 /// The components shipped with SimF, built into the program so that they work from
 /// any folder: the files of `library/components`.
 pub static SHIPPED: &[Shipped] = &[
+    shipped!("arduino_uno.toml"),
     shipped!("atmega328p.toml"),
     shipped!("74hc00.toml"),
     shipped!("74hc02.toml"),
@@ -62,11 +63,56 @@ pub static SHIPPED: &[Shipped] = &[
     shipped!("74hc73.toml"),
     shipped!("74hc74.toml"),
     shipped!("74hc86.toml"),
+    shipped!("led.toml"),
     shipped!("ntc.toml"),
     shipped!("potentiometer.toml"),
+    shipped!("push_button.toml"),
     shipped!("relay.toml"),
     shipped!("timer555.toml"),
+    shipped!("toggle_switch.toml"),
 ];
+
+/// The file `library/symbols/<file>`, built in.
+macro_rules! shipped_symbol {
+    ($file:literal) => {
+        Shipped {
+            file: $file,
+            text: include_str!(concat!("../../../library/symbols/", $file)),
+        }
+    };
+}
+
+/// The symbols of the built-in elements (and of ground), shipped with SimF: the files
+/// of `library/symbols`, read with [`SymbolDef::parse`](crate::SymbolDef::parse).
+pub static SHIPPED_SYMBOLS: &[Shipped] = &[
+    shipped_symbol!("behavioral.toml"),
+    shipped_symbol!("capacitor.toml"),
+    shipped_symbol!("cccs.toml"),
+    shipped_symbol!("ccvs.toml"),
+    shipped_symbol!("current_source.toml"),
+    shipped_symbol!("current_switch.toml"),
+    shipped_symbol!("diode.toml"),
+    shipped_symbol!("ground.toml"),
+    shipped_symbol!("inductor.toml"),
+    shipped_symbol!("nmos.toml"),
+    shipped_symbol!("npn.toml"),
+    shipped_symbol!("pmos.toml"),
+    shipped_symbol!("pnp.toml"),
+    shipped_symbol!("resistor.toml"),
+    shipped_symbol!("vccs.toml"),
+    shipped_symbol!("vcvs.toml"),
+    shipped_symbol!("voltage_source.toml"),
+    shipped_symbol!("voltage_switch.toml"),
+];
+
+/// The shipped symbol `name` (the file `<name>.toml`, in any case).
+pub fn shipped_symbol(name: &str) -> Option<&'static Shipped> {
+    SHIPPED_SYMBOLS.iter().find(|s| {
+        s.file
+            .strip_suffix(".toml")
+            .is_some_and(|f| f.eq_ignore_ascii_case(name))
+    })
+}
 
 /// Where component files are looked for: folders in order, then the components shipped
 /// with SimF.

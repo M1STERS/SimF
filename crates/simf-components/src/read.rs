@@ -17,9 +17,10 @@ use toml::Spanned;
 
 use crate::ComponentError;
 use crate::def::{
-    BoolExpr, ComponentDef, DigitalKind, LogicKeys, LogicTable, Origin, Parameter, ParameterKind,
-    Part, PartKind, Polarity, Rule, State, SubcomponentLines, Text,
+    BoolExpr, ComponentDef, Control, DigitalKind, Glow, LogicKeys, LogicTable, Origin, Parameter,
+    ParameterKind, Part, PartKind, Polarity, Rule, SerialLine, State, SubcomponentLines, Text,
 };
+use crate::symbol::RawSymbol;
 
 /// The version of the format this crate reads.
 const FORMAT: i64 = 1;
@@ -147,6 +148,9 @@ struct RawParameterTable {
     min: Option<f64>,
     max: Option<f64>,
     description: Option<String>,
+    live: Option<bool>,
+    control: Option<Spanned<String>>,
+    file: Option<bool>,
 }
 
 impl<'de> Deserialize<'de> for RawParameter {
@@ -157,7 +161,7 @@ impl<'de> Deserialize<'de> for RawParameter {
 
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 f.write_str(
-                    "a default value, or a table with `default`, `type`, `unit`, `min`, `max` and `description`",
+                    "a default value, or a table with `default`, `type`, `unit`, `min`, `max`, `description`, `live`, `control` and `file`",
                 )
             }
 
@@ -290,6 +294,26 @@ struct RawFile {
     tristate: Vec<Spanned<RawTristate>>,
     #[serde(default)]
     expression: Vec<Spanned<RawExpression>>,
+    symbol: Option<Spanned<RawSymbol>>,
+    glow: Option<Spanned<RawGlow>>,
+    serial: Option<Spanned<RawSerial>>,
+}
+
+/// The `[serial]` table.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSerial {
+    pin: Spanned<String>,
+    r: Spanned<String>,
+}
+
+/// The `[glow]` table.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawGlow {
+    pin: Spanned<String>,
+    full: Spanned<String>,
+    color: Spanned<String>,
 }
 
 /// The `[logic]` table.
@@ -527,9 +551,9 @@ struct RawWhen {
 // From raw tables to a checked definition
 // ---------------------------------------------------------------------------------
 
-struct Reader<'a> {
-    text: &'a str,
-    file: &'a str,
+pub(crate) struct Reader<'a> {
+    pub(crate) text: &'a str,
+    pub(crate) file: &'a str,
 }
 
 /// What a formula may read.
@@ -552,7 +576,7 @@ struct Pending {
 }
 
 impl Reader<'_> {
-    fn line(&self, offset: usize) -> usize {
+    pub(crate) fn line(&self, offset: usize) -> usize {
         let end = offset.min(self.text.len());
         self.text.as_bytes()[..end]
             .iter()
@@ -561,7 +585,7 @@ impl Reader<'_> {
             + 1
     }
 
-    fn error(&self, line: usize, message: impl Into<String>) -> ComponentError {
+    pub(crate) fn error(&self, line: usize, message: impl Into<String>) -> ComponentError {
         ComponentError {
             file: self.file.to_string(),
             line,
@@ -569,7 +593,7 @@ impl Reader<'_> {
         }
     }
 
-    fn at<T>(&self, spanned: &Spanned<T>, message: impl Into<String>) -> ComponentError {
+    pub(crate) fn at<T>(&self, spanned: &Spanned<T>, message: impl Into<String>) -> ComponentError {
         self.error(self.line(spanned.span().start), message)
     }
 
@@ -589,7 +613,7 @@ impl Reader<'_> {
 
     /// An error of the `toml` crate, said in this format's words: keys, not fields, and
     /// with the table they are in.
-    fn toml_error(&self, error: &toml::de::Error) -> ComponentError {
+    pub(crate) fn toml_error(&self, error: &toml::de::Error) -> ComponentError {
         let offset = error.span().map_or(0, |s| s.start);
         let line = self.line(offset);
         let message = error.message().trim().replace('\n', "; ");
@@ -628,6 +652,42 @@ impl Reader<'_> {
     }
 
     fn read(&self) -> Result<ComponentDef, ComponentError> {
+        self.check_format("a component file")?;
+        let raw: RawFile = toml::from_str(self.text).map_err(|e| self.toml_error(&e))?;
+
+        let mut def = self.header(&raw.component)?;
+        def.symbol = raw
+            .symbol
+            .as_ref()
+            .map(|symbol| self.symbol(symbol, Some(&def.pins)))
+            .transpose()?;
+        self.parameters(&raw.parameters, &mut def)?;
+        def.glow = raw
+            .glow
+            .as_ref()
+            .map(|glow| self.glow(glow, &def))
+            .transpose()?;
+        def.serial = raw
+            .serial
+            .as_ref()
+            .map(|serial| self.serial(serial, &def))
+            .transpose()?;
+        self.states(&raw.state, &mut def)?;
+        def.logic = raw
+            .logic
+            .as_ref()
+            .map(|logic| self.logic(logic, &def))
+            .transpose()?;
+        def.parts = self.parts(&raw, &def)?;
+        self.check_logic(&def)?;
+        def.rules = self.rules(&raw.when, &def)?;
+        self.check_formulas(&def)?;
+        Ok(def)
+    }
+
+    /// Checks that the text is TOML and starts with the format this crate reads. `what`
+    /// is the kind of file, as messages name it: "a component file".
+    pub(crate) fn check_format(&self, what: &str) -> Result<(), ComponentError> {
         let first: FirstLook = toml::from_str(self.text).map_err(|e| {
             let line = self.line(e.span().map_or(0, |s| s.start));
             self.error(
@@ -642,9 +702,7 @@ impl Reader<'_> {
             None => {
                 return Err(self.error(
                     1,
-                    format!(
-                        "missing key `format`; a component file starts with `format = {FORMAT}`"
-                    ),
+                    format!("missing key `format`; {what} starts with `format = {FORMAT}`"),
                 ));
             }
             Some(format) if format.get_ref().as_integer() != Some(FORMAT) => {
@@ -658,26 +716,12 @@ impl Reader<'_> {
             }
             Some(_) => {}
         }
-        let raw: RawFile = toml::from_str(self.text).map_err(|e| self.toml_error(&e))?;
-
-        let mut def = self.header(&raw.component)?;
-        self.parameters(&raw.parameters, &mut def)?;
-        self.states(&raw.state, &mut def)?;
-        def.logic = raw
-            .logic
-            .as_ref()
-            .map(|logic| self.logic(logic, &def))
-            .transpose()?;
-        def.parts = self.parts(&raw, &def)?;
-        self.check_logic(&def)?;
-        def.rules = self.rules(&raw.when, &def)?;
-        self.check_formulas(&def)?;
-        Ok(def)
+        Ok(())
     }
 
     /// Checks that `name` can name a pin, node, part, parameter or state: letters,
     /// digits and `_`, starting with a letter or `_`.
-    fn name(&self, name: &Spanned<String>) -> Result<String, ComponentError> {
+    pub(crate) fn name(&self, name: &Spanned<String>) -> Result<String, ComponentError> {
         let text = name.get_ref();
         let mut chars = text.chars();
         let valid = chars
@@ -756,6 +800,9 @@ impl Reader<'_> {
             states: Vec::new(),
             rules: Vec::new(),
             logic: None,
+            symbol: None,
+            glow: None,
+            serial: None,
             file: self.file.to_string(),
             origin: Origin::Text,
             name_line: self.line(header.name.span().start),
@@ -823,6 +870,9 @@ impl Reader<'_> {
                     min: None,
                     max: None,
                     description: None,
+                    live: false,
+                    control: None,
+                    file: false,
                 },
                 RawParameter::Full(table) => {
                     let kind = match &table.kind {
@@ -847,6 +897,25 @@ impl Reader<'_> {
                             name,
                             format!(
                                 "the text parameter `{n}` cannot have `min`, `max` or `unit`: they are for numbers"
+                            ),
+                        ));
+                    }
+                    let live = table.live.unwrap_or(false);
+                    if live && kind == ParameterKind::Text {
+                        return Err(self.at(
+                            name,
+                            format!(
+                                "the text parameter `{n}` cannot be live: only a number can change during a run"
+                            ),
+                        ));
+                    }
+                    let control = self.control(&n, table, live)?;
+                    let file = table.file.unwrap_or(false);
+                    if file && kind != ParameterKind::Text {
+                        return Err(self.at(
+                            name,
+                            format!(
+                                "the parameter `{n}` cannot have `file`: only a text parameter names a file"
                             ),
                         ));
                     }
@@ -890,12 +959,180 @@ impl Reader<'_> {
                         min: table.min,
                         max: table.max,
                         description: table.description.clone(),
+                        live,
+                        control,
+                        file,
                     }
                 }
             };
             def.parameters.push(parameter);
         }
         Ok(())
+    }
+
+    /// A parameter's `control`: how a live parameter is worked (a knob unless it says
+    /// otherwise); `None` for a parameter that is not live, which may not have one.
+    fn control(
+        &self,
+        n: &str,
+        table: &RawParameterTable,
+        live: bool,
+    ) -> Result<Option<Control>, ComponentError> {
+        let control = match &table.control {
+            None if !live => return Ok(None),
+            None => Control::Knob,
+            Some(control) if !live => {
+                return Err(self.at(
+                    control,
+                    format!(
+                        "the parameter `{n}` has a `control`, but only a live parameter (`live = true`) is worked during a run"
+                    ),
+                ));
+            }
+            Some(control) => match control.get_ref().as_str() {
+                "knob" => Control::Knob,
+                "press" => Control::Press,
+                "toggle" => Control::Toggle,
+                other => {
+                    return Err(self.at(
+                        control,
+                        format!(
+                            "the parameter `{n}`: `control` is \"knob\", \"press\" or \"toggle\", not \"{other}\""
+                        ),
+                    ));
+                }
+            },
+        };
+        let line = match &table.control {
+            Some(control) => self.line(control.span().start),
+            None => self.line(table.default.as_ref().map_or(0, |d| d.span().start)),
+        };
+        match control {
+            Control::Knob if table.min.is_none() || table.max.is_none() => Err(self.error(
+                line,
+                format!(
+                    "the live parameter `{n}` is a knob, which turns between two ends: it needs `min` and `max`"
+                ),
+            )),
+            Control::Press | Control::Toggle
+                if table.min.is_some_and(|min| min > 0.0)
+                    || table.max.is_some_and(|max| max < 1.0) =>
+            {
+                Err(self.error(
+                    line,
+                    format!(
+                        "the live parameter `{n}` is a button or a switch, which is 0 or 1: its `min` and `max` must allow both 0 and 1"
+                    ),
+                ))
+            }
+            _ => Ok(Some(control)),
+        }
+    }
+
+    /// The `[glow]` table, read once the pins and parameters are.
+    fn glow(&self, raw: &Spanned<RawGlow>, def: &ComponentDef) -> Result<Glow, ComponentError> {
+        let raw = raw.get_ref();
+        let pin = def
+            .pins
+            .iter()
+            .find(|p| p.eq_ignore_ascii_case(raw.pin.get_ref()))
+            .ok_or_else(|| {
+                self.at(
+                    &raw.pin,
+                    format!("[glow]: the component has no pin `{}`", raw.pin.get_ref()),
+                )
+            })?
+            .clone();
+        let full_text = raw.full.get_ref().trim();
+        let full = match def.parameter(full_text) {
+            Some(p) if p.kind == ParameterKind::Number => {
+                let default = p.default.as_ref().map(|d| d.text.as_str()).unwrap_or("");
+                match simf_expr::parse_value(default) {
+                    Some(value) if value > 0.0 => p.name.clone(),
+                    Some(_) => {
+                        return Err(self.at(
+                            &raw.full,
+                            format!(
+                                "[glow]: `full` must be above 0, and the default of `{}` is {default}",
+                                p.name
+                            ),
+                        ));
+                    }
+                    None => {
+                        return Err(self.at(
+                            &raw.full,
+                            format!(
+                                "[glow]: `full` names `{}`, whose default is a formula; it must be a plain value, as a schematic editor reads it without the circuit",
+                                p.name
+                            ),
+                        ));
+                    }
+                }
+            }
+            _ => match simf_expr::parse_value(full_text) {
+                Some(value) if value > 0.0 => full_text.to_string(),
+                Some(value) => {
+                    return Err(self.at(
+                        &raw.full,
+                        format!("[glow]: `full` must be above 0, not {value}"),
+                    ));
+                }
+                None => {
+                    return Err(self.at(
+                        &raw.full,
+                        format!(
+                            "[glow]: `full` is the current at which it is fully lit: the name of a number parameter or a value, not `{full_text}`"
+                        ),
+                    ));
+                }
+            },
+        };
+        let text = raw.color.get_ref();
+        let color = text
+            .strip_prefix('#')
+            .filter(|hex| hex.len() == 6 && hex.chars().all(|c| c.is_ascii_hexdigit()))
+            .map(|hex| {
+                let byte = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).expect("checked");
+                [byte(0), byte(2), byte(4)]
+            })
+            .ok_or_else(|| {
+                self.at(
+                    &raw.color,
+                    format!("[glow]: `color` is written \"#rrggbb\" (hexadecimal), not \"{text}\""),
+                )
+            })?;
+        Ok(Glow { pin, full, color })
+    }
+
+    /// The `[serial]` table, read once the pins are.
+    fn serial(
+        &self,
+        raw: &Spanned<RawSerial>,
+        def: &ComponentDef,
+    ) -> Result<SerialLine, ComponentError> {
+        let raw = raw.get_ref();
+        let pin = def
+            .pins
+            .iter()
+            .find(|p| p.eq_ignore_ascii_case(raw.pin.get_ref()))
+            .ok_or_else(|| {
+                self.at(
+                    &raw.pin,
+                    format!("[serial]: the component has no pin `{}`", raw.pin.get_ref()),
+                )
+            })?
+            .clone();
+        let r = raw.r.get_ref().trim();
+        match simf_expr::parse_value(r) {
+            Some(value) if value > 0.0 => Ok(SerialLine {
+                pin,
+                r: r.to_string(),
+            }),
+            _ => Err(self.at(
+                &raw.r,
+                format!("[serial]: `r` is a resistance above 0 such as \"1k\", not \"{r}\""),
+            )),
+        }
     }
 
     /// A parameter's or state's name, which must not be one formulas reserve.
@@ -1750,7 +1987,16 @@ fn check_use(def: &ComponentDef, expr: &Expr, reads: Reads) -> Option<Problem> {
                     "`{name}` is a text parameter; formulas read numbers"
                 )));
             }
-            if def.parameter(name).is_some() || lower == "pi" || lower == "e" {
+            if let Some(parameter) = def.parameter(name) {
+                // A live parameter can change during a run, as a state does, so only what
+                // may read states may read it.
+                return (parameter.live && no_states).then(|| {
+                    Problem::Other(format!(
+                        "`{name}` is live (it can change during a run), but this is computed once, when the run starts; only what may read states may read it"
+                    ))
+                });
+            }
+            if lower == "pi" || lower == "e" {
                 return None;
             }
             if def.states.iter().any(|s| s.name.eq_ignore_ascii_case(name)) {

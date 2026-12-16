@@ -46,6 +46,7 @@
 
 mod analysis;
 mod circuit;
+mod control;
 mod dataset;
 mod device;
 pub mod elements;
@@ -60,8 +61,11 @@ pub mod subsystem;
 mod topology;
 pub mod waveform;
 
-pub use analysis::{AcScale, AcSweep, DcStrategy, DcSweep, Simulator, Transient};
+pub use analysis::{
+    AcScale, AcSweep, DcStrategy, DcSweep, Progress, Simulator, Transient, TransientRun,
+};
 pub use circuit::{Circuit, NodeId};
+pub use control::RunControl;
 pub use dataset::{AnalysisKind, Dataset, Signal, SignalKind};
 pub use device::{
     AcContext, AcSolution, AcStamper, DcEdge, Device, IndependentSource, Iteration, LoadContext,

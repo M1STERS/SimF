@@ -1,0 +1,68 @@
+format = 1
+title = "Arduino Uno: a potentiometer on A0 sets an LED's brightness on D9"
+
+[simulation]
+command = ".tran 0 100m"
+
+[[part]]
+name = "XUNO"
+component = "arduino_uno"
+at = [0, 0]
+parameters = { firmware = "pot_led/pot_led.ino", lfuse = "0xDF" }
+
+[[part]]
+name = "XPOT"
+component = "potentiometer"
+at = [14, -2]
+mirror = true
+parameters = { position = "0.5", r = "10k" }
+
+[[part]]
+name = "R1"
+element = "R"
+at = [-2, 9]
+rotation = 90
+value = "220"
+
+[[part]]
+name = "XLED"
+component = "led"
+at = [-6, 9]
+rotation = 90
+
+[[wire]]
+from = [10, 0]
+to = [12, 0]
+
+[[wire]]
+from = [0, 9]
+to = [-2, 9]
+
+[[label]]
+name = "a0"
+at = [12, 0]
+
+[[label]]
+name = "d9"
+at = [-1, 9]
+
+[[label]]
+name = "anode"
+at = [-6, 9]
+
+[[label]]
+name = "vusb"
+at = [14, -2]
+
+[[label]]
+name = "vusb"
+at = [10, 11]
+
+[[ground]]
+at = [14, 2]
+
+[[ground]]
+at = [10, 13]
+
+[[ground]]
+at = [-10, 9]

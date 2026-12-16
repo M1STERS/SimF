@@ -1,0 +1,16 @@
+# Resistor (R): a zigzag between p and n.
+#
+# Drawn for SimF in the usual ANSI style. Grid units, y down; see
+# docs/src/schematics.md for the pin positions.
+
+format = 1
+
+[symbol]
+pins = [{ name = "p", at = [0, 0] }, { name = "n", at = [0, 4] }]
+lines = [
+  [[0, 0], [0, 1]],
+  [[0, 1], [0.4, 1.1667], [-0.4, 1.5], [0.4, 1.8333], [-0.4, 2.1667], [0.4, 2.5], [-0.4, 2.8333], [0, 3]],
+  [[0, 3], [0, 4]],
+]
+name = { at = [1.2, 1.5] }
+value = { at = [1.2, 2.5] }

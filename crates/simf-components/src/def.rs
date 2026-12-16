@@ -3,6 +3,8 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use crate::symbol::SymbolDef;
+
 /// A component, read from its file and checked.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ComponentDef {
@@ -25,6 +27,13 @@ pub struct ComponentDef {
     /// The `[logic]` table, which the digital parts follow; `None` without digital
     /// parts.
     pub logic: Option<LogicTable>,
+    /// How a schematic draws it (`[symbol]`); `None` without one, when a schematic draws
+    /// a box with its pins. The simulation ignores it.
+    pub symbol: Option<SymbolDef>,
+    /// How it lights up (`[glow]`); `None` for a component that does not.
+    pub glow: Option<Glow>,
+    /// Its USB-serial line (`[serial]`); `None` for a component without one.
+    pub serial: Option<SerialLine>,
     /// The file as errors name it: its path, or its name for a component shipped with
     /// SimF.
     pub file: String,
@@ -110,8 +119,53 @@ pub struct Parameter {
     pub max: Option<f64>,
     /// What it is.
     pub description: Option<String>,
+    /// Whether it may change during a run (`live = true`), when the program running the
+    /// circuit makes it live: a potentiometer's position, a button being pressed. Only
+    /// formulas that may read states read it; for one run it is then a state.
+    pub live: bool,
+    /// How a program running the circuit lets it be worked (`control`): `Some` for a
+    /// live parameter (a knob unless the file says otherwise), `None` otherwise.
+    pub control: Option<Control>,
+    /// Whether the text is the path of a file (`file = true`), which a schematic
+    /// editor lets one pick and open: a microcontroller's firmware.
+    pub file: bool,
 }
 
+/// How a live parameter is worked while the circuit runs (its `control` key).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Control {
+    /// Turned anywhere between its `min` and `max`: a potentiometer's position.
+    Knob,
+    /// 1 while held, 0 otherwise: a push button.
+    Press,
+    /// Flipped between 0 and 1 by each click: a toggle switch.
+    Toggle,
+}
+
+/// How a component lights up (its `[glow]` table), for a schematic editor: by the
+/// current into one of its pins, an LED's. The simulation ignores it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Glow {
+    /// The pin whose current (into the component) lights it, as declared.
+    pub pin: String,
+    /// The current at which it is fully lit: the name of a number parameter whose
+    /// default is a plain value (an instance may give another), or a value such as
+    /// `20m`.
+    pub full: String,
+    /// The colour of its light, red, green and blue.
+    pub color: [u8; 3],
+}
+
+/// A board's USB-serial line (its `[serial]` table), for a schematic editor's
+/// terminal: in a live run the terminal types into `pin` through `r`, as the board's
+/// USB chip does. The simulation ignores it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SerialLine {
+    /// The pin the line drives (the chip's receive pin, through `r`), as declared.
+    pub pin: String,
+    /// The resistance between the line and the pin, a plain value such as `1k`.
+    pub r: String,
+}
 /// A state variable: a number that only rules change.
 #[derive(Debug, Clone, PartialEq)]
 pub struct State {

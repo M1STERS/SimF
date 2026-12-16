@@ -32,12 +32,29 @@ enum Command {
     Build(BuildArgs),
     /// List the component files a netlist in this folder can use, or show one.
     Components(ComponentsArgs),
+    /// Print the netlist a schematic (`.simf`) is simulated from, or write it to a file.
+    Netlist(NetlistArgs),
+}
+
+#[derive(Debug, Args)]
+struct NetlistArgs {
+    /// The schematic (`.simf`).
+    schematic: PathBuf,
+    /// Write the netlist to this file instead of printing it. Its paths (firmware,
+    /// `.include`) stay relative to the schematic's folder.
+    #[arg(short, long, value_name = "FILE")]
+    output: Option<PathBuf>,
+    /// A folder to look in for components and included files, as with `simf run --lib`.
+    /// Can be given several times.
+    #[arg(long = "lib", value_name = "DIR")]
+    libraries: Vec<PathBuf>,
 }
 
 #[derive(Debug, Args)]
 struct BuildArgs {
-    /// A netlist, whose microcontrollers' firmware is compiled as `simf run` compiles
-    /// it; or source code: a sketch folder, a `.ino`, `.cpp` or `.c` file.
+    /// A netlist or a schematic (`.simf`), whose microcontrollers' firmware is compiled
+    /// as `simf run` compiles it; or source code: a sketch folder, a `.ino`, `.cpp` or
+    /// `.c` file.
     input: PathBuf,
     /// The `.hex` to write, when there is one firmware. By default each is written
     /// beside its source: `blink/blink.ino` and the folder `blink` give `blink/blink.hex`,
@@ -70,7 +87,8 @@ struct ComponentsArgs {
 
 #[derive(Debug, Args)]
 struct RunArgs {
-    /// The netlist file. The first line is the title, as in SPICE.
+    /// The netlist file (the first line is the title, as in SPICE), or a schematic
+    /// (`.simf`), which is simulated from the netlist `simf netlist` prints.
     netlist: PathBuf,
     /// Save the results as an LTspice-compatible .raw file.
     #[arg(long, value_name = "FILE")]
@@ -106,6 +124,11 @@ struct RunArgs {
     /// code, if SimF does not find it (in SIMF_ARDUINO_CLI, PATH or the Arduino IDE 2).
     #[arg(long = "arduino-cli", value_name = "PATH")]
     arduino_cli: Option<PathBuf>,
+    /// Record the current into a pin of a subcircuit or component instance, written
+    /// instance.pin (`--pin-current x1.a` gives `I(X1:a)`). Each gets a 0 V source in
+    /// series, as the GUI's probes do. Can be given several times.
+    #[arg(long = "pin-current", value_name = "INSTANCE.PIN")]
+    pin_currents: Vec<String>,
 }
 
 fn main() -> ExitCode {
@@ -114,6 +137,7 @@ fn main() -> ExitCode {
         Command::Run(args) => run(&args),
         Command::Build(args) => build(&args),
         Command::Components(args) => components(&args),
+        Command::Netlist(args) => netlist(&args),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -134,9 +158,10 @@ fn run(args: &RunArgs) -> Result<()> {
             cli: args.arduino_cli.clone(),
             ..arduino::Settings::default()
         },
+        pin_currents: args.pin_currents.clone(),
+        ..simf_netlist::ParseOptions::default()
     };
-    let netlist = simf_netlist::parse_file_with(path, &options)
-        .with_context(|| path.display().to_string())?;
+    let netlist = read_netlist(path, &options)?;
     // On stderr, like the warnings: what compiled the firmware, say.
     for note in netlist.notes() {
         eprintln!("note: {note}");
@@ -188,13 +213,13 @@ fn run(args: &RunArgs) -> Result<()> {
     for index in 0..analyses {
         let kind = simulation.runs[0].datasets[index].analysis;
         if let Some(raw) = raw {
-            let target = output_path(raw, kind, analyses);
-            let plot = raw_plot(&simulation, index, &title)?;
+            let target = simf_netlist::output_path(raw, kind, analyses);
+            let plot = simf_netlist::raw_plot(&simulation, index, &title)?;
             simf_io::write_raw_file(&plot, &target)
                 .with_context(|| format!("cannot write {}", target.display()))?;
         }
         if let Some(csv) = csv {
-            let target = output_path(csv, kind, analyses);
+            let target = simf_netlist::output_path(csv, kind, analyses);
             let file = File::create(&target)
                 .with_context(|| format!("cannot write {}", target.display()))?;
             let mut writer = BufWriter::new(file);
@@ -221,6 +246,79 @@ fn run(args: &RunArgs) -> Result<()> {
         }
         eprintln!("  reading netlist    {:.3} ms", ms(parsed));
         eprintln!("  simulating         {:.3} ms in total", ms(simulated));
+    }
+    Ok(())
+}
+
+/// Reads the netlist file `path`, or the schematic `path` through its netlist, as
+/// `options` say. A schematic's warnings (pins left unconnected) are printed.
+fn read_netlist(
+    path: &Path,
+    options: &simf_netlist::ParseOptions,
+) -> Result<simf_netlist::Netlist> {
+    if !simf_schematic::is_schematic(path) {
+        return simf_netlist::parse_file_with(path, options)
+            .with_context(|| path.display().to_string());
+    }
+    let schematic =
+        simf_schematic::Schematic::load(path).with_context(|| path.display().to_string())?;
+    let dir = folder_of(path);
+    let catalog = simf_schematic::Catalog::for_folder(&dir, &options.libraries);
+    let parsed = simf_schematic::parse(&schematic, &catalog, &dir, &file_name(path), options)
+        .with_context(|| path.display().to_string())?;
+    for warning in &parsed.generated.warnings {
+        eprintln!("warning: {}: {warning}", path.display());
+    }
+    Ok(parsed.netlist)
+}
+
+/// The schematic `path` and its netlist, its warnings printed.
+fn schematic_netlist(path: &Path, libraries: &[PathBuf]) -> Result<simf_schematic::Generated> {
+    let schematic =
+        simf_schematic::Schematic::load(path).with_context(|| path.display().to_string())?;
+    let catalog = simf_schematic::Catalog::for_folder(&folder_of(path), libraries);
+    let generated = simf_schematic::generate(&schematic, &catalog, &file_name(path))
+        .map_err(simf_schematic::SchematicError::Schematic)
+        .with_context(|| path.display().to_string())?;
+    for warning in &generated.warnings {
+        eprintln!("warning: {}: {warning}", path.display());
+    }
+    Ok(generated)
+}
+
+/// The folder a file is in: `.` for a bare name.
+fn folder_of(path: &Path) -> PathBuf {
+    match path.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir.to_path_buf(),
+        _ => PathBuf::from("."),
+    }
+}
+
+/// A file's name, for titles.
+fn file_name(path: &Path) -> String {
+    path.file_name().map_or_else(
+        || path.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    )
+}
+
+/// `simf netlist`: the netlist a schematic is simulated from.
+fn netlist(args: &NetlistArgs) -> Result<()> {
+    let path = args.schematic.as_path();
+    if !simf_schematic::is_schematic(path) {
+        bail!(
+            "`{}` is not a schematic: `simf netlist` reads `.simf` files",
+            path.display()
+        );
+    }
+    let generated = schematic_netlist(path, &args.libraries)?;
+    match &args.output {
+        None => print!("{}", generated.text),
+        Some(target) => {
+            std::fs::write(target, &generated.text)
+                .with_context(|| format!("cannot write {}", target.display()))?;
+            println!("wrote {}", target.display());
+        }
     }
     Ok(())
 }
@@ -255,9 +353,9 @@ fn build(args: &BuildArgs) -> Result<()> {
     let options = simf_netlist::ParseOptions {
         libraries: args.libraries.clone(),
         firmware: settings,
+        ..simf_netlist::ParseOptions::default()
     };
-    let netlist = simf_netlist::parse_file_with(input, &options)
-        .with_context(|| input.display().to_string())?;
+    let netlist = read_netlist(input, &options)?;
     for note in netlist.notes() {
         eprintln!("note: {note}");
     }
@@ -462,67 +560,6 @@ fn print_component(component: &simf_components::ComponentDef) {
     }
 }
 
-/// The plot of analysis `index`. With `.step`, the runs follow each other in one
-/// stepped plot, as in the files LTspice writes; an operating point then gets the
-/// first stepped quantity as its first column, as in LTspice, so that it has an axis.
-fn raw_plot(
-    simulation: &simf_netlist::Simulation,
-    index: usize,
-    title: &str,
-) -> Result<simf_io::RawPlot> {
-    let plot =
-        |run: &simf_netlist::Run| simf_io::RawPlot::from_dataset(&run.datasets[index], title);
-    let Some(first) = simulation.steps.first() else {
-        return Ok(plot(&simulation.runs[0]));
-    };
-    let joined = simf_io::RawPlot::stepped(simulation.runs.iter().map(plot).collect())?;
-    if simulation.runs[0].datasets[index].analysis != AnalysisKind::OperatingPoint {
-        return Ok(joined);
-    }
-    let values = simulation.runs.iter().map(|run| run.step[0].1).collect();
-    Ok(joined.with_first_column(ltspice_column(&first.target), values))
-}
-
-/// The column LTspice gives a stepped quantity in a stepped operating point: its name
-/// in lowercase, and `param`, the source's quantity or the model's type as its type.
-fn ltspice_column(target: &simf_netlist::StepTarget) -> simf_io::RawVariable {
-    use simf_netlist::StepTarget;
-    let (name, kind) = match target {
-        StepTarget::Param(name) => (name.clone(), "param".to_string()),
-        StepTarget::Source(name) => {
-            let current = name.starts_with(['i', 'I']);
-            let kind = if current { "current" } else { "voltage" };
-            (name.clone(), kind.to_string())
-        }
-        StepTarget::Model {
-            kind, parameter, ..
-        } => (parameter.clone(), kind.clone()),
-    };
-    simf_io::RawVariable {
-        name: name.to_ascii_lowercase(),
-        kind: kind.to_ascii_lowercase(),
-    }
-}
-
-/// With several analyses, `out.raw` becomes `out.op.raw`, `out.dc.raw`...
-fn output_path(base: &Path, analysis: AnalysisKind, analyses: usize) -> PathBuf {
-    if analyses == 1 {
-        return base.to_path_buf();
-    }
-    let tag = match analysis {
-        AnalysisKind::OperatingPoint => "op",
-        AnalysisKind::DcSweep => "dc",
-        AnalysisKind::Transient => "tran",
-        AnalysisKind::Ac => "ac",
-    };
-    let stem = base.file_stem().unwrap_or_default().to_string_lossy();
-    let name = match base.extension() {
-        Some(ext) => format!("{stem}.{tag}.{}", ext.to_string_lossy()),
-        None => format!("{stem}.{tag}"),
-    };
-    base.with_file_name(name)
-}
-
 /// The rules that fired in an analysis, each with where it fired: its time in a
 /// transient, the swept source's value in a DC sweep.
 fn print_events(dataset: &Dataset) {
@@ -623,27 +660,5 @@ fn print_dataset(dataset: &Dataset) {
                 println!("  {}", line.join("  "));
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn output_paths_get_an_analysis_tag_when_needed() {
-        let base = Path::new("out/results.raw");
-        assert_eq!(
-            output_path(base, AnalysisKind::DcSweep, 1),
-            PathBuf::from("out/results.raw")
-        );
-        assert_eq!(
-            output_path(base, AnalysisKind::DcSweep, 2),
-            PathBuf::from("out/results.dc.raw")
-        );
-        assert_eq!(
-            output_path(Path::new("data"), AnalysisKind::OperatingPoint, 2),
-            PathBuf::from("data.op")
-        );
     }
 }

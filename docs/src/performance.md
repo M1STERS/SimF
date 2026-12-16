@@ -558,3 +558,37 @@ Where the time goes:
 The target was real time for a sketch whose pins are quiet; SimF runs at about a third
 of it (a half in the laptop's fast runs). Making the chip faster is left for after the
 MVP.
+
+## Live runs (Phase 8g)
+
+Two schematics run [live](gui-live.md) on the wall clock, with the window drawn about
+60 times a second at 1920×1080 and the viewer following up to three voltages:
+`cargo run --release -p simf-gui --example live_bench -- <schematic> <seconds>`, on
+the adaptor: the RC filter twice, the Uno four times. The frame time is the window's
+own work, egui's layout and the tessellation into triangles; the GPU's share, drawing
+them, is not counted.
+
+| Schematic | Real time | Run time per real second | Frames: median | 95 % | Worst |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `rc_filter.simf` (an RC low-pass, 2 traces) | 15 s | 1.00 (paced; 0.99 at the slowest second) | 1.51–1.55 ms | 2.26–2.33 ms | 3.5–4.2 ms |
+| `uno_pot_led.simf` (an Uno reading a pot, PWM to an LED, 3 traces) | 20 s | 0.44–0.46 (0.43–0.46 shown) | 1.30–1.34 ms | 1.89–2.23 ms | 45–54 ms |
+
+- **The RC filter keeps up:** the run is held to real time and the window has little
+  to do.
+- **The Uno runs at 0.44 to 0.46 of real time,** the chip's emulation being the cost,
+  as in [the microcontroller](#the-microcontroller-phase-7h) above: the same schematic run
+  for 2 s by `simf run` (from the release build, once arduino-cli's build was cached)
+  takes 6.46 s, 3.9 to 4.0 s more than a 1 ms run's 2.5 to 2.6 s (two runs of each),
+  about 0.5 of real time; the live run's pieces and the window cost the rest.
+- **The worst frame, about 50 ms,** is the one in which the viewer's tables reach
+  their budget and are thinned at once (the bench records the table's length each
+  frame: 429,904 points, then 242,266, for a budget of 430,185 with the run's 38
+  signals). It comes once the run has made that many points, after 6 to 9 s of run
+  time here, and again each time the table refills; the other frames stay near
+  1.3 ms.
+- **Starting** the Uno's live run takes 2.3 to 4.6 s, most of it arduino-cli finding the
+  sketch's build up to date.
+
+No target was set beyond the Phase 8 plan's: slower than real time is acceptable.
+Faster does not happen beyond one time step, or 50 ms after a slow stretch (see
+[Live runs](gui-live.md)).

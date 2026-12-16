@@ -1,0 +1,17 @@
+# Capacitor (C): two plates; p is the upper one.
+#
+# Drawn for SimF in the usual ANSI style. Grid units, y down; see
+# docs/src/schematics.md for the pin positions.
+
+format = 1
+
+[symbol]
+pins = [{ name = "p", at = [0, 0] }, { name = "n", at = [0, 4] }]
+lines = [
+  [[0, 0], [0, 1.8]],
+  [[-0.8, 1.8], [0.8, 1.8]],
+  [[-0.8, 2.2], [0.8, 2.2]],
+  [[0, 2.2], [0, 4]],
+]
+name = { at = [1.2, 1.5] }
+value = { at = [1.2, 2.5] }

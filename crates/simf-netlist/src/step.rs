@@ -239,13 +239,24 @@ pub(crate) fn run(netlist: &Netlist, settings: &RunSettings) -> Result<Simulatio
     }
     check_targets(netlist)?;
     let combinations = combinations(&netlist.steps);
+    let stopped = || settings.control.as_ref().is_some_and(|c| c.is_stopped());
     let one = |(run, values): (usize, &Vec<f64>)| -> Result<Results, RunError> {
-        apply(netlist, values, run as u64)
-            .and_then(|stepped| run_once(&stepped, settings))
-            .map_err(|error| RunError::Stepped {
-                step: label(&named(&netlist.steps, values)),
-                error: Box::new(error),
-            })
+        if stopped() {
+            return Err(RunError::Stopped);
+        }
+        let result = apply(netlist, values, run as u64)
+            .and_then(|stepped| run_once(&stepped, settings, false))
+            .map_err(|error| match error {
+                RunError::Stopped => RunError::Stopped,
+                error => RunError::Stepped {
+                    step: label(&named(&netlist.steps, values)),
+                    error: Box::new(error),
+                },
+            });
+        if let (Ok(_), Some(control)) = (&result, &settings.control) {
+            control.run_done();
+        }
+        result
     };
     let results: Vec<Result<Results, RunError>> = match settings.jobs {
         None => combinations.par_iter().enumerate().map(one).collect(),

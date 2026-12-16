@@ -20,24 +20,30 @@ mod elaborate;
 mod mcu;
 mod models;
 mod parser;
+mod results;
 mod step;
 mod uart;
 mod waveform;
 
 pub use ast::{
     Analysis, AnalysisCommand, DigitalModel, DigitalParams, DigitalSpec, DigitalSupply, Element,
-    ElementKind, Firmware, InitialCondition, InitialTarget, McuSpec, ModelDef, Netlist,
-    OptionEntry, PolyControls, PolyOutput, RuleDef, SourceSpec, StateDef, SwitchControl,
+    ElementKind, Firmware, InitialCondition, InitialTarget, LiveParameter, McuSpec, ModelDef,
+    Netlist, OptionEntry, PolyControls, PolyOutput, RuleDef, SourceSpec, StateDef, SwitchControl,
     WaveformSpec,
 };
-pub use build::{BuildError, Run, RunError, RunSettings, Simulation, simulate, simulate_with};
+pub use build::{
+    BuildError, Run, RunError, RunSettings, Simulation, prepare, simulate, simulate_with,
+};
+pub use elaborate::{ParameterProblem, check_parameters};
 pub use mcu::DEFAULT_BOARD;
 pub use parser::{
     ParseError, ParseOptions, included_files, parse, parse_file, parse_file_with,
-    parse_file_with_libraries,
+    parse_file_with_libraries, parse_with,
 };
+pub use results::{output_path, raw_plot};
 pub use simf_expr::parse_value;
 /// Compiling firmware from source code with arduino-cli, as [`ParseOptions`] set it up.
 pub use simf_mcu::arduino;
 pub use step::{Step, StepTarget};
+pub use uart::Uart;
 pub use waveform::WaveformDefaults;

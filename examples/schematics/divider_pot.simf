@@ -1,0 +1,42 @@
+format = 1
+title = "A potentiometer below a resistor"
+
+[simulation]
+command = ".op"
+
+[[part]]
+name = "V1"
+element = "V"
+at = [0, 0]
+value = "5"
+
+[[part]]
+name = "R1"
+element = "R"
+at = [10, 0]
+value = "1k"
+
+[[part]]
+name = "X1"
+component = "potentiometer"
+at = [10, 4]
+parameters = { position = "0.25", r = "10k" }
+
+[[wire]]
+from = [0, 0]
+to = [10, 0]
+
+[[wire]]
+from = [0, 4]
+to = [0, 8]
+
+[[wire]]
+from = [0, 8]
+to = [10, 8]
+
+[[label]]
+name = "out"
+at = [12, 6]
+
+[[ground]]
+at = [0, 4]

@@ -6,6 +6,9 @@
 # Each half keeps at least `rmin` (1 mΩ), so that the ends of the travel are not a
 # zero-ohm resistor: there the wiper is within rmin/r of the end's voltage.
 #
+# `position` is live: a program running the circuit (the GUI) can turn it during a
+# run. Only the two resistors' values read it.
+#
 #   X1 vcc wiper 0 potentiometer r=10k position=0.25
 
 format = 1
@@ -17,7 +20,7 @@ pins = ["a", "wiper", "b"]
 
 [parameters]
 r = { default = "10k", unit = "ohm", min = 0, description = "Resistance of the whole track, from a to b" }
-position = { default = 0.5, min = 0, max = 1, description = "Where the wiper is: 0 at b, 1 at a" }
+position = { default = 0.5, min = 0, max = 1, live = true, control = "knob", description = "Where the wiper is: 0 at b, 1 at a" }
 rmin = { default = "1m", unit = "ohm", min = 0, description = "Resistance left at each end of the travel" }
 
 [[resistor]]
@@ -29,3 +32,20 @@ value = "max(r * (1 - position), rmin)"
 name = "lower"
 between = ["wiper", "b"]
 value = "max(r * position, rmin)"
+
+# A resistor with the wiper's arrow on its right: `a` above, `b` below.
+[symbol]
+pins = [
+  { name = "a", at = [0, 0] },
+  { name = "wiper", at = [2, 2] },
+  { name = "b", at = [0, 4] },
+]
+lines = [
+  [[0, 0], [0, 1]],
+  [[0, 1], [0.4, 1.1667], [-0.4, 1.5], [0.4, 1.8333], [-0.4, 2.1667], [0.4, 2.5], [-0.4, 2.8333], [0, 3]],
+  [[0, 3], [0, 4]],
+  [[2, 2], [0.9, 2]],
+]
+polygons = [{ points = [[0.5, 2], [0.95, 1.75], [0.95, 2.25]], fill = true }]
+name = { at = [-0.9, 1.5], align = "right" }
+value = { at = [-0.9, 2.5], align = "right" }

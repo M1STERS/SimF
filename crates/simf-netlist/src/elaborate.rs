@@ -21,8 +21,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::ast::{
-    DigitalModel, DigitalParams, DigitalSpec, DigitalSupply, Element, ElementKind, McuSpec,
-    ModelDef, Netlist, PolyControls, PolyOutput, RuleDef, SourceSpec, StateDef, SwitchControl,
+    DigitalModel, DigitalParams, DigitalSpec, DigitalSupply, Element, ElementKind, LiveParameter,
+    McuSpec, ModelDef, Netlist, PolyControls, PolyOutput, RuleDef, SourceSpec, StateDef,
+    SwitchControl,
 };
 use crate::behavioral::{self, is_behavioral};
 use crate::mcu::Firmwares;
@@ -31,8 +32,8 @@ use crate::parser::{
 };
 use crate::step::{MAX_STEPS, Step, StepTarget, parse_step};
 use simf_components::{
-    ComponentDef, ComponentError, DigitalKind, Library, Origin, ParameterKind, PartKind, Polarity,
-    Text,
+    ComponentDef, ComponentError, DigitalKind, Library, Origin, Parameter, ParameterKind, PartKind,
+    Polarity, Text,
 };
 use simf_expr::parse_value;
 use simf_expr::{BinaryOp, DEFAULT_SEED, Draws, Expr, Function, Input, Names};
@@ -96,6 +97,10 @@ pub(crate) struct Source {
     components: Components,
     /// The microcontrollers' programs, read or compiled once for every run.
     firmwares: Firmwares,
+    /// The parameters the caller made live for the run ([`ParseOptions::live`]).
+    live: Vec<LiveRequest>,
+    /// The pins whose currents the caller asked for ([`ParseOptions::pin_currents`]).
+    pins: Vec<PinRequest>,
 }
 
 /// The component files a netlist's `X` lines may use. They are looked for when the
@@ -156,6 +161,146 @@ fn instance_target(text: &str) -> Option<String> {
     fields.pop()
 }
 
+/// A parameter the caller asked to make live: `instance.parameter`, such as
+/// `x1.position` or `x1:x2.position` inside a subcircuit.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct LiveRequest {
+    /// As the caller wrote it.
+    given: String,
+    /// The instance path, lowercased, without its trailing `:`.
+    instance: String,
+    /// The parameter, lowercased.
+    parameter: String,
+}
+
+/// Reads the caller's `instance.parameter` names.
+fn live_requests(names: &[String]) -> Result<Vec<LiveRequest>, ParseError> {
+    names
+        .iter()
+        .map(|given| {
+            let lower = given.trim().to_ascii_lowercase();
+            match lower.rsplit_once('.') {
+                Some((instance, parameter)) if !instance.is_empty() && !parameter.is_empty() => {
+                    Ok(LiveRequest {
+                        given: given.clone(),
+                        instance: instance.to_string(),
+                        parameter: parameter.to_string(),
+                    })
+                }
+                _ => Err(ParseError {
+                    line: 0,
+                    file: None,
+                    message: format!(
+                        "`{given}`: a live parameter is written instance.parameter, such as x1.position"
+                    ),
+                }),
+            }
+        })
+        .collect()
+}
+
+/// A pin whose current the caller asked for: `instance.pin`, such as `x1.a`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct PinRequest {
+    /// As the caller wrote it.
+    given: String,
+    /// The instance path, lowercased, such as `x1` or `x1:x2`.
+    instance: String,
+    /// The pin, lowercased.
+    pin: String,
+}
+
+/// Reads the caller's `instance.pin` names; a pin named twice counts once.
+fn pin_requests(names: &[String]) -> Result<Vec<PinRequest>, ParseError> {
+    let mut requests: Vec<PinRequest> = Vec::new();
+    for given in names {
+        let lower = given.trim().to_ascii_lowercase();
+        let Some((instance, pin)) = lower
+            .rsplit_once('.')
+            .filter(|(i, p)| !i.is_empty() && !p.is_empty())
+        else {
+            return Err(ParseError {
+                line: 0,
+                file: None,
+                message: format!(
+                    "`{given}`: a pin whose current is wanted is written instance.pin, such as x1.a"
+                ),
+            });
+        };
+        if !requests
+            .iter()
+            .any(|r| r.instance == instance && r.pin == pin)
+        {
+            requests.push(PinRequest {
+                given: given.clone(),
+                instance: instance.to_string(),
+                pin: pin.to_string(),
+            });
+        }
+    }
+    Ok(requests)
+}
+
+/// Puts an ammeter on each pin of the instance `prefix` (such as `X1:`) whose current
+/// the caller asked for: a 0 V source named `X1:a`, from the caller's node to a new
+/// node `X1:a` that the instance's pin `a` connects to instead. Its current, `I(X1:a)`,
+/// is the current flowing into the pin. `pins` are the instance's pins as its
+/// definition names them; `ports` maps them, lowercased, to the caller's nodes.
+fn ammeters(
+    prefix: &str,
+    pins: &[String],
+    ports: &mut HashMap<String, String>,
+    requests: &[PinRequest],
+    anchor: usize,
+    netlist: &mut Netlist,
+) -> Result<(), String> {
+    let instance = prefix.trim_end_matches(':').to_ascii_lowercase();
+    for request in requests.iter().filter(|r| r.instance == instance) {
+        let Some(pin) = pins.iter().find(|p| p.eq_ignore_ascii_case(&request.pin)) else {
+            return Err(format!(
+                "`{}`: `{}` has no pin `{}`; its pins are {}",
+                request.given,
+                prefix.trim_end_matches(':'),
+                request.pin,
+                pins.join(", ")
+            ));
+        };
+        let inner = format!("{prefix}{pin}");
+        let outer = ports.insert(request.pin.clone(), inner.clone());
+        netlist.elements.push(Element {
+            line: anchor,
+            name: inner.clone(),
+            kind: ElementKind::VoltageSource {
+                p: outer.unwrap_or_default(),
+                n: inner,
+                value: SourceSpec::dc(0.0),
+            },
+        });
+    }
+    Ok(())
+}
+
+/// The names a component instance's formulas see: its parameters, except the live
+/// ones, which they read as states.
+struct HideLive<'a> {
+    env: &'a Env<'a>,
+    /// The live parameters, lowercased.
+    hidden: &'a [String],
+}
+
+impl Names for HideLive<'_> {
+    fn parameter(&self, name: &str) -> Result<Option<f64>, String> {
+        if self.hidden.iter().any(|h| h.eq_ignore_ascii_case(name)) {
+            return Ok(None);
+        }
+        self.env.parameter(name)
+    }
+
+    fn function(&self, name: &str) -> Option<(&Function, &dyn Names)> {
+        self.env.function(name)
+    }
+}
+
 /// Parses the netlist `source`. Files it includes are looked up in `dir`, the folder
 /// of the netlist, and then in the `libraries` folders.
 ///
@@ -201,6 +346,8 @@ fn read(source: &str, dir: &Path, options: &ParseOptions) -> Result<Source, Pars
         seed,
         components,
         firmwares: Firmwares::new(options.firmware.clone()),
+        live: live_requests(&options.live)?,
+        pins: pin_requests(&options.pin_currents)?,
     })
 }
 
@@ -257,6 +404,7 @@ pub(crate) fn evaluate(
         steps: Vec::new(),
         states: Vec::new(),
         rules: Vec::new(),
+        live: Vec::new(),
         source: None,
         random: false,
         notes: Vec::new(),
@@ -287,8 +435,43 @@ pub(crate) fn evaluate(
         depth: 0,
         components: &source.components,
         firmwares: &source.firmwares,
+        live: &source.live,
+        pins: &source.pins,
     };
     expand(top, &context, &mut netlist)?;
+    // A live parameter of an instance that exists was checked where it is expanded.
+    if let Some(request) = source.live.iter().find(|r| {
+        !netlist
+            .live
+            .iter()
+            .any(|p| p.name == format!("{}.{}", r.instance, r.parameter))
+    }) {
+        return Err(ParseError {
+            line: 0,
+            file: None,
+            message: format!(
+                "`{}`: there is no instance `{}` of a component in the netlist",
+                request.given, request.instance
+            ),
+        });
+    }
+    // A pin of an instance that exists was checked where it is expanded.
+    if let Some(request) = source.pins.iter().find(|r| {
+        let name = format!("{}:{}", r.instance, r.pin);
+        !netlist
+            .elements
+            .iter()
+            .any(|e| e.name.eq_ignore_ascii_case(&name))
+    }) {
+        return Err(ParseError {
+            line: 0,
+            file: None,
+            message: format!(
+                "`{}`: there is no instance `{}` of a subcircuit or component in the netlist",
+                request.given, request.instance
+            ),
+        });
+    }
     netlist.random = draws.count() > 0;
     Ok(netlist)
 }
@@ -883,6 +1066,10 @@ struct Context<'a> {
     components: &'a Components,
     /// The microcontrollers' programs.
     firmwares: &'a Firmwares,
+    /// The parameters the caller made live for the run.
+    live: &'a [LiveRequest],
+    /// The pins whose currents the caller asked for.
+    pins: &'a [PinRequest],
 }
 
 impl Context<'_> {
@@ -1094,13 +1281,23 @@ fn instance(
             .insert(parameter.to_ascii_lowercase(), value);
     }
 
-    let ports: HashMap<String, String> = subcircuit
+    let mut ports: HashMap<String, String> = subcircuit
         .ports
         .iter()
         .zip(&fields)
         .map(|(formal, actual)| (formal.to_ascii_lowercase(), ctx.node(actual)))
         .collect();
     let prefix = format!("{}{name}:", ctx.prefix);
+    let anchor = ctx.anchor.unwrap_or(source.anchor);
+    ammeters(
+        &prefix,
+        &subcircuit.ports,
+        &mut ports,
+        ctx.pins,
+        anchor,
+        netlist,
+    )
+    .map_err(|e| source.error(e))?;
     let models = ModelNames {
         prefix: prefix.clone(),
         kinds: local_models(&subcircuit.body),
@@ -1122,6 +1319,8 @@ fn instance(
         depth: ctx.depth + 1,
         components: ctx.components,
         firmwares: ctx.firmwares,
+        live: ctx.live,
+        pins: ctx.pins,
     };
     expand(&subcircuit.body, &inner, netlist)
 }
@@ -1218,6 +1417,8 @@ struct Instance<'a> {
     used_at: (Option<String>, usize),
     /// The microcontrollers' programs.
     firmwares: &'a Firmwares,
+    /// The parameters the caller made live for the run.
+    live: &'a [LiveRequest],
 }
 
 /// Expands `Xname node1 node2 ... component [name=value ...]`, where `component` is a
@@ -1251,69 +1452,53 @@ fn component_instance(
     let mut given = HashSet::new();
     let mut texts = HashMap::new();
     for (parameter, expression) in overrides {
-        let Some(declared) = def.parameter(parameter) else {
-            return Err(source.error(format!(
-                "the component `{}` has no parameter `{parameter}`; {}",
-                def.name,
-                parameter_list(def)
-            )));
-        };
-        let key = parameter.to_ascii_lowercase();
+        let (key, value) =
+            given_value(def, parameter, expression, ctx.env).map_err(|e| source.error(e))?;
         given.insert(key.clone());
-        if declared.kind == ParameterKind::Text {
-            let text = expression
-                .strip_prefix('"')
-                .and_then(|t| t.strip_suffix('"'))
-                .unwrap_or(expression);
-            texts.insert(
-                key,
-                TextValue {
-                    text: text.to_string(),
-                    folder: source.dir.to_path_buf(),
-                    file: source.file.as_deref().map(str::to_string),
-                    line: source.number,
-                },
-            );
-            continue;
+        match value {
+            Given::Text(text) => {
+                texts.insert(
+                    key,
+                    TextValue {
+                        text,
+                        folder: source.dir.to_path_buf(),
+                        file: source.file.as_deref().map(str::to_string),
+                        line: source.number,
+                    },
+                );
+            }
+            Given::Number(value) => {
+                env.values.borrow_mut().insert(key, value);
+            }
         }
-        if expression.starts_with('"') {
-            return Err(source.error(format!(
-                "`{parameter}` is a number: write it without quotes"
-            )));
-        }
-        let value = ctx
-            .env
-            .evaluate(expression)
-            .map_err(|e| source.error(format!("`{parameter}={expression}`: {e}")))?;
-        env.values.borrow_mut().insert(key, value);
     }
     text_defaults(def, &mut texts, &source.dir);
-    if let Some(missing) = def.parameters.iter().find(|p| {
-        p.kind == ParameterKind::Text && !texts.contains_key(&p.name.to_ascii_lowercase())
-    }) {
-        return Err(source.error(format!(
-            "`{name}` needs `{}=`: the component `{}` has no default for it",
-            missing.name, def.name
-        )));
+    if let Some(missing) = missing_text(def, |key| texts.contains_key(key)) {
+        return Err(source.error(missing_text_message(name, def, missing)));
     }
-    let ports = def
+    let mut ports = def
         .pins
         .iter()
         .zip(fields)
         .map(|(pin, actual)| (pin.to_ascii_lowercase(), ctx.node(actual)))
         .collect();
+    let prefix = format!("{}{name}:", ctx.prefix);
+    let anchor = ctx.anchor.unwrap_or(source.anchor);
+    ammeters(&prefix, &def.pins, &mut ports, ctx.pins, anchor, netlist)
+        .map_err(|e| source.error(e))?;
     let instance = Instance {
         def,
         env: &env,
         texts,
         folder: source.dir.to_path_buf(),
         given,
-        prefix: format!("{}{name}:", ctx.prefix),
+        prefix,
         ports,
-        anchor: ctx.anchor.unwrap_or(source.anchor),
+        anchor,
         depth: ctx.depth + 1,
         used_at: (source.file.as_deref().map(str::to_string), source.number),
         firmwares: ctx.firmwares,
+        live: ctx.live,
     };
     expand_component(&instance, netlist)
 }
@@ -1325,6 +1510,211 @@ fn parameter_list(def: &ComponentDef) -> String {
     }
     let names: Vec<&str> = def.parameters.iter().map(|p| p.name.as_str()).collect();
     format!("its parameters are {}", names.join(", "))
+}
+
+/// A value given to a component's parameter.
+enum Given {
+    /// A text parameter's text, without its quotes.
+    Text(String),
+    /// A number parameter's value.
+    Number(f64),
+}
+
+/// The value `expression` that an instance gives the parameter `parameter` of `def`,
+/// with the parameter's lowercased name: a text is taken as written, without its
+/// quotes; a number is evaluated in `caller`, the scope of the instance's line.
+fn given_value(
+    def: &ComponentDef,
+    parameter: &str,
+    expression: &str,
+    caller: &Env<'_>,
+) -> Result<(String, Given), String> {
+    let Some(declared) = def.parameter(parameter) else {
+        return Err(format!(
+            "the component `{}` has no parameter `{parameter}`; {}",
+            def.name,
+            parameter_list(def)
+        ));
+    };
+    let key = parameter.to_ascii_lowercase();
+    if declared.kind == ParameterKind::Text {
+        let text = expression
+            .strip_prefix('"')
+            .and_then(|t| t.strip_suffix('"'))
+            .unwrap_or(expression);
+        return Ok((key, Given::Text(text.to_string())));
+    }
+    if expression.starts_with('"') {
+        return Err(format!(
+            "`{parameter}` is a number: write it without quotes"
+        ));
+    }
+    let value = caller
+        .evaluate(expression)
+        .map_err(|e| format!("`{parameter}={expression}`: {e}"))?;
+    Ok((key, Given::Number(value)))
+}
+
+/// The first text parameter of `def` without a default that `has` (given its
+/// lowercased name) says the instance does not give.
+fn missing_text(def: &ComponentDef, has: impl Fn(&str) -> bool) -> Option<&Parameter> {
+    def.parameters.iter().find(|p| {
+        p.kind == ParameterKind::Text && p.default.is_none() && !has(&p.name.to_ascii_lowercase())
+    })
+}
+
+/// What the instance `name` of `def` is told when it does not give `missing`.
+fn missing_text_message(name: &str, def: &ComponentDef, missing: &Parameter) -> String {
+    format!(
+        "`{name}` needs `{}=`: the component `{}` has no default for it",
+        missing.name, def.name
+    )
+}
+
+/// Why `value` does not fit the range of the parameter `parameter` of `def`, if it does
+/// not.
+fn out_of_range(def: &ComponentDef, parameter: &Parameter, value: f64) -> Option<String> {
+    let bound = match (parameter.min, parameter.max) {
+        (Some(min), _) if value < min => format!("at least {min}"),
+        (_, Some(max)) if value > max => format!("at most {max}"),
+        _ => return None,
+    };
+    Some(format!(
+        "the parameter `{}` of `{}` must be {bound}, got {value}",
+        parameter.name, def.name
+    ))
+}
+
+/// A mistake in the values an instance gives a component's parameters, found by
+/// [`check_parameters`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParameterProblem {
+    /// The parameter it is about, as the component file names it; `None` when it is
+    /// about the instance as a whole (a `.param` line of `directives` that cannot be
+    /// read, a parameter the component does not have).
+    pub parameter: Option<String>,
+    /// What is wrong: the message parsing the netlist would give, without its line.
+    pub message: String,
+}
+
+/// Checks the values that the instance `instance` of the component `def` gives its
+/// parameters (`given`: name and value, as an `X` line writes them), as parsing a
+/// netlist does, with the same messages: unknown parameters, quoted numbers, formulas
+/// that cannot be evaluated, a missing text, and each number within its range (also
+/// those the instance leaves at their default). `directives` are the netlist's other
+/// lines, read as the first run of the netlist sees them: its top-level `.param`,
+/// `.func` and `.step` lines and `.options seed=`, also from the files its `.include`
+/// and `.lib` lines name (looked up in `dir`, then in the `libraries` folders, as
+/// [`parse_with`](crate::parse_with) does); `.subckt` bodies keep their parameters to
+/// themselves.
+///
+/// Nothing is built: a firmware named by a text parameter is not read or compiled.
+/// Parsing the netlist stops at its first mistake; this goes on, one problem per
+/// parameter.
+pub fn check_parameters(
+    instance: &str,
+    def: &ComponentDef,
+    given: &[(String, String)],
+    directives: &[String],
+    dir: &Path,
+    libraries: &[PathBuf],
+) -> Vec<ParameterProblem> {
+    let whole = |message: String| ParameterProblem {
+        parameter: None,
+        message,
+    };
+    let mut text = String::from("check\n");
+    for line in directives {
+        text.push_str(line);
+        text.push('\n');
+    }
+    let top = match read_lines(&text, dir, libraries).and_then(|(lines, _)| group(lines)) {
+        Ok(top) => top,
+        Err(e) => return vec![whole(e.message)],
+    };
+    let seed = match seed(&top) {
+        Ok(seed) => seed,
+        Err(e) => return vec![whole(e.message)],
+    };
+    // The first value of each stepped parameter, as the netlist's first run has it, in
+    // fresh names: a formula read while finding the steps is evaluated again.
+    let first: Vec<(String, f64)> =
+        match Env::new(&Draws::new(seed, 0), None, &top).and_then(|env| steps(&top, &env)) {
+            Ok(steps) => steps
+                .into_iter()
+                .filter_map(|step| match step.target {
+                    StepTarget::Param(name) => Some((name.to_ascii_lowercase(), step.values[0])),
+                    _ => None,
+                })
+                .collect(),
+            Err(e) => return vec![whole(e.message)],
+        };
+    let draws = Draws::new(seed, 0);
+    let caller = match Env::new(&draws, None, &top) {
+        Ok(env) => env,
+        Err(e) => return vec![whole(e.message)],
+    };
+    caller.values.borrow_mut().extend(first);
+
+    let mut problems = Vec::new();
+    let env = Env::component(def, &draws);
+    let mut texts = HashSet::new();
+    let mut given_keys = HashSet::new();
+    for (parameter, expression) in given {
+        match given_value(def, parameter, expression, &caller) {
+            Ok((key, Given::Text(_))) => {
+                texts.insert(key);
+            }
+            Ok((key, Given::Number(value))) => {
+                env.values.borrow_mut().insert(key.clone(), value);
+                given_keys.insert(key);
+            }
+            Err(message) => problems.push(ParameterProblem {
+                parameter: def.parameter(parameter).map(|p| p.name.clone()),
+                message,
+            }),
+        }
+    }
+    if let Some(missing) = missing_text(def, |key| texts.contains(key)) {
+        problems.push(ParameterProblem {
+            parameter: Some(missing.name.clone()),
+            message: missing_text_message(instance, def, missing),
+        });
+    }
+    for parameter in &def.parameters {
+        let Some(default) = parameter
+            .default
+            .as_ref()
+            .filter(|_| parameter.kind == ParameterKind::Number)
+        else {
+            continue;
+        };
+        let key = parameter.name.to_ascii_lowercase();
+        // A value given that could not be evaluated is reported once, above.
+        if problems
+            .iter()
+            .any(|p| p.parameter.as_deref() == Some(parameter.name.as_str()))
+        {
+            continue;
+        }
+        let problem = match env.define(&parameter.name) {
+            Err(e) => Some(format!("{}: {e}", default.key)),
+            Ok(value) => out_of_range(def, parameter, value).map(|message| {
+                if given_keys.contains(&key) {
+                    message
+                } else {
+                    format!("{message} (its default)")
+                }
+            }),
+        };
+        if let Some(message) = problem {
+            problems.push(ParameterProblem {
+                parameter: Some(parameter.name.clone()),
+                message,
+            });
+        }
+    }
+    problems
 }
 
 /// The resistance of a switch when closed and open, if a file does not give them: those
@@ -1359,16 +1749,7 @@ fn expand_component(inst: &Instance<'_>, netlist: &mut Netlist) -> Result<(), Pa
             .env
             .define(&parameter.name)
             .map_err(|e| at(default, format!("{}: {e}", default.key)))?;
-        let bound = match (parameter.min, parameter.max) {
-            (Some(min), _) if value < min => Some(format!("at least {min}")),
-            (_, Some(max)) if value > max => Some(format!("at most {max}")),
-            _ => None,
-        };
-        if let Some(bound) = bound {
-            let message = format!(
-                "the parameter `{}` of `{}` must be {bound}, got {value}",
-                parameter.name, def.name
-            );
+        if let Some(message) = out_of_range(def, parameter, value) {
             return Err(
                 if inst.given.contains(&parameter.name.to_ascii_lowercase()) {
                     ParseError {
@@ -1392,14 +1773,73 @@ fn expand_component(inst: &Instance<'_>, netlist: &mut Netlist) -> Result<(), Pa
             None => format!("{}{}", inst.prefix, def.node(name).unwrap_or(name)),
         }
     };
+    // The parameters the caller made live for this run: each becomes a state of the
+    // instance, starting at the parameter's value, which the parts' formulas read
+    // instead of the value (the component file allows only those that may read states
+    // to read it).
+    let instance = inst.prefix.trim_end_matches(':').to_ascii_lowercase();
+    let mut live = Vec::new();
+    for request in inst.live.iter().filter(|r| r.instance == instance) {
+        let used_at = |message: String| ParseError {
+            line: inst.used_at.1,
+            file: inst.used_at.0.clone(),
+            message,
+        };
+        let Some(parameter) = def.parameter(&request.parameter) else {
+            return Err(used_at(format!(
+                "`{}`: the component `{}` has no parameter `{}`; {}",
+                request.given,
+                def.name,
+                request.parameter,
+                parameter_list(def)
+            )));
+        };
+        if !parameter.live {
+            let names: Vec<&str> = def
+                .parameters
+                .iter()
+                .filter(|p| p.live)
+                .map(|p| p.name.as_str())
+                .collect();
+            let which = if names.is_empty() {
+                format!("`{}` has none", def.name)
+            } else {
+                format!("those of `{}` are {}", def.name, names.join(", "))
+            };
+            return Err(used_at(format!(
+                "`{}`: the parameter `{}` cannot change during a run; only parameters marked `live = true` in the component file can, and {which}",
+                request.given, parameter.name
+            )));
+        }
+        let name = parameter.name.to_ascii_lowercase();
+        let initial = inst.env.evaluate(&name).map_err(used_at)?;
+        netlist.states.push(StateDef {
+            line: inst.anchor,
+            name: format!("{}{}", inst.prefix, parameter.name),
+            initial,
+        });
+        netlist.live.push(LiveParameter {
+            name: format!("{instance}.{name}"),
+            state: format!("{instance}:{name}"),
+            min: parameter.min,
+            max: parameter.max,
+            initial,
+        });
+        live.push(name);
+    }
+    let names = HideLive {
+        env: inst.env,
+        hidden: &live,
+    };
     let states: Vec<String> = def
         .states
         .iter()
         .map(|s| s.name.to_ascii_lowercase())
+        .chain(live.iter().cloned())
         .collect();
     // A formula that may read the circuit, with its names in the flat circuit.
     let formula = |text: &Text| -> Result<Expr, ParseError> {
-        let mut expr = simf_expr::formula(&text.text, inst.env, inst.env.draws, &states)
+        let mut expr = simf_expr::formula(&text.text, &names, inst.env.draws, &states)
             .map_err(|e| at(text, format!("{}: {e}", text.key)))?;
         expr.rename_inputs(&mut |input| match input {
             Input::Voltage(n) => *n = node(n),
@@ -1665,6 +2105,7 @@ fn expand_component(inst: &Instance<'_>, netlist: &mut Netlist) -> Result<(), Pa
                     depth: inst.depth + 1,
                     used_at: (Some(def.file.clone()), part.line),
                     firmwares: inst.firmwares,
+                    live: inst.live,
                 };
                 expand_component(&inner, netlist)?;
                 continue;

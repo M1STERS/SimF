@@ -1,0 +1,43 @@
+# Push button: a momentary contact, open until it is pressed (normally open).
+#
+# Closed it is `ron`, open `roff`. `pressed` is live: a program running the circuit (the
+# GUI) presses and releases it during a run. Contact bounce is not modeled: the contact
+# closes and opens at the instant the button is pressed and released.
+#
+# The default `ron`, 100 mΩ, is the contact resistance that tactile switches' datasheets
+# commonly give as their limit.
+#
+#   X1 a b push_button pressed=1
+
+format = 1
+
+[component]
+name = "push_button"
+description = "Push button: a momentary contact, normally open"
+pins = ["a", "b"]
+
+[parameters]
+pressed = { default = 0, min = 0, max = 1, live = true, control = "press", description = "Whether it is pressed (1) or not (0)" }
+ron = { default = "100m", unit = "ohm", min = 0, description = "Resistance of the closed contact" }
+roff = { default = "1T", unit = "ohm", min = 0, description = "Resistance of the open contact" }
+
+[[switch]]
+name = "contact"
+between = ["a", "b"]
+closed = "pressed"
+ron = "ron"
+roff = "roff"
+
+# Two contacts and the bar that bridges them, pushed by its plunger from the right.
+[symbol]
+pins = [{ name = "a", at = [0, 0] }, { name = "b", at = [0, 4] }]
+lines = [
+  [[0, 0], [0, 1.3]],
+  [[0, 2.7], [0, 4]],
+  [[0.5, 1.1], [0.5, 2.9]],
+  [[0.5, 2], [1.4, 2]],
+  [[1.4, 1.6], [1.4, 2.4]],
+]
+circles = [{ center = [0, 1.3], radius = 0.12 }, { center = [0, 2.7], radius = 0.12 }]
+name = { at = [-0.6, 1.5], align = "right" }
+value = { at = [-0.6, 2.5], align = "right" }

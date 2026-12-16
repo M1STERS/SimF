@@ -22,9 +22,10 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
   msrv:
-    # The oldest Rust the workspace supports: `rust-version` in Cargo.toml. Keep the
-    # two in step.
-    name: Minimum Rust version (1.88)
+    # The oldest Rust the engine supports: `rust-version` in Cargo.toml. Keep the
+    # two in step. The GUI alone needs a newer one (its own `rust-version`): see
+    # msrv-gui.
+    name: Minimum Rust version (1.88, engine)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -32,7 +33,19 @@ jobs:
         with:
           toolchain: "1.88"
       - uses: Swatinem/rust-cache@v2
-      - run: cargo check --workspace --all-targets --locked
+      - run: cargo check --workspace --exclude simf-gui --all-targets --locked
+
+  msrv-gui:
+    # simf-gui's `rust-version` (eframe 0.37 needs 1.95). Keep the two in step.
+    name: Minimum Rust version (1.95, GUI)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.95"
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo check -p simf-gui --all-targets --locked
 
   test:
     name: Test (${{ matrix.os }})
@@ -41,10 +54,33 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    env:
+      # Tests that build an Arduino sketch fail, rather than skip, without arduino-cli.
+      SIMF_REQUIRE_ARDUINO_CLI: "1"
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      # arduino-cli and the AVR core build the sketches: `tests/sketches`' `.hex`
+      # files (not in the repository: they hold the Arduino core's code), which tests
+      # read, and the GUI's exit check. Exact versions, as on the machine the tests were
+      # written on.
+      - uses: arduino/setup-arduino-cli@v2.1.0
+        with:
+          version: "1.5.1"
+          token: ${{ secrets.GITHUB_TOKEN }}
+      # The AVR core's compiler (avr-gcc 7.3.0) is an x86_64 program on macOS: the
+      # arm64 runners run it through Rosetta 2 (nothing happens if it is installed).
+      - if: runner.os == 'macOS'
+        run: softwareupdate --install-rosetta --agree-to-license
+      - run: arduino-cli core update-index
+      - run: arduino-cli core install arduino:avr@1.8.8
+      - name: Build the test sketches (.hex beside each sketch)
+        shell: bash
+        run: |
+          for circuit in tests/sketches/*/circuit.cir; do
+            cargo run -q --locked -p simf-cli -- build "$circuit"
+          done
       - run: cargo test --workspace --locked
 
   bench:

@@ -134,6 +134,15 @@ impl SourceValue {
         }
     }
 
+    /// Adds points to the source's PWL waveform while a transient is at `now` (see
+    /// [`PiecewiseLinear::append`]). Any other waveform, or none, is an error.
+    pub fn append(&mut self, now: f64, points: &[(f64, f64)]) -> Result<(), String> {
+        match &mut self.waveform {
+            Some(Waveform::PiecewiseLinear(w)) => w.append(now, points),
+            _ => Err("it is not a source with a PWL waveform".into()),
+        }
+    }
+
     /// A waveform without a separate DC value.
     pub fn waveform(waveform: Waveform) -> Self {
         Self {
@@ -430,6 +439,62 @@ impl Exponential {
 }
 
 impl PiecewiseLinear {
+    /// Adds `points` after the waveform's last point, while a transient is at `now`:
+    /// what is already simulated does not change. The points must be finite, at or
+    /// after `now` and after the last point, with times that do not go back; one at
+    /// `now` must have the waveform's value there. If the waveform ended before `now`,
+    /// its last value is held until `now` (a point is added there), so that it does
+    /// not ramp from its end to the first new point through times already simulated.
+    pub fn append(&mut self, now: f64, points: &[(f64, f64)]) -> Result<(), String> {
+        if let Some(&(t, v)) = points
+            .iter()
+            .find(|(t, v)| !t.is_finite() || !v.is_finite())
+        {
+            return Err(format!(
+                "the point ({t}, {v}) is not a finite time and value"
+            ));
+        }
+        if let Some(w) = points.windows(2).find(|w| w[1].0 < w[0].0) {
+            return Err(format!(
+                "the point at {} s is before the one at {} s that it follows",
+                w[1].0, w[0].0
+            ));
+        }
+        let Some(&(first_time, _)) = points.first() else {
+            return Ok(());
+        };
+        if first_time < now {
+            return Err(format!(
+                "the point at {first_time} s is before the run's time ({now} s)"
+            ));
+        }
+        let last = self.points.last().map(|&(t, _)| t);
+        if let Some(last) = last
+            && first_time < last
+        {
+            return Err(format!(
+                "the point at {first_time} s is before the waveform's last point ({last} s)"
+            ));
+        }
+        // A point at the run's time with another value would be a jump there, in a
+        // step already taken.
+        let held = self.value(now);
+        if let Some(&(_, value)) = points
+            .iter()
+            .take_while(|&&(t, _)| t == now)
+            .find(|&&(_, v)| (v - held).abs() > 1e-12 * (1.0 + held.abs()))
+        {
+            return Err(format!(
+                "a point at the run's time must have the value the waveform has there ({held}), not {value}"
+            ));
+        }
+        if last.is_none_or(|last| last < now) && first_time > now {
+            self.points.push((now, held));
+        }
+        self.points.extend_from_slice(points);
+        Ok(())
+    }
+
     fn value(&self, time: f64) -> f64 {
         let points = &self.points;
         let Some(&(first_time, first_value)) = points.first() else {

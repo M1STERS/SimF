@@ -196,6 +196,12 @@ pub trait IndependentSource {
     fn set_dc_value(&mut self, value: f64);
     /// Whether the source imposes a voltage or a current.
     fn quantity(&self) -> SignalKind;
+    /// Adds points to its PWL waveform while a transient is at `now` (see
+    /// [`PiecewiseLinear::append`](crate::waveform::PiecewiseLinear::append)).
+    fn append_waveform(&mut self, now: f64, points: &[(f64, f64)]) -> Result<(), String>;
+    /// Takes back the points added with [`IndependentSource::append_waveform`]: each
+    /// analysis starts with the waveform the circuit was built with.
+    fn restore_waveform(&mut self);
 }
 
 /// What a device can see and reserve during [`Device::setup`].

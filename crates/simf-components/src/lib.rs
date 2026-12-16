@@ -50,6 +50,9 @@
 //!   `srflop`, `tristate` and `expression` (a logic formula of its inputs). They follow
 //!   the supply that `[logic]` names ([`LogicTable`]), as a CMOS IC's gates do, and take
 //!   its electrical keys ([`LogicKeys`]) unless they give their own.
+//! - `[symbol]`: how a schematic editor draws the component and where its pins are
+//!   ([`SymbolDef`]); the simulation ignores it. The built-in elements' symbols are
+//!   files of their own ([`SHIPPED_SYMBOLS`]).
 //!
 //! ## Formulas
 //!
@@ -71,10 +74,14 @@ mod def;
 mod error;
 mod library;
 mod read;
+mod symbol;
 
 pub use def::{
-    BoolExpr, ComponentDef, DigitalKind, LogicKeys, LogicTable, Origin, Parameter, ParameterKind,
-    Part, PartKind, Polarity, Rule, State, Text,
+    BoolExpr, ComponentDef, Control, DigitalKind, Glow, LogicKeys, LogicTable, Origin, Parameter,
+    ParameterKind, Part, PartKind, Polarity, Rule, SerialLine, State, Text,
 };
 pub use error::ComponentError;
-pub use library::{Library, SHIPPED, Shipped};
+pub use library::{Library, SHIPPED, SHIPPED_SYMBOLS, Shipped, shipped_symbol};
+pub use symbol::{
+    Align, MAX_SYMBOL_COORDINATE, Shape, SymbolDef, SymbolPinDef, SymbolPoint, TextPlace,
+};

@@ -64,7 +64,15 @@ pub(crate) struct Line {
 /// named by `.include` or `.lib` are read relative to the current directory; use
 /// [`parse_file`] to read them relative to the netlist instead.
 pub fn parse(source: &str) -> Result<Netlist, ParseError> {
-    crate::elaborate::elaborate(source, Path::new("."), &ParseOptions::default())
+    parse_with(source, Path::new("."), &ParseOptions::default())
+}
+
+/// Parses the netlist `source` as if it were a file in the folder `dir`: included
+/// files, components and firmware are looked up there, as [`parse_file_with`] looks them
+/// up next to the file, then as `options` say. This is how a program that writes the
+/// netlist itself (the GUI, from a schematic) reads it without saving it first.
+pub fn parse_with(source: &str, dir: &Path, options: &ParseOptions) -> Result<Netlist, ParseError> {
+    crate::elaborate::elaborate(source, dir, options)
 }
 
 /// How a netlist file is read: what is not part of it.
@@ -76,6 +84,17 @@ pub struct ParseOptions {
     /// How a microcontroller's firmware is compiled from source code: where arduino-cli
     /// is, and SimF's cache folder (see [`simf_mcu::arduino`]).
     pub firmware: simf_mcu::arduino::Settings,
+    /// Component parameters to make live for the run, as `instance.parameter` (such as
+    /// `x1.position`): each must be marked `live = true` in its component file, and
+    /// becomes a state that [`LiveParameter::set`](crate::LiveParameter::set) changes
+    /// while a transient runs in pieces. Without them, nothing changes during a run.
+    pub live: Vec<String>,
+    /// Pins of subcircuit and component instances whose currents are wanted, as
+    /// `instance.pin` (such as `x1.a`). Each gets an ammeter, a 0 V source named
+    /// `X1:a` in series with the pin, so the results have its current `I(X1:a)`,
+    /// flowing into the pin. The circuit then has one more node and one more current
+    /// per pin, which may change results in their last digits.
+    pub pin_currents: Vec<String>,
 }
 
 /// Reads and parses the netlist file `path` as `options` say. A microcontroller's
@@ -85,7 +104,7 @@ pub fn parse_file_with(
     options: &ParseOptions,
 ) -> Result<Netlist, ParseError> {
     let (source, dir) = read_netlist(path.as_ref())?;
-    crate::elaborate::elaborate(&source, &dir, options)
+    parse_with(&source, &dir, options)
 }
 
 /// Reads and parses the netlist file `path`. Files it names with `.include` or `.lib`
@@ -853,6 +872,7 @@ fn parse_source_value(line: &Line, tokens: &[String]) -> Result<SourceSpec, Pars
                 let (uart, tail) =
                     Uart::parse(&rest[1..]).map_err(|m| ParseError::new(line.number, m))?;
                 value.waveform = Some(WaveformSpec::PiecewiseLinear(uart.points()));
+                value.uart = Some(uart);
                 rest = tail;
             }
             "sffm" | "am" | "wavefile" => {

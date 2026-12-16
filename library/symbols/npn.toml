@@ -1,0 +1,19 @@
+# NPN transistor (Q): base b on the left, collector c above, emitter e below; the arrow points out of the emitter.
+#
+# Drawn for SimF in the usual ANSI style. Grid units, y down; see
+# docs/src/schematics.md for the pin positions.
+
+format = 1
+
+[symbol]
+pins = [{ name = "c", at = [2, 0] }, { name = "b", at = [0, 2] }, { name = "e", at = [2, 4] }]
+lines = [
+  [[0, 2], [1, 2]],
+  [[1, 1.3], [1, 2.7]],
+  [[1, 1.6], [2, 1], [2, 0]],
+  [[1, 2.4], [2, 3], [2, 4]],
+]
+circles = [{ center = [1.4, 2], radius = 1.3 }]
+polygons = [{ points = [[1.85, 2.91], [1.47, 2.86], [1.63, 2.6]], fill = true }]
+name = { at = [3, 1.5] }
+value = { at = [3, 2.5] }

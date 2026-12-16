@@ -10,9 +10,11 @@
 
 use simf_expr::parse_value;
 
-/// A `uart()` waveform.
+/// The serial line of a `uart()` source: its bit rate, levels, frame format, delay,
+/// gap and rise time. It makes the waveform of the source's text, and the frames of
+/// more bytes typed into the line while a transient runs ([`Uart::frames`]).
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Uart {
+pub struct Uart {
     bytes: Vec<u8>,
     baud: f64,
     high: f64,
@@ -164,12 +166,44 @@ impl Uart {
 
     /// The waveform's (time, value) points.
     pub(crate) fn points(&self) -> Vec<(f64, f64)> {
+        let mut points = vec![(0.0, self.high)];
+        self.extend(&mut points, &self.bytes, self.delay);
+        points
+    }
+
+    /// The points of the frames of `bytes` sent from `start` on, the line idling at its
+    /// high level from `start`, each frame `gap` after the one before; and the time the
+    /// last frame ends, from which the next bytes can be sent. The points begin with
+    /// `(start, v)`, so that they can be added to the source's waveform at the run's
+    /// time ([`Simulator::append_waveform`](simf_core::Simulator::append_waveform)).
+    /// They start no earlier than the netlist's own text ends ([`Uart::text_end`]),
+    /// so that its last stop bit keeps its length.
+    pub fn frames(&self, bytes: &[u8], start: f64) -> (Vec<(f64, f64)>, f64) {
+        let start = start.max(self.text_end());
+        let mut points = vec![(start, self.high)];
+        let end = self.extend(&mut points, bytes, start);
+        (points, end)
+    }
+
+    /// When the last frame of the netlist's text ends (its last stop bit), or 0 for
+    /// an empty text.
+    pub fn text_end(&self) -> f64 {
+        if self.bytes.is_empty() {
+            0.0
+        } else {
+            self.extend(&mut Vec::new(), &self.bytes, self.delay)
+        }
+    }
+
+    /// Appends to `points` (which end at the high level, the line idling) the frames
+    /// of `bytes`, the first starting at `start`. Returns when the last one ends.
+    fn extend(&self, points: &mut Vec<(f64, f64)>, bytes: &[u8], start: f64) -> f64 {
         let bit = 1.0 / self.baud;
         let volts = |high: bool| if high { self.high } else { self.low };
-        let mut points = vec![(0.0, self.high)];
         let mut level = true;
-        let mut start = self.delay;
-        for &byte in &self.bytes {
+        let mut start = start;
+        let mut end = start;
+        for &byte in bytes {
             let levels = self.frame(byte);
             for (k, &l) in levels.iter().enumerate() {
                 if l != level {
@@ -181,9 +215,11 @@ impl Uart {
                     level = l;
                 }
             }
+            end = start + levels.len() as f64 * bit;
+            // As before `frames` existed, so that the waveforms do not change.
             start += levels.len() as f64 * bit + self.gap;
         }
-        points
+        end
     }
 }
 

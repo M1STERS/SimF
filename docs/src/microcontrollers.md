@@ -800,7 +800,8 @@ What the serial interfaces do is a simulation event, listed with `simf run --eve
 in time order: each byte USART0 sends (at the end of its last stop bit) or receives
 (when it moves to the FIFO, with `(frame error)`, `(parity error)` or `(data overrun
 before it)`), each byte SPI shifts, and each status code TWI enters, in the datasheet's
-words.
+words. In the window, a [live run's serial terminal](gui-live.md#serial-terminal) shows
+what USART0 sends and types into the chip as it runs.
 
 A voltage source can type into the chip with the `uart()` waveform, a SimF extension:
 

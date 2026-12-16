@@ -22,16 +22,22 @@ simf-expr = { path = "crates/simf-expr" }
 simf-mcu = { path = "crates/simf-mcu" }
 simf-io = { path = "crates/simf-io" }
 simf-netlist = { path = "crates/simf-netlist" }
+simf-schematic = { path = "crates/simf-schematic" }
 
 # Third-party crates
 anyhow = "1.0"
 clap = { version = "4.6", features = ["derive"] }
 # Benchmarks only.
 criterion = { version = "0.7.0", default-features = false, features = ["cargo_bench_support"] }
+# The GUI only (simf-gui, Rust 1.95): the window and its tests.
+eframe = "=0.37.0"
+egui_kittest = "=0.37.0"
 faer = { version = "0.24", default-features = false, features = ["std", "linalg"] }
 num-complex = "0.4"
 # Runs the steps of a `.step` in parallel, on a thread pool local to each simulation.
 rayon = "1.10"
+# The GUI's native file dialogs.
+rfd = "=0.18.0"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 thiserror = "2.0"

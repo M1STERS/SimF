@@ -1,0 +1,19 @@
+# PNP transistor (Q): the pins of the NPN symbol; the arrow points into the emitter.
+#
+# Drawn for SimF in the usual ANSI style. Grid units, y down; see
+# docs/src/schematics.md for the pin positions.
+
+format = 1
+
+[symbol]
+pins = [{ name = "c", at = [2, 0] }, { name = "b", at = [0, 2] }, { name = "e", at = [2, 4] }]
+lines = [
+  [[0, 2], [1, 2]],
+  [[1, 1.3], [1, 2.7]],
+  [[1, 1.6], [2, 1], [2, 0]],
+  [[1, 2.4], [2, 3], [2, 4]],
+]
+circles = [{ center = [1.4, 2], radius = 1.3 }]
+polygons = [{ points = [[1.25, 2.55], [1.52, 2.89], [1.68, 2.63]], fill = true }]
+name = { at = [3, 1.5] }
+value = { at = [3, 2.5] }

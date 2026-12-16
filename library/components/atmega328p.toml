@@ -56,14 +56,14 @@ description = "8-bit AVR microcontroller in its 28-pin PDIP, running its program
 pins = ["pc6", "pd0", "pd1", "pd2", "pd3", "pd4", "vcc", "gnd", "pb6", "pb7", "pd5", "pd6", "pd7", "pb0", "pb1", "pb2", "pb3", "pb4", "pb5", "avcc", "aref", "gnd2", "pc0", "pc1", "pc2", "pc3", "pc4", "pc5"]
 
 [parameters]
-firmware = { type = "text", description = "The program, relative to the file of the X line: source code (a sketch folder, a .ino, .cpp or .c file), which SimF compiles with arduino-cli, or an Intel HEX file (.hex)" }
+firmware = { type = "text", file = true, description = "The program, relative to the file of the X line: source code (a sketch folder, a .ino, .cpp or .c file), which SimF compiles with arduino-cli, or an Intel HEX file (.hex)" }
 board = { type = "text", default = "arduino:avr:uno", description = "The board a source is compiled for (its FQBN), whose F_CPU must be the chip's clock" }
 clock ={ default = "16Meg", unit = "Hz", min = 0, description = "The clock source's frequency: the crystal's or the external clock's, or 8 MHz or 128 kHz for the internal oscillators" }
 tosc = { default = "32.768k", unit = "Hz", min = 0, description = "The timer crystal's frequency, on TOSC1/TOSC2 (PB6/PB7), which clocks Timer2 asynchronously when the calibrated RC oscillator clocks the CPU" }
 lfuse = { type = "text", default = "0xFF", description = "The low fuse byte: CKDIV8, CKOUT, SUT1:0, CKSEL3:0" }
 hfuse = { type = "text", default = "0xDF", description = "The high fuse byte: RSTDISBL, DWEN, SPIEN, WDTON, EESAVE, BOOTSZ1:0, BOOTRST" }
 efuse = { type = "text", default = "0xFD", description = "The extended fuse byte: BODLEVEL2:0" }
-eeprom = { type = "text", default = "", description = "The EEPROM's contents, relative to the file of the X line: an Intel HEX file (a .eep, as avr-objcopy writes it), or empty for an erased EEPROM (every byte 0xFF)" }
+eeprom = { type = "text", default = "", file = true, description = "The EEPROM's contents, relative to the file of the X line: an Intel HEX file (a .eep, as avr-objcopy writes it), or empty for an erased EEPROM (every byte 0xFF)" }
 
 # The model's pins have the names of the component's.
 [[mcu]]

@@ -1,0 +1,20 @@
+[package]
+name = "simf-schematic"
+description = "Schematic documents for SimF: .simf files, undo, connectivity, netlist generation"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+serde.workspace = true
+simf-components.workspace = true
+simf-netlist.workspace = true
+toml.workspace = true
+
+[dev-dependencies]
+simf-core.workspace = true
+
+[lints]
+workspace = true

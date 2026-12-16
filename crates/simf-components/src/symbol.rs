@@ -1,0 +1,508 @@
+//! A part's drawing on a schematic: the `[symbol]` table of a component file, or a
+//! symbol file of its own (`library/symbols/`, the built-in elements').
+//!
+//! Coordinates are in grid units, x to the right and y down, from the part's position.
+//! Pins are on grid points (whole numbers); the drawing may use fractions. Arcs' angles
+//! are in degrees, counter-clockwise as seen on the sheet, from the right.
+//!
+//! ```toml
+//! [symbol]
+//! pins = [{ name = "a", at = [0, 0] }, { name = "k", at = [0, 4] }]
+//! lines = [[[0, 0], [0, 1.5]], [[0, 2.5], [0, 4]]]
+//! polygons = [{ points = [[-0.6, 1.5], [0.6, 1.5], [0, 2.5]], fill = true }]
+//! name = { at = [1.2, 1.5] }
+//! value = { at = [1.2, 2.5] }
+//! ```
+//!
+//! SimF's simulation ignores symbols: they only say how the schematic editor draws a
+//! part and where its pins are.
+
+use std::ops::Range;
+
+use serde::Deserialize;
+use serde::de;
+use toml::Spanned;
+
+use crate::ComponentError;
+use crate::read::Reader;
+
+/// The largest coordinate a symbol may use, in grid units, either way.
+pub const MAX_SYMBOL_COORDINATE: f64 = 1000.0;
+
+/// The height of a text whose `size` is not given, in grid units.
+const DEFAULT_TEXT_SIZE: f32 = 0.8;
+
+/// How a text sits on its point.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Align {
+    /// The text starts at the point.
+    #[default]
+    Left,
+    /// The text is centered on the point.
+    Center,
+    /// The text ends at the point.
+    Right,
+}
+
+/// A point of a drawing, in grid units: x, y.
+pub type SymbolPoint = [f32; 2];
+
+/// A pin of a symbol.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SymbolPinDef {
+    /// The pin's name, as the component (or the element) names it.
+    pub name: String,
+    /// What is written next to it when the symbol shows pin labels: `label`, or the name.
+    pub label: String,
+    /// Where it is: x, in grid units.
+    pub x: i32,
+    /// Where it is: y, in grid units.
+    pub y: i32,
+}
+
+/// Where a part's name or value is written.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TextPlace {
+    /// The point.
+    pub at: SymbolPoint,
+    /// How the text sits on it.
+    pub align: Align,
+}
+
+/// One piece of a drawing.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Shape {
+    /// Straight segments through its points.
+    Line {
+        /// At least two points.
+        points: Vec<SymbolPoint>,
+    },
+    /// A closed outline through its points.
+    Polygon {
+        /// At least three points.
+        points: Vec<SymbolPoint>,
+        /// Whether it is filled.
+        fill: bool,
+    },
+    /// A circle.
+    Circle {
+        /// Its center.
+        center: SymbolPoint,
+        /// Its radius, above 0.
+        radius: f32,
+        /// Whether it is filled.
+        fill: bool,
+    },
+    /// An arc of a circle, from the angle `from` counter-clockwise to `to`.
+    Arc {
+        /// The circle's center.
+        center: SymbolPoint,
+        /// Its radius, above 0.
+        radius: f32,
+        /// Where it starts, in degrees counter-clockwise from the right.
+        from: f32,
+        /// Where it ends.
+        to: f32,
+    },
+    /// A text, which stays upright however the part is turned.
+    Text {
+        /// Its point.
+        at: SymbolPoint,
+        /// What it says.
+        text: String,
+        /// Its height, in grid units.
+        size: f32,
+        /// How it sits on its point.
+        align: Align,
+    },
+}
+
+/// A symbol: its pins, its drawing, and where the part's name and value go.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SymbolDef {
+    /// The pins, in the order the file lists them.
+    pub pins: Vec<SymbolPinDef>,
+    /// The drawing, in the order it is drawn: lines, polygons, circles, arcs, texts.
+    pub shapes: Vec<Shape>,
+    /// Where the part's name goes, if the symbol says.
+    pub name: Option<TextPlace>,
+    /// Where the part's value goes, if the symbol says.
+    pub value: Option<TextPlace>,
+    /// Whether each pin's label is written inside the body, next to the pin.
+    pub pin_labels: bool,
+}
+
+impl SymbolDef {
+    /// Reads a symbol file of its own (`format = 1` and a `[symbol]` table), such as an
+    /// element's in `library/symbols`. `file` names it in errors. Its pins are checked
+    /// among themselves; whether they are the element's is the caller's to check.
+    pub fn parse(text: &str, file: &str) -> Result<SymbolDef, ComponentError> {
+        let reader = Reader { text, file };
+        reader.check_format("a symbol file")?;
+        let raw: RawSymbolFile = toml::from_str(text).map_err(|e| reader.toml_error(&e))?;
+        reader.symbol(&raw.symbol, None)
+    }
+}
+
+// ---------------------------------------------------------------------------------
+// The raw tables
+// ---------------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSymbolFile {
+    #[serde(rename = "format")]
+    _format: de::IgnoredAny,
+    symbol: Spanned<RawSymbol>,
+}
+
+type RawPoint = Spanned<[f64; 2]>;
+
+/// The `[symbol]` table, as written.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawSymbol {
+    pins: Option<Spanned<Vec<Spanned<RawSymbolPin>>>>,
+    #[serde(default)]
+    lines: Vec<Spanned<Vec<RawPoint>>>,
+    #[serde(default)]
+    polygons: Vec<Spanned<RawPolygon>>,
+    #[serde(default)]
+    circles: Vec<Spanned<RawCircle>>,
+    #[serde(default)]
+    arcs: Vec<Spanned<RawArc>>,
+    #[serde(default)]
+    texts: Vec<Spanned<RawText>>,
+    name: Option<Spanned<RawPlace>>,
+    value: Option<Spanned<RawPlace>>,
+    #[serde(default)]
+    pin_labels: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSymbolPin {
+    name: Spanned<String>,
+    at: RawPoint,
+    label: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawPolygon {
+    points: Vec<RawPoint>,
+    #[serde(default)]
+    fill: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawCircle {
+    center: RawPoint,
+    radius: f64,
+    #[serde(default)]
+    fill: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawArc {
+    center: RawPoint,
+    radius: f64,
+    from: f64,
+    to: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawText {
+    at: RawPoint,
+    text: String,
+    size: Option<f64>,
+    align: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawPlace {
+    at: RawPoint,
+    align: Option<String>,
+}
+
+// ---------------------------------------------------------------------------------
+// The checks
+// ---------------------------------------------------------------------------------
+
+impl Reader<'_> {
+    fn error_in(&self, span: &Range<usize>, message: impl Into<String>) -> ComponentError {
+        self.error(self.line(span.start), message)
+    }
+
+    /// The number `v` at `span`, checked to be finite and within the symbol's range.
+    fn coordinate(&self, v: f64, span: &Range<usize>) -> Result<f32, ComponentError> {
+        if v.is_finite() && v.abs() <= MAX_SYMBOL_COORDINATE {
+            Ok(v as f32)
+        } else {
+            Err(self.error_in(
+                span,
+                format!(
+                    "{v} is out of range: a symbol's coordinates are within ±{MAX_SYMBOL_COORDINATE} grid units"
+                ),
+            ))
+        }
+    }
+
+    fn point(&self, p: &RawPoint) -> Result<SymbolPoint, ComponentError> {
+        let [x, y] = *p.get_ref();
+        Ok([
+            self.coordinate(x, &p.span())?,
+            self.coordinate(y, &p.span())?,
+        ])
+    }
+
+    fn align(
+        &self,
+        align: Option<&str>,
+        default: Align,
+        span: &Range<usize>,
+    ) -> Result<Align, ComponentError> {
+        match align {
+            None => Ok(default),
+            Some("left") => Ok(Align::Left),
+            Some("center") => Ok(Align::Center),
+            Some("right") => Ok(Align::Right),
+            Some(other) => Err(self.error_in(
+                span,
+                format!("`align` is \"left\", \"center\" or \"right\", not \"{other}\""),
+            )),
+        }
+    }
+
+    /// A length above 0 (a radius, a text's size).
+    fn length(&self, v: f64, what: &str, span: &Range<usize>) -> Result<f32, ComponentError> {
+        if v > 0.0 {
+            self.coordinate(v, span)
+        } else {
+            Err(self.error_in(span, format!("{what} must be above 0, not {v}")))
+        }
+    }
+
+    fn place(&self, raw: &Spanned<RawPlace>) -> Result<TextPlace, ComponentError> {
+        let place = raw.get_ref();
+        Ok(TextPlace {
+            at: self.point(&place.at)?,
+            align: self.align(place.align.as_deref(), Align::Left, &raw.span())?,
+        })
+    }
+
+    /// Checks the `[symbol]` table `raw`. With `pins` (a component's), every pin must
+    /// have exactly one place and no other pin may be named.
+    pub(crate) fn symbol(
+        &self,
+        raw: &Spanned<RawSymbol>,
+        pins: Option<&[String]>,
+    ) -> Result<SymbolDef, ComponentError> {
+        let table = raw.get_ref();
+        let mut symbol = SymbolDef {
+            pin_labels: table.pin_labels,
+            ..SymbolDef::default()
+        };
+
+        let empty = Vec::new();
+        let (raw_pins, pins_span) = match &table.pins {
+            Some(list) => (list.get_ref(), list.span()),
+            None => (&empty, raw.span()),
+        };
+        for raw_pin in raw_pins {
+            let pin = raw_pin.get_ref();
+            let name = self.name(&pin.name)?;
+            if let Some(pins) = pins
+                && !pins.iter().any(|p| p.eq_ignore_ascii_case(&name))
+            {
+                return Err(self.at(raw_pin, format!("`{name}` is not a pin of the component")));
+            }
+            if symbol
+                .pins
+                .iter()
+                .any(|p| p.name.eq_ignore_ascii_case(&name))
+            {
+                return Err(self.at(
+                    raw_pin,
+                    format!("the pin `{name}` appears twice in [symbol]"),
+                ));
+            }
+            let [x, y] = *pin.at.get_ref();
+            let at = self.point(&pin.at)?;
+            if x.fract() != 0.0 || y.fract() != 0.0 {
+                return Err(self.at(
+                    raw_pin,
+                    "a pin is on a grid point: `at` must be whole numbers",
+                ));
+            }
+            let (x, y) = (at[0] as i32, at[1] as i32);
+            if let Some(other) = symbol.pins.iter().find(|p| (p.x, p.y) == (x, y)) {
+                return Err(self.at(
+                    raw_pin,
+                    format!(
+                        "the pins `{}` and `{name}` are at the same point [{x}, {y}]",
+                        other.name
+                    ),
+                ));
+            }
+            // A component's pin keeps the component's spelling.
+            let name = pins
+                .and_then(|pins| pins.iter().find(|p| p.eq_ignore_ascii_case(&name)))
+                .cloned()
+                .unwrap_or(name);
+            let label = match &pin.label {
+                Some(label) if !label.trim().is_empty() => label.trim().to_string(),
+                _ => name.clone(),
+            };
+            symbol.pins.push(SymbolPinDef { name, label, x, y });
+        }
+        if let Some(pins) = pins
+            && let Some(missing) = pins
+                .iter()
+                .find(|p| !symbol.pins.iter().any(|s| s.name == **p))
+        {
+            return Err(self.error_in(
+                &pins_span,
+                format!("the pin `{missing}` has no place in [symbol]"),
+            ));
+        }
+
+        for line in &table.lines {
+            if line.get_ref().len() < 2 {
+                return Err(self.at(line, "a line needs at least 2 points"));
+            }
+            let points = line
+                .get_ref()
+                .iter()
+                .map(|p| self.point(p))
+                .collect::<Result<_, _>>()?;
+            symbol.shapes.push(Shape::Line { points });
+        }
+        for polygon in &table.polygons {
+            let raw = polygon.get_ref();
+            if raw.points.len() < 3 {
+                return Err(self.at(polygon, "a polygon needs at least 3 points"));
+            }
+            let points: Vec<SymbolPoint> = raw
+                .points
+                .iter()
+                .map(|p| self.point(p))
+                .collect::<Result<_, _>>()?;
+            if raw.fill && !convex(&points) {
+                return Err(self.at(
+                    polygon,
+                    "a filled polygon must be convex: split it into convex ones",
+                ));
+            }
+            symbol.shapes.push(Shape::Polygon {
+                points,
+                fill: raw.fill,
+            });
+        }
+        for circle in &table.circles {
+            let raw = circle.get_ref();
+            symbol.shapes.push(Shape::Circle {
+                center: self.point(&raw.center)?,
+                radius: self.length(raw.radius, "a circle's `radius`", &circle.span())?,
+                fill: raw.fill,
+            });
+        }
+        for arc in &table.arcs {
+            let raw = arc.get_ref();
+            let angle = |v: f64| {
+                if v.is_finite() && v.abs() <= 720.0 {
+                    Ok(v as f32)
+                } else {
+                    Err(self.at(
+                        arc,
+                        format!("an arc's angles are within ±720 degrees, not {v}"),
+                    ))
+                }
+            };
+            symbol.shapes.push(Shape::Arc {
+                center: self.point(&raw.center)?,
+                radius: self.length(raw.radius, "an arc's `radius`", &arc.span())?,
+                from: angle(raw.from)?,
+                to: angle(raw.to)?,
+            });
+        }
+        for text in &table.texts {
+            let raw = text.get_ref();
+            if raw.text.trim().is_empty() {
+                return Err(self.at(text, "a text's `text` is empty"));
+            }
+            let size = match raw.size {
+                Some(size) => self.length(size, "a text's `size`", &text.span())?,
+                None => DEFAULT_TEXT_SIZE,
+            };
+            symbol.shapes.push(Shape::Text {
+                at: self.point(&raw.at)?,
+                text: raw.text.clone(),
+                size,
+                align: self.align(raw.align.as_deref(), Align::Center, &text.span())?,
+            });
+        }
+        symbol.name = table.name.as_ref().map(|p| self.place(p)).transpose()?;
+        symbol.value = table.value.as_ref().map(|p| self.place(p)).transpose()?;
+        Ok(symbol)
+    }
+}
+
+/// Whether the polygon through `points` (closed) is convex: it turns the same way at
+/// every corner and goes round once. Points on a straight line count as either.
+fn convex(points: &[SymbolPoint]) -> bool {
+    let n = points.len();
+    let edge = |k: usize| {
+        let (a, b) = (points[k % n], points[(k + 1) % n]);
+        (b[0] - a[0], b[1] - a[1])
+    };
+    let (mut left, mut right, mut turned) = (false, false, 0.0f64);
+    for k in 0..n {
+        let (e, f) = (edge(k), edge(k + 1));
+        let cross = f64::from(e.0) * f64::from(f.1) - f64::from(e.1) * f64::from(f.0);
+        let dot = f64::from(e.0) * f64::from(f.0) + f64::from(e.1) * f64::from(f.1);
+        left |= cross > 0.0;
+        right |= cross < 0.0;
+        turned += cross.atan2(dot);
+    }
+    // A star turns one way at every corner too, but goes round more than once.
+    !(left && right) && turned.abs() < 2.5 * std::f64::consts::PI
+}
+
+#[cfg(test)]
+mod tests {
+    use super::convex;
+
+    #[test]
+    fn convex_polygons() {
+        assert!(convex(&[[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]));
+        assert!(convex(&[[0.0, 0.0], [0.0, 1.0], [1.0, 0.0]]));
+        assert!(convex(&[
+            [0.0, 0.0],
+            [2.0, 0.0],
+            [2.0, 2.0],
+            [1.0, 2.0],
+            [0.0, 2.0]
+        ]));
+        // An L, and a pentagram.
+        assert!(!convex(&[
+            [0.0, 0.0],
+            [2.0, 0.0],
+            [2.0, 1.0],
+            [1.0, 1.0],
+            [1.0, 2.0],
+            [0.0, 2.0]
+        ]));
+        let star: Vec<[f32; 2]> = (0..5)
+            .map(|k| {
+                let a = (k as f32 * 144.0).to_radians();
+                [a.cos(), a.sin()]
+            })
+            .collect();
+        assert!(!convex(&star));
+    }
+}

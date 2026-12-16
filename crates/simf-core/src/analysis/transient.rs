@@ -7,8 +7,8 @@
 
 use super::{Driven, MAX_SETTLING_ROUNDS, Point, Simulator, WatchCrossing, load_context, sample};
 use crate::{
-    AnalysisKind, Dataset, Event, Integration, Iteration, Mode, Signal, SignalKind, SimError,
-    Solution,
+    AnalysisKind, Dataset, Event, Integration, IntegrationMethod, Iteration, Mode, Signal,
+    SignalKind, SimError, Solution,
 };
 
 /// A step whose truncation error asks for less than this fraction of it is rejected
@@ -59,6 +59,11 @@ pub struct Transient {
     /// Take every step at `tmax`, ignoring the truncation error (breakpoints are still
     /// hit). Meant for convergence studies of the integration methods.
     pub fixed_step: bool,
+    /// Run on past `tstop`, until the caller stops advancing it (see
+    /// [`Simulator::begin_transient`]): `tstop` then only sets the run's scale (the
+    /// default maximum step, the first step and the tolerance of events) and is not a
+    /// breakpoint. [`Simulator::transient`] ignores it and stops at `tstop`.
+    pub open_ended: bool,
 }
 
 impl Transient {
@@ -72,6 +77,7 @@ impl Transient {
             uic: false,
             initial_voltages: Vec::new(),
             fixed_step: false,
+            open_ended: false,
         }
     }
 
@@ -137,6 +143,103 @@ fn initial_step(spec: &Transient, tmax: f64, gap: f64) -> f64 {
         / FIRST_POINT_CUT
 }
 
+/// How far a [`TransientRun`] has gone, after [`Simulator::advance`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Progress {
+    /// The run can go on; its last accepted point is at `time`.
+    Running {
+        /// The time of the last accepted point, in seconds.
+        time: f64,
+    },
+    /// The run reached `tstop`, or failed, or the simulator ran another analysis
+    /// since it began: it takes no more steps.
+    Finished,
+}
+
+/// A transient analysis run in pieces: begun by [`Simulator::begin_transient`], taken
+/// further by [`Simulator::advance`], with its points and events taken as they come.
+///
+/// It holds everything the analysis's loop carries from one step to the next, so where
+/// the pieces end never changes the steps: the run takes the same points, with the
+/// same values, as [`Simulator::transient`] does in one call.
+#[derive(Debug)]
+pub struct TransientRun {
+    spec: Transient,
+    /// The simulator's analysis this run is (see `Simulator::analysis`).
+    analysis: u64,
+    tmax: f64,
+    /// The smallest step, as set at the start; an open-ended run raises it with the
+    /// time (see [`Simulator::advance`]).
+    hmin: f64,
+    method: IntegrationMethod,
+    event_tolerance: f64,
+    /// Each subsystem's watches are read within its time resolution, if finer.
+    tolerances: Vec<f64>,
+    finest: f64,
+    /// The time of the last accepted point, and its solution.
+    t: f64,
+    x: Vec<f64>,
+    /// Work space: the solution of the point being tried.
+    next: Vec<f64>,
+    /// Accepted steps, most recent first (only the first is meaningful at the start,
+    /// where the history of every device is constant).
+    steps: [f64; 3],
+    order: usize,
+    /// The next step wanted.
+    h: f64,
+    first_step: bool,
+    /// The time a crossing was located at, which the steps must reach exactly, and how
+    /// many times the step was retaken to locate it.
+    event_target: Option<f64>,
+    retakes: usize,
+    watched: Vec<WatchCrossing>,
+    /// After a jump, the step that was due after it, taken once the short step that
+    /// shows the change has been accepted.
+    after_change: Option<f64>,
+    /// The points accepted and not yet taken.
+    points: Dataset,
+    /// The events logged and not yet taken.
+    events: Vec<Event>,
+    finished: bool,
+}
+
+impl TransientRun {
+    /// The time of the last accepted point, in seconds.
+    pub fn time(&self) -> f64 {
+        self.t
+    }
+
+    /// Whether the run takes no more steps: it reached `tstop`, failed, or the
+    /// simulator ran another analysis.
+    pub fn is_finished(&self) -> bool {
+        self.finished
+    }
+
+    /// The points accepted since the last call (the first call also has the initial
+    /// point, unless `tstart` is after it), with the signals of [`Simulator::transient`]'s results. The run keeps
+    /// none of them, so a long run's memory is the caller's.
+    pub fn take_points(&mut self) -> Dataset {
+        // A transient's signals are real.
+        let empty = |s: &Signal| Signal::new(s.name.clone(), s.kind);
+        let empty = Dataset {
+            analysis: self.points.analysis,
+            axis: self.points.axis.as_ref().map(empty),
+            signals: self.points.signals.iter().map(empty).collect(),
+            events: Vec::new(),
+        };
+        std::mem::replace(&mut self.points, empty)
+    }
+
+    /// The events logged since the last call, in the order they were logged. A part
+    /// may report an event dated before one already taken (a microcontroller tells of
+    /// a byte once it is sent), so a caller that wants them in time order sorts them;
+    /// [`Simulator::transient`]'s list is in time order, those of the same time in
+    /// the order they were logged.
+    pub fn take_events(&mut self) -> Vec<Event> {
+        std::mem::take(&mut self.events)
+    }
+}
+
 impl Simulator {
     /// Runs a transient analysis (`.tran`) and returns every accepted time point from
     /// `tstart` to `tstop`.
@@ -146,6 +249,182 @@ impl Simulator {
     }
 
     fn run_transient(&mut self, spec: &Transient) -> Result<Dataset, SimError> {
+        // It ends at `tstop`, open-ended or not.
+        let ended;
+        let spec = if spec.open_ended {
+            ended = Transient {
+                open_ended: false,
+                ..spec.clone()
+            };
+            &ended
+        } else {
+            spec
+        };
+        let mut run = self.start_transient(spec, false)?;
+        self.step_transient(&mut run, spec.tstop)?;
+        Ok(run.points)
+    }
+
+    /// Begins a transient analysis to be run in pieces with [`Simulator::advance`]:
+    /// computes the initial operating point (or applies the initial conditions with
+    /// `uic`), whose point is the first that [`TransientRun::take_points`] gives.
+    ///
+    /// With [`Transient::open_ended`] the run has no end: `tstop` only sets its scale.
+    /// Running any other analysis on this simulator ends the run.
+    pub fn begin_transient(&mut self, spec: &Transient) -> Result<TransientRun, SimError> {
+        let result = self.start_transient(spec, true);
+        result.map_err(|e| self.explain(e))
+    }
+
+    /// Takes the run's steps while its time is before `until` (the last one may end
+    /// after it, as the steps never depend on where a piece ends), and stops at
+    /// `tstop` unless the run is open-ended. An open-ended run advanced until
+    /// `f64::INFINITY` never returns: advance it piece by piece.
+    ///
+    /// An error ends the run: it is returned once, and the run is finished. The
+    /// points accepted before it are still in the run.
+    pub fn advance(&mut self, run: &mut TransientRun, until: f64) -> Result<Progress, SimError> {
+        if run.finished {
+            return Ok(Progress::Finished);
+        }
+        if run.analysis != self.analysis {
+            run.finished = true;
+            return Err(SimError::InvalidTransient(
+                "the simulator ran another analysis since this run began".into(),
+            ));
+        }
+        let result = self.step_transient(run, until);
+        if let Some(fresh) = self.fresh_events.as_mut() {
+            run.events.append(fresh);
+        }
+        match result {
+            Ok(()) if run.finished => Ok(Progress::Finished),
+            Ok(()) => Ok(Progress::Running { time: run.t }),
+            Err(e) => {
+                run.finished = true;
+                Err(self.explain(e))
+            }
+        }
+    }
+
+    /// Sets the state variable `state` (named as [`Circuit::states`](crate::Circuit::states)
+    /// lists it, in any case) to `value` at the run's time, as a rule firing there
+    /// would: the run's last point keeps the value it was solved with, the change is
+    /// logged as an event ("`state` = `value`"), the rules it makes true fire at once,
+    /// and the next step is short and starts again with Backward Euler, as after any
+    /// corner. Setting the value the state already has changes nothing.
+    pub fn set_state(
+        &mut self,
+        run: &mut TransientRun,
+        state: &str,
+        value: f64,
+    ) -> Result<(), SimError> {
+        let fail = |reason: String| SimError::LiveInput {
+            what: state.to_string(),
+            reason,
+        };
+        self.check_live(run).map_err(fail)?;
+        if !value.is_finite() {
+            return Err(fail(format!(
+                "the value must be a finite number, got {value}"
+            )));
+        }
+        let index = self
+            .circuit
+            .states()
+            .iter()
+            .position(|(name, _)| name.eq_ignore_ascii_case(state))
+            .ok_or_else(|| fail("the circuit has no state of that name".into()))?;
+        if self.states[index] == value {
+            return Ok(());
+        }
+        let (x, t) = (&run.x, run.t);
+        // The rules whose trigger holds before the change, to find those it makes true.
+        let before: Vec<bool> = {
+            let (states, scratch) = (&self.states, &mut self.formulas);
+            self.circuit
+                .rules()
+                .iter()
+                .map(|rule| rule.trigger().holds(x, t, states, scratch))
+                .collect()
+        };
+        self.states[index] = value;
+        let event = Event {
+            time: t,
+            sweep: None,
+            what: format!("{} = {value}", self.circuit.states()[index].0),
+        };
+        self.log_event(event, false);
+        self.stats.events += 1;
+        let fired: Vec<usize> = self
+            .holding_rules(x, t)
+            .into_iter()
+            .filter(|&i| !before[i])
+            .collect();
+        let result = if fired.is_empty() {
+            Ok(())
+        } else {
+            self.fire(fired, x, t)
+        };
+        if let Some(fresh) = self.fresh_events.as_mut() {
+            run.events.append(fresh);
+        }
+        if let Err(e) = result {
+            run.finished = true;
+            return Err(self.explain(e));
+        }
+        // The circuit has changed: the next step is short, as after a rule firing.
+        let gap = self.next_breakpoint(t, &run.spec, run.hmin) - t;
+        run.h = run.h.min(AFTER_BREAKPOINT * run.steps[0].min(gap));
+        run.order = 1;
+        Ok(())
+    }
+
+    /// Adds `points` (time, value) to the PWL waveform of the independent source
+    /// `source` (named in any case) at the run's time (see
+    /// [`PiecewiseLinear::append`](crate::waveform::PiecewiseLinear::append)): what is
+    /// already simulated does not change, and the new corners are breakpoints.
+    pub fn append_waveform(
+        &mut self,
+        run: &mut TransientRun,
+        source: &str,
+        points: &[(f64, f64)],
+    ) -> Result<(), SimError> {
+        let fail = |reason: String| SimError::LiveInput {
+            what: source.to_string(),
+            reason,
+        };
+        self.check_live(run).map_err(fail)?;
+        let device = self
+            .circuit
+            .devices_mut()
+            .iter_mut()
+            .find(|d| d.name().eq_ignore_ascii_case(source))
+            .ok_or_else(|| fail("there is no device of that name".into()))?;
+        let independent = device
+            .as_source_mut()
+            .ok_or_else(|| fail("it is not an independent source".into()))?;
+        independent.append_waveform(run.t, points).map_err(fail)
+    }
+
+    /// Whether `run` can still be changed: not finished, and the simulator's analysis.
+    fn check_live(&self, run: &TransientRun) -> Result<(), String> {
+        if run.finished {
+            Err("the run is finished".into())
+        } else if run.analysis != self.analysis {
+            Err("the simulator ran another analysis since this run began".into())
+        } else {
+            Ok(())
+        }
+    }
+
+    /// The start of a transient: the initial point, and the loop's state before its
+    /// first step. With `stream`, the events logged are also kept for the run.
+    fn start_transient(
+        &mut self,
+        spec: &Transient,
+        stream: bool,
+    ) -> Result<TransientRun, SimError> {
         spec.validate()?;
         if !spec.uic {
             // The initial operating point is a DC solution.
@@ -175,8 +454,11 @@ impl Simulator {
         } else {
             self.start_analysis()?;
         }
+        if stream {
+            self.fresh_events = Some(Vec::new());
+        }
 
-        let mut dataset = self.empty_dataset(
+        let mut points = self.empty_dataset(
             AnalysisKind::Transient,
             Some(Signal::new("time", SignalKind::Time)),
         );
@@ -203,7 +485,7 @@ impl Simulator {
             self.solve_dc(&mut x, &initial, "transient initial operating point")?;
             self.settle(&mut x, &initial, "transient initial operating point")?;
             if spec.tstart <= 0.0 {
-                self.record_time(&x, 0.0, &initial, &mut dataset);
+                self.record_time(&x, 0.0, &initial, &mut points);
             }
         }
         self.accept(&x, &initial);
@@ -213,33 +495,64 @@ impl Simulator {
                 mode: Mode::Transient,
                 ..initial
             };
-            self.record_time(&x, 0.0, &start, &mut dataset);
+            self.record_time(&x, 0.0, &start, &mut points);
         }
 
-        let mut t = 0.0;
-        // Accepted steps, most recent first (only the first is meaningful at the start,
-        // where the history of every device is constant).
-        let mut steps = [tmax; 3];
-        let mut order = 1;
+        let t = 0.0;
         let first_gap = self.next_breakpoint(t, spec, hmin) - t;
-        let mut h = if spec.fixed_step {
+        let h = if spec.fixed_step {
             tmax
         } else {
             initial_step(spec, tmax, first_gap)
         };
-        let mut first_step = true;
-        let mut next = x.clone();
-        // The time a crossing was located at, which the steps must reach exactly, and
-        // how many times the step was retaken to locate it.
-        let mut event_target: Option<f64> = None;
-        let mut retakes = 0;
-        let mut watched = Vec::new();
-        // After a jump, the step that was due after it, taken once the short step that
-        // shows the change has been accepted.
-        let mut after_change: Option<f64> = None;
+        let next = x.clone();
+        let events = self
+            .fresh_events
+            .as_mut()
+            .map(std::mem::take)
+            .unwrap_or_default();
+        Ok(TransientRun {
+            spec: spec.clone(),
+            analysis: self.analysis,
+            tmax,
+            hmin,
+            method,
+            event_tolerance,
+            tolerances,
+            finest,
+            t,
+            x,
+            next,
+            steps: [tmax; 3],
+            order: 1,
+            h,
+            first_step: true,
+            event_target: None,
+            retakes: 0,
+            watched: Vec::new(),
+            after_change: None,
+            points,
+            events,
+            finished: false,
+        })
+    }
 
-        while t < spec.tstop {
-            let wanted = h.min(tmax);
+    /// The analysis's loop: steps while the run's time is before `until` (and before
+    /// `tstop`, unless the run is open-ended), recording each accepted point in the run.
+    fn step_transient(&mut self, run: &mut TransientRun, until: f64) -> Result<(), SimError> {
+        let spec = &run.spec;
+        let (tmax, method, event_tolerance, finest) =
+            (run.tmax, run.method, run.event_tolerance, run.finest);
+        while run.t < until && (spec.open_ended || run.t < spec.tstop) {
+            // An open-ended run can go on far past `tstop`, where `hmin` (a fraction of
+            // `tstop`) would no longer keep `t + h` apart from `t`.
+            let hmin = if spec.open_ended {
+                run.hmin.max(1e-14 * run.t)
+            } else {
+                run.hmin
+            };
+            let t = run.t;
+            let wanted = run.h.min(tmax);
             // The step ends at `t + wanted` at the latest (or on a corner within `hmin`
             // after it): a subsystem that computes its changes ahead computes them up to
             // there, so that its next change before it is a breakpoint.
@@ -249,7 +562,7 @@ impl Simulator {
             let breakpoint = self.next_breakpoint(t, spec, hmin);
             // A crossing being located is a corner the steps must end on, like a
             // breakpoint, until it is reached.
-            let target = event_target.filter(|&e| e < breakpoint - hmin);
+            let target = run.event_target.filter(|&e| e < breakpoint - hmin);
             let corner = target.unwrap_or(breakpoint);
             let mut step = wanted;
             let mut at_corner = false;
@@ -263,20 +576,27 @@ impl Simulator {
             let at_breakpoint = at_corner && target.is_none();
             let new_t = if at_corner { corner } else { t + step };
 
-            let integration =
-                Integration::new(method, order, [step, steps[0], steps[1]], &self.options);
+            let integration = Integration::new(
+                method,
+                run.order,
+                [step, run.steps[0], run.steps[1]],
+                &self.options,
+            );
             let point = Point {
                 mode: Mode::Transient,
                 time: new_t,
                 integration: Some(&integration),
                 ..Point::DC
             };
-            if !self.solve_time_point(&mut next, &x, &point)? {
+            if !self.solve_time_point(&mut run.next, &run.x, &point)? {
                 self.stats.rejected_steps += 1;
-                h = step / NEWTON_CUT;
-                order = 1;
-                if h < hmin {
-                    return Err(SimError::TimestepTooSmall { time: t, step: h });
+                run.h = step / NEWTON_CUT;
+                run.order = 1;
+                if run.h < hmin {
+                    return Err(SimError::TimestepTooSmall {
+                        time: t,
+                        step: run.h,
+                    });
                 }
                 continue;
             }
@@ -284,13 +604,16 @@ impl Simulator {
             let lte = if spec.fixed_step {
                 f64::INFINITY
             } else {
-                self.truncation_step(&next, &point)
+                self.truncation_step(&run.next, &point)
             };
-            if !first_step && lte < REJECT_BELOW * step {
+            if !run.first_step && lte < REJECT_BELOW * step {
                 self.stats.rejected_steps += 1;
-                h = lte;
-                if h < hmin {
-                    return Err(SimError::TimestepTooSmall { time: t, step: h });
+                run.h = lte;
+                if run.h < hmin {
+                    return Err(SimError::TimestepTooSmall {
+                        time: t,
+                        step: run.h,
+                    });
                 }
                 continue;
             }
@@ -299,50 +622,55 @@ impl Simulator {
             // and a watched voltage that crossed a threshold is read there: if that is
             // further before the end of the step than its tolerance, the step is retaken
             // to end just after it.
-            let crossing = self.first_crossing(&x, t, &next, new_t);
-            self.watch_crossings(&x, t, &next, new_t, &mut watched);
-            let retake = watched
+            let crossing = self.first_crossing(&run.x, t, &run.next, new_t);
+            self.watch_crossings(&run.x, t, &run.next, new_t, &mut run.watched);
+            let retake = run
+                .watched
                 .iter()
-                .map(|c| (c.time, tolerances[c.subsystem]))
+                .map(|c| (c.time, run.tolerances[c.subsystem]))
                 .chain(crossing.as_ref().map(|(time, _)| (*time, event_tolerance)))
                 .filter(|&(time, tolerance)| time < new_t - tolerance)
                 .map(|(time, tolerance)| time + 0.5 * tolerance)
                 .fold(f64::INFINITY, f64::min);
-            if retake.is_finite() && retakes < MAX_EVENT_RETAKES {
-                retakes += 1;
+            if retake.is_finite() && run.retakes < MAX_EVENT_RETAKES {
+                run.retakes += 1;
                 self.stats.rejected_steps += 1;
-                event_target = Some(retake);
-                h = retake - t;
+                run.event_target = Some(retake);
+                run.h = retake - t;
                 continue;
             }
 
             // Accept the point.
-            std::mem::swap(&mut x, &mut next);
-            self.accept(&x, &point);
+            std::mem::swap(&mut run.x, &mut run.next);
+            self.accept(&run.x, &point);
             self.stats.accepted_steps += 1;
-            t = new_t;
-            steps = [step, steps[0], steps[1]];
-            first_step = false;
+            run.t = new_t;
+            let t = new_t;
+            if !spec.open_ended {
+                self.report(t / spec.tstop);
+            }
+            run.steps = [step, run.steps[0], run.steps[1]];
+            run.first_step = false;
             if t >= spec.tstart {
-                self.record_time(&x, t, &point, &mut dataset);
+                self.record_time(&run.x, t, &point, &mut run.points);
             }
             // The point is recorded with the states it was solved with; the new states
             // apply from the next step on.
             let fired = match crossing {
                 Some((_, rules)) => {
-                    self.fire(rules, &x, t)?;
+                    self.fire(rules, &run.x, t)?;
                     true
                 }
                 None => false,
             };
             // The subsystems sample their supplies here, read their watches' new values
             // from the crossings on, then make every change due by now.
-            let solution = Solution::new(&x);
+            let solution = Solution::new(&run.x);
             for subsystem in self.circuit.subsystems_mut() {
                 sample(subsystem.as_mut(), solution);
             }
-            let read = !watched.is_empty();
-            for crossing in watched.drain(..) {
+            let read = !run.watched.is_empty();
+            for crossing in run.watched.drain(..) {
                 self.watch_values[crossing.subsystem][crossing.watch] = crossing.value;
                 self.circuit.subsystems_mut()[crossing.subsystem].input_changed(
                     crossing.watch,
@@ -353,42 +681,45 @@ impl Simulator {
             }
             let driven = self.advance_subsystems(t)?;
             if fired || read || target.is_some_and(|e| e <= t) {
-                event_target = None;
-                retakes = 0;
+                run.event_target = None;
+                run.retakes = 0;
             }
 
             // After an event the circuit has changed, as after a source's corner.
             let corner = at_breakpoint || fired || driven != Driven::Nothing;
             // This point was the short step after a jump: the steps go on as they would
             // have from the change.
-            let resumed = after_change.take();
+            let resumed = run.after_change.take();
             if spec.fixed_step {
-                h = tmax;
-                order = if corner { 1 } else { method.max_order() };
+                run.h = tmax;
+                run.order = if corner { 1 } else { method.max_order() };
             } else if let Some(due) = resumed {
                 let gap = self.next_breakpoint(t, spec, hmin) - t;
-                h = due.min(gap);
-                order = 1;
+                run.h = due.min(gap);
+                run.order = 1;
             } else if corner {
                 let gap = self.next_breakpoint(t, spec, hmin) - t;
-                h = (MAX_GROWTH * step)
+                run.h = (MAX_GROWTH * step)
                     .min(lte)
                     .min(AFTER_BREAKPOINT * wanted.min(gap));
-                order = 1;
+                run.order = 1;
             } else {
-                h = (MAX_GROWTH * step).min(lte);
-                order = method.max_order();
+                run.h = (MAX_GROWTH * step).min(lte);
+                run.order = method.max_order();
             }
             if driven == Driven::Jumped && !spec.fixed_step {
                 // A node that follows the driver at once has jumped at the end of a
                 // short step, where a watch reading it then crosses (see
                 // `AFTER_DRIVEN`), instead of somewhere in a longer step, which a
                 // crossing's search would retake many times to find.
-                after_change = Some(resumed.unwrap_or(h));
-                h = h.min(AFTER_DRIVEN * finest);
+                run.after_change = Some(resumed.unwrap_or(run.h));
+                run.h = run.h.min(AFTER_DRIVEN * finest);
             }
         }
-        Ok(dataset)
+        if !spec.open_ended && run.t >= spec.tstop {
+            run.finished = true;
+        }
+        Ok(())
     }
 
     /// Newton at a time point, from the previous point's solution `start`, leaving the
@@ -498,9 +829,14 @@ impl Simulator {
     }
 
     /// The first breakpoint more than `hmin` after `t`: a device corner, the next change
-    /// a subsystem scheduled or a corner of its signals, `tstart` or `tstop`.
+    /// a subsystem scheduled or a corner of its signals, `tstart` or `tstop` (not in an
+    /// open-ended run; infinite when there is none).
     fn next_breakpoint(&mut self, t: f64, spec: &Transient, hmin: f64) -> f64 {
-        let mut next = spec.tstop;
+        let mut next = if spec.open_ended {
+            f64::INFINITY
+        } else {
+            spec.tstop
+        };
         if spec.tstart > t + hmin {
             next = next.min(spec.tstart);
         }
@@ -597,17 +933,12 @@ impl Simulator {
             }
         }
         for (time, what) in events {
-            // In time order: an event may be dated before others already listed; at the
-            // same time, after them.
-            let at = self.events.partition_point(|e| e.time <= time);
-            self.events.insert(
-                at,
-                Event {
-                    time,
-                    sweep: None,
-                    what,
-                },
-            );
+            let event = Event {
+                time,
+                sweep: None,
+                what,
+            };
+            self.log_event(event, true);
         }
         Ok(driven)
     }

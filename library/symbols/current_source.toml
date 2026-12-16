@@ -1,0 +1,14 @@
+# Independent current source (I): a circle with an arrow from p to n, the way its current flows through it.
+#
+# Drawn for SimF in the usual ANSI style. Grid units, y down; see
+# docs/src/schematics.md for the pin positions.
+
+format = 1
+
+[symbol]
+pins = [{ name = "p", at = [0, 0] }, { name = "n", at = [0, 4] }]
+lines = [[[0, 0], [0, 1]], [[0, 3], [0, 4]], [[0, 1.4], [0, 2.3]]]
+polygons = [{ points = [[-0.3, 2.2], [0.3, 2.2], [0, 2.65]], fill = true }]
+circles = [{ center = [0, 2], radius = 1 }]
+name = { at = [1.4, 1.5] }
+value = { at = [1.4, 2.5] }

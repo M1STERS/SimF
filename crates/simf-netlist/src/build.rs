@@ -3,9 +3,11 @@ use simf_core::elements::{
     PolySource, Quantity, Resistor, StateSwitch, Vccs, Vcvs, VoltageSource,
 };
 
+use std::sync::Arc;
+
 use simf_core::{
-    Circuit, Condition, Dataset, Device, Formula, IntegrationMethod, Rule, SimError, SimOptions,
-    Simulator, SolverKind, Statistics,
+    Circuit, Condition, Dataset, Device, Formula, IntegrationMethod, Rule, RunControl, SimError,
+    SimOptions, Simulator, SolverKind, Statistics, Transient,
 };
 use simf_devices::{Bjt, Diode, MosGeometry, Mosfet, SmoothSwitch, Switch, SwitchKind};
 
@@ -85,6 +87,9 @@ pub enum RunError {
     /// The threads that run the steps of a `.step` could not be started.
     #[error("cannot start the threads that run the steps: {0}")]
     Threads(String),
+    /// The run was stopped through its [`RunSettings::control`].
+    #[error("the run was stopped")]
+    Stopped,
 }
 
 /// The results of [`simulate`].
@@ -577,8 +582,10 @@ impl Netlist {
         })
     }
 
-    /// Things in the netlist that are valid but probably not what was meant.
-    fn warnings(&self) -> Vec<String> {
+    /// Things in the netlist that are valid but probably not what was meant. A run's
+    /// results carry them; a program that runs the netlist itself, from [`prepare`],
+    /// shows them with the simulator's own warnings.
+    pub fn warnings(&self) -> Vec<String> {
         let mut warnings = Vec::new();
         // As in SPICE3, device initial conditions only apply with `uic`.
         let tran_without_uic = self
@@ -701,7 +708,7 @@ fn split_bjt_fields<'a>(
 
 /// Settings of a run that are not part of the netlist. They change how a simulation is
 /// computed, not its results.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default)]
 pub struct RunSettings {
     /// The linear solver.
     pub solver: SolverKind,
@@ -714,6 +721,11 @@ pub struct RunSettings {
     /// except that an input crossing on a slope may land a tick apart, within the
     /// solver's accuracy.
     pub mcu_lockstep: bool,
+    /// Watches the run and stops it (see [`RunControl`]): the simulator reports each
+    /// analysis's progress there, the index of the analysis running is its
+    /// [`stage`](RunControl::stage), and each finished run of a `.step` is counted. Once
+    /// stopped, the run ends with [`RunError::Stopped`]. The results do not depend on it.
+    pub control: Option<Arc<RunControl>>,
 }
 
 /// Builds the circuit and runs every analysis in file order, once per combination of
@@ -727,7 +739,7 @@ pub fn simulate_with(netlist: &Netlist, settings: &RunSettings) -> Result<Simula
     if !netlist.steps.is_empty() {
         return crate::step::run(netlist, settings);
     }
-    let (datasets, warnings, statistics) = run_once(netlist, settings)?;
+    let (datasets, warnings, statistics) = run_once(netlist, settings, true)?;
     Ok(Simulation {
         steps: Vec::new(),
         runs: vec![Run {
@@ -743,7 +755,53 @@ pub fn simulate_with(netlist: &Netlist, settings: &RunSettings) -> Result<Simula
 pub(crate) type Results = (Vec<Dataset>, Vec<String>, Statistics);
 
 /// Builds the circuit and runs every analysis once, whatever the `.step` lines say.
-pub(crate) fn run_once(netlist: &Netlist, settings: &RunSettings) -> Result<Results, RunError> {
+/// With `stages`, the index of the analysis running is the control's stage.
+pub(crate) fn run_once(
+    netlist: &Netlist,
+    settings: &RunSettings,
+    stages: bool,
+) -> Result<Results, RunError> {
+    let mut simulator = prepare(netlist, settings)?;
+    let datasets = netlist
+        .analyses
+        .iter()
+        .enumerate()
+        .map(|(k, analysis)| {
+            if let Some(control) = settings.control.as_ref().filter(|_| stages) {
+                control.set_stage(k);
+            }
+            let result = match &analysis.command {
+                AnalysisCommand::Op => simulator.op(),
+                AnalysisCommand::Dc(sweep) => simulator.dc_sweep(sweep),
+                AnalysisCommand::Tran(spec) => simulator.transient(&netlist.with_ic(spec)),
+                AnalysisCommand::Ac(sweep) => simulator.ac(sweep),
+            };
+            result.map_err(|error| match error {
+                SimError::Stopped => RunError::Stopped,
+                error => RunError::Analysis {
+                    line: analysis.line,
+                    error,
+                },
+            })
+        })
+        .collect::<Result<_, _>>()?;
+    // The netlist's, then those its subsystems gave as it ran, such as a program writing
+    // to a peripheral SimF does not model.
+    let mut warnings = netlist.warnings();
+    for warning in simulator.warnings() {
+        if !warnings.contains(warning) {
+            warnings.push(warning.clone());
+        }
+    }
+    Ok((datasets, warnings, *simulator.stats()))
+}
+
+/// Builds the netlist's circuit and prepares its simulator as [`simulate_with`] does
+/// before it runs the analyses (with the options and `.nodeset` lines of the netlist),
+/// for a caller that runs them itself, such as a transient in pieces
+/// ([`Simulator::begin_transient`]) with [`Netlist::transient`]. `.step` lines are
+/// ignored. A netlist without an analysis is an error, as in [`simulate_with`].
+pub fn prepare(netlist: &Netlist, settings: &RunSettings) -> Result<Simulator, RunError> {
     let circuit = netlist.build_with(settings)?;
     netlist.check_initial_currents()?;
     if netlist.analyses.is_empty() {
@@ -752,6 +810,7 @@ pub(crate) fn run_once(netlist: &Netlist, settings: &RunSettings) -> Result<Resu
     let mut options = netlist.sim_options()?;
     options.solver = settings.solver;
     let mut simulator = Simulator::with_options(circuit, options).map_err(RunError::Circuit)?;
+    simulator.set_control(settings.control.clone());
     let nodesets: Vec<(String, f64)> = netlist
         .nodesets
         .iter()
@@ -770,44 +829,33 @@ pub(crate) fn run_once(netlist: &Netlist, settings: &RunSettings) -> Result<Resu
         .map_or(0, |n| n.line);
         RunError::Build(BuildError { line, error })
     })?;
-    let initial_voltages: Vec<(String, f64)> = netlist
-        .initial_conditions
-        .iter()
-        .filter_map(|ic| match &ic.target {
-            InitialTarget::Voltage(node) => Some((node.clone(), ic.value)),
-            InitialTarget::Current(_) => None,
+    Ok(simulator)
+}
+
+impl Netlist {
+    /// The netlist's first `.tran`, with the voltages of its `.ic` lines, as
+    /// [`simulate`] runs it; `None` without a `.tran`.
+    pub fn transient(&self) -> Option<Transient> {
+        self.analyses.iter().find_map(|a| match &a.command {
+            AnalysisCommand::Tran(spec) => Some(self.with_ic(spec)),
+            _ => None,
         })
-        .collect();
-    let datasets = netlist
-        .analyses
-        .iter()
-        .map(|analysis| {
-            let result = match &analysis.command {
-                AnalysisCommand::Op => simulator.op(),
-                AnalysisCommand::Dc(sweep) => simulator.dc_sweep(sweep),
-                AnalysisCommand::Tran(spec) => {
-                    let mut spec = spec.clone();
-                    spec.initial_voltages
-                        .extend(initial_voltages.iter().cloned());
-                    simulator.transient(&spec)
-                }
-                AnalysisCommand::Ac(sweep) => simulator.ac(sweep),
-            };
-            result.map_err(|error| RunError::Analysis {
-                line: analysis.line,
-                error,
-            })
-        })
-        .collect::<Result<_, _>>()?;
-    // The netlist's, then those its subsystems gave as it ran, such as a program writing
-    // to a peripheral SimF does not model.
-    let mut warnings = netlist.warnings();
-    for warning in simulator.warnings() {
-        if !warnings.contains(warning) {
-            warnings.push(warning.clone());
-        }
     }
-    Ok((datasets, warnings, *simulator.stats()))
+
+    /// `spec` with the voltages of the netlist's `.ic` lines added to its own.
+    fn with_ic(&self, spec: &Transient) -> Transient {
+        let mut spec = spec.clone();
+        spec.initial_voltages
+            .extend(
+                self.initial_conditions
+                    .iter()
+                    .filter_map(|ic| match &ic.target {
+                        InitialTarget::Voltage(node) => Some((node.clone(), ic.value)),
+                        InitialTarget::Current(_) => None,
+                    }),
+            );
+        spec
+    }
 }
 
 #[cfg(test)]
@@ -983,7 +1031,7 @@ X1 in out lowpass
         let err = simulate(&netlist).unwrap_err();
         assert!(
             err.to_string()
-                .starts_with("nodes have no DC path to ground: b, c"),
+                .starts_with("nodes have no DC path to ground: `b`, `c`"),
             "{err}"
         );
     }

@@ -1,0 +1,2344 @@
+//! The viewer in the window: the signal picker, the panes with their traces, axes and
+//! legends, the cursors and their readout. It draws each trace from the per-column
+//! extremes [`Table::extremes`](super::Table::extremes) gives, so a pane costs the same
+//! however many points its traces have.
+
+use eframe::egui::{
+    self, Align2, Color32, FontId, Key, Modifiers, PointerButton, Pos2, Rect, RichText, Sense,
+    Shape, Stroke, Ui, Vec2,
+};
+
+use simf_core::Dataset;
+
+use super::load::{Plot, PlotKind, Waves};
+use super::scale::{self, Scale};
+use super::store::{Edges, Table};
+
+/// The trace colours, in order, for a light and a dark background: the eight hues of a
+/// palette checked for colour-blind separation and contrast on egui's plot backgrounds
+/// (white and grey 10). Four light-theme hues are below 3:1 against white, so a trace
+/// is never told by its colour alone: the legend and the readout name it.
+const LIGHT: [Color32; 8] = [
+    Color32::from_rgb(0x25, 0x7d, 0xe0),
+    Color32::from_rgb(0xf4, 0x72, 0x30),
+    Color32::from_rgb(0x00, 0xb8, 0x94),
+    Color32::from_rgb(0xf2, 0xa6, 0x00),
+    Color32::from_rgb(0xee, 0x7f, 0xac),
+    Color32::from_rgb(0x00, 0x8a, 0x17),
+    Color32::from_rgb(0x6a, 0x4c, 0xe2),
+    Color32::from_rgb(0xec, 0x46, 0x47),
+];
+const DARK: [Color32; 8] = [
+    Color32::from_rgb(0x33, 0x8c, 0xed),
+    Color32::from_rgb(0xe7, 0x66, 0x24),
+    Color32::from_rgb(0x00, 0xa8, 0x88),
+    Color32::from_rgb(0xd2, 0x8e, 0x05),
+    Color32::from_rgb(0xe2, 0x4d, 0x8b),
+    Color32::from_rgb(0x0a, 0xac, 0x23),
+    Color32::from_rgb(0x98, 0x87, 0xef),
+    Color32::from_rgb(0xeb, 0x62, 0x63),
+];
+
+/// Traces one pane holds: one per colour, so a colour is never used twice in a pane.
+pub const MAX_TRACES: usize = 8;
+
+/// Room for the y labels on each side, and the x labels below the last pane.
+const LEFT_MARGIN: f32 = 64.0;
+const RIGHT_MARGIN: f32 = 64.0;
+const BOTTOM_MARGIN: f32 = 20.0;
+/// How near (in points) the pointer must be to grab a cursor or pick a trace.
+const NEAR: f32 = 6.0;
+
+fn palette(ui: &Ui) -> &'static [Color32; 8] {
+    if ui.visuals().dark_mode {
+        &DARK
+    } else {
+        &LIGHT
+    }
+}
+
+/// Run `r` of `n` of a trace: its colour, shading towards the text colour for the later
+/// runs (an ordered family, as `.step` values usually are).
+fn run_color(base: Color32, text: Color32, r: usize, n: usize) -> Color32 {
+    if n <= 1 {
+        base
+    } else {
+        base.lerp_to_gamma(text, 0.5 * r as f32 / (n - 1) as f32)
+    }
+}
+
+/// A value for a label: dB and degrees as plain numbers, the rest with SI prefixes.
+fn value_text(v: f64, unit: &str) -> String {
+    match unit {
+        "dB" => format!("{v:.3} dB"),
+        "°" => format!("{v:.3}°"),
+        _ => scale::engineering(v, unit),
+    }
+}
+
+/// A segment cut to the box: its two ends, and whether the second was cut.
+type Clipped = ((f64, f64), (f64, f64), bool);
+
+/// Cuts the segment from `a` to `b` (fractions of the pane) to the box from −1 to 2
+/// on both axes (Liang–Barsky): the part inside, and whether its end was cut.
+fn clip(a: (f64, f64), b: (f64, f64)) -> Option<Clipped> {
+    const LO: f64 = -1.0;
+    const HI: f64 = 2.0;
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let (mut t0, mut t1) = (0.0f64, 1.0f64);
+    for (p, q) in [
+        (-dx, a.0 - LO),
+        (dx, HI - a.0),
+        (-dy, a.1 - LO),
+        (dy, HI - a.1),
+    ] {
+        if p == 0.0 {
+            if q < 0.0 {
+                return None;
+            }
+            continue;
+        }
+        let r = q / p;
+        if p < 0.0 {
+            t0 = t0.max(r);
+        } else {
+            t1 = t1.min(r);
+        }
+        if t0 > t1 {
+            return None;
+        }
+    }
+    let at = |t: f64| (a.0 + t * dx, a.1 + t * dy);
+    let cut_end = t1 < 1.0;
+    Some((
+        if t0 > 0.0 { at(t0) } else { a },
+        if cut_end { at(t1) } else { b },
+        cut_end,
+    ))
+}
+
+/// The points to mark with a dot: all of them when they lie far apart (12 screen
+/// points or more on average across `width`), so a sparse run shows where its samples
+/// are; none otherwise.
+fn dots(lines: &[Vec<Pos2>], width: f32) -> Vec<Pos2> {
+    let points: usize = lines.iter().map(Vec::len).sum();
+    if points > 1 && points as f32 * 12.0 <= width {
+        lines.iter().flatten().copied().collect()
+    } else {
+        Vec::new()
+    }
+}
+
+/// The unit of 1/Δx.
+fn inverse_unit(unit: &str) -> String {
+    match unit {
+        "s" => "Hz".into(),
+        "Hz" => "s".into(),
+        "" => String::new(),
+        u => format!("1/{u}"),
+    }
+}
+
+/// One drawn line of a trace: a column of each run's table, on the axis of `unit`.
+#[derive(Debug, Clone)]
+struct Curve {
+    column: usize,
+    unit: String,
+    dashed: bool,
+}
+
+/// A signal shown in a pane, in colour `slot`.
+#[derive(Debug, Clone, PartialEq)]
+struct Trace {
+    signal: usize,
+    slot: usize,
+}
+
+/// A y axis of a pane: the left one, and a right one for a second unit.
+#[derive(Debug, Clone, PartialEq)]
+struct Axis {
+    unit: String,
+    scale: Scale,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Pane {
+    traces: Vec<Trace>,
+    axes: Vec<Axis>,
+    /// The y axes follow what is visible (until the user zooms or pans them).
+    auto_y: bool,
+}
+
+impl Default for Pane {
+    fn default() -> Self {
+        Self {
+            traces: Vec::new(),
+            axes: Vec::new(),
+            auto_y: true,
+        }
+    }
+}
+
+/// A view to go back to.
+#[derive(Debug, Clone, PartialEq)]
+struct Saved {
+    x: Scale,
+    panes: Vec<(Vec<(String, Scale)>, bool)>,
+}
+
+/// A cursor: a vertical line at `x`, reading the trace of `signal` in `pane`, run `run`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Cursor {
+    pane: usize,
+    signal: usize,
+    run: usize,
+    x: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Drag {
+    /// A zoom box from this corner, in this pane.
+    Zoom { pane: usize, start: Pos2 },
+    /// Moving cursor 0 or 1.
+    Cursor(usize),
+    /// Panning this pane.
+    Pan { pane: usize },
+}
+
+/// The waveform viewer: the plots of one file or simulation, and how they are shown.
+#[derive(Debug)]
+pub struct Viewer {
+    waves: Waves,
+    plot: usize,
+    panes: Vec<Pane>,
+    active: usize,
+    x: Scale,
+    history: Vec<Saved>,
+    cursors: [Option<Cursor>; 2],
+    selected: Option<(usize, usize)>,
+    shown_runs: Vec<bool>,
+    filter: String,
+    picked: Option<usize>,
+    drag: Option<Drag>,
+    /// The time of the last wheel zoom, so one turn of the wheel is one step back.
+    last_wheel: f64,
+    rect: Option<Rect>,
+    plot_rects: Vec<Rect>,
+    message: Option<String>,
+    /// Showing the newest stretch of x as points are pushed (a live run).
+    follow: Option<Follow>,
+    /// The width followed, kept when a zoom or pan ends the following, for Follow.
+    follow_width: Option<f64>,
+    /// Whether points have been pushed: the legend shows each trace's newest value.
+    live: bool,
+}
+
+/// The newest `width` of x shown; `shown` is the x scale last set so, which the user
+/// changing (a zoom, a pan) ends the following.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Follow {
+    width: f64,
+    shown: Scale,
+}
+
+impl Viewer {
+    /// A viewer of `waves`, showing its first plot that has an axis, with one empty pane.
+    pub fn new(waves: Waves) -> Self {
+        let plot = waves
+            .plots
+            .iter()
+            .position(|p| p.kind != PlotKind::OperatingPoint && !p.runs.is_empty())
+            .unwrap_or(0);
+        let mut viewer = Self {
+            waves,
+            plot,
+            panes: vec![Pane::default()],
+            active: 0,
+            x: Scale::linear(0.0, 1.0),
+            history: Vec::new(),
+            cursors: [None, None],
+            selected: None,
+            shown_runs: Vec::new(),
+            filter: String::new(),
+            picked: None,
+            drag: None,
+            last_wheel: f64::NEG_INFINITY,
+            rect: None,
+            plot_rects: Vec::new(),
+            message: None,
+            follow: None,
+            follow_width: None,
+            live: false,
+        };
+        viewer.select_plot(plot);
+        viewer
+    }
+
+    /// Shows `waves` (a new run's results) in place of what it showed, keeping the
+    /// panes and the traces whose signals its plot of the same kind has: running again
+    /// after an edit keeps `V(out)` on the screen. The view fits the new plot.
+    pub fn replace_waves(&mut self, waves: Waves) {
+        let kind = self.plot().kind;
+        let panes: Vec<Vec<String>> = (0..self.panes.len()).map(|p| self.trace_names(p)).collect();
+        let mut next = Viewer::new(waves);
+        if let Some(i) = next
+            .waves
+            .plots
+            .iter()
+            .position(|p| p.kind == kind && !p.runs.is_empty())
+            && i != next.plot
+        {
+            next.select_plot(i);
+        }
+        for (p, names) in panes.iter().enumerate() {
+            if p > 0 {
+                next.add_pane();
+            }
+            for name in names {
+                // A signal the new plot does not have is left out.
+                let _ = next.add(name);
+            }
+        }
+        next.active = 0;
+        next.message = None;
+        *self = next;
+    }
+
+    /// From now on shows the newest `width` of x (all of it while there is less), as
+    /// points are pushed, until the user zooms or pans x; panes whose y follows what is
+    /// visible keep following.
+    pub fn follow(&mut self, width: f64) {
+        if width > 0.0 && width.is_finite() {
+            self.follow_width = Some(width);
+            self.follow = Some(Follow {
+                width,
+                shown: self.x,
+            });
+            self.follow_now();
+        }
+    }
+
+    /// Whether the view follows the newest points.
+    pub fn is_following(&self) -> bool {
+        self.follow.is_some_and(|f| f.shown == self.x)
+    }
+
+    /// Stops following the newest points (the view stays where it is).
+    pub fn stop_following(&mut self) {
+        self.follow = None;
+    }
+
+    /// Adds a live run's next points to the plot shown (see [`Waves::push`]), and moves
+    /// the view on if it follows them.
+    pub fn push(&mut self, more: &Dataset) -> Result<(), String> {
+        self.waves.push(more)?;
+        self.live = true;
+        if self.is_following() {
+            self.follow_now();
+        } else {
+            self.follow = None;
+        }
+        Ok(())
+    }
+
+    fn follow_now(&mut self) {
+        let Some(mut follow) = self.follow else {
+            return;
+        };
+        if let Some((first, last)) = self.plot().x_range() {
+            let lo = first.max(last - follow.width);
+            let hi = if lo < last { last } else { lo + follow.width };
+            self.x = Scale::linear(lo, hi);
+            for p in 0..self.panes.len() {
+                if self.panes[p].auto_y {
+                    self.autoscale_pane(p);
+                }
+            }
+        }
+        follow.shown = self.x;
+        self.follow = Some(follow);
+    }
+
+    /// The newest value of the signal `name` (in any case) in the plot shown: its last
+    /// point in its last run, the first column (dB for an AC signal).
+    pub fn newest(&self, name: &str) -> Option<f64> {
+        let plot = self.plot();
+        let (column, _) = plot.columns(plot.signal(name)?);
+        plot.runs.last()?.table.y(column).last().copied()
+    }
+
+    /// The waves shown.
+    pub fn waves(&self) -> &Waves {
+        &self.waves
+    }
+
+    /// The plot shown.
+    pub fn plot(&self) -> &Plot {
+        &self.waves.plots[self.plot]
+    }
+
+    /// Where the viewer was on the screen in the last frame.
+    pub fn rect(&self) -> Option<Rect> {
+        self.rect
+    }
+
+    /// Where pane `p`'s plot area was in the last frame.
+    pub fn plot_rect(&self, p: usize) -> Option<Rect> {
+        self.plot_rects.get(p).copied()
+    }
+
+    /// Shows plot `index` of the file, in one empty pane, all of it.
+    pub fn select_plot(&mut self, index: usize) {
+        self.plot = index.min(self.waves.plots.len().saturating_sub(1));
+        self.panes = vec![Pane::default()];
+        self.active = 0;
+        self.cursors = [None, None];
+        self.selected = None;
+        self.history.clear();
+        self.picked = None;
+        self.shown_runs = vec![true; self.waves.plots.get(self.plot).map_or(0, |p| p.runs.len())];
+        self.fit();
+        self.history.clear();
+    }
+
+    /// The number of panes.
+    pub fn pane_count(&self) -> usize {
+        self.panes.len()
+    }
+
+    /// The pane new traces go to.
+    pub fn active_pane(&self) -> usize {
+        self.active
+    }
+
+    /// The names of the traces of pane `p`.
+    pub fn trace_names(&self, p: usize) -> Vec<String> {
+        self.panes[p]
+            .traces
+            .iter()
+            .map(|t| self.plot().signals[t.signal].name.clone())
+            .collect()
+    }
+
+    /// The units of pane `p`'s y axes, left first.
+    pub fn pane_units(&self, p: usize) -> Vec<String> {
+        self.panes[p].axes.iter().map(|a| a.unit.clone()).collect()
+    }
+
+    /// The x axis shown.
+    pub fn x_scale(&self) -> Scale {
+        self.x
+    }
+
+    /// The y axes of pane `p`.
+    pub fn y_scales(&self, p: usize) -> Vec<Scale> {
+        self.panes[p].axes.iter().map(|a| a.scale).collect()
+    }
+
+    /// The last thing the viewer has to say (a trace that went elsewhere, a refusal).
+    pub fn message(&self) -> Option<&str> {
+        self.message.as_deref()
+    }
+
+    fn curves(&self, signal: usize) -> Vec<Curve> {
+        let plot = self.plot();
+        match plot.kind {
+            PlotKind::Ac => vec![
+                Curve {
+                    column: 2 * signal,
+                    unit: "dB".into(),
+                    dashed: false,
+                },
+                Curve {
+                    column: 2 * signal + 1,
+                    unit: "°".into(),
+                    dashed: true,
+                },
+            ],
+            _ => vec![Curve {
+                column: signal,
+                unit: plot.signals[signal].unit.clone(),
+                dashed: false,
+            }],
+        }
+    }
+
+    /// The units pane `p` would have with `signal` added, or `None` past two.
+    fn units_with(&self, p: usize, signal: usize) -> Option<Vec<String>> {
+        let mut units = self.pane_units(p);
+        for c in self.curves(signal) {
+            if !units.contains(&c.unit) {
+                units.push(c.unit);
+            }
+        }
+        (units.len() <= 2).then_some(units)
+    }
+
+    /// Adds the signal named `name` (any case) to the active pane.
+    pub fn add(&mut self, name: &str) -> Result<usize, String> {
+        let s = self
+            .plot()
+            .signal(name)
+            .ok_or_else(|| format!("no signal `{name}` in this plot"))?;
+        Ok(self.add_signal(s))
+    }
+
+    /// Adds signal `s` to the active pane, or to a new pane when the active one is full
+    /// or would need a third unit. Returns the pane.
+    pub fn add_signal(&mut self, s: usize) -> usize {
+        if self.plot().kind == PlotKind::OperatingPoint {
+            return self.active;
+        }
+        if self.plot().runs.is_empty() {
+            let why = self.plot().problem.as_deref().unwrap_or("no points");
+            self.message = Some(format!("this plot has nothing to draw: {why}"));
+            return self.active;
+        }
+        let name = self.plot().signals[s].name.clone();
+        if self.panes[self.active].traces.iter().any(|t| t.signal == s) {
+            self.message = Some(format!("{name} is already in this pane"));
+            return self.active;
+        }
+        let target = if self.panes[self.active].traces.len() >= MAX_TRACES {
+            self.message = Some(format!(
+                "a pane holds {MAX_TRACES} traces at most: {name} went to a new pane"
+            ));
+            None
+        } else if self.units_with(self.active, s).is_none() {
+            self.message = Some(format!(
+                "a pane shows two units at most: {name} went to a new pane"
+            ));
+            None
+        } else {
+            self.message = None;
+            Some(self.active)
+        };
+        let p = target.unwrap_or_else(|| {
+            self.panes.push(Pane::default());
+            self.panes.len() - 1
+        });
+        let used: Vec<usize> = self.panes[p].traces.iter().map(|t| t.slot).collect();
+        let slot = (0..MAX_TRACES).find(|i| !used.contains(i)).unwrap_or(0);
+        self.panes[p].traces.push(Trace { signal: s, slot });
+        let units = self.units_with(p, s).expect("checked");
+        for unit in units {
+            if !self.panes[p].axes.iter().any(|a| a.unit == unit) {
+                self.panes[p].axes.push(Axis {
+                    unit,
+                    scale: Scale::linear(0.0, 1.0),
+                });
+            }
+        }
+        self.autoscale_pane(p);
+        self.active = p;
+        p
+    }
+
+    /// Removes trace `t` of pane `p` (and the cursors reading it).
+    pub fn remove_trace(&mut self, p: usize, t: usize) {
+        let Some(trace) = self
+            .panes
+            .get(p)
+            .and_then(|pane| pane.traces.get(t))
+            .cloned()
+        else {
+            return;
+        };
+        self.panes[p].traces.remove(t);
+        for c in &mut self.cursors {
+            if c.is_some_and(|c| c.pane == p && c.signal == trace.signal) {
+                *c = None;
+            }
+        }
+        self.selected = None;
+        // Drop the axes no trace uses any more.
+        let used: Vec<String> = self.panes[p]
+            .traces
+            .iter()
+            .flat_map(|t| self.curves(t.signal))
+            .map(|c| c.unit)
+            .collect();
+        self.panes[p].axes.retain(|a| used.contains(&a.unit));
+    }
+
+    /// Removes the selected trace, if any.
+    pub fn remove_selected(&mut self) {
+        if let Some((p, t)) = self.selected {
+            self.remove_trace(p, t);
+        }
+    }
+
+    /// Selects trace `t` of pane `p` (and makes the pane the active one).
+    pub fn select_trace(&mut self, p: usize, t: usize) {
+        if self.panes.get(p).is_some_and(|pane| t < pane.traces.len()) {
+            self.selected = Some((p, t));
+            self.active = p;
+        }
+    }
+
+    /// Adds an empty pane below the others and makes it the active one.
+    pub fn add_pane(&mut self) {
+        self.panes.push(Pane::default());
+        self.active = self.panes.len() - 1;
+    }
+
+    /// Removes pane `p`, unless it is the only one.
+    pub fn remove_pane(&mut self, p: usize) {
+        if self.panes.len() <= 1 || p >= self.panes.len() {
+            return;
+        }
+        self.panes.remove(p);
+        for c in &mut self.cursors {
+            match c {
+                Some(cursor) if cursor.pane == p => *c = None,
+                Some(cursor) if cursor.pane > p => cursor.pane -= 1,
+                _ => {}
+            }
+        }
+        self.selected = None;
+        if self.active > p {
+            self.active -= 1;
+        }
+        self.active = self.active.min(self.panes.len() - 1);
+        self.history.clear();
+    }
+
+    /// Moves trace `t` of pane `from` to pane `to` (if it fits there).
+    pub fn move_trace(&mut self, from: usize, t: usize, to: usize) {
+        if from == to || to >= self.panes.len() {
+            return;
+        }
+        let Some(trace) = self.panes.get(from).and_then(|p| p.traces.get(t)).cloned() else {
+            return;
+        };
+        let full = self.panes[to].traces.len() >= MAX_TRACES
+            || self.panes[to]
+                .traces
+                .iter()
+                .any(|x| x.signal == trace.signal)
+            || self.units_with(to, trace.signal).is_none();
+        if full {
+            self.message = Some("that pane has no room for this trace".into());
+            return;
+        }
+        self.remove_trace(from, t);
+        self.active = to;
+        self.add_signal(trace.signal);
+    }
+
+    /// Shows or hides run `r` of a stepped plot.
+    pub fn show_run(&mut self, r: usize, shown: bool) {
+        if let Some(s) = self.shown_runs.get_mut(r) {
+            *s = shown;
+        }
+    }
+
+    /// Whether run `r` is shown.
+    pub fn is_run_shown(&self, r: usize) -> bool {
+        self.shown_runs.get(r).copied().unwrap_or(false)
+    }
+
+    fn save(&self) -> Saved {
+        Saved {
+            x: self.x,
+            panes: self
+                .panes
+                .iter()
+                .map(|p| {
+                    let scales = p.axes.iter().map(|a| (a.unit.clone(), a.scale)).collect();
+                    (scales, p.auto_y)
+                })
+                .collect(),
+        }
+    }
+
+    fn remember(&mut self) {
+        let saved = self.save();
+        self.keep(saved);
+    }
+
+    fn keep(&mut self, saved: Saved) {
+        if self.history.last() != Some(&saved) {
+            self.history.push(saved);
+            if self.history.len() > 50 {
+                self.history.remove(0);
+            }
+        }
+    }
+
+    /// Does `change`, remembering the view before it only if the view changed.
+    fn changing(&mut self, change: impl FnOnce(&mut Self)) {
+        let before = self.save();
+        change(self);
+        if self.save() != before {
+            self.keep(before);
+        }
+    }
+
+    /// Goes back to the view before the last zoom, pan or fit. Each axis gets back the
+    /// scale of its unit; a pane added since keeps its own.
+    pub fn back(&mut self) {
+        let Some(saved) = self.history.pop() else {
+            return;
+        };
+        self.x = saved.x;
+        for (pane, (scales, auto)) in self.panes.iter_mut().zip(saved.panes) {
+            for (unit, s) in scales {
+                if let Some(axis) = pane.axes.iter_mut().find(|a| a.unit == unit) {
+                    axis.scale = s;
+                }
+            }
+            pane.auto_y = auto;
+        }
+    }
+
+    /// Shows everything: the whole x range, each pane's y fitted to it.
+    pub fn fit(&mut self) {
+        self.changing(Self::fit_now);
+    }
+
+    fn fit_now(&mut self) {
+        let plot = &self.waves.plots[self.plot];
+        let (lo, hi) = plot.x_range().unwrap_or((0.0, 1.0));
+        let (lo, hi) = if lo < hi {
+            (lo, hi)
+        } else {
+            scale::padded(lo, hi, false)
+        };
+        self.x = Scale {
+            lo,
+            hi,
+            log: plot.log_axis && Scale::can_be_log(lo, hi),
+        };
+        for p in 0..self.panes.len() {
+            self.panes[p].auto_y = true;
+            self.autoscale_pane(p);
+        }
+    }
+
+    /// Fits each pane's y axes to what is visible, and keeps them fitted.
+    pub fn autoscale_y(&mut self) {
+        self.changing(|v| {
+            for p in 0..v.panes.len() {
+                v.panes[p].auto_y = true;
+                v.autoscale_pane(p);
+            }
+        });
+    }
+
+    /// Shows x from `lo` to `hi`.
+    pub fn set_x(&mut self, lo: f64, hi: f64) {
+        if lo < hi {
+            self.changing(|v| {
+                v.x.lo = lo;
+                v.x.hi = hi;
+                if v.x.log && !Scale::can_be_log(lo, hi) {
+                    v.x.log = false;
+                }
+            });
+        }
+    }
+
+    /// Switches the x axis between linear and logarithmic (logarithmic only for values
+    /// above 0).
+    pub fn set_log_x(&mut self, log: bool) {
+        if !log || Scale::can_be_log(self.x.lo, self.x.hi) {
+            self.x.log = log;
+        } else if let Some((lo, hi)) = self.plot().x_range()
+            && Scale::can_be_log(lo, hi)
+        {
+            self.x = Scale { lo, hi, log: true };
+        }
+    }
+
+    /// Switches y axis `a` of pane `p` between linear and logarithmic. A range that
+    /// reaches 0 or below is fitted again (logarithmic only if the values allow).
+    pub fn set_log_y(&mut self, p: usize, a: usize, log: bool) {
+        let Some(s) = self.panes.get_mut(p).and_then(|pane| pane.axes.get_mut(a)) else {
+            return;
+        };
+        let s = &mut s.scale;
+        if !log || Scale::can_be_log(s.lo, s.hi) {
+            s.log = log;
+        } else {
+            s.log = true;
+            self.panes[p].auto_y = true;
+            self.autoscale_pane(p);
+        }
+    }
+
+    fn autoscale_pane(&mut self, p: usize) {
+        let mut ranges: Vec<(f64, f64)> =
+            vec![(f64::INFINITY, f64::NEG_INFINITY); self.panes[p].axes.len()];
+        let plot = &self.waves.plots[self.plot];
+        for trace in &self.panes[p].traces {
+            for curve in self.curves(trace.signal) {
+                let Some(a) = self.panes[p].axes.iter().position(|x| x.unit == curve.unit) else {
+                    continue;
+                };
+                for (r, run) in plot.runs.iter().enumerate() {
+                    if !self.shown_runs.get(r).copied().unwrap_or(true) {
+                        continue;
+                    }
+                    if let Some(e) = run.table.extremes(curve.column, self.x.lo, self.x.hi) {
+                        for v in [e.min, e.max] {
+                            if v.is_finite() {
+                                ranges[a].0 = ranges[a].0.min(v);
+                                ranges[a].1 = ranges[a].1.max(v);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for (axis, (lo, hi)) in self.panes[p].axes.iter_mut().zip(ranges) {
+            // Nothing of it in view: the scale stays as it was (linear, if it cannot
+            // be logarithmic).
+            if lo > hi {
+                axis.scale.log &= Scale::can_be_log(axis.scale.lo, axis.scale.hi);
+                continue;
+            }
+            let log = axis.scale.log && lo > 0.0;
+            let (lo, hi) = scale::padded(lo, hi, log);
+            axis.scale = Scale { lo, hi, log };
+        }
+    }
+
+    // -----------------------------------------------------------------------------
+    // Cursors
+    // -----------------------------------------------------------------------------
+
+    /// Puts cursor `k` (0 or 1) at `x` on the selected trace, or the active pane's
+    /// first, on its first shown run.
+    pub fn set_cursor(&mut self, k: usize, x: f64) -> bool {
+        let (p, t) = match self.selected {
+            Some(sel) => sel,
+            None if !self.panes[self.active].traces.is_empty() => (self.active, 0),
+            None => return false,
+        };
+        let run = self.shown_runs.iter().position(|&s| s).unwrap_or(0);
+        self.place_cursor(k, p, self.panes[p].traces[t].signal, run, x)
+    }
+
+    fn place_cursor(&mut self, k: usize, pane: usize, signal: usize, run: usize, x: f64) -> bool {
+        let Some((lo, hi)) = self.plot().runs.get(run).and_then(|r| r.table.x_range()) else {
+            return false;
+        };
+        self.cursors[k] = Some(Cursor {
+            pane,
+            signal,
+            run,
+            x: x.clamp(lo, hi),
+        });
+        true
+    }
+
+    /// Where cursor `k` is, if placed.
+    pub fn cursor_x(&self, k: usize) -> Option<f64> {
+        self.cursors[k].map(|c| c.x)
+    }
+
+    /// The values a cursor reads: one per curve of its trace, with the unit.
+    fn cursor_values(&self, c: &Cursor) -> Vec<(f64, String)> {
+        let table = &self.plot().runs[c.run].table;
+        self.curves(c.signal)
+            .into_iter()
+            .filter_map(|curve| Some((table.value_entering(curve.column, c.x)?, curve.unit)))
+            .collect()
+    }
+
+    /// The cursors' readout, a line each, and a line of differences when both are
+    /// placed.
+    pub fn readout(&self) -> Vec<String> {
+        let plot = self.plot();
+        let x_unit = plot.axis.unit.as_str();
+        let mut lines = Vec::new();
+        let mut values = Vec::new();
+        for (k, c) in self.cursors.iter().enumerate() {
+            let Some(c) = c else {
+                values.push(None);
+                continue;
+            };
+            let name = &plot.signals[c.signal].name;
+            let run = &plot.runs[c.run].label;
+            let run = if run.is_empty() {
+                String::new()
+            } else {
+                format!(" ({run})")
+            };
+            let v = self.cursor_values(c);
+            let ys: Vec<String> = v.iter().map(|(y, u)| value_text(*y, u)).collect();
+            lines.push(format!(
+                "Cursor {}: {name}{run} at {} = {}",
+                k + 1,
+                value_text(c.x, x_unit),
+                ys.join(", ")
+            ));
+            values.push(Some((c.x, v, c.signal)));
+        }
+        if let [Some((x1, v1, _)), Some((x2, v2, _))] = &values[..] {
+            let dx = x2 - x1;
+            let mut parts = vec![format!("Δx = {}", value_text(dx, x_unit))];
+            if dx != 0.0 {
+                parts.push(format!(
+                    "1/Δx = {}",
+                    value_text(1.0 / dx, &inverse_unit(x_unit))
+                ));
+            }
+            let mut differences = Vec::new();
+            let mut slopes = Vec::new();
+            for ((y1, u1), (y2, u2)) in v1.iter().zip(v2) {
+                if u1 != u2 {
+                    continue;
+                }
+                let dy = y2 - y1;
+                differences.push(value_text(dy, u1));
+                if dx != 0.0 && u1 != "dB" && u1 != "°" {
+                    let slope_unit = if x_unit.is_empty() {
+                        u1.clone()
+                    } else {
+                        format!("{u1}/{x_unit}")
+                    };
+                    slopes.push(format!("Δy/Δx = {}", value_text(dy / dx, &slope_unit)));
+                }
+            }
+            if !differences.is_empty() {
+                parts.push(format!("Δy = {}", differences.join(", ")));
+            }
+            parts.extend(slopes);
+            lines.push(parts.join("   "));
+        }
+        lines
+    }
+
+    // -----------------------------------------------------------------------------
+    // Drawing
+    // -----------------------------------------------------------------------------
+
+    /// Draws the viewer in `ui` and handles its pointer and keys.
+    pub fn show(&mut self, ui: &mut Ui) {
+        self.rect = Some(ui.max_rect());
+        if self.waves.plots.is_empty() {
+            ui.label("The file has no plots.");
+            return;
+        }
+        egui::Panel::left("wave picker")
+            .resizable(true)
+            .default_size(200.0)
+            .show(ui, |ui| self.picker(ui));
+        egui::CentralPanel::default().show(ui, |ui| {
+            if self.plot().kind == PlotKind::OperatingPoint {
+                self.point_table(ui);
+            } else {
+                self.panes_ui(ui);
+            }
+        });
+    }
+
+    /// Keys for the viewer, while the pointer is over it.
+    pub fn keys(&mut self, ctx: &egui::Context) {
+        if ctx.text_edit_focused() {
+            return;
+        }
+        let pressed = |key: Key| ctx.input_mut(|i| i.consume_key(Modifiers::NONE, key));
+        if pressed(Key::F) {
+            self.fit();
+        }
+        if pressed(Key::Backspace) {
+            self.back();
+        }
+        if pressed(Key::Delete) {
+            self.remove_selected();
+        }
+        for (k, key) in [(0, Key::Num1), (1, Key::Num2)] {
+            if pressed(key)
+                && let Some(pointer) = ctx.pointer_hover_pos()
+                && let Some(p) = self.plot_rects.iter().position(|r| r.contains(pointer))
+            {
+                let rect = self.plot_rects[p];
+                let x = self
+                    .x
+                    .value(f64::from((pointer.x - rect.left()) / rect.width()));
+                self.cursor_at_pane(k, p, x);
+            }
+        }
+    }
+
+    /// Cursor `k` at `x` in pane `p` (a key over it): on the selected trace if it is
+    /// in that pane, otherwise the pane's first.
+    fn cursor_at_pane(&mut self, k: usize, p: usize, x: f64) -> bool {
+        if self.panes[p].traces.is_empty() {
+            return false;
+        }
+        if self.selected.is_none_or(|(sp, _)| sp != p) {
+            self.selected = Some((p, 0));
+        }
+        self.active = p;
+        self.set_cursor(k, x)
+    }
+
+    fn picker(&mut self, ui: &mut Ui) {
+        ui.strong(&self.waves.source);
+        if self.waves.plots.len() > 1 {
+            let mut chosen = self.plot;
+            egui::ComboBox::from_label("Plot")
+                .selected_text(self.plot().name.clone())
+                .show_ui(ui, |ui| {
+                    for (i, p) in self.waves.plots.iter().enumerate() {
+                        ui.selectable_value(&mut chosen, i, &p.name);
+                    }
+                });
+            if chosen != self.plot {
+                self.select_plot(chosen);
+            }
+        } else {
+            ui.label(self.plot().name.clone());
+        }
+        if let Some(problem) = &self.plot().problem {
+            ui.colored_label(ui.visuals().error_fg_color, problem.clone());
+        }
+        let runs = self.plot().runs.len();
+        if self.plot().kind != PlotKind::OperatingPoint && runs > 1 {
+            egui::CollapsingHeader::new(format!("{runs} runs"))
+                .id_salt("runs")
+                .show(ui, |ui| {
+                    egui::ScrollArea::vertical()
+                        .id_salt("run list")
+                        .max_height(120.0)
+                        .show(ui, |ui| {
+                            for r in 0..runs {
+                                let label = self.plot().runs[r].label.clone();
+                                let mut shown = self.is_run_shown(r);
+                                if ui.checkbox(&mut shown, label).changed() {
+                                    self.show_run(r, shown);
+                                }
+                            }
+                        });
+                });
+        }
+        if self.plot().kind == PlotKind::OperatingPoint {
+            return;
+        }
+        ui.separator();
+        let filter = ui.add(
+            egui::TextEdit::singleline(&mut self.filter)
+                .hint_text("filter signals")
+                .desired_width(f32::INFINITY),
+        );
+        let matches: Vec<usize> = {
+            let needle = self.filter.to_lowercase();
+            self.plot()
+                .signals
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| s.name.to_lowercase().contains(&needle))
+                .map(|(i, _)| i)
+                .collect()
+        };
+        if filter.lost_focus()
+            && ui.input(|i| i.key_pressed(Key::Enter))
+            && let Some(s) = self
+                .picked
+                .filter(|s| matches.contains(s))
+                .or(matches.first().copied())
+        {
+            self.add_signal(s);
+        }
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(self.picked.is_some(), egui::Button::new("Add"))
+                .on_hover_text("add the chosen signal to the active pane")
+                .clicked()
+                && let Some(s) = self.picked
+            {
+                self.add_signal(s);
+            }
+            if ui.button("Add pane").clicked() {
+                self.add_pane();
+            }
+        });
+        ui.horizontal(|ui| {
+            if let Some(width) = self.follow_width {
+                let mut following = self.is_following();
+                if ui
+                    .checkbox(&mut following, "Follow")
+                    .on_hover_text("show the newest points as they come (a zoom or pan stops it)")
+                    .changed()
+                {
+                    if following {
+                        self.follow(width);
+                    } else {
+                        self.stop_following();
+                    }
+                }
+            }
+            if ui
+                .button("Fit")
+                .on_hover_text("show everything (F)")
+                .clicked()
+            {
+                self.fit();
+            }
+            if ui
+                .button("Autoscale y")
+                .on_hover_text("fit each pane's y to what is visible")
+                .clicked()
+            {
+                self.autoscale_y();
+            }
+            if ui
+                .add_enabled(!self.history.is_empty(), egui::Button::new("Back"))
+                .on_hover_text("the view before (Backspace)")
+                .clicked()
+            {
+                self.back();
+            }
+        });
+        egui::ScrollArea::vertical()
+            .id_salt("signal list")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                for s in matches {
+                    let info = &self.plot().signals[s];
+                    let unit = if info.unit.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" [{}]", info.unit)
+                    };
+                    let response = ui
+                        .selectable_label(self.picked == Some(s), info.name.clone())
+                        .on_hover_text(format!(
+                            "{}{unit}\ndouble click: add to the active pane",
+                            info.name
+                        ));
+                    if response.clicked() {
+                        self.picked = Some(s);
+                    }
+                    if response.double_clicked() {
+                        self.add_signal(s);
+                    }
+                }
+            });
+    }
+
+    /// An operating point: its values, a column per point.
+    fn point_table(&mut self, ui: &mut Ui) {
+        let plot = self.plot().clone();
+        egui::ScrollArea::both().show(ui, |ui| {
+            egui::Grid::new("operating point")
+                .striped(true)
+                .show(ui, |ui| {
+                    ui.strong("signal");
+                    for run in &plot.runs {
+                        ui.strong(if run.label.is_empty() {
+                            "value"
+                        } else {
+                            &run.label
+                        });
+                    }
+                    ui.end_row();
+                    for (s, info) in plot.signals.iter().enumerate() {
+                        ui.label(&info.name);
+                        for run in &plot.runs {
+                            ui.monospace(value_text(run.table.y(s)[0], &info.unit));
+                        }
+                        ui.end_row();
+                    }
+                });
+        });
+    }
+
+    fn panes_ui(&mut self, ui: &mut Ui) {
+        // The readout and messages at the bottom.
+        egui::Panel::bottom("wave readout").show(ui, |ui| {
+            let lines = self.readout();
+            if lines.is_empty() {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(
+                            "Keys over a pane: 1 and 2 place the cursors, F fits, Backspace goes \
+                         back, Delete removes the selected trace. Wheel: zoom x; Ctrl+wheel: \
+                         zoom y; drag: zoom box; right or middle drag: pan.",
+                        )
+                        .weak(),
+                    )
+                    .truncate(),
+                );
+            }
+            for line in lines {
+                ui.add(egui::Label::new(RichText::new(line).monospace()).extend());
+            }
+            if let Some(m) = &self.message {
+                ui.colored_label(ui.visuals().warn_fg_color, m);
+            }
+        });
+        let available = ui.available_rect_before_wrap();
+        let n = self.panes.len();
+        let legend_height = 22.0;
+        let pane_height = ((available.height() - BOTTOM_MARGIN) / n as f32).max(40.0);
+        self.plot_rects.clear();
+        let mut top = available.top();
+        for p in 0..n {
+            let legend = Rect::from_min_size(
+                Pos2::new(available.left() + LEFT_MARGIN, top),
+                Vec2::new(
+                    available.width() - LEFT_MARGIN - RIGHT_MARGIN,
+                    legend_height,
+                ),
+            );
+            let plot_rect = Rect::from_min_max(
+                Pos2::new(available.left() + LEFT_MARGIN, top + legend_height),
+                Pos2::new(available.right() - RIGHT_MARGIN, top + pane_height - 4.0),
+            );
+            self.plot_rects.push(plot_rect);
+            self.legend(ui, p, legend);
+            self.pane(ui, p, plot_rect, p + 1 == n);
+            top += pane_height;
+        }
+        if self.panes.iter().any(|p| p.auto_y) {
+            for p in 0..self.panes.len() {
+                if self.panes[p].auto_y {
+                    self.autoscale_pane(p);
+                }
+            }
+        }
+        ui.advance_cursor_after_rect(available);
+    }
+
+    fn legend(&mut self, ui: &mut Ui, p: usize, rect: Rect) {
+        let colors = palette(ui);
+        let text = ui.visuals().text_color();
+        let mut remove = None;
+        let mut select = None;
+        let active = p == self.active;
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+        {
+            child.horizontal(|ui| {
+                if self.panes.len() > 1
+                    && ui
+                        .selectable_label(active, format!("pane {}", p + 1))
+                        .on_hover_text("new traces go to the active pane")
+                        .clicked()
+                {
+                    self.active = p;
+                }
+                for (t, trace) in self.panes[p].traces.iter().enumerate() {
+                    let color = colors[trace.slot];
+                    let (swatch, _) = ui.allocate_exact_size(Vec2::new(18.0, 12.0), Sense::hover());
+                    ui.painter().line_segment(
+                        [swatch.left_center(), swatch.right_center()],
+                        Stroke::new(3.0, color),
+                    );
+                    let info = &self.waves.plots[self.plot].signals[trace.signal];
+                    let name = info.name.clone();
+                    // A live run's newest value beside the name.
+                    let shown = match self.newest(&name).filter(|_| self.live) {
+                        Some(v) => format!("{name} = {}", value_text(v, &info.unit)),
+                        None => name.clone(),
+                    };
+                    let selected = self.selected == Some((p, t));
+                    let id = ui.scope_id().with(("trace", p, t));
+                    let response = ui
+                        .dnd_drag_source(id, (p, t), |ui| {
+                            ui.selectable_label(selected, RichText::new(&shown).color(text))
+                        })
+                        .inner;
+                    if response.clicked() {
+                        select = Some(t);
+                    }
+                    if ui
+                        .small_button("×")
+                        .on_hover_text(format!("remove {name}"))
+                        .clicked()
+                    {
+                        remove = Some(t);
+                    }
+                }
+                if self.panes[p].traces.is_empty() {
+                    ui.label(RichText::new("empty pane: pick a signal on the left").weak());
+                }
+            });
+        }
+        if let Some(t) = select {
+            self.select_trace(p, t);
+        }
+        if let Some(t) = remove {
+            self.remove_trace(p, t);
+        }
+    }
+
+    /// The screen position of `(x, y)` in `rect` on the y axis `axis`.
+    fn screen(&self, rect: Rect, axis: &Scale, x: f64, y: f64) -> Option<Pos2> {
+        let fx = self.x.fraction(x);
+        let fy = axis.fraction(y);
+        if !(fx.is_finite() && fy.is_finite()) {
+            return None;
+        }
+        // Far outside: clamp, so the tessellator never sees enormous numbers.
+        let sx = rect.left() + (fx as f32).clamp(-4.0, 5.0) * rect.width();
+        let sy = rect.bottom() - (fy as f32).clamp(-4.0, 5.0) * rect.height();
+        Some(Pos2::new(sx, sy))
+    }
+
+    /// Whether a run has more points in view than `pixels` columns can show one by
+    /// one: then it is drawn by columns.
+    fn dense(&self, table: &Table, pixels: usize) -> bool {
+        let (lo, hi) = (self.x.lo.min(self.x.hi), self.x.lo.max(self.x.hi));
+        table.indices(lo, hi).len() > 2 * pixels
+    }
+
+    /// The edges of `pixels` columns across the view, for [`Table::edges`].
+    fn column_edges(&self, pixels: usize) -> Vec<f64> {
+        (0..=pixels)
+            .map(|c| self.x.value(c as f64 / pixels as f64))
+            .collect()
+    }
+
+    /// The points of one curve of one run in view, as lines: the points themselves (one
+    /// more on each side, so the line runs to the edges). A point without a place
+    /// (−∞ dB, ≤ 0 on a log axis) breaks the line.
+    ///
+    /// Each segment is cut (in f64, as fractions of the pane) to a box one pane wider
+    /// on every side: a point far outside never moves the visible part of the line.
+    fn polyline(&self, rect: Rect, axis: &Scale, table: &Table, column: usize) -> Vec<Vec<Pos2>> {
+        let (lo, hi) = (self.x.lo.min(self.x.hi), self.x.lo.max(self.x.hi));
+        let inside = table.indices(lo, hi);
+        let start = inside.start.saturating_sub(1);
+        let end = (inside.end + 1).min(table.len());
+        let x = table.x();
+        let y = table.y(column);
+        let place = |i: usize| {
+            let f = (self.x.fraction(x[i]), axis.fraction(y[i]));
+            (f.0.is_finite() && f.1.is_finite()).then_some(f)
+        };
+        let on_screen = |(fx, fy): (f64, f64)| {
+            Pos2::new(
+                rect.left() + fx as f32 * rect.width(),
+                rect.bottom() - fy as f32 * rect.height(),
+            )
+        };
+        if table.len() == 1 {
+            // One point: a dot, if it is near the view.
+            return place(0)
+                .and_then(|p| clip(p, p))
+                .map(|(p, ..)| vec![vec![on_screen(p)]])
+                .unwrap_or_default();
+        }
+        let mut lines: Vec<Vec<Pos2>> = Vec::new();
+        // Whether the last line ends at the previous point.
+        let mut open = false;
+        let mut previous = None;
+        for i in start..end {
+            let here = place(i);
+            open = match (previous, here) {
+                (Some(a), Some(b)) => match clip(a, b) {
+                    Some((p, q, cut_end)) => {
+                        // An open line ends inside the box, so this segment starts
+                        // there, uncut: it goes on from it.
+                        if !open {
+                            lines.push(vec![on_screen(p)]);
+                        }
+                        lines.last_mut().expect("pushed").push(on_screen(q));
+                        !cut_end
+                    }
+                    None => false,
+                },
+                _ => false,
+            };
+            previous = here;
+        }
+        lines
+    }
+
+    /// One curve of one dense run, a vertical band per pixel column (x, top, bottom in
+    /// screen points): from the column's lowest to its highest value, the line's values
+    /// at the column's edges included, so the bands join up. The GPU draws them as one
+    /// mesh of rectangles: no tessellation, four vertices each.
+    fn bands(
+        &self,
+        rect: Rect,
+        axis: &Scale,
+        table: &Table,
+        column: usize,
+        edges: &Edges,
+    ) -> Vec<[f32; 3]> {
+        let pixels = edges.columns();
+        let step = rect.width() / pixels as f32;
+        // Infinities (0 in dB, 0 on a log axis) to the far edge; NaN nowhere.
+        let to_y = |v: f64| {
+            let f = axis.fraction(v);
+            (!f.is_nan()).then(|| rect.bottom() - (f as f32).clamp(-4.0, 5.0) * rect.height())
+        };
+        let mut bands = Vec::with_capacity(pixels);
+        for c in 0..pixels {
+            // The column's extremes include the line's values at both its edges, so
+            // each band meets the one before: the line has no gaps.
+            let Some(e) = table.column(column, edges, c) else {
+                continue;
+            };
+            if let (Some(top), Some(bottom)) = (to_y(e.max), to_y(e.min)) {
+                let x = rect.left() + (c as f32 + 0.5) * step;
+                bands.push([x, top, bottom]);
+            }
+        }
+        bands
+    }
+
+    fn pane(&mut self, ui: &mut Ui, p: usize, rect: Rect, last: bool) {
+        let visuals = ui.visuals().clone();
+        let text = visuals.text_color();
+        let weak = visuals.weak_text_color();
+        let grid = weak.gamma_multiply(0.25);
+        let id = ui.scope_id().with(("wave pane", p));
+        let response = ui.interact(rect, id, Sense::click_and_drag());
+        let painter =
+            ui.painter_at(rect.expand2(Vec2::new(RIGHT_MARGIN + LEFT_MARGIN, BOTTOM_MARGIN)));
+        let clip = ui.painter_at(rect);
+        painter.rect_filled(rect, 0.0, visuals.extreme_bg_color);
+        let active_border = if p == self.active && self.panes.len() > 1 {
+            visuals.selection.stroke.color
+        } else {
+            weak.gamma_multiply(0.5)
+        };
+        painter.rect_stroke(
+            rect,
+            0.0,
+            Stroke::new(1.0, active_border),
+            egui::StrokeKind::Inside,
+        );
+        let font = FontId::proportional(11.0);
+        let plot = self.waves.plots[self.plot].clone_header();
+
+        // x grid, and its labels under the last pane.
+        let largest_x = self.x.lo.abs().max(self.x.hi.abs());
+        let log_ticks = if self.x.log {
+            scale::log_ticks(self.x.lo, self.x.hi)
+        } else {
+            Vec::new()
+        };
+        if !log_ticks.is_empty() {
+            for t in &log_ticks {
+                let sx = rect.left() + self.x.fraction(t.value) as f32 * rect.width();
+                let color = if t.major {
+                    grid
+                } else {
+                    grid.gamma_multiply(0.5)
+                };
+                painter.line_segment(
+                    [Pos2::new(sx, rect.top()), Pos2::new(sx, rect.bottom())],
+                    Stroke::new(1.0, color),
+                );
+                if last && t.major {
+                    painter.text(
+                        Pos2::new(sx, rect.bottom() + 3.0),
+                        Align2::CENTER_TOP,
+                        scale::engineering(t.value, &plot.axis.unit),
+                        font.clone(),
+                        weak,
+                    );
+                }
+            }
+        } else {
+            let count = (rect.width() / 110.0).max(2.0) as usize;
+            let (lo, hi) = (self.x.lo.min(self.x.hi), self.x.lo.max(self.x.hi));
+            // (On a log axis spanning less than two decades too: ticks evenly in value.)
+            let (ticks, step) = scale::linear_ticks(lo, hi, count);
+            for v in ticks {
+                let sx = rect.left() + self.x.fraction(v) as f32 * rect.width();
+                if !sx.is_finite() || sx < rect.left() - 1.0 || sx > rect.right() + 1.0 {
+                    continue;
+                }
+                painter.line_segment(
+                    [Pos2::new(sx, rect.top()), Pos2::new(sx, rect.bottom())],
+                    Stroke::new(1.0, grid),
+                );
+                if last {
+                    painter.text(
+                        Pos2::new(sx, rect.bottom() + 3.0),
+                        Align2::CENTER_TOP,
+                        scale::tick_label(v, step, largest_x, &plot.axis.unit),
+                        font.clone(),
+                        weak,
+                    );
+                }
+            }
+        }
+        if last {
+            painter.text(
+                rect.right_bottom() + Vec2::new(RIGHT_MARGIN - 4.0, 3.0),
+                Align2::RIGHT_TOP,
+                &plot.axis.name,
+                font.clone(),
+                weak,
+            );
+        }
+
+        // y grid from the left axis, labels on both sides.
+        let axes: Vec<Axis> = self.panes[p].axes.clone();
+        for (a, axis) in axes.iter().enumerate() {
+            let count = (rect.height() / 36.0).max(2.0) as usize;
+            let s = axis.scale;
+            let (lo, hi) = (s.lo.min(s.hi), s.lo.max(s.hi));
+            let decibel_like = axis.unit == "dB" || axis.unit == "°";
+            let largest = if decibel_like {
+                1.0
+            } else {
+                lo.abs().max(hi.abs())
+            };
+            let (ticks, step) = scale::linear_ticks(lo, hi, count);
+            let left = a == 0;
+            let ticks: Vec<(f64, String)> = if s.log && !scale::log_ticks(lo, hi).is_empty() {
+                scale::log_ticks(lo, hi)
+                    .into_iter()
+                    .filter(|t| t.major)
+                    .map(|t| (t.value, scale::engineering(t.value, &axis.unit)))
+                    .collect()
+            } else {
+                ticks
+                    .into_iter()
+                    .map(|v| (v, scale::tick_label(v, step, largest, &axis.unit)))
+                    .collect()
+            };
+            for (v, label) in ticks {
+                let sy = rect.bottom() - s.fraction(v) as f32 * rect.height();
+                if !sy.is_finite() || sy < rect.top() - 1.0 || sy > rect.bottom() + 1.0 {
+                    continue;
+                }
+                if left {
+                    painter.line_segment(
+                        [Pos2::new(rect.left(), sy), Pos2::new(rect.right(), sy)],
+                        Stroke::new(1.0, grid),
+                    );
+                    painter.text(
+                        Pos2::new(rect.left() - 4.0, sy),
+                        Align2::RIGHT_CENTER,
+                        label,
+                        font.clone(),
+                        weak,
+                    );
+                } else {
+                    painter.line_segment(
+                        [
+                            Pos2::new(rect.right(), sy),
+                            Pos2::new(rect.right() + 4.0, sy),
+                        ],
+                        Stroke::new(1.0, weak),
+                    );
+                    painter.text(
+                        Pos2::new(rect.right() + 6.0, sy),
+                        Align2::LEFT_CENTER,
+                        label,
+                        font.clone(),
+                        weak,
+                    );
+                }
+            }
+        }
+
+        // The traces.
+        let colors = palette(ui);
+        let pixels = ((rect.width() * ui.ctx().pixels_per_point()).ceil() as usize).max(1);
+        let runs = plot.runs;
+        let shown: Vec<usize> = (0..runs).filter(|&r| self.is_run_shown(r)).collect();
+        let traces = self.panes[p].traces.clone();
+        let mut shapes = Vec::new();
+        let mut mesh = egui::Mesh::default();
+        for &r in &shown {
+            let table = &self.waves.plots[self.plot].runs[r].table;
+            // Dense runs: where the column edges fall, found once for all the traces.
+            let edges = self
+                .dense(table, pixels)
+                .then(|| table.edges(&self.column_edges(pixels)));
+            for (t, trace) in traces.iter().enumerate() {
+                let base = colors[trace.slot];
+                let width = if self.selected == Some((p, t)) {
+                    3.0
+                } else {
+                    2.0
+                };
+                let color = run_color(base, text, r, runs);
+                for curve in self.curves(trace.signal) {
+                    let Some(axis) = axes.iter().find(|a| a.unit == curve.unit) else {
+                        continue;
+                    };
+                    if let Some(edges) = &edges {
+                        for [x, top, bottom] in
+                            self.bands(rect, &axis.scale, table, curve.column, edges)
+                        {
+                            // Dashed: every other 5 points left out.
+                            if curve.dashed && ((x - rect.left()) / 5.0) as i64 % 2 == 1 {
+                                continue;
+                            }
+                            let half = width / 2.0;
+                            let band = Rect::from_min_max(
+                                Pos2::new(x - half, top - half),
+                                Pos2::new(x + half, bottom + half),
+                            );
+                            mesh.add_colored_rect(band, color);
+                        }
+                        continue;
+                    }
+                    let stroke = Stroke::new(width, color);
+                    let lines = self.polyline(rect, &axis.scale, table, curve.column);
+                    for p in dots(&lines, rect.width()) {
+                        shapes.push(Shape::circle_filled(p, width + 1.0, color));
+                    }
+                    for line in lines {
+                        if line.len() == 1 {
+                            shapes.push(Shape::circle_filled(line[0], 4.0, color));
+                        } else if curve.dashed {
+                            shapes.extend(Shape::dashed_line(&line, stroke, 6.0, 4.0));
+                        } else {
+                            shapes.push(Shape::line(line, stroke));
+                        }
+                    }
+                }
+            }
+        }
+        if !mesh.is_empty() {
+            shapes.push(Shape::mesh(mesh));
+        }
+        clip.extend(shapes);
+
+        // The cursors: a line through every pane, a mark on their trace in theirs.
+        for (k, c) in self.cursors.iter().enumerate() {
+            let Some(c) = c else {
+                continue;
+            };
+            let sx = rect.left() + self.x.fraction(c.x) as f32 * rect.width();
+            if !sx.is_finite() {
+                continue;
+            }
+            let stroke = Stroke::new(1.0, text.gamma_multiply(0.8));
+            clip.extend(Shape::dashed_line(
+                &[Pos2::new(sx, rect.top()), Pos2::new(sx, rect.bottom())],
+                stroke,
+                4.0,
+                3.0,
+            ));
+            clip.text(
+                Pos2::new(sx + 3.0, rect.top() + 2.0),
+                Align2::LEFT_TOP,
+                format!("{}", k + 1),
+                font.clone(),
+                text,
+            );
+            if c.pane == p {
+                let table = &self.waves.plots[self.plot].runs[c.run].table;
+                for curve in self.curves(c.signal) {
+                    if let Some(axis) = axes.iter().find(|a| a.unit == curve.unit)
+                        && let Some(y) = table.value_entering(curve.column, c.x)
+                        && let Some(pos) = self.screen(rect, &axis.scale, c.x, y)
+                    {
+                        clip.circle_stroke(pos, 5.0, Stroke::new(2.0, text));
+                    }
+                }
+            }
+        }
+
+        // Zoom box while dragging.
+        if let Some(Drag::Zoom { pane, start }) = self.drag
+            && pane == p
+            && let Some(now) = response.interact_pointer_pos()
+        {
+            let r = Rect::from_two_pos(start, now);
+            clip.rect_filled(r, 0.0, visuals.selection.bg_fill.gamma_multiply(0.25));
+            clip.rect_stroke(
+                r,
+                0.0,
+                Stroke::new(1.0, visuals.selection.stroke.color),
+                egui::StrokeKind::Inside,
+            );
+        }
+
+        self.pane_input(ui, p, rect, &response);
+        self.hover(ui, p, rect, &response);
+
+        response.context_menu(|ui| {
+            if ui.button("Autoscale y").clicked() {
+                self.autoscale_y();
+                ui.close();
+            }
+            if ui.button("Fit everything (F)").clicked() {
+                self.fit();
+                ui.close();
+            }
+            let mut log_x = self.x.log;
+            if ui.checkbox(&mut log_x, "Logarithmic x").changed() {
+                self.set_log_x(log_x);
+                ui.close();
+            }
+            for a in 0..self.panes[p].axes.len() {
+                let side = if a == 0 { "left" } else { "right" };
+                let unit = self.panes[p].axes[a].unit.clone();
+                let mut log = self.panes[p].axes[a].scale.log;
+                if ui
+                    .checkbox(&mut log, format!("Logarithmic y ({side}, {unit})"))
+                    .changed()
+                {
+                    self.set_log_y(p, a, log);
+                    ui.close();
+                }
+            }
+            ui.separator();
+            if ui.button("Add pane").clicked() {
+                self.add_pane();
+                ui.close();
+            }
+            if ui
+                .add_enabled(self.panes.len() > 1, egui::Button::new("Remove this pane"))
+                .clicked()
+            {
+                self.remove_pane(p);
+                ui.close();
+            }
+        });
+
+        // A legend name dropped here moves its trace to this pane.
+        if let Some(payload) = response.dnd_release_payload::<(usize, usize)>() {
+            let (from, t) = *payload;
+            self.move_trace(from, t, p);
+        }
+    }
+
+    fn pane_input(&mut self, ui: &Ui, p: usize, rect: Rect, response: &egui::Response) {
+        let fraction_x = |pos: Pos2| f64::from((pos.x - rect.left()) / rect.width());
+        let fraction_y = |pos: Pos2| f64::from((rect.bottom() - pos.y) / rect.height());
+
+        // Wheel: zoom x about the pointer; Ctrl+wheel (egui's zoom): zoom y.
+        if let Some(pointer) = response.hover_pos() {
+            let (scroll, zoom, time) =
+                ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta(), i.time));
+            if (zoom - 1.0).abs() > 1e-4 {
+                if time - self.last_wheel > 0.5 {
+                    self.remember();
+                }
+                self.last_wheel = time;
+                self.panes[p].auto_y = false;
+                for axis in &mut self.panes[p].axes {
+                    axis.scale.zoom(fraction_y(pointer), f64::from(zoom));
+                }
+            } else if scroll.abs() > 0.0 {
+                if time - self.last_wheel > 0.5 {
+                    self.remember();
+                }
+                self.last_wheel = time;
+                self.x
+                    .zoom(fraction_x(pointer), f64::from((scroll / 400.0).exp()));
+            }
+        }
+
+        // A left drag: a zoom box, or a cursor moved.
+        // From where the button went down: by the time egui calls it a drag, the
+        // pointer has moved on.
+        if response.drag_started_by(PointerButton::Primary)
+            && let Some(start) = ui
+                .input(|i| i.pointer.press_origin())
+                .or(response.interact_pointer_pos())
+        {
+            let near = (0..2).find(|&k| {
+                self.cursors[k].is_some_and(|c| {
+                    let sx = rect.left() + self.x.fraction(c.x) as f32 * rect.width();
+                    (sx - start.x).abs() <= NEAR
+                })
+            });
+            self.drag = Some(match near {
+                Some(k) => Drag::Cursor(k),
+                None => Drag::Zoom { pane: p, start },
+            });
+        }
+        if response.drag_started_by(PointerButton::Secondary)
+            || response.drag_started_by(PointerButton::Middle)
+        {
+            self.remember();
+            self.drag = Some(Drag::Pan { pane: p });
+        }
+        match self.drag {
+            Some(Drag::Cursor(k)) if response.dragged_by(PointerButton::Primary) => {
+                if let Some(pos) = response.interact_pointer_pos()
+                    && let Some(c) = self.cursors[k]
+                {
+                    let x = self.x.value(fraction_x(pos));
+                    self.place_cursor(k, c.pane, c.signal, c.run, x);
+                }
+            }
+            Some(Drag::Pan { pane }) if pane == p => {
+                let d = response.drag_delta();
+                if d != Vec2::ZERO {
+                    self.x.pan(-f64::from(d.x / rect.width()));
+                    self.panes[p].auto_y = false;
+                    for axis in &mut self.panes[p].axes {
+                        axis.scale.pan(f64::from(d.y / rect.height()));
+                    }
+                }
+            }
+            _ => {}
+        }
+        if response.drag_stopped() {
+            if let Some(Drag::Zoom { pane, start }) = self.drag
+                && pane == p
+                && let Some(end) = ui
+                    .input(|i| i.pointer.latest_pos())
+                    .or(response.interact_pointer_pos())
+            {
+                let r = Rect::from_two_pos(start, end);
+                if r.width() > 5.0 {
+                    self.remember();
+                    let (a, b) = (
+                        self.x.value(fraction_x(r.left_top())),
+                        self.x.value(fraction_x(r.right_top())),
+                    );
+                    self.x.lo = a;
+                    self.x.hi = b;
+                    if r.height() > 5.0 {
+                        self.panes[p].auto_y = false;
+                        let (fa, fb) = (fraction_y(r.left_bottom()), fraction_y(r.left_top()));
+                        for axis in &mut self.panes[p].axes {
+                            let (lo, hi) = (axis.scale.value(fa), axis.scale.value(fb));
+                            axis.scale.lo = lo;
+                            axis.scale.hi = hi;
+                        }
+                    }
+                }
+            }
+            self.drag = None;
+        }
+
+        // A click: picks the trace under the pointer, or none.
+        if response.clicked()
+            && let Some(pos) = response.interact_pointer_pos()
+        {
+            self.active = p;
+            self.selected = self.nearest(p, rect, pos).map(|(t, _)| (p, t));
+        }
+    }
+
+    /// The trace (and run) whose line passes nearest to `pos` in pane `p`, within
+    /// [`NEAR`] points.
+    fn nearest(&self, p: usize, rect: Rect, pos: Pos2) -> Option<(usize, usize)> {
+        let half = f64::from(NEAR / rect.width());
+        let f = f64::from((pos.x - rect.left()) / rect.width());
+        let (a, b) = (self.x.value(f - half), self.x.value(f + half));
+        let (a, b) = (a.min(b), a.max(b));
+        let mut best: Option<(f32, usize, usize)> = None;
+        for (t, trace) in self.panes[p].traces.iter().enumerate() {
+            for curve in self.curves(trace.signal) {
+                let Some(axis) = self.panes[p].axes.iter().find(|x| x.unit == curve.unit) else {
+                    continue;
+                };
+                for (r, run) in self.plot().runs.iter().enumerate() {
+                    if !self.is_run_shown(r) {
+                        continue;
+                    }
+                    let Some(e) = run.table.extremes(curve.column, a, b) else {
+                        continue;
+                    };
+                    let to_y =
+                        |v: f64| rect.bottom() - axis.scale.fraction(v) as f32 * rect.height();
+                    let (top, bottom) = (to_y(e.max), to_y(e.min));
+                    let d = if pos.y < top {
+                        top - pos.y
+                    } else if pos.y > bottom {
+                        pos.y - bottom
+                    } else {
+                        0.0
+                    };
+                    if d.is_finite() && d <= NEAR && best.is_none_or(|(bd, _, _)| d < bd) {
+                        best = Some((d, t, r));
+                    }
+                }
+            }
+        }
+        best.map(|(_, t, r)| (t, r))
+    }
+
+    /// The crosshair, and a tooltip with the values of the pane's traces at the
+    /// pointer (naming the run nearest to it, for a stepped plot).
+    fn hover(&self, ui: &Ui, p: usize, rect: Rect, response: &egui::Response) {
+        let Some(pos) = response.hover_pos() else {
+            return;
+        };
+        if self.drag.is_some() || self.panes[p].traces.is_empty() || self.plot().runs.is_empty() {
+            return;
+        }
+        let weak = ui.visuals().weak_text_color();
+        ui.painter_at(rect).line_segment(
+            [
+                Pos2::new(pos.x, rect.top()),
+                Pos2::new(pos.x, rect.bottom()),
+            ],
+            Stroke::new(1.0, weak.gamma_multiply(0.5)),
+        );
+        let plot = self.plot();
+        let x = self
+            .x
+            .value(f64::from((pos.x - rect.left()) / rect.width()));
+        let nearest = self.nearest(p, rect, pos);
+        let mut lines = vec![value_text(x, &plot.axis.unit)];
+        for (t, trace) in self.panes[p].traces.iter().enumerate() {
+            let run = match nearest {
+                Some((nt, r)) if nt == t => r,
+                _ => self.shown_runs.iter().position(|&s| s).unwrap_or(0),
+            };
+            let table = &plot.runs[run].table;
+            let values: Vec<String> = self
+                .curves(trace.signal)
+                .iter()
+                .filter_map(|c| Some(value_text(table.value_entering(c.column, x)?, &c.unit)))
+                .collect();
+            if values.is_empty() {
+                continue;
+            }
+            let label = &plot.runs[run].label;
+            let run_text = if plot.runs.len() > 1 {
+                format!(" ({label})")
+            } else {
+                String::new()
+            };
+            lines.push(format!(
+                "{}{run_text}: {}",
+                plot.signals[trace.signal].name,
+                values.join(", ")
+            ));
+        }
+        response.clone().on_hover_ui_at_pointer(|ui| {
+            for line in &lines {
+                ui.monospace(line);
+            }
+        });
+    }
+}
+
+/// The parts of a plot the drawing needs that are cheap to copy.
+struct Header {
+    axis: super::load::SignalInfo,
+    runs: usize,
+}
+
+impl Plot {
+    fn clone_header(&self) -> Header {
+        Header {
+            axis: self.axis.clone(),
+            runs: self.runs.len(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::waves::load::{Run, SignalInfo};
+
+    /// A plot of `y = 2·t` volts and `i = t` amps from 0 to 1 ms (11 points).
+    fn ramp() -> Waves {
+        let x: Vec<f64> = (0..=10).map(|i| i as f64 * 1e-4).collect();
+        let v = x.iter().map(|t| 2.0 * t).collect();
+        let i = x.clone();
+        Waves {
+            source: "ramp".into(),
+            path: None,
+            plots: vec![Plot {
+                name: "Transient Analysis".into(),
+                kind: PlotKind::Transient,
+                axis: SignalInfo {
+                    name: "time".into(),
+                    unit: "s".into(),
+                },
+                log_axis: false,
+                signals: vec![
+                    SignalInfo {
+                        name: "V(a)".into(),
+                        unit: "V".into(),
+                    },
+                    SignalInfo {
+                        name: "I(R1)".into(),
+                        unit: "A".into(),
+                    },
+                    SignalInfo {
+                        name: "x".into(),
+                        unit: String::new(),
+                    },
+                ],
+                runs: vec![Run {
+                    label: String::new(),
+                    table: Table::new(x.clone(), vec![v, i, x]).unwrap(),
+                }],
+                problem: None,
+            }],
+        }
+    }
+
+    #[test]
+    fn cursors_read_the_line_and_its_differences() {
+        let mut v = Viewer::new(ramp());
+        v.add("v(a)").unwrap();
+        assert!(v.set_cursor(0, 0.25e-3));
+        assert!(v.set_cursor(1, 0.75e-3));
+        assert_eq!(
+            v.readout(),
+            [
+                "Cursor 1: V(a) at 250 µs = 500 µV",
+                "Cursor 2: V(a) at 750 µs = 1.5 mV",
+                "Δx = 500 µs   1/Δx = 2 kHz   Δy = 1 mV   Δy/Δx = 2 V/s",
+            ]
+        );
+        // Outside the line: held at its end.
+        v.set_cursor(1, 5.0);
+        assert_eq!(v.cursor_x(1), Some(1e-3));
+    }
+
+    #[test]
+    fn units_choose_the_axes_and_a_third_goes_elsewhere() {
+        let mut v = Viewer::new(ramp());
+        assert_eq!(v.add("V(a)").unwrap(), 0);
+        assert_eq!(v.add("I(R1)").unwrap(), 0);
+        assert_eq!(v.pane_units(0), ["V", "A"]);
+        // A third unit (none): a new pane.
+        assert_eq!(v.add("x").unwrap(), 1);
+        assert_eq!(v.pane_count(), 2);
+        assert!(v.message().unwrap().contains("two units"));
+        assert!(v.add("nope").is_err());
+        // Removing the current trace drops its axis.
+        v.remove_trace(0, 1);
+        assert_eq!(v.pane_units(0), ["V"]);
+    }
+
+    #[test]
+    fn colours_stay_with_their_trace() {
+        let mut v = Viewer::new(ramp());
+        v.add("V(a)").unwrap();
+        v.add("I(R1)").unwrap();
+        v.remove_trace(0, 0);
+        // I(R1) keeps slot 1; the next trace takes the free slot 0.
+        assert_eq!(v.panes[0].traces[0].slot, 1);
+        v.add("V(a)").unwrap();
+        assert_eq!(v.panes[0].traces[1].slot, 0);
+    }
+
+    #[test]
+    fn a_full_pane_sends_the_next_trace_to_a_new_one() {
+        let mut waves = ramp();
+        let plot = &mut waves.plots[0];
+        let x = plot.runs[0].table.x().to_vec();
+        plot.signals = (0..9)
+            .map(|k| SignalInfo {
+                name: format!("V(n{k})"),
+                unit: "V".into(),
+            })
+            .collect();
+        plot.runs[0].table = Table::new(x.clone(), vec![x; 9]).unwrap();
+        let mut v = Viewer::new(waves);
+        for k in 0..8 {
+            assert_eq!(v.add(&format!("V(n{k})")).unwrap(), 0);
+        }
+        assert_eq!(v.add("V(n8)").unwrap(), 1);
+        assert_eq!(v.trace_names(0).len(), MAX_TRACES);
+    }
+
+    #[test]
+    fn fit_zoom_and_back() {
+        let mut v = Viewer::new(ramp());
+        v.add("V(a)").unwrap();
+        let full = v.x_scale();
+        assert_eq!((full.lo, full.hi), (0.0, 1e-3));
+        // y fitted with a 5 % margin: 0 to 2 mV.
+        let y = v.y_scales(0)[0];
+        assert!(
+            (y.lo + 1e-4).abs() < 1e-15 && (y.hi - 2.1e-3).abs() < 1e-15,
+            "{y:?}"
+        );
+        v.set_x(2e-4, 4e-4);
+        assert_eq!((v.x_scale().lo, v.x_scale().hi), (2e-4, 4e-4));
+        v.back();
+        assert_eq!(v.x_scale(), full);
+        v.set_x(2e-4, 4e-4);
+        v.fit();
+        assert_eq!(v.x_scale(), full);
+    }
+
+    #[test]
+    fn decimated_columns_cover_each_columns_extremes() {
+        let x: Vec<f64> = (0..100_000).map(|i| i as f64).collect();
+        let y: Vec<f64> = (0..100_000)
+            .map(|i| if i == 50_123 { 9.0 } else { 0.0 })
+            .collect();
+        let table = Table::new(x, vec![y]).unwrap();
+        let mut v = Viewer::new(ramp());
+        v.x = Scale::linear(0.0, 99_999.0);
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(100.0, 100.0));
+        let axis = Scale::linear(0.0, 10.0);
+        assert!(v.dense(&table, 100));
+        let edges = table.edges(&v.column_edges(100));
+        let bands = v.bands(rect, &axis, &table, 0, &edges);
+        // A band per column, and the one-point spike reaches 90 % of the height, in
+        // its own column only (and the next, which the line leaves from it).
+        assert_eq!(bands.len(), 100);
+        let tall: Vec<usize> = (0..100).filter(|&c| bands[c][1] < 99.0).collect();
+        assert_eq!(tall, [50]);
+        assert!((bands[50][1] - 10.0).abs() < 1e-3, "{:?}", bands[50]);
+        assert_eq!(bands[50][2], 100.0);
+        assert!((bands[50][0] - 50.5).abs() < 1e-4);
+        // A drop across two columns: each band holds the line at its edges, so the
+        // two join (5 V to 2.5 V at the edge, then 2.5 V to 0 V).
+        let x: Vec<f64> = (0..1000).map(f64::from).collect();
+        let step: Vec<f64> = (0..1000).map(|i| if i < 500 { 5.0 } else { 0.0 }).collect();
+        let jump = Table::new(x, vec![step]).unwrap();
+        v.x = Scale::linear(0.0, 999.0);
+        let edges = jump.edges(&v.column_edges(100));
+        let bands = v.bands(rect, &axis, &jump, 0, &edges);
+        let c = bands.iter().position(|b| b[2] - b[1] > 10.0).unwrap();
+        assert_eq!((bands[c][1], bands[c][2]), (50.0, 75.0));
+        assert_eq!((bands[c + 1][1], bands[c + 1][2]), (75.0, 100.0));
+        // A rise the same way: 0 V to 2.5 V, then 2.5 V to 5 V.
+        let rise: Vec<f64> = (0..1000).map(|i| if i < 500 { 0.0 } else { 5.0 }).collect();
+        let x: Vec<f64> = (0..1000).map(f64::from).collect();
+        let up = Table::new(x, vec![rise]).unwrap();
+        let bands = v.bands(rect, &axis, &up, 0, &edges);
+        let c = bands.iter().position(|b| b[2] - b[1] > 10.0).unwrap();
+        assert_eq!((bands[c][1], bands[c][2]), (75.0, 100.0));
+        assert_eq!((bands[c + 1][1], bands[c + 1][2]), (50.0, 75.0));
+        // A jump at a column's edge (two points at x = 500, the edge of columns 49 and
+        // 50), up and down: neighbouring bands always meet, so the line has no gap.
+        let x: Vec<f64> = (0..=500).chain(500..1000).map(f64::from).collect();
+        v.x = Scale::linear(0.0, 1000.0);
+        let edges_at_500 = |t: &Table| t.edges(&v.column_edges(100));
+        for (a, b) in [(0.0, 5.0), (5.0, 0.0)] {
+            let y: Vec<f64> = (0..x.len()).map(|i| if i <= 500 { a } else { b }).collect();
+            let jump = Table::new(x.clone(), vec![y]).unwrap();
+            let bands = v.bands(rect, &axis, &jump, 0, &edges_at_500(&jump));
+            for w in bands.windows(2) {
+                let ([_, top0, bottom0], [_, top1, bottom1]) = (w[0], w[1]);
+                assert!(top1 <= bottom0 && top0 <= bottom1, "{a}->{b}: {w:?}");
+            }
+        }
+        // Zoomed in: the points themselves, one more on each side.
+        v.x = Scale::linear(100.0, 150.0);
+        assert!(!v.dense(&table, 100));
+        let lines = v.polyline(rect, &axis, &table, 0);
+        assert_eq!(lines[0].len(), 53);
+    }
+
+    #[test]
+    fn minus_infinity_breaks_the_line() {
+        let table = Table::new(
+            vec![0.0, 1.0, 2.0, 3.0],
+            vec![vec![1.0, f64::NEG_INFINITY, 1.0, 2.0]],
+        )
+        .unwrap();
+        let mut v = Viewer::new(ramp());
+        v.x = Scale::linear(0.0, 3.0);
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(100.0, 100.0));
+        let lines = v.polyline(rect, &Scale::linear(0.0, 3.0), &table, 0);
+        assert_eq!(lines.iter().map(Vec::len).collect::<Vec<_>>(), [2]);
+    }
+
+    /// The y (in screen points) where `line` crosses screen x `sx`.
+    fn y_at(line: &[Pos2], sx: f32) -> f32 {
+        let k = line
+            .windows(2)
+            .position(|w| w[0].x <= sx && sx <= w[1].x)
+            .unwrap();
+        let (a, b) = (line[k], line[k + 1]);
+        a.y + (b.y - a.y) * (sx - a.x) / (b.x - a.x)
+    }
+
+    #[test]
+    fn far_points_are_drawn_at_their_true_height() {
+        // Two points 1 ms apart, a view 10 µs wide: the line is cut where it leaves
+        // the view (in f64), never squeezed, so it crosses the edges at the true values.
+        let table = Table::new(vec![0.0, 1e-3], vec![vec![0.0, 1.0], vec![0.0, 10.0]]).unwrap();
+        let mut v = Viewer::new(ramp());
+        v.x = Scale::linear(0.10e-3, 0.11e-3);
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(100.0, 100.0));
+        let axis = Scale::linear(0.05, 1.15);
+        let to_y = |value: f64| 100.0 - ((value - 0.05) / 1.1 * 100.0) as f32;
+        for (column, gain) in [(0, 1.0), (1, 10.0)] {
+            let lines = v.polyline(rect, &axis, &table, column);
+            assert_eq!(lines.len(), 1, "{lines:?}");
+            assert!(
+                (y_at(&lines[0], 0.0) - to_y(0.10 * gain)).abs() < 1e-3,
+                "{lines:?}"
+            );
+            assert!(
+                (y_at(&lines[0], 100.0) - to_y(0.11 * gain)).abs() < 1e-3,
+                "{lines:?}"
+            );
+            // Cut to one pane beyond each side: no enormous numbers for the tessellator.
+            let inside = |v: f32| (-100.01..=200.01).contains(&v);
+            assert!(
+                lines[0].iter().all(|p| inside(p.x) && inside(p.y)),
+                "{lines:?}"
+            );
+        }
+        // A point far beyond, and a point far below: the visible part keeps its slope.
+        let steep = Table::new(vec![0.0, 1.0], vec![vec![-1e6, 1e6]]).unwrap();
+        v.x = Scale::linear(0.5 - 1e-6, 0.5 + 1e-6);
+        let axis = Scale::linear(-2.0, 2.0);
+        let lines = v.polyline(rect, &axis, &steep, 0);
+        assert_eq!(lines.len(), 1);
+        assert!((y_at(&lines[0], 0.0) - 100.0).abs() < 1e-2, "{lines:?}");
+        assert!(y_at(&lines[0], 100.0).abs() < 1e-2, "{lines:?}");
+    }
+
+    /// The ramp with a second run, ten times larger.
+    fn stepped() -> Waves {
+        let mut w = ramp();
+        let x: Vec<f64> = (0..=10).map(|i| i as f64 * 1e-4).collect();
+        let v = x.iter().map(|t| 20.0 * t).collect();
+        let i = x.iter().map(|t| 10.0 * t).collect();
+        let plot = &mut w.plots[0];
+        plot.runs[0].label = "run 1".into();
+        plot.runs.push(Run {
+            label: "run 2".into(),
+            table: Table::new(x.clone(), vec![v, i, x]).unwrap(),
+        });
+        w
+    }
+
+    #[test]
+    fn removing_a_pane_keeps_cursors_and_the_active_pane_on_their_panes() {
+        let mut v = Viewer::new(ramp());
+        v.add("V(a)").unwrap();
+        v.add_pane();
+        v.add("I(R1)").unwrap();
+        v.add_pane();
+        v.add("x").unwrap();
+        v.select_trace(2, 0);
+        assert!(v.set_cursor(0, 0.5e-3));
+        v.select_trace(1, 0);
+        v.remove_pane(0);
+        assert_eq!(v.pane_count(), 2);
+        assert_eq!(v.active_pane(), 0, "the I(R1) pane is still the active one");
+        assert_eq!(v.trace_names(0), ["I(R1)"]);
+        assert_eq!(v.cursors[0].map(|c| c.pane), Some(1));
+        assert_eq!(v.readout()[0], "Cursor 1: x at 500 µs = 500 µ");
+    }
+
+    #[test]
+    fn hidden_runs_leave_the_y_fit() {
+        let mut v = Viewer::new(stepped());
+        v.add("V(a)").unwrap();
+        assert!(v.y_scales(0)[0].hi > 0.02);
+        v.show_run(1, false);
+        v.autoscale_y();
+        let s = v.y_scales(0)[0];
+        assert!(s.hi > 0.002 && s.hi < 0.0025, "{s:?}");
+    }
+
+    #[test]
+    fn log_x_switches_on_and_off() {
+        let mut w = ramp();
+        let x: Vec<f64> = (0..=30).map(|i| 10f64.powf(f64::from(i) / 10.0)).collect();
+        let y = vec![1.0; x.len()];
+        w.plots[0].runs[0].table = Table::new(x, vec![y.clone(), y.clone(), y]).unwrap();
+        let mut v = Viewer::new(w);
+        v.fit();
+        assert!(!v.x_scale().log);
+        v.set_log_x(true);
+        assert!(v.x_scale().log);
+        v.set_log_x(false);
+        assert!(!v.x_scale().log);
+    }
+
+    #[test]
+    fn a_plot_without_runs_takes_no_traces() {
+        let mut w = ramp();
+        w.plots[0].runs.clear();
+        w.plots[0].problem = Some("the x axis goes back".into());
+        let mut v = Viewer::new(w);
+        assert!(v.add("V(a)").is_err() || v.trace_names(0).is_empty());
+        assert!(v.trace_names(0).is_empty());
+        assert!(
+            v.message().is_some_and(|m| m.contains("goes back")),
+            "{:?}",
+            v.message()
+        );
+    }
+
+    #[test]
+    fn log_y_with_nothing_in_view_keeps_its_scale() {
+        let mut v = Viewer::new(ramp());
+        v.add("V(a)").unwrap();
+        v.set_x(5.0, 6.0);
+        v.set_log_y(0, 0, true);
+        v.autoscale_y();
+        let s = v.y_scales(0)[0];
+        assert!(s.lo.is_finite() && s.hi.is_finite() && s.lo < s.hi, "{s:?}");
+        assert!(s.fraction(1e-3).is_finite(), "{s:?}");
+    }
+
+    #[test]
+    fn back_restores_each_axis_by_its_unit() {
+        let mut v = Viewer::new(ramp());
+        v.add("V(a)").unwrap();
+        v.add("I(R1)").unwrap();
+        assert_eq!(v.pane_units(0), ["V", "A"]);
+        let before = v.y_scales(0);
+        v.set_x(0.0, 0.5e-3);
+        v.remove_trace(0, 0);
+        v.add("V(a)").unwrap();
+        assert_eq!(v.pane_units(0), ["A", "V"]);
+        v.back();
+        assert_eq!(v.y_scales(0), [before[1], before[0]]);
+        // A pane added meanwhile keeps the older views.
+        v.set_x(0.0, 0.5e-3);
+        v.set_x(0.0, 0.25e-3);
+        v.add_pane();
+        v.back();
+        assert_eq!(v.x_scale().hi, 0.5e-3);
+        v.back();
+        assert_eq!(v.x_scale().hi, 1e-3);
+    }
+
+    #[test]
+    fn a_fit_that_changes_nothing_is_not_remembered() {
+        let mut v = Viewer::new(ramp());
+        v.add("V(a)").unwrap();
+        v.set_x(0.0, 0.5e-3);
+        v.fit();
+        let n = v.history.len();
+        v.fit();
+        v.autoscale_y();
+        v.set_x(v.x.lo, v.x.hi);
+        assert_eq!(v.history.len(), n);
+    }
+
+    #[test]
+    fn a_cursor_key_over_an_empty_pane_places_nothing() {
+        let mut v = Viewer::new(ramp());
+        v.add("V(a)").unwrap();
+        v.select_trace(0, 0);
+        v.add_pane();
+        assert!(!v.cursor_at_pane(0, 1, 0.5e-3));
+        assert_eq!(v.cursor_x(0), None);
+        assert!(v.cursor_at_pane(0, 0, 0.5e-3));
+        assert_eq!(v.cursors[0].map(|c| c.pane), Some(0));
+    }
+
+    #[test]
+    fn far_apart_points_get_dots() {
+        let table = Table::new(
+            (0..5).map(f64::from).collect(),
+            vec![vec![0.0, 1.0, 0.0, 1.0, 0.0]],
+        )
+        .unwrap();
+        let mut v = Viewer::new(ramp());
+        v.x = Scale::linear(0.0, 4.0);
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(100.0, 100.0));
+        let lines = v.polyline(rect, &Scale::linear(0.0, 1.0), &table, 0);
+        assert_eq!(dots(&lines, 100.0).len(), 5);
+        // 9 points across 100: about 11 apart, too close.
+        let close = Table::new((0..9).map(f64::from).collect(), vec![vec![0.5; 9]]).unwrap();
+        v.x = Scale::linear(0.0, 8.0);
+        let lines = v.polyline(rect, &Scale::linear(0.0, 1.0), &close, 0);
+        assert!(dots(&lines, 100.0).is_empty());
+    }
+
+    #[test]
+    fn run_colours_shade_towards_the_text() {
+        let base = Color32::from_rgb(0x33, 0x8c, 0xed);
+        assert_eq!(run_color(base, Color32::WHITE, 0, 1), base);
+        assert_eq!(run_color(base, Color32::WHITE, 0, 5), base);
+        assert_ne!(run_color(base, Color32::WHITE, 4, 5), base);
+    }
+}

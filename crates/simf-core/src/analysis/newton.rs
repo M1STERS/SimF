@@ -74,6 +74,7 @@ impl Simulator {
         let mut next = vec![0.0; x.len()];
         let mut iteration = start;
         for count in 1..=max_iterations {
+            self.check_stop()?;
             self.stats.newton_iterations += 1;
             let limited = self.load(x, point, iteration);
             // A nonlinear device can overflow far from the solution: that attempt has
@@ -173,9 +174,17 @@ impl Simulator {
     /// operating point finds the circuits that need it. A circuit that becomes badly
     /// scaled only later, at tiny time steps, is refined where Newton fails there
     /// (see the transient analysis).
-    fn check_scaling(&mut self, x: &mut [f64], point: &Point<'_>, analysis: &str) {
+    ///
+    /// A stop asked for during the second solve ends the analysis
+    /// ([`SimError::Stopped`]) rather than keep the first solution.
+    fn check_scaling(
+        &mut self,
+        x: &mut [f64],
+        point: &Point<'_>,
+        analysis: &str,
+    ) -> Result<(), SimError> {
         if self.badly_scaled {
-            return;
+            return Ok(());
         }
         let mut work = std::mem::take(&mut self.refinement);
         work.correction.resize(x.len(), 0.0);
@@ -184,18 +193,18 @@ impl Simulator {
             .residual(x, &mut work.correction, &mut work.scratch);
         self.refinement = work;
         if backward_error <= BADLY_SCALED {
-            return;
+            return Ok(());
         }
         self.badly_scaled = true;
         let plain = x.to_vec();
         let iterations = self.options.dc_max_iterations;
-        if self
-            .newton(x, point, iterations, Iteration::FromSolution, analysis)
-            .is_err()
-        {
+        match self.newton(x, point, iterations, Iteration::FromSolution, analysis) {
+            Ok(_) => {}
+            Err(SimError::Stopped) => return Err(SimError::Stopped),
             // The plain solution converged; keep it rather than fail.
-            x.copy_from_slice(&plain);
+            Err(_) => x.copy_from_slice(&plain),
         }
+        Ok(())
     }
 
     /// Whether every device's own currents have converged at the new iterate `x`.
@@ -229,7 +238,7 @@ impl Simulator {
             match result {
                 Ok(()) => {
                     self.last_dc_strategy = Some(strategy);
-                    self.check_scaling(x, point, analysis);
+                    self.check_scaling(x, point, analysis)?;
                     return Ok(());
                 }
                 Err(SimError::NoConvergence { .. }) => {}

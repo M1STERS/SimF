@@ -1,0 +1,69 @@
+# Red LED, 5 mm: a diode whose forward curve is fitted to a datasheet's.
+#
+# Source: Vishay Semiconductors, "TLHR540., TLHY540. - High Efficiency LED, 5 mm Tinted
+# Diffused Package", document 83012, rev. 2.7, 25-Jan-2024 (TLHR5400, red, GaAsP on
+# GaP; see datasheets.md). The model is SimF's own: IS, N and RS are a least-squares fit
+# of V = N·Vt·ln(I/IS) + I·RS to Fig. 5 ("Forward Current vs. Forward Voltage", p. 4),
+# read by eye from the plot (±40 mV up to 10 mA, ±100 mV above), with Vt at 27 °C, the
+# temperature SimF's devices run at, so that a simulation gives the plotted curve:
+#
+#   IF (mA)          0.1    1      2      5      10     20     30     50
+#   VF read (V)      1.49   1.58   1.60   1.69   1.79   1.92   2.00   2.2
+#   VF model (V)     1.476  1.588  1.629  1.697  1.774  1.896  2.005  2.209
+#
+# Every point is within 2 % (at least 20 mV) of the reading. The plot is pulsed (10 µs,
+# duty 0.001), so it has no self-heating; the table's typical VF at 20 mA is 2.0 V
+# (3.0 V maximum), 0.08 V above the plot. Above the 30 mA rating the curve bends more
+# than one series resistance gives: it rises about 1 V from 30 to 100 mA, to about 3 V,
+# where the model gives 2.69 V.
+#
+# CJO is the table's typical junction capacitance (50 pF at 0 V, 1 MHz); VJ and M keep
+# SPICE's defaults. No breakdown is modeled: the datasheet gives only VR ≥ 6 V at
+# 10 µA, not a curve, so a reverse voltage gives only the saturation current.
+#
+# `irated` is the current at which the LED counts as fully lit (the datasheet's test
+# current, 20 mA; its rating is 30 mA). The simulation does not read it: it is for the
+# schematic editor's glowing LED, which `[glow]` sets up: the current into the anode,
+# averaged, lights it in red, fully at `irated`.
+#
+#   X1 anode cathode led
+
+format = 1
+
+[component]
+name = "led"
+description = "Red LED, 5 mm (fitted to the Vishay TLHR5400's forward curve)"
+pins = ["a", "k"]
+
+[parameters]
+irated = { default = "20m", unit = "A", min = 0, description = "Current at which it is fully lit (for the schematic editor; the simulation does not read it)" }
+
+[[diode]]
+name = "d"
+anode = "a"
+cathode = "k"
+model = { is = 6.66e-19, n = 1.747, rs = 9.06, cjo = "50p" }
+
+# Lit by the current into `a`, fully at `irated`, in the red of its light.
+[glow]
+pin = "a"
+full = "irated"
+color = "#e8231e"
+
+# A diode with two arrows of light, anode `a` above.
+[symbol]
+pins = [{ name = "a", at = [0, 0] }, { name = "k", at = [0, 4] }]
+lines = [
+  [[0, 0], [0, 1.5]],
+  [[-0.7, 2.5], [0.7, 2.5]],
+  [[0, 2.5], [0, 4]],
+  [[0.9, 1.6], [1.6, 0.9]],
+  [[0.9, 2.2], [1.6, 1.5]],
+]
+polygons = [
+  { points = [[-0.7, 1.5], [0.7, 1.5], [0, 2.5]], fill = true },
+  { points = [[1.6, 0.9], [1.48, 1.2], [1.3, 1.02]], fill = true },
+  { points = [[1.6, 1.5], [1.48, 1.8], [1.3, 1.62]], fill = true },
+]
+name = { at = [-0.9, 1.5], align = "right" }
+value = { at = [-0.9, 2.5], align = "right" }

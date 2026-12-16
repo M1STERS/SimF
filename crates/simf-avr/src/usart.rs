@@ -345,6 +345,23 @@ pub(crate) fn data_text(data: u16, bits: u32) -> String {
     }
 }
 
+/// What a "USART0 sent" event says: who sent it (the words before " USART0", such as
+/// `X1:chip` in a netlist's events; empty when nothing comes before) and the frame's
+/// data. `None` for any other event. The one reader of the texts `data_text` writes,
+/// kept beside it so that the two cannot drift apart.
+pub fn usart_sent(words: &str) -> Option<(&str, u16)> {
+    let (who, after) = match words.split_once(" USART0 sent 0x") {
+        Some(found) => found,
+        None => ("", words.strip_prefix("USART0 sent 0x")?),
+    };
+    let digits = after.split(|c: char| !c.is_ascii_hexdigit()).next()?;
+    if !(2..=3).contains(&digits.len()) {
+        return None;
+    }
+    let data = u16::from_str_radix(digits, 16).ok()?;
+    Some((who, data))
+}
+
 impl Usart {
     /// The data bits of a frame: 5 to 9 (Table 20-11; the reserved sizes are refused
     /// when written).
@@ -1367,6 +1384,39 @@ impl Usart {
     pub(crate) fn enter(&mut self, vector: usize) {
         if vector == USART_TX {
             self.tx.txc = false;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_sent_text_reads_back_as_its_data() {
+        for bits in 5..=9 {
+            for data in 0..(1u16 << bits) {
+                let words = format!("USART0 sent {}", data_text(data, bits));
+                assert_eq!(usart_sent(&words), Some(("", data)), "{words}");
+                let named = format!("X12:chip {words}");
+                assert_eq!(usart_sent(&named), Some(("X12:chip", data)), "{named}");
+            }
+        }
+    }
+
+    #[test]
+    fn other_events_are_not_sent_data() {
+        for words in [
+            "USART0 received 0x41 'A'",
+            "X1:chip USART0 received 0x41 'A'",
+            "X1:chip SPI master sent 0x3c, received 0xa5",
+            "USART0 sent 0x",
+            "USART0 sent 0x4",
+            "USART0 sent 0x1234",
+            "X1:chip USART0 frame error",
+            "",
+        ] {
+            assert_eq!(usart_sent(words), None, "{words}");
         }
     }
 }

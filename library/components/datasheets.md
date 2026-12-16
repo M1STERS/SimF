@@ -262,6 +262,29 @@ pins' drive, pull-ups and thresholds over the supply, the reset levels and times
 start-up times) are in `crates/simf-avr/src/electrical.rs`, each with its figure and
 page, and `fuses.rs`, each with its table.
 
+## The red LED
+
+Vishay's datasheet *TLHR540., TLHY540. - High Efficiency LED, 5 mm Tinted Diffused
+Package*, document 83012, rev. 2.7 (25-Jan-2024), at
+[vishay.com](https://www.vishay.com/docs/83012/tlhr540x_tlhy540x.pdf). File: `led.toml`,
+fitted to the red TLHR5400.
+
+| Value | Where |
+| --- | --- |
+| VF typ 2 V, max 3 V, at IF = 20 mA, 25 °C | p. 2, Optical and Electrical Characteristics, TLHR540. |
+| Cj typ 50 pF at VR = 0 V, 1 MHz | p. 2 |
+| VR ≥ 6 V at IR = 10 µA; IF max 30 mA (DC) | p. 2, Absolute Maximum Ratings and the red table |
+| The IF–VF curve, pulsed (10 µs, duty 0.001) | p. 4, Fig. 5 |
+
+SimF's model is a diode whose IS, N and RS are a least-squares fit of
+V = N·Vt·ln(I/IS) + I·RS to eight points read by eye from Fig. 5, from 0.1 to 50 mA
+(±40 mV up to 10 mA, ±100 mV above): IS = 6.66e-19 A, N = 1.747, RS = 9.06 Ω, with Vt at
+27 °C, the temperature SimF's devices run at, so that a simulation gives the plotted
+curve. Every point is within the tolerance fixed before the fit, 2 % of the reading (at
+least 20 mV); the largest difference is 28.5 mV at 2 mA. The table's typical VF at
+20 mA, 2.0 V, is 0.08 V above the plot's 1.92 V (the model gives 1.90 V). CJO is the
+table's 50 pF. No breakdown is modeled: the datasheet gives no reverse curve.
+
 ## Not shipped yet
 
 [CD74HC7266](https://www.ti.com/lit/ds/symlink/cd74hc7266.pdf) (quadruple 2-input XNOR,

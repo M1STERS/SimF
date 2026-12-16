@@ -1,0 +1,171 @@
+format = 1
+title = "Every symbol SimF ships: the elements, then the components"
+
+[simulation]
+command = ".op"
+directives = [
+    ".model QN NPN(BF=100)",
+    ".model QP PNP(BF=100)",
+    ".model MN NMOS(VTO=1 KP=1m)",
+    ".model MP PMOS(VTO=-1 KP=1m)",
+    ".model DX D",
+    ".model SX SW(VT=1 RON=1 ROFF=1Meg)",
+    ".model WX CSW(IT=1m RON=1 ROFF=1Meg)",
+]
+
+[[part]]
+name = "R1"
+element = "R"
+at = [0, 0]
+value = "1k"
+
+[[part]]
+name = "C1"
+element = "C"
+at = [8, 0]
+value = "1u"
+
+[[part]]
+name = "L1"
+element = "L"
+at = [16, 0]
+value = "1m"
+
+[[part]]
+name = "D1"
+element = "D"
+at = [24, 0]
+value = "DX"
+
+[[part]]
+name = "V1"
+element = "V"
+at = [32, 0]
+value = "5"
+
+[[part]]
+name = "I1"
+element = "I"
+at = [40, 0]
+value = "1m"
+
+[[part]]
+name = "B1"
+element = "B"
+at = [48, 0]
+value = "V=1"
+
+[[part]]
+name = "E1"
+element = "E"
+at = [4, 10]
+value = "2"
+
+[[part]]
+name = "G1"
+element = "G"
+at = [16, 10]
+value = "1m"
+
+[[part]]
+name = "F1"
+element = "F"
+at = [24, 10]
+value = "V1 2"
+
+[[part]]
+name = "H1"
+element = "H"
+at = [32, 10]
+value = "V1 100"
+
+[[part]]
+name = "S1"
+element = "S"
+at = [44, 10]
+value = "SX"
+
+[[part]]
+name = "W1"
+element = "W"
+at = [52, 10]
+value = "V1 WX"
+
+[[part]]
+name = "Q1"
+element = "Q"
+at = [0, 20]
+value = "QN"
+
+[[part]]
+name = "Q2"
+element = "Q"
+at = [10, 20]
+value = "QP"
+
+[[part]]
+name = "M1"
+element = "M"
+at = [20, 20]
+value = "MN"
+
+[[part]]
+name = "M2"
+element = "M"
+at = [30, 20]
+value = "MP"
+
+[[part]]
+name = "XPOT"
+component = "potentiometer"
+at = [0, 32]
+
+[[part]]
+name = "XLED"
+component = "led"
+at = [10, 32]
+
+[[part]]
+name = "XBTN"
+component = "push_button"
+at = [20, 32]
+
+[[part]]
+name = "XSW"
+component = "toggle_switch"
+at = [30, 32]
+
+[[part]]
+name = "XNTC"
+component = "ntc"
+at = [40, 32]
+
+[[part]]
+name = "XK1"
+component = "relay"
+at = [0, 42]
+
+[[part]]
+name = "XU2"
+component = "timer555"
+at = [14, 42]
+
+[[part]]
+name = "XU3"
+component = "74hc00"
+at = [28, 42]
+
+[[part]]
+name = "XU1"
+component = "atmega328p"
+at = [0, 56]
+parameters = { firmware = "pot_led/pot_led.ino" }
+
+[[part]]
+name = "XUNO"
+component = "arduino_uno"
+at = [16, 56]
+parameters = { firmware = "pot_led/pot_led.ino" }
+
+[[ground]]
+at = [44, 0]

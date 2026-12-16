@@ -21,7 +21,7 @@ pub enum SimError {
     #[error(
         "{} no DC path to ground: {}. Connect {} to the rest of the circuit, for example with a large resistor to ground",
         if nodes.len() == 1 { "node has" } else { "nodes have" },
-        nodes.join(", "),
+        nodes.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", "),
         if nodes.len() == 1 { "it" } else { "them" }
     )]
     FloatingNodes {
@@ -120,6 +120,20 @@ pub enum SimError {
     /// The transient analysis parameters are invalid.
     #[error("invalid transient analysis: {0}")]
     InvalidTransient(String),
+    /// An input could not be changed while a transient runs in pieces (see
+    /// [`Simulator::set_state`](crate::Simulator::set_state) and
+    /// [`Simulator::append_waveform`](crate::Simulator::append_waveform)).
+    #[error("cannot change `{what}` during the run: {reason}")]
+    LiveInput {
+        /// The state, parameter or source.
+        what: String,
+        /// Why not.
+        reason: String,
+    },
+
+    /// The run was asked to stop (see [`RunControl::stop`](crate::RunControl::stop)).
+    #[error("the run was stopped")]
+    Stopped,
 
     /// The time step needed to meet the accuracy target became too small.
     #[error(

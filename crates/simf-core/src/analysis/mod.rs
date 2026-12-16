@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Instant;
 
 use crate::events::FormulaScratch;
@@ -6,8 +7,8 @@ use crate::matrix::{MnaSystem, PatternBuilder};
 use crate::solver::{LinearSolver, SolverError};
 use crate::{
     AnalysisKind, Circuit, Dataset, DriverOutput, Event, Integration, Iteration, LoadContext, Mode,
-    NodeId, Segment, Settling, SetupContext, Signal, SignalKind, SimError, SimOptions, Slot,
-    Solution, Statistics, Subsystem, topology,
+    NodeId, RunControl, Segment, Settling, SetupContext, Signal, SignalKind, SimError, SimOptions,
+    Slot, Solution, Statistics, Subsystem, topology,
 };
 
 mod ac;
@@ -16,7 +17,7 @@ mod transient;
 
 pub use ac::{AcScale, AcSweep};
 pub use newton::DcStrategy;
-pub use transient::Transient;
+pub use transient::{Progress, Transient, TransientRun};
 
 /// Largest number of points a single DC sweep may have.
 const MAX_SWEEP_POINTS: usize = 10_000_000;
@@ -145,6 +146,13 @@ pub struct Simulator {
     states: Vec<f64>,
     /// The rules that fired in the last analysis.
     events: Vec<Event>,
+    /// While a transient runs in pieces, the events logged and not yet handed to the
+    /// run, in the order they were logged; `None` otherwise.
+    fresh_events: Option<Vec<Event>>,
+    /// The number of the analysis now running, or last run: each starts by raising it,
+    /// so that a [`TransientRun`](crate::TransientRun) can tell that another analysis
+    /// has started since it began.
+    analysis: u64,
     /// The subsystems' warnings, over every analysis, each once.
     warnings: Vec<String>,
     /// For evaluating the rules' formulas.
@@ -162,6 +170,8 @@ pub struct Simulator {
     /// Work space for the subsystems' output changes.
     changes: Vec<(usize, Segment)>,
     stats: Statistics,
+    /// The run's control, if a caller watches it.
+    control: Option<Arc<RunControl>>,
 }
 
 /// What the changes of subsystems' outputs did to their drivers, from least to most.
@@ -348,6 +358,8 @@ impl Simulator {
             badly_scaled: false,
             states,
             events: Vec::new(),
+            fresh_events: None,
+            analysis: 0,
             warnings: Vec::new(),
             formulas: FormulaScratch::default(),
             drivers,
@@ -356,7 +368,29 @@ impl Simulator {
             subsystem_signals,
             changes: Vec::new(),
             stats,
+            control: None,
         })
+    }
+
+    /// Lets `control` watch and stop the analyses this simulator runs from now on (see
+    /// [`RunControl`]); `None` removes it. Results do not depend on it.
+    pub fn set_control(&mut self, control: Option<Arc<RunControl>>) {
+        self.control = control;
+    }
+
+    /// The error that ends an analysis once its control was stopped.
+    fn check_stop(&self) -> Result<(), SimError> {
+        match &self.control {
+            Some(control) if control.is_stopped() => Err(SimError::Stopped),
+            _ => Ok(()),
+        }
+    }
+
+    /// Tells the control, if any, how far the analysis is (0 to 1).
+    fn report(&self, fraction: f64) {
+        if let Some(control) = &self.control {
+            control.set_fraction(fraction);
+        }
     }
 
     /// The work done so far, over every analysis this simulator ran.
@@ -371,7 +405,10 @@ impl Simulator {
 
     /// The rules that fired in the last analysis, in order. A DC solution lists those
     /// that changed the states while it settled (at time 0); a transient also lists
-    /// each crossing, at the time it was found.
+    /// each crossing, at the time it was found. A run begun with
+    /// [`Simulator::begin_transient`] gives its events with
+    /// [`TransientRun::take_events`](crate::TransientRun::take_events) instead, and
+    /// leaves this list empty.
     pub fn events(&self) -> &[Event] {
         &self.events
     }
@@ -403,10 +440,18 @@ impl Simulator {
     /// The states at their initial values, no events, and each subsystem reset, with
     /// its watches reading low.
     fn reset_analysis(&mut self) {
+        self.report(0.0);
         for (value, &(_, initial)) in self.states.iter_mut().zip(self.circuit.states()) {
             *value = initial;
         }
         self.events.clear();
+        self.fresh_events = None;
+        self.analysis += 1;
+        for device in self.circuit.devices_mut() {
+            if let Some(source) = device.as_source_mut() {
+                source.restore_waveform();
+            }
+        }
         self.settling = Settling::FromScratch;
         for k in 0..self.watch_values.len() {
             self.watch_values[k].fill(false);
@@ -537,13 +582,30 @@ impl Simulator {
     /// Logs the rules `fired` as events at `time`.
     fn log_events(&mut self, fired: &[usize], time: f64) {
         for &i in fired {
-            self.events.push(Event {
+            let event = Event {
                 time,
                 sweep: None,
                 what: self.circuit.rules()[i].name().to_string(),
-            });
+            };
+            self.log_event(event, false);
         }
         self.stats.events += fired.len() as u64;
+    }
+
+    /// Logs `event`: while a run begun with [`Simulator::begin_transient`] goes on,
+    /// into the events it has not given yet (and nowhere else, so that a long run's
+    /// memory stays the caller's to bound); otherwise into the analysis's list, at its
+    /// end, or with `in_time_order` after every event of its time or before (a part
+    /// may report an event dated before others already listed).
+    fn log_event(&mut self, event: Event, in_time_order: bool) {
+        if let Some(fresh) = self.fresh_events.as_mut() {
+            fresh.push(event);
+        } else if in_time_order {
+            let at = self.events.partition_point(|e| e.time <= event.time);
+            self.events.insert(at, event);
+        } else {
+            self.events.push(event);
+        }
     }
 
     /// Settles the states at the DC solution `x`: applies the rules whose triggers hold
@@ -710,6 +772,7 @@ impl Simulator {
             .device_index(&sweep.source)
             .ok_or_else(|| SimError::UnknownDevice(sweep.source.clone()))?;
         let values = sweep.values()?;
+        let count = values.len();
 
         let device = &mut self.circuit.devices_mut()[index];
         let name = device.name().to_string();
@@ -748,6 +811,7 @@ impl Simulator {
                 axis.values.push(value);
             }
             self.record(&x, &Point::DC, &mut dataset);
+            self.report((i + 1) as f64 / count as f64);
         }
         self.set_source_value(index, original);
         self.settling = Settling::FromScratch;

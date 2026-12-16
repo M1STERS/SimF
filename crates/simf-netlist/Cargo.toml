@@ -14,6 +14,7 @@ simf-core.workspace = true
 simf-devices.workspace = true
 simf-digital.workspace = true
 simf-expr.workspace = true
+simf-io.workspace = true
 simf-mcu.workspace = true
 rayon.workspace = true
 thiserror.workspace = true

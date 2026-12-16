@@ -157,6 +157,9 @@ r = { default = "10k", unit = "ohm", min = 0, max = 1e6, description = "Load" }
 | `unit` | no | Shown by `simf components`: `ohm`, `V`, `degC`... |
 | `min`, `max` | no | Plain numbers (`1e6`, not `"1Meg"`); every instance's value must be within them. |
 | `description` | no | Shown by `simf components`. |
+| `live` | no | `true` for a number that may change while the circuit runs, such as a potentiometer's position or a button being pressed (see below). |
+| `control` | no | For a live parameter: how the window's [live runs](gui-live.md#working-the-parts) work it. `"knob"` (the default: any value from `min` to `max`, which it needs), `"press"` (1 while held, 0 otherwise) or `"toggle"` (a click flips 0 and 1); `min` and `max` of the last two must allow 0 and 1. |
+| `file` | no | For a text parameter: `true` if it names a file, so that the window offers Browse… and Edit for it and rebuilds when the file is saved (`firmware`, `eeprom`). |
 
 Defaults are evaluated in file order and may use each other, in any order: a
 parameter defined in terms of itself is an error. A default may use the Monte Carlo
@@ -179,6 +182,21 @@ naming it: in a subcomponent's or an mcu's `parameters`, a value that is the nam
 text parameter gives that parameter its text (`parameters = { firmware = "firmware" }`).
 A file a text names is looked for next to the file that wrote the text: the netlist (or
 included file) of the `X` line, or the component file for a default.
+
+A **live parameter** (`live = true`) is one the user may change while the circuit
+runs, in the window's [live runs](gui-live.md): turning a knob, pressing a button;
+`control` says which.
+
+```toml
+[parameters]
+position = { default = 0.5, min = 0, max = 1, live = true }
+```
+
+`simf run` never changes it, so there it is an ordinary parameter. Because it can
+change during a run, only formulas that may read states may read it: a resistor's or
+source's `value`, a switch's `closed`, and the rules. Anything computed once when the
+run starts cannot: another parameter's default, a capacitance, a model, a
+subcomponent's parameters. A text parameter cannot be live.
 
 ### Parts
 
@@ -360,6 +378,68 @@ A flip-flop starts with Q low, or high if `start_high` is true. Active-low pins 
 falling edges are built in the file, with an `[[inv]]` whose `tpd` and `tt` are 0; the
 `74hc74` file is an example. A JK flip-flop is a D flip-flop whose D is an expression
 of J, K and its own state, `j & !state | !k & state` (the `74hc73` file).
+
+### `[symbol]`: how a schematic draws it
+
+```toml
+[symbol]
+pins = [{ name = "a", at = [0, 0] }, { name = "k", at = [0, 4] }]
+lines = [[[0, 0], [0, 1.5]], [[-0.7, 2.5], [0.7, 2.5]], [[0, 2.5], [0, 4]]]
+polygons = [{ points = [[-0.7, 1.5], [0.7, 1.5], [0, 2.5]], fill = true }]
+name = { at = [1.2, 1.5] }
+value = { at = [1.2, 2.5] }
+```
+
+The schematic editor draws a part with its file's `[symbol]`, and finds its pins
+there; without one it draws a box with the pins round it (see
+[Symbols](schematics.md#symbols)). The simulation ignores `[symbol]`.
+
+Coordinates are in grid units from the part's position, x to the right and y down,
+within ±1000. Pins are on grid points (whole numbers); the drawing may use fractions.
+
+| Key | What it is |
+| --- | --- |
+| `pins` | Every pin of the component, once, each `{ name, at = [x, y] }`, two never at the same point; `label` is what is written next to it when `pin_labels` is true (its name otherwise). |
+| `lines` | Lines through two points or more: `[[x, y], [x, y], ...]`. |
+| `polygons` | Closed outlines of three points or more, `{ points = [...] }`; `fill = true` fills them, and then they must be convex (split a concave shape into convex ones). |
+| `circles` | `{ center = [x, y], radius = r }`, `fill = true` to fill. |
+| `arcs` | `{ center, radius, from, to }`: from the angle `from` counter-clockwise to `to`, in degrees from the right, as seen on the sheet. |
+| `texts` | `{ at, text }`, with `size` (its height in grid units, 0.8) and `align` (`"left"`, `"center"`, the default, or `"right"`). Texts stay upright however the part is turned. |
+| `name`, `value` | Where the part's name and its value (a component's name) are written: `{ at = [x, y] }`, with `align` (`"left"` by default). |
+| `pin_labels` | Whether each pin's label is written inside, next to the pin (false). |
+
+The built-in elements' symbols are files of their own in `library/symbols`, with
+`format = 1` and a `[symbol]` table.
+
+### `[glow]` and `[serial]`: for a schematic editor
+
+Two tables tell the window's [live runs](gui-live.md) what a part is; the simulation
+ignores both.
+
+```toml
+[glow]
+pin = "a"
+full = "irated"
+color = "#e8231e"
+
+[serial]
+pin = "d0"
+r = "1k"
+```
+
+| Table | Key | What it is |
+| --- | --- | --- |
+| `[glow]` | `pin` | The pin whose current into the part lights it. |
+| | `full` | The current at which it is fully lit: the name of a number parameter whose default is a plain value above 0 (an instance may give another), or a value such as `"20m"`. |
+| | `color` | Its light's colour, `"#rrggbb"`. |
+| `[serial]` | `pin` | The pin a board's USB-serial line drives: the chip's receive pin. |
+| | `r` | The resistance between the line and the pin, a plain value above 0, such as `"1k"`. |
+
+A part with `[glow]` glows with the average current into its pin (see
+[Glowing LEDs](gui-live.md#glowing-leds)); every run of a schematic records that
+current. A part with `[serial]` gets a USB-serial line in a live run, which the
+[serial terminal](gui-live.md#serial-terminal) types into. Each key is required, a
+pin must be one of the component's, and any other key is an error.
 
 ## Formulas
 
@@ -905,7 +985,8 @@ voltage matches the equation to 1e-9.
 A linear track of `r` from `a` to `b`, with the wiper at `position`: 0 at `b`, 1 at
 `a`. Each half keeps at least `rmin` so that the ends of the travel are not a
 zero-ohm resistor. With `a` at V and `b` at ground the wiper is at position · V, to
-1e-9 (and within rmin/r at the ends).
+1e-9 (and within rmin/r at the ends). `position` is live: it can be turned while the
+circuit runs.
 
 ### `timer555`
 
@@ -938,3 +1019,58 @@ threshold: the armature's travel and contact bounce are not modelled.
 Checked: the pull-in time after a voltage step, −(L/R)·ln(1 − I_pull·R/V), and the
 drop-out time after release, both to 1e-5; and a coil-voltage sweep up then down
 switches at 9 V and at 1.2 V.
+
+### `led`: red LED
+
+`X1 a k led [irated=20m]`
+
+A 5 mm red LED: a diode whose IS, N and RS are fitted to the typical forward curve of
+Vishay's TLHR5400 (`datasheets.md` gives the document, the points read and the fit), with
+its typical 50 pF junction capacitance. From 0.1 to 50 mA its forward voltage is within
+2 % (at least 20 mV) of the curve read from the datasheet: the model gives 1.77 V at
+10 mA and 1.90 V at 20 mA, where the plot reads 1.79 V and 1.92 V. No reverse
+breakdown is modeled. `irated`, the datasheet's test current, is the current at which
+the window shows it fully lit (its `[glow]` table names it); the simulation does not
+read it.
+
+Checked: the forward voltage at the eight points read, and the reverse current at −5 V
+(`crates/simf-netlist/tests/new_parts.rs`).
+
+### `push_button` and `toggle_switch`
+
+`X1 a b push_button [pressed=0] [ron=100m] [roff=1T]`
+
+`X1 a b toggle_switch [on=0] [ron=100m] [roff=1T]`
+
+A contact between `a` and `b`: `ron` when pressed (or on), `roff` otherwise. The push
+button is normally open and closes while it is pressed; the toggle switch stays as it
+is set. `pressed` and `on` are live: they can be changed while the circuit runs, and
+the contact moves at that instant. Contact bounce is not modeled. The default `ron` is
+the contact resistance tactile switches' datasheets commonly give as their limit.
+
+Checked: open and closed, and pressed then released during a run.
+
+### `arduino_uno`: Arduino Uno board
+
+`X1 d0 … d13 a0 … a5 v5 gnd aref reset arduino_uno firmware=sketch.ino`
+
+An Arduino Uno: the [`atmega328p`](#atmega328p-microcontroller) at 16 MHz with the
+board's fuses (without its boot loader), its pins under the header's names, and an
+ideal 5 V source (`supply`) between `v5` (the 5V pin) and `gnd` standing for USB. D0–D7
+are PD0–PD7, D8–D13 PB0–PB5, A0–A5 PC0–PC5, and RESET is PC6 with the board's 10 kΩ
+pull-up to 5V; VCC and AVCC are on 5V and the crystal's pins are inside. Its parameters
+are the chip's `firmware`, `board`, `eeprom` and fuses (`lfuse=0xDF` starts the program
+about 1 ms after power-up instead of 65 ms). Wire `gnd` to ground, as any part's pin.
+
+Not modeled: the "L" LED on D13 and its buffer, the RX/TX and power LEDs, the
+USB-to-serial chip (USART0 is on D0 and D1; in a
+[live run](gui-live.md#serial-terminal) the window types into D0 through 1 kΩ, as its
+`[serial]` table says), the 3.3 V regulator, VIN and the barrel jack, and AVCC's
+filter.
+
+Checked: running the same programs, the board and the bare chip with its supply,
+pull-up and crystal pins written out give the same voltages on every header pin, bit
+for bit (`fade`, and `analog` reading A0); a test checks every header pin against the
+board's pinout; D0–D5 come back on D8–D13, each with a code of its own, through a
+program that copies port D to port B; and `examples/schematics/uno_pot_led.simf` runs
+from the command line, its LED's PWM duty following the potentiometer.

@@ -1,0 +1,46 @@
+format = 1
+title = "RC low-pass filter, 1 ms"
+
+[simulation]
+command = ".tran 0 5m"
+
+[[part]]
+name = "V1"
+element = "V"
+at = [0, 0]
+value = "PULSE(0 1 0 1u 1u 1 2)"
+
+[[part]]
+name = "R1"
+element = "R"
+at = [4, -4]
+rotation = 270
+value = "1k"
+
+[[part]]
+name = "C1"
+element = "C"
+at = [10, 0]
+value = "1u"
+
+[[wire]]
+from = [0, 0]
+to = [4, -4]
+
+[[wire]]
+from = [8, -4]
+to = [10, -4]
+
+[[wire]]
+from = [10, -4]
+to = [10, 0]
+
+[[label]]
+name = "out"
+at = [10, -2]
+
+[[ground]]
+at = [0, 4]
+
+[[ground]]
+at = [10, 4]

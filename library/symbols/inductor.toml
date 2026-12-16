@@ -1,0 +1,18 @@
+# Inductor (L): four turns between p and n.
+#
+# Drawn for SimF in the usual ANSI style. Grid units, y down; see
+# docs/src/schematics.md for the pin positions.
+
+format = 1
+
+[symbol]
+pins = [{ name = "p", at = [0, 0] }, { name = "n", at = [0, 4] }]
+lines = [[[0, 0], [0, 1]], [[0, 3], [0, 4]]]
+arcs = [
+  { center = [0, 1.25], radius = 0.25, from = 270, to = 90 },
+  { center = [0, 1.75], radius = 0.25, from = 270, to = 90 },
+  { center = [0, 2.25], radius = 0.25, from = 270, to = 90 },
+  { center = [0, 2.75], radius = 0.25, from = 270, to = 90 },
+]
+name = { at = [1.2, 1.5] }
+value = { at = [1.2, 2.5] }

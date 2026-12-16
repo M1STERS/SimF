@@ -44,6 +44,30 @@ fn prints_the_operating_point() {
 }
 
 #[test]
+fn records_pin_currents_on_request() {
+    let dir = scratch_dir("pin-current");
+    let netlist = write(
+        &dir,
+        "half.cir",
+        "half\n.subckt half in out\nR1 in out 1k\nR2 out 0 1k\n.ends\nV1 in 0 4\nX1 in out half\n.op\n",
+    );
+    let out = simf(&["run", "--pin-current", "x1.in", &netlist]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(stdout.contains("I(X1:in)"), "{stdout}");
+    assert!(stdout.contains("2 mA"), "{stdout}");
+    let out = simf(&["run", "--pin-current", "x1.q", &netlist]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(stderr.contains("`X1` has no pin `q`"), "{stderr}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn prints_statistics_on_request() {
     let dir = scratch_dir("stats");
     let netlist = write(
