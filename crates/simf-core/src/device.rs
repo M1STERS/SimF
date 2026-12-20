@@ -6,6 +6,7 @@ use num_complex::Complex64;
 
 use crate::elements::DigitalDriver;
 use crate::matrix::PatternBuilder;
+use crate::waveform::FunctionSettings;
 use crate::{Integration, NodeId, SignalKind, SimError};
 
 /// A reserved entry of the MNA matrix, handed out once during setup.
@@ -167,6 +168,16 @@ pub trait Device: fmt::Debug + Send + Sync {
         None
     }
 
+    /// The largest step, in seconds, a transient may take while this device is in the
+    /// circuit, for a stimulus that has no corners to stop at, such as a function
+    /// generator's sine (see [`Waveform::max_step`](crate::waveform::Waveform::max_step)).
+    /// The transient takes the smallest of its own and the devices' limits, at its
+    /// start and again after [`Simulator::retune`](crate::Simulator::retune). `None`,
+    /// the default, sets no limit.
+    fn max_step(&self) -> Option<f64> {
+        None
+    }
+
     /// Adds what the device's small-signal model has beyond the conductances `load`
     /// stamps at the operating point: its capacitances and inductances (the matrix `C`
     /// of `(G + jω·C)·x = b`) and, for a source with an AC value, its stimulus `b`.
@@ -199,8 +210,13 @@ pub trait IndependentSource {
     /// Adds points to its PWL waveform while a transient is at `now` (see
     /// [`PiecewiseLinear::append`](crate::waveform::PiecewiseLinear::append)).
     fn append_waveform(&mut self, now: f64, points: &[(f64, f64)]) -> Result<(), String>;
-    /// Takes back the points added with [`IndependentSource::append_waveform`]: each
-    /// analysis starts with the waveform the circuit was built with.
+    /// Sets its function generator to `settings` after `now` (see
+    /// [`Function::retune`](crate::waveform::Function::retune)). Returns whether
+    /// anything changed.
+    fn retune(&mut self, now: f64, settings: &FunctionSettings) -> Result<bool, String>;
+    /// Takes back the points added with [`IndependentSource::append_waveform`] and the
+    /// changes made with [`IndependentSource::retune`]: each analysis starts with the
+    /// waveform the circuit was built with.
     fn restore_waveform(&mut self);
 }
 

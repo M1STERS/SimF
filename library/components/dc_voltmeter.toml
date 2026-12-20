@@ -1,0 +1,61 @@
+# DC voltmeter: shows the voltage from `+` to `−`, V(+) − V(−), averaged.
+#
+# The reading is the mean over the last `window` of simulated time, as a handheld
+# meter's converter averages: a steady voltage reads as itself, and a PWM output reads
+# its average (5 V at 25 % duty reads 1.25 V). After a run it is the mean over the
+# `window` that ends at cursor 1, or at the end. A run shorter than `window` is
+# averaged over the whole run.
+#
+# Ideal by default: with `rin = 0` the meter puts nothing in the circuit, so the
+# circuit runs exactly as it would without it. With `rin` above 0 it is that
+# resistance across its pins, and loads the circuit as a real meter does (10 MΩ is a
+# common handheld's).
+#
+# The simulation ignores `[instrument]`: it is how a schematic editor knows what the
+# meter reads and where its display is.
+#
+#   X1 out 0 dc_voltmeter rin=10meg
+
+format = 1
+
+[component]
+name = "dc_voltmeter"
+description = "DC voltmeter: the mean voltage from + to − over a window"
+title = "DC voltmeter"
+category = "Instruments"
+prefix = "VM"
+pins = ["p", "n"]
+
+[parameters]
+window = { default = "100m", unit = "s", min = 1e-9, max = 10, description = "The time each reading is the mean over" }
+rin = { default = 0, unit = "ohm", min = 0, description = "Resistance across the meter; 0 is ideal (nothing in the circuit)" }
+
+[[resistor]]
+name = "r"
+between = ["p", "n"]
+value = "rin"
+when = "rin > 0"
+
+[instrument]
+kind = "voltmeter"
+mode = "dc"
+plus = "p"
+minus = "n"
+window = "window"
+display = [[1.5, 0.5], [6.5, 2.5]]
+
+# A box with a display; `+` on the left, `−` on the right.
+[symbol]
+pins = [{ name = "p", at = [0, 2] }, { name = "n", at = [8, 2] }]
+lines = [
+  [[0, 2], [1, 2]],
+  [[7, 2], [8, 2]],
+  [[1, 0], [7, 0], [7, 4], [1, 4], [1, 0]],
+]
+texts = [
+  { at = [1.5, 3.25], text = "+", align = "left" },
+  { at = [6.5, 3.25], text = "−", align = "right" },
+  { at = [4, 3.25], text = "V DC", align = "center", size = 0.7 },
+]
+name = { at = [4, -0.7], align = "center" }
+value = { at = [4, 4.7], align = "center" }

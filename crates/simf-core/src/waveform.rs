@@ -79,6 +79,347 @@ pub struct PiecewiseLinear {
     pub points: Vec<(f64, f64)>,
 }
 
+/// The shape of a function generator's output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shape {
+    /// `offset + amplitude/2 · sin(2πu)` at cycle position `u`.
+    Sine,
+    /// High from the start of each cycle, low from `duty` on, each edge taking `rise`.
+    Square,
+    /// Rising from its minimum at the start of each cycle to its maximum at
+    /// `symmetry`, then falling.
+    Triangle,
+}
+
+impl Shape {
+    /// The shape's name, in lower case: `sine`, `square` or `triangle`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Shape::Sine => "sine",
+            Shape::Square => "square",
+            Shape::Triangle => "triangle",
+        }
+    }
+}
+
+/// What a function generator is set to. Every value is kept whatever the shape, as a
+/// bench generator keeps its duty cycle while it makes a sine.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FunctionSettings {
+    /// The waveform.
+    pub shape: Shape,
+    /// In hertz.
+    pub frequency: f64,
+    /// Peak to peak, in volts or amperes, as bench generators show it.
+    pub amplitude: f64,
+    /// The middle of the wave, in volts or amperes.
+    pub offset: f64,
+    /// Square: the fraction of the period from the start of the rise to the start of
+    /// the fall, above 0 and below 1.
+    pub duty: f64,
+    /// Triangle: the fraction of the period spent rising, from 0 to 1.
+    pub symmetry: f64,
+    /// Square: the time each edge takes. An edge never takes longer than the high or
+    /// the low part of the period: it is cut to the shorter of the two.
+    pub rise: f64,
+}
+
+/// A sine is held to this many steps a period at least (see [`Waveform::max_step`]):
+/// the straight lines between its points then stay within 0.12 % of its amplitude.
+pub const SINE_STEPS_PER_PERIOD: f64 = 64.0;
+
+impl FunctionSettings {
+    /// Checks every value, returning a message that names the bad one.
+    pub fn validate(&self) -> Result<(), String> {
+        let f = self.frequency;
+        if !(f.is_finite() && f > 0.0) {
+            return Err(format!(
+                "the generator's frequency must be a positive number, got {f}"
+            ));
+        }
+        if !(self.amplitude.is_finite() && self.amplitude >= 0.0) {
+            return Err(format!(
+                "the generator's amplitude must be a number not below 0, got {}",
+                self.amplitude
+            ));
+        }
+        if !self.offset.is_finite() {
+            return Err(format!(
+                "the generator's offset must be a finite number, got {}",
+                self.offset
+            ));
+        }
+        if !(self.duty > 0.0 && self.duty < 1.0) {
+            return Err(format!(
+                "the square's duty cycle must be above 0 and below 1, got {}",
+                self.duty
+            ));
+        }
+        if !(0.0..=1.0).contains(&self.symmetry) {
+            return Err(format!(
+                "the triangle's symmetry must be from 0 to 1, got {}",
+                self.symmetry
+            ));
+        }
+        if !(self.rise.is_finite() && self.rise >= 0.0) {
+            return Err(format!(
+                "the square's edge time must be a number not below 0, got {}",
+                self.rise
+            ));
+        }
+        Ok(())
+    }
+
+    /// The SIN or PULSE these settings stand for, with its cycle starting at `start`.
+    fn shaped(&self, start: f64) -> Shaped {
+        let period = 1.0 / self.frequency;
+        let (low, high) = (
+            self.offset - self.amplitude / 2.0,
+            self.offset + self.amplitude / 2.0,
+        );
+        match self.shape {
+            Shape::Sine => Shaped::Sine(Sine {
+                offset: self.offset,
+                amplitude: self.amplitude / 2.0,
+                frequency: self.frequency,
+                delay: start,
+                damping: 0.0,
+                phase: 0.0,
+                cycles: None,
+            }),
+            Shape::Square => {
+                let high_time = self.duty * period;
+                let edge = self.rise.min(high_time).min(period - high_time);
+                Shaped::Pulse(Pulse {
+                    v1: low,
+                    v2: high,
+                    delay: start,
+                    rise: edge,
+                    fall: edge,
+                    width: high_time - edge,
+                    period,
+                    cycles: None,
+                })
+            }
+            Shape::Triangle => Shaped::Pulse(Pulse {
+                v1: low,
+                v2: high,
+                delay: start,
+                rise: self.symmetry * period,
+                fall: (1.0 - self.symmetry) * period,
+                width: 0.0,
+                period,
+                cycles: None,
+            }),
+        }
+    }
+}
+
+impl std::fmt::Display for FunctionSettings {
+    /// As a generator's display reads: `square 2 kHz 2 Vpp offset 0 V duty 50 %`.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} {} {} offset {}",
+            self.shape.name(),
+            engineering(self.frequency, "Hz"),
+            engineering(self.amplitude, "Vpp"),
+            engineering(self.offset, "V"),
+        )?;
+        match self.shape {
+            Shape::Sine => Ok(()),
+            Shape::Square => write!(f, " duty {} %", percent(self.duty)),
+            Shape::Triangle => write!(f, " symmetry {} %", percent(self.symmetry)),
+        }
+    }
+}
+
+/// A fraction as a percentage with up to 4 decimals, trailing zeros dropped.
+fn percent(fraction: f64) -> String {
+    let text = format!("{:.4}", fraction * 100.0);
+    text.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+/// A value with an SI prefix and 6 significant digits, `1.23457 kHz` (the rule the
+/// `simf` command line prints with).
+fn engineering(value: f64, unit: &str) -> String {
+    const PREFIXES: [&str; 9] = ["f", "p", "n", "µ", "m", "", "k", "M", "G"];
+    if value == 0.0 {
+        return format!("0 {unit}");
+    }
+    if !value.is_finite() {
+        return format!("{value} {unit}");
+    }
+    let mut exponent = ((value.abs().log10() / 3.0).floor() as i32 * 3).clamp(-15, 9);
+    loop {
+        let scaled = value / 10f64.powi(exponent);
+        let integer_digits = (scaled.abs().log10().floor() as i32 + 1).max(1);
+        let decimals = (6 - integer_digits).max(0) as usize;
+        let text = format!("{scaled:.decimals$}");
+        // Rounding can carry into a new group of three (999.9999 -> 1000.00).
+        if text
+            .trim_start_matches('-')
+            .split('.')
+            .next()
+            .is_some_and(|i| i.len() > 3)
+            && exponent < 9
+        {
+            exponent += 3;
+            continue;
+        }
+        let text = if text.contains('.') {
+            text.trim_end_matches('0').trim_end_matches('.')
+        } else {
+            &text
+        };
+        let prefix = PREFIXES[((exponent + 15) / 3) as usize];
+        return format!("{text} {prefix}{unit}");
+    }
+}
+
+/// The SIN or PULSE a stretch of a [`Function`] computes its values with.
+#[derive(Debug, Clone, PartialEq)]
+enum Shaped {
+    Sine(Sine),
+    Pulse(Pulse),
+}
+
+/// A stretch of a [`Function`]: its settings from `start` on.
+#[derive(Debug, Clone, PartialEq)]
+struct Stretch {
+    /// When the settings took effect: they apply after this time.
+    start: f64,
+    /// The cycle position reached at `start`, from 0 to 1.
+    phase: f64,
+    settings: FunctionSettings,
+    /// What the settings stand for, with its cycle starting `phase` periods before
+    /// `start`, so the cycle goes on from where it was.
+    shaped: Shaped,
+}
+
+impl Stretch {
+    fn new(start: f64, phase: f64, settings: FunctionSettings) -> Self {
+        let shaped = settings.shaped(start - phase / settings.frequency);
+        Self {
+            start,
+            phase,
+            settings,
+            shaped,
+        }
+    }
+
+    /// The cycle position at `time`, from 0 to 1.
+    fn phase_at(&self, time: f64) -> f64 {
+        let cycles = self.phase + self.settings.frequency * (time - self.start);
+        cycles - cycles.floor()
+    }
+}
+
+/// A function generator's output: a sine, square or triangle that can be retuned while
+/// a transient runs (see [`Function::retune`]), with its phase going on across each
+/// change, as a real generator's does.
+///
+/// A square and a triangle are the PULSE they stand for, and a sine the SIN, so their
+/// values are exactly those of SPICE's sources.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Function {
+    /// Never empty: the first starts at t = 0 with phase 0, each later one at a change.
+    stretches: Vec<Stretch>,
+}
+
+impl Function {
+    /// A generator set to `settings` from t = 0, starting its cycle there.
+    pub fn new(settings: FunctionSettings) -> Self {
+        Self {
+            stretches: vec![Stretch::new(0.0, 0.0, settings)],
+        }
+    }
+
+    /// The settings in force since the last change.
+    pub fn settings(&self) -> &FunctionSettings {
+        &self.last().settings
+    }
+
+    fn last(&self) -> &Stretch {
+        self.stretches.last().expect("a function has a stretch")
+    }
+
+    /// The stretch whose settings give the value at `time`: each applies after its
+    /// start, up to and including the next one's.
+    fn at(&self, time: f64) -> &Stretch {
+        let i = self.stretches.partition_point(|s| s.start < time);
+        &self.stretches[i.saturating_sub(1)]
+    }
+
+    /// The cycle position at `time`, from 0 to 1.
+    pub fn phase_at(&self, time: f64) -> f64 {
+        self.at(time).phase_at(time)
+    }
+
+    /// Sets the generator to `settings` after `now` (a transient's time): what is
+    /// already simulated does not change, and the cycle goes on from the position it
+    /// reached at `now`, so a new frequency or shape keeps the phase, and a new
+    /// amplitude or offset jumps just after `now`. A second change at the same time
+    /// replaces the first. Returns whether anything changed: settings equal to those
+    /// in force change nothing.
+    pub fn retune(&mut self, now: f64, settings: &FunctionSettings) -> Result<bool, String> {
+        if !now.is_finite() {
+            return Err(format!("the run's time must be a finite number, got {now}"));
+        }
+        let last = self.last();
+        if now < last.start {
+            return Err(format!(
+                "the run's time ({now} s) is before the generator's last change ({} s)",
+                last.start
+            ));
+        }
+        settings.validate()?;
+        if *settings == last.settings {
+            return Ok(false);
+        }
+        let stretch = if now == last.start {
+            let phase = last.phase;
+            self.stretches.pop();
+            Stretch::new(now, phase, settings.clone())
+        } else {
+            Stretch::new(now, last.phase_at(now), settings.clone())
+        };
+        self.stretches.push(stretch);
+        Ok(true)
+    }
+
+    fn value(&self, time: f64) -> f64 {
+        match &self.at(time).shaped {
+            Shaped::Sine(s) => s.value(time),
+            Shaped::Pulse(p) => p.value(time),
+        }
+    }
+
+    /// The first corner after `time`: a square's or a triangle's, or a change.
+    fn next_breakpoint(&self, time: f64) -> Option<f64> {
+        let i = self
+            .stretches
+            .partition_point(|s| s.start <= time)
+            .saturating_sub(1);
+        let change = self.stretches.get(i + 1).map(|s| s.start);
+        let corner = match &self.stretches[i].shaped {
+            Shaped::Sine(_) => None,
+            Shaped::Pulse(p) => p.next_breakpoint(time),
+        };
+        match (corner, change) {
+            (Some(c), Some(s)) => Some(c.min(s)),
+            (c, s) => c.or(s),
+        }
+    }
+
+    /// A sine's largest step: a [`SINE_STEPS_PER_PERIOD`]th of the period in force
+    /// at the end.
+    fn max_step(&self) -> Option<f64> {
+        let settings = self.settings();
+        (settings.shape == Shape::Sine).then(|| 1.0 / settings.frequency / SINE_STEPS_PER_PERIOD)
+    }
+}
+
 /// The time-dependent part of an independent source.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Waveform {
@@ -90,6 +431,8 @@ pub enum Waveform {
     Exponential(Exponential),
     /// `PWL(...)`
     PiecewiseLinear(PiecewiseLinear),
+    /// A function generator's output, which can be retuned during a run.
+    Function(Function),
 }
 
 /// The stimulus of an independent source in an AC analysis: `AC magnitude [phase]`.
@@ -140,6 +483,16 @@ impl SourceValue {
         match &mut self.waveform {
             Some(Waveform::PiecewiseLinear(w)) => w.append(now, points),
             _ => Err("it is not a source with a PWL waveform".into()),
+        }
+    }
+
+    /// Sets the source's function generator to `settings` after `now` (see
+    /// [`Function::retune`]). Returns whether anything changed. Any other waveform, or
+    /// none, is an error.
+    pub fn retune(&mut self, now: f64, settings: &FunctionSettings) -> Result<bool, String> {
+        match &mut self.waveform {
+            Some(Waveform::Function(f)) => f.retune(now, settings),
+            _ => Err("it is not a function generator's source".into()),
         }
     }
 
@@ -213,6 +566,17 @@ impl Waveform {
             Waveform::Sine(s) => s.value(time),
             Waveform::Exponential(e) => e.value(time),
             Waveform::PiecewiseLinear(w) => w.value(time),
+            Waveform::Function(f) => f.value(time),
+        }
+    }
+
+    /// The largest step a transient may take while this waveform drives a source: a
+    /// [`Function`] sine's (see [`SINE_STEPS_PER_PERIOD`]), which has no corners to
+    /// stop at. `None` for every other waveform.
+    pub fn max_step(&self) -> Option<f64> {
+        match self {
+            Waveform::Function(f) => f.max_step(),
+            _ => None,
         }
     }
 
@@ -228,6 +592,7 @@ impl Waveform {
             Waveform::PiecewiseLinear(w) => {
                 w.points.iter().map(|&(t, _)| t).find(|&t| after(t, time))
             }
+            Waveform::Function(f) => f.next_breakpoint(time),
         }
     }
 
@@ -308,6 +673,7 @@ impl Waveform {
                 }
                 Ok(())
             }
+            Waveform::Function(f) => f.stretches.iter().try_for_each(|s| s.settings.validate()),
         }
     }
 }
@@ -718,6 +1084,413 @@ mod tests {
                 .validate()
                 .is_err()
         );
+    }
+
+    fn settings(shape: Shape) -> FunctionSettings {
+        FunctionSettings {
+            shape,
+            frequency: 1e3,
+            amplitude: 2.0,
+            offset: 0.5,
+            duty: 0.5,
+            symmetry: 0.5,
+            rise: 10e-9,
+        }
+    }
+
+    fn function(settings: FunctionSettings) -> Waveform {
+        Waveform::Function(Function::new(settings))
+    }
+
+    /// 10,000 times over 5.3 periods of 1 kHz, none at t = 0.
+    fn grid() -> impl Iterator<Item = f64> {
+        (1..=10_000).map(|k| k as f64 * 5.3e-3 / 10_000.0)
+    }
+
+    #[test]
+    fn a_function_sine_is_the_sin_it_stands_for() {
+        let mut s = settings(Shape::Sine);
+        for (frequency, amplitude, offset) in [(1e3, 2.0, 0.5), (37.5, 0.3, -2.0), (1e6, 20.0, 0.0)]
+        {
+            s.frequency = frequency;
+            s.amplitude = amplitude;
+            s.offset = offset;
+            let sin = Waveform::Sine(Sine {
+                offset,
+                amplitude: amplitude / 2.0,
+                frequency,
+                delay: 0.0,
+                damping: 0.0,
+                phase: 0.0,
+                cycles: None,
+            });
+            let ours = function(s.clone());
+            for t in std::iter::once(0.0).chain(grid()) {
+                assert_eq!(ours.value(t), sin.value(t), "sine at {t}");
+            }
+            assert_eq!(breakpoints(&ours, 1.0), Vec::<f64>::new());
+        }
+    }
+
+    #[test]
+    fn a_function_square_is_the_pulse_it_stands_for() {
+        for (duty, rise) in [(0.5, 10e-9), (0.25, 0.0), (0.9, 20e-6), (0.01, 1e-6)] {
+            let mut s = settings(Shape::Square);
+            s.duty = duty;
+            s.rise = rise;
+            let period = 1.0 / s.frequency;
+            let pulse = Waveform::Pulse(Pulse {
+                v1: -0.5,
+                v2: 1.5,
+                delay: 0.0,
+                rise,
+                fall: rise,
+                width: duty * period - rise,
+                period,
+                cycles: None,
+            });
+            let ours = function(s);
+            for t in std::iter::once(0.0).chain(grid()) {
+                assert_eq!(
+                    ours.value(t),
+                    pulse.value(t),
+                    "duty {duty} rise {rise} at {t}"
+                );
+            }
+            assert_eq!(breakpoints(&ours, 5.3e-3), breakpoints(&pulse, 5.3e-3));
+        }
+    }
+
+    #[test]
+    fn a_function_triangle_is_the_pulse_it_stands_for() {
+        for symmetry in [0.5, 1.0, 0.0, 0.3] {
+            let mut s = settings(Shape::Triangle);
+            s.symmetry = symmetry;
+            let period = 1.0 / s.frequency;
+            let pulse = Waveform::Pulse(Pulse {
+                v1: -0.5,
+                v2: 1.5,
+                delay: 0.0,
+                rise: symmetry * period,
+                fall: (1.0 - symmetry) * period,
+                width: 0.0,
+                period,
+                cycles: None,
+            });
+            let ours = function(s);
+            for t in std::iter::once(0.0).chain(grid()) {
+                assert_eq!(ours.value(t), pulse.value(t), "symmetry {symmetry} at {t}");
+            }
+            assert_eq!(breakpoints(&ours, 5.3e-3), breakpoints(&pulse, 5.3e-3));
+        }
+    }
+
+    #[test]
+    fn a_squares_edges_are_never_longer_than_its_high_or_low_time() {
+        // 10 % duty at 1 MHz: 100 ns high, so a 1 µs edge is cut to 100 ns.
+        let mut s = settings(Shape::Square);
+        s.frequency = 1e6;
+        s.duty = 0.1;
+        s.rise = 1e-6;
+        let w = function(s);
+        close(w.value(50e-9), 0.5);
+        close(w.value(100e-9), 1.5);
+        close(w.value(150e-9), 0.5);
+        close(w.value(200e-9), -0.5);
+        close(w.value(1.05e-6), 0.5);
+    }
+
+    #[test]
+    fn a_frequency_change_keeps_the_value_and_the_cycle_goes_on() {
+        let s = settings(Shape::Sine);
+        let mut f = Function::new(s.clone());
+        // At its first peak, a quarter of a 1 ms period.
+        let now = 0.25e-3;
+        let before = f.value(now);
+        close(before, 1.5);
+        f.retune(
+            now,
+            &FunctionSettings {
+                frequency: 2e3,
+                ..s.clone()
+            },
+        )
+        .unwrap();
+        // The point at `now` keeps its value; just after it the wave is still at its
+        // peak, and goes on at 2 kHz from a quarter of its cycle.
+        assert_eq!(f.value(now), before);
+        assert!((f.value(now + 1e-9) - 1.5).abs() < 1e-6);
+        close(f.phase_at(now), 0.25);
+        close(f.value(now + 0.125e-3), 0.5);
+        close(f.value(now + 0.25e-3), -0.5);
+        close(f.value(now + 0.5e-3), 1.5);
+        // The past is as it was.
+        let untouched = Function::new(s);
+        for k in 0..=100 {
+            let t = now * k as f64 / 100.0;
+            assert_eq!(f.value(t), untouched.value(t));
+        }
+        // A square keeps its place in the cycle too: high a quarter in, so it falls
+        // at half its new period's cycle, a quarter of 0.5 ms later.
+        let mut sq = settings(Shape::Square);
+        sq.rise = 0.0;
+        let mut f = Function::new(sq.clone());
+        f.retune(
+            now,
+            &FunctionSettings {
+                frequency: 2e3,
+                ..sq
+            },
+        )
+        .unwrap();
+        close(f.next_breakpoint(now).unwrap(), now + 0.125e-3);
+        close(f.value(now + 0.1e-3), 1.5);
+        close(f.value(now + 0.2e-3), -0.5);
+        // Asked from before it, the change is the next corner when it comes before
+        // the old square's fall at 0.5 ms; a corner before a change comes first.
+        close(f.next_breakpoint(0.1e-3).unwrap(), now);
+        let mut later = Function::new(sq.clone());
+        later
+            .retune(
+                0.75e-3,
+                &FunctionSettings {
+                    frequency: 2e3,
+                    ..sq.clone()
+                },
+            )
+            .unwrap();
+        close(later.next_breakpoint(0.1e-3).unwrap(), 0.5e-3);
+    }
+
+    #[test]
+    fn an_amplitude_change_jumps_just_after_the_runs_time() {
+        let s = settings(Shape::Sine);
+        let mut f = Function::new(s.clone());
+        let now = 0.25e-3;
+        f.retune(
+            now,
+            &FunctionSettings {
+                amplitude: 4.0,
+                offset: 1.0,
+                ..s
+            },
+        )
+        .unwrap();
+        close(f.value(now), 1.5);
+        assert!((f.value(now + 1e-12) - 3.0).abs() < 1e-6);
+        // The change is a corner; asking from it gives the next one (none: a sine).
+        assert_eq!(breakpoints(&Waveform::Function(f.clone()), 1.0), vec![now]);
+        assert_eq!(f.next_breakpoint(now), None);
+    }
+
+    #[test]
+    fn changes_at_one_time_replace_each_other_and_cannot_go_back() {
+        let s = settings(Shape::Sine);
+        let mut f = Function::new(s.clone());
+        let now = 0.1e-3;
+        assert!(
+            f.retune(
+                now,
+                &FunctionSettings {
+                    frequency: 2e3,
+                    ..s.clone()
+                }
+            )
+            .unwrap()
+        );
+        assert!(
+            f.retune(
+                now,
+                &FunctionSettings {
+                    frequency: 3e3,
+                    ..s.clone()
+                }
+            )
+            .unwrap()
+        );
+        assert_eq!(f.settings().frequency, 3e3);
+        close(f.phase_at(now), 0.1);
+        let once = {
+            let mut g = Function::new(s.clone());
+            g.retune(
+                now,
+                &FunctionSettings {
+                    frequency: 3e3,
+                    ..s.clone()
+                },
+            )
+            .unwrap();
+            g
+        };
+        assert_eq!(f, once);
+        // The settings it already has change nothing.
+        assert!(
+            !f.retune(
+                0.2e-3,
+                &FunctionSettings {
+                    frequency: 3e3,
+                    ..s.clone()
+                }
+            )
+            .unwrap()
+        );
+        assert_eq!(f, once);
+        let back = f.retune(0.05e-3, &s).unwrap_err();
+        assert!(back.contains("before"), "{back}");
+        let bad = f
+            .retune(
+                0.2e-3,
+                &FunctionSettings {
+                    frequency: 0.0,
+                    ..s.clone()
+                },
+            )
+            .unwrap_err();
+        assert!(bad.contains("frequency"), "{bad}");
+        assert!(f.retune(f64::NAN, &s).unwrap_err().contains("time"));
+        assert_eq!(f, once);
+    }
+
+    #[test]
+    fn only_a_sine_limits_the_step() {
+        let s = settings(Shape::Sine);
+        assert_eq!(function(s.clone()).max_step(), Some(1e-3 / 64.0));
+        assert_eq!(function(settings(Shape::Square)).max_step(), None);
+        assert_eq!(function(settings(Shape::Triangle)).max_step(), None);
+        assert_eq!(Waveform::Pulse(pulse()).max_step(), None);
+        // The limit is the one of the settings in force at the end.
+        let mut f = Function::new(s.clone());
+        f.retune(
+            1e-3,
+            &FunctionSettings {
+                frequency: 10e3,
+                ..s.clone()
+            },
+        )
+        .unwrap();
+        assert_eq!(Waveform::Function(f.clone()).max_step(), Some(1e-4 / 64.0));
+        f.retune(
+            2e-3,
+            &FunctionSettings {
+                shape: Shape::Square,
+                ..s
+            },
+        )
+        .unwrap();
+        assert_eq!(Waveform::Function(f).max_step(), None);
+    }
+
+    #[test]
+    fn function_settings_read_as_a_generators_display() {
+        let mut s = settings(Shape::Square);
+        s.frequency = 2e3;
+        s.offset = 0.0;
+        assert_eq!(s.to_string(), "square 2 kHz 2 Vpp offset 0 V duty 50 %");
+        s.shape = Shape::Triangle;
+        s.symmetry = 1.0;
+        s.amplitude = 0.25;
+        s.frequency = 1234.5678;
+        assert_eq!(
+            s.to_string(),
+            "triangle 1.23457 kHz 250 mVpp offset 0 V symmetry 100 %"
+        );
+        s.shape = Shape::Sine;
+        s.frequency = 0.001;
+        s.offset = -1.5;
+        assert_eq!(s.to_string(), "sine 1 mHz 250 mVpp offset -1.5 V");
+    }
+
+    #[test]
+    fn function_settings_are_checked() {
+        let ok = settings(Shape::Square);
+        assert!(function(ok.clone()).validate().is_ok());
+        for (bad, word) in [
+            (
+                FunctionSettings {
+                    frequency: 0.0,
+                    ..ok.clone()
+                },
+                "frequency",
+            ),
+            (
+                FunctionSettings {
+                    frequency: f64::INFINITY,
+                    ..ok.clone()
+                },
+                "frequency",
+            ),
+            (
+                FunctionSettings {
+                    amplitude: -1.0,
+                    ..ok.clone()
+                },
+                "amplitude",
+            ),
+            (
+                FunctionSettings {
+                    offset: f64::NAN,
+                    ..ok.clone()
+                },
+                "offset",
+            ),
+            (
+                FunctionSettings {
+                    duty: 0.0,
+                    ..ok.clone()
+                },
+                "duty",
+            ),
+            (
+                FunctionSettings {
+                    duty: 1.0,
+                    ..ok.clone()
+                },
+                "duty",
+            ),
+            (
+                FunctionSettings {
+                    symmetry: 1.5,
+                    ..ok.clone()
+                },
+                "symmetry",
+            ),
+            (
+                FunctionSettings {
+                    rise: -1e-9,
+                    ..ok.clone()
+                },
+                "edge",
+            ),
+        ] {
+            let message = function(bad).validate().unwrap_err();
+            assert!(message.contains(word), "{message} lacks {word}");
+        }
+    }
+
+    #[test]
+    fn a_source_value_retunes_only_a_function() {
+        let s = settings(Shape::Sine);
+        let mut value = SourceValue::waveform(function(s.clone()));
+        assert!(
+            value
+                .retune(
+                    1e-3,
+                    &FunctionSettings {
+                        frequency: 5e3,
+                        ..s.clone()
+                    }
+                )
+                .unwrap()
+        );
+        let mut pwl = SourceValue::waveform(Waveform::PiecewiseLinear(PiecewiseLinear {
+            points: vec![(0.0, 1.0)],
+        }));
+        assert!(
+            pwl.retune(1e-3, &s)
+                .unwrap_err()
+                .contains("function generator")
+        );
+        assert!(SourceValue::dc(1.0).retune(1e-3, &s).is_err());
     }
 
     #[test]

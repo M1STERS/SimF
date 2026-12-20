@@ -33,6 +33,10 @@ pub struct SymbolPin {
     pub label: String,
     /// Where it is, in the symbol's grid (origin at the part's position).
     pub at: Point,
+    /// Whether it may be left connected to nothing without a warning: an
+    /// oscilloscope's channels, of which a circuit uses as many as it needs. Set where
+    /// [`Catalog::pins`] places a part's pins.
+    pub optional: bool,
 }
 
 /// A part's symbol: its pins and its drawing.
@@ -81,6 +85,7 @@ impl Symbol {
                 name: name.to_string(),
                 label: pin.label.clone(),
                 at: Point::new(pin.x, pin.y),
+                optional: false,
             });
         }
         Ok(Symbol::new(
@@ -158,6 +163,7 @@ pub fn box_symbol<S: AsRef<str>>(pins: &[S]) -> Symbol {
         name: name.as_ref().to_string(),
         label: name.as_ref().to_string(),
         at,
+        optional: false,
     };
     let (placed, (a, b)) = match pins {
         [] => (Vec::new(), (Point::new(-1, -1), Point::new(1, 1))),
@@ -390,9 +396,23 @@ impl Catalog {
         self.symbol(&part.kind)
     }
 
-    /// The pins of `part` and where they are on the sheet.
+    /// The pins of `part` and where they are on the sheet. An oscilloscope's channels are
+    /// [`SymbolPin::optional`].
     pub fn pins(&self, part: &Part) -> Result<Vec<SymbolPin>, String> {
         let symbol = self.symbol(&part.kind)?;
+        let channels = match &part.kind {
+            PartKind::Component(name) => self
+                .component(name)
+                .ok()
+                .and_then(|def| match def.instrument.as_ref().map(|i| &i.kind) {
+                    Some(simf_components::InstrumentKind::Oscilloscope { channels }) => {
+                        Some(channels.clone())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_default(),
+            PartKind::Element(_) => Vec::new(),
+        };
         Ok(symbol
             .pins
             .iter()
@@ -400,6 +420,7 @@ impl Catalog {
                 at: place(p.at, part.at, part.rotation, part.mirror),
                 name: p.name.clone(),
                 label: p.label.clone(),
+                optional: channels.iter().any(|c| c.eq_ignore_ascii_case(&p.name)),
             })
             .collect())
     }

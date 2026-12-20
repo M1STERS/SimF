@@ -1,0 +1,61 @@
+# AC voltmeter: shows the true RMS of the part of V(+) − V(−) that varies.
+#
+# The reading is taken over the last `window` of simulated time: the mean over the
+# window is taken away and the RMS of what is left is shown, as a handheld meter's AC
+# range does. A 1 V-amplitude sine reads 0.7071 V whatever its offset, and a steady
+# voltage reads 0. After a run it is the RMS over the `window` that ends at cursor 1,
+# or at the end. A run shorter than `window` is read over the whole run. Make
+# `window` a whole number of periods for a steady reading: the default 100 ms is 5
+# periods of 50 Hz and 6 of 60 Hz.
+#
+# Ideal by default: with `rin = 0` the meter puts nothing in the circuit. With `rin`
+# above 0 it is that resistance across its pins.
+#
+# The simulation ignores `[instrument]`: it is how a schematic editor knows what the
+# meter reads and where its display is.
+#
+#   X1 out 0 ac_voltmeter window=20m
+
+format = 1
+
+[component]
+name = "ac_voltmeter"
+description = "AC voltmeter: the RMS of the varying part of the voltage from + to −"
+title = "AC voltmeter"
+category = "Instruments"
+prefix = "VM"
+pins = ["p", "n"]
+
+[parameters]
+window = { default = "100m", unit = "s", min = 1e-9, max = 10, description = "The time each reading is taken over; a whole number of periods reads steadily" }
+rin = { default = 0, unit = "ohm", min = 0, description = "Resistance across the meter; 0 is ideal (nothing in the circuit)" }
+
+[[resistor]]
+name = "r"
+between = ["p", "n"]
+value = "rin"
+when = "rin > 0"
+
+[instrument]
+kind = "voltmeter"
+mode = "ac"
+plus = "p"
+minus = "n"
+window = "window"
+display = [[1.5, 0.5], [6.5, 2.5]]
+
+# A box with a display; `+` on the left, `−` on the right.
+[symbol]
+pins = [{ name = "p", at = [0, 2] }, { name = "n", at = [8, 2] }]
+lines = [
+  [[0, 2], [1, 2]],
+  [[7, 2], [8, 2]],
+  [[1, 0], [7, 0], [7, 4], [1, 4], [1, 0]],
+]
+texts = [
+  { at = [1.5, 3.25], text = "+", align = "left" },
+  { at = [6.5, 3.25], text = "−", align = "right" },
+  { at = [4, 3.25], text = "V AC", align = "center", size = 0.7 },
+]
+name = { at = [4, -0.7], align = "center" }
+value = { at = [4, 4.7], align = "center" }

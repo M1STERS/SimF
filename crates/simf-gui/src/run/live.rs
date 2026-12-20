@@ -1,6 +1,6 @@
 //! A live run: an open-ended transient on its own thread, paced to real time (ahead by
 //! at most one step, or [`MAX_LEAD`] after a slow stretch), which the window works while
-//! it runs (a knob turned, a button pressed, text typed into a serial line) and whose
+//! it runs (a knob turned, a button pressed, text typed into a serial line, a generator retuned) and whose
 //! points it takes as they come.
 //!
 //! The thread owns the simulator. The window sends it [`Command`]s; between the short
@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use simf_core::waveform::FunctionSettings;
 use simf_core::{Dataset, Event, Progress, SimError, Simulator, TransientRun};
 use simf_netlist::{
     AnalysisCommand, ElementKind, LiveParameter, Netlist, ParseError, RunError, prepare,
@@ -112,6 +113,14 @@ pub enum Command {
         source: String,
         /// What to send.
         bytes: Vec<u8>,
+    },
+    /// Sets a function generator's source to `settings` at the run's time, its phase
+    /// going on ([`Simulator::retune`]).
+    Retune {
+        /// The source's name (`X2:out`).
+        source: String,
+        /// What it makes from now on.
+        settings: FunctionSettings,
     },
     /// Holds the run where it is; real time spent paused does not count.
     Pause,
@@ -223,6 +232,8 @@ struct Shared {
     live: Vec<LiveParameter>,
     uarts: Vec<String>,
     notes: Vec<String>,
+    /// The simulator's warnings so far, such as a start from power-on.
+    warnings: Vec<String>,
     /// The `.tran` stop time, once the netlist is read.
     scale: Option<f64>,
 }
@@ -253,6 +264,7 @@ impl LiveJob {
             live: Vec::new(),
             uarts: Vec::new(),
             notes: Vec::new(),
+            warnings: Vec::new(),
             scale: None,
         }));
         let handle = {
@@ -307,6 +319,15 @@ impl LiveJob {
         })
     }
 
+    /// Sets the function generator's source `source` (`X2:out`) to `settings` at the
+    /// run's time.
+    pub fn retune(&self, source: &str, settings: &FunctionSettings) -> Result<(), String> {
+        self.send(Command::Retune {
+            source: source.to_string(),
+            settings: settings.clone(),
+        })
+    }
+
     /// Holds the run.
     pub fn pause(&self) -> Result<(), String> {
         self.send(Command::Pause)
@@ -357,6 +378,12 @@ impl LiveJob {
         lock(&self.shared).notes.clone()
     }
 
+    /// The simulator's warnings so far, in the order they came, each once: a start
+    /// from power-on, or what its parts warned of as it ran.
+    pub fn warnings(&self) -> Vec<String> {
+        lock(&self.shared).warnings.clone()
+    }
+
     /// The `.tran` stop time, which sets the run's time scale, once the netlist is read.
     pub fn time_scale(&self) -> Option<f64> {
         lock(&self.shared).scale
@@ -401,12 +428,14 @@ pub fn refusal(netlist: &Netlist) -> Option<String> {
         && matches!(netlist.analyses[0].command, AnalysisCommand::Tran(_));
     if !one_tran {
         return Some(
-            "Run live needs one .tran command (its stop time sets the time scale) and no other analysis"
+            "Play needs one .tran command (its stop time sets the time scale) and no other analysis"
                 .into(),
         );
     }
     if !netlist.steps.is_empty() {
-        return Some("A live run cannot have .step lines: it is one run".into());
+        return Some(
+            "Play cannot run .step lines: it is one run (Run for… or Run runs them)".into(),
+        );
     }
     None
 }
@@ -537,6 +566,7 @@ impl Worker<'_> {
             Ok(run) => run,
             Err(error) => return End::Failed(failed(error)),
         };
+        self.share_warnings(&sim);
         let mut pacer = Pacer::new(self.clock.seconds(), run.time());
         self.publish(&mut run, None, Vec::new());
         lock(self.shared).state = State::Running;
@@ -578,6 +608,7 @@ impl Worker<'_> {
             let began = Instant::now();
             let result = sim.advance(&mut run, until);
             let took = began.elapsed();
+            self.share_warnings(&sim);
             let speed = pacer.speed(self.clock.seconds(), run.time());
             self.publish(&mut run, speed, Vec::new());
             match result {
@@ -594,6 +625,15 @@ impl Worker<'_> {
                 piece /= 2.0;
             }
             piece = piece.clamp(1e-12, spec.tstop.max(1e-12));
+        }
+    }
+
+    /// Gives the window the simulator's warnings, if it has new ones.
+    fn share_warnings(&self, sim: &Simulator) {
+        let warnings = sim.warnings();
+        let mut shared = lock(self.shared);
+        if shared.warnings.len() != warnings.len() {
+            shared.warnings = warnings.to_vec();
         }
     }
 
@@ -643,6 +683,14 @@ impl Worker<'_> {
                         continue;
                     };
                     if let Err(error) = live.set(sim, run, value) {
+                        if run.is_finished() {
+                            return Next::Ended(error);
+                        }
+                        notices.push(error.to_string());
+                    }
+                }
+                Command::Retune { source, settings } => {
+                    if let Err(error) = sim.retune(run, &source, &settings) {
                         if run.is_finished() {
                             return Next::Ended(error);
                         }
@@ -874,6 +922,68 @@ mod tests {
         );
         assert_eq!(job.status().state, State::Running);
         job.finish();
+    }
+
+    #[test]
+    fn a_generator_retuned_during_the_run_goes_on_from_its_phase() {
+        let text = "gen\nX1 a 0 signal_generator frequency=1k amplitude=2\nR1 a 0 1k\n\
+                    .tran 0 10m\n";
+        let clock = manual();
+        let job = LiveJob::start(request(text, &[]), clock.clone());
+        until(&job, |s| s.state == State::Running);
+        clock.set(1.1e-3);
+        until(&job, |s| s.time >= 1.1e-3);
+        settle();
+        let at = job.status().time;
+        let mut settings = FunctionSettings {
+            shape: simf_core::waveform::Shape::Sine,
+            frequency: 2e3,
+            amplitude: 2.0,
+            offset: 0.0,
+            duty: 0.5,
+            symmetry: 0.5,
+            rise: 10e-9,
+        };
+        job.retune("x1:out", &settings).unwrap();
+        clock.set(3e-3);
+        until(&job, |s| s.time >= 3e-3);
+        let mut all = Output::default();
+        collect(&job, &mut all);
+        let (t, out) = (times(&all), signal(&all, "V(a)"));
+        // The output relay's 1 µΩ against the 1 kΩ load.
+        let tau = std::f64::consts::TAU;
+        for (&t, &v) in t.iter().zip(out) {
+            let cycle = if t <= at {
+                1e3 * t
+            } else {
+                1e3 * at + 2e3 * (t - at)
+            };
+            let want = (tau * cycle).sin();
+            assert!((v - want).abs() < 1e-6, "{v} at {t}: {want}");
+        }
+        assert!(
+            t.iter().filter(|&&t| t > at).count() > 2 * 64,
+            "the new step limit"
+        );
+        let event = all.events.iter().find(|e| e.what.contains("out")).unwrap();
+        assert_eq!(event.time, at);
+        assert_eq!(event.what, "X1:out = sine 2 kHz 2 Vpp offset 0 V");
+        // A source that is not a generator's, or settings it cannot make, are said, and
+        // the run goes on.
+        job.retune("x1:relay", &settings).unwrap();
+        settings.frequency = 0.0;
+        job.retune("x1:out", &settings).unwrap();
+        clock.set(4e-3);
+        until(&job, |s| s.time >= 4e-3);
+        settle();
+        let mut more = Output::default();
+        collect(&job, &mut more);
+        assert_eq!(more.notices.len(), 2, "{:?}", more.notices);
+        assert!(more.notices[1].contains("frequency"), "{:?}", more.notices);
+        assert_eq!(job.status().state, State::Running);
+        job.stop();
+        until(&job, |s| s.state == State::Ended);
+        assert!(job.retune("x1:out", &settings).is_err());
     }
 
     #[test]

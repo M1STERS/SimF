@@ -17,8 +17,10 @@ use toml::Spanned;
 
 use crate::ComponentError;
 use crate::def::{
-    BoolExpr, ComponentDef, Control, DigitalKind, Glow, LogicKeys, LogicTable, Origin, Parameter,
-    ParameterKind, Part, PartKind, Polarity, Rule, SerialLine, State, SubcomponentLines, Text,
+    BoolExpr, ComponentDef, Control, DigitalKind, GENERATOR_SHAPES, Generator, Glow, Instrument,
+    InstrumentKind, LogicKeys, LogicTable, Meter, MeterMode, Origin, Parameter, ParameterKind,
+    Part, PartKind, Polarity, Rule, SerialLine, State, SubcomponentLines, Text,
+    check_generator_value,
 };
 use crate::symbol::RawSymbol;
 
@@ -252,6 +254,8 @@ struct RawFile {
     #[serde(default)]
     current_source: Vec<Spanned<RawTwoTerminal>>,
     #[serde(default)]
+    generator: Vec<Spanned<RawGenerator>>,
+    #[serde(default)]
     switch: Vec<Spanned<RawSwitch>>,
     #[serde(default)]
     diode: Vec<Spanned<RawDiode>>,
@@ -297,6 +301,23 @@ struct RawFile {
     symbol: Option<Spanned<RawSymbol>>,
     glow: Option<Spanned<RawGlow>>,
     serial: Option<Spanned<RawSerial>>,
+    instrument: Option<Spanned<RawInstrument>>,
+}
+
+/// The `[instrument]` table.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawInstrument {
+    kind: Spanned<String>,
+    mode: Option<Spanned<String>>,
+    plus: Option<Spanned<String>>,
+    minus: Option<Spanned<String>>,
+    sense: Option<Spanned<String>>,
+    window: Option<Spanned<String>>,
+    channels: Option<Spanned<Vec<Spanned<String>>>>,
+    source: Option<Spanned<String>>,
+    output: Option<Spanned<String>>,
+    display: Spanned<[Spanned<[f64; 2]>; 2]>,
 }
 
 /// The `[serial]` table.
@@ -305,6 +326,8 @@ struct RawFile {
 struct RawSerial {
     pin: Spanned<String>,
     r: Spanned<String>,
+    #[serde(default)]
+    only_if_free: bool,
 }
 
 /// The `[glow]` table.
@@ -452,6 +475,11 @@ struct RawHeader {
     name: Spanned<String>,
     #[serde(default)]
     description: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    category: String,
+    prefix: Option<Spanned<String>>,
     pins: Names,
     nodes: Option<Names>,
 }
@@ -462,6 +490,22 @@ struct RawTwoTerminal {
     name: Spanned<String>,
     between: Names,
     value: Spanned<Raw>,
+    when: Option<Spanned<Raw>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawGenerator {
+    name: Spanned<String>,
+    between: Names,
+    shape: Spanned<String>,
+    frequency: Spanned<Raw>,
+    amplitude: Spanned<Raw>,
+    offset: Option<Spanned<Raw>>,
+    duty: Option<Spanned<Raw>>,
+    symmetry: Option<Spanned<Raw>>,
+    rise: Option<Spanned<Raw>>,
+    when: Option<Spanned<Raw>>,
 }
 
 #[derive(Deserialize)]
@@ -471,6 +515,7 @@ struct RawStorage {
     between: Names,
     value: Spanned<Raw>,
     ic: Option<Spanned<Raw>>,
+    when: Option<Spanned<Raw>>,
 }
 
 #[derive(Deserialize)]
@@ -481,6 +526,7 @@ struct RawSwitch {
     closed: Spanned<Raw>,
     ron: Option<Spanned<Raw>>,
     roff: Option<Spanned<Raw>>,
+    when: Option<Spanned<Raw>>,
 }
 
 #[derive(Deserialize)]
@@ -491,6 +537,7 @@ struct RawDiode {
     cathode: Spanned<String>,
     #[serde(default)]
     model: Entries<Raw>,
+    when: Option<Spanned<Raw>>,
 }
 
 #[derive(Deserialize)]
@@ -502,6 +549,7 @@ struct RawBjt {
     emitter: Spanned<String>,
     #[serde(default)]
     model: Entries<Raw>,
+    when: Option<Spanned<Raw>>,
 }
 
 #[derive(Deserialize)]
@@ -516,6 +564,7 @@ struct RawMosfet {
     w: Option<Spanned<Raw>>,
     #[serde(default)]
     model: Entries<Raw>,
+    when: Option<Spanned<Raw>>,
 }
 
 #[derive(Deserialize)]
@@ -525,6 +574,7 @@ struct RawSubcomponent {
     component: Spanned<String>,
     connect: Option<Spanned<Entries<String>>>,
     parameters: Option<Spanned<Entries<Raw>>>,
+    when: Option<Spanned<Raw>>,
 }
 
 #[derive(Deserialize)]
@@ -682,6 +732,12 @@ impl Reader<'_> {
         self.check_logic(&def)?;
         def.rules = self.rules(&raw.when, &def)?;
         self.check_formulas(&def)?;
+        self.check_generators(&def)?;
+        def.instrument = raw
+            .instrument
+            .as_ref()
+            .map(|instrument| self.instrument(instrument, &def))
+            .transpose()?;
         Ok(def)
     }
 
@@ -754,6 +810,27 @@ impl Reader<'_> {
         }
     }
 
+    /// The `prefix` key, trimmed: empty, or a letter, then letters, digits and `_`, not
+    /// ending in a digit (a number follows it in a part's name: `U` + `1`).
+    fn prefix(&self, prefix: &Spanned<String>) -> Result<String, ComponentError> {
+        let text = prefix.get_ref().trim();
+        let mut chars = text.chars();
+        let valid = text.is_empty()
+            || (chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+                && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+                && !text.ends_with(|c: char| c.is_ascii_digit()));
+        if valid {
+            Ok(text.to_string())
+        } else {
+            Err(self.at(
+                prefix,
+                format!(
+                    "`{text}` is not a valid prefix; use a letter, then letters, digits and `_`, not ending in a digit"
+                ),
+            ))
+        }
+    }
+
     fn header(&self, raw: &Spanned<RawHeader>) -> Result<ComponentDef, ComponentError> {
         let header = raw.get_ref();
         let name = self.component_name(&header.name)?;
@@ -793,6 +870,12 @@ impl Reader<'_> {
         Ok(ComponentDef {
             name,
             description: header.description.trim().to_string(),
+            title: header.title.trim().to_string(),
+            category: header.category.trim().to_string(),
+            prefix: match &header.prefix {
+                Some(p) => self.prefix(p)?,
+                None => String::new(),
+            },
             pins,
             nodes,
             parameters: Vec::new(),
@@ -803,6 +886,7 @@ impl Reader<'_> {
             symbol: None,
             glow: None,
             serial: None,
+            instrument: None,
             file: self.file.to_string(),
             origin: Origin::Text,
             name_line: self.line(header.name.span().start),
@@ -810,6 +894,35 @@ impl Reader<'_> {
     }
 
     /// The value `raw` as text. Booleans are allowed only where `booleans` says so.
+    /// A generator's `shape`: a shape's name, or the name of a text parameter that
+    /// holds one (checked when the circuit is built).
+    fn shape(
+        &self,
+        def: &ComponentDef,
+        raw: &Spanned<String>,
+        part: &str,
+    ) -> Result<Text, ComponentError> {
+        let line = self.line(raw.span().start);
+        let key = format!("the `shape` of {part}");
+        let text = raw.get_ref().trim().to_string();
+        let named = GENERATOR_SHAPES
+            .iter()
+            .any(|s| s.eq_ignore_ascii_case(&text));
+        if named || def.text_parameter(&text).is_some() {
+            return Ok(Text { text, line, key });
+        }
+        let message = match def.parameter(&text) {
+            Some(p) => format!(
+                "{key} names `{}`, a number parameter; it must be a shape or a text parameter",
+                p.name
+            ),
+            None => format!(
+                "{key} must be `sine`, `square` or `triangle`, or the name of a text parameter, not `{text}`"
+            ),
+        };
+        Err(self.error(line, message))
+    }
+
     fn text(
         &self,
         raw: &Spanned<Raw>,
@@ -1104,6 +1217,355 @@ impl Reader<'_> {
         Ok(Glow { pin, full, color })
     }
 
+    /// The `[instrument]` table, read once the pins, parameters, parts and symbol are.
+    fn instrument(
+        &self,
+        raw: &Spanned<RawInstrument>,
+        def: &ComponentDef,
+    ) -> Result<Instrument, ComponentError> {
+        let fail = |spanned_start: usize, message: String| {
+            self.error(self.line(spanned_start), format!("[instrument]: {message}"))
+        };
+        let table = raw.span().start;
+        let raw = raw.get_ref();
+        if def.symbol.is_none() {
+            return Err(fail(
+                table,
+                "an instrument needs a [symbol] to draw its display on".into(),
+            ));
+        }
+        let pin = |name: &Spanned<String>| -> Result<String, ComponentError> {
+            def.pins
+                .iter()
+                .find(|p| p.eq_ignore_ascii_case(name.get_ref()))
+                .cloned()
+                .ok_or_else(|| {
+                    fail(
+                        name.span().start,
+                        format!("the component has no pin `{}`", name.get_ref()),
+                    )
+                })
+        };
+        let not_a_scope = |reads: &str| -> Result<(), ComponentError> {
+            match &raw.channels {
+                Some(channels) => Err(fail(
+                    channels.span().start,
+                    format!("`channels` are an oscilloscope's; {reads}"),
+                )),
+                None => Ok(()),
+            }
+        };
+        let not_a_generator = |reads: &str| -> Result<(), ComponentError> {
+            let keys = [("source", &raw.source), ("output", &raw.output)];
+            match keys.iter().find(|(_, v)| v.is_some()) {
+                Some((key, Some(value))) => Err(fail(
+                    value.span().start,
+                    format!("`{key}` is a generator's; {reads}"),
+                )),
+                _ => Ok(()),
+            }
+        };
+        let kind = match raw.kind.get_ref().as_str() {
+            "voltmeter" => {
+                not_a_scope("a voltmeter reads between `plus` and `minus`")?;
+                not_a_generator("a voltmeter reads between `plus` and `minus`")?;
+                if let Some(sense) = &raw.sense {
+                    return Err(fail(
+                        sense.span().start,
+                        "`sense` is an ammeter's; a voltmeter reads between `plus` and `minus`"
+                            .into(),
+                    ));
+                }
+                let (Some(plus), Some(minus)) = (&raw.plus, &raw.minus) else {
+                    return Err(fail(
+                        table,
+                        "a voltmeter needs `plus` and `minus`, the pins it reads between".into(),
+                    ));
+                };
+                let (plus, minus_name) = (pin(plus)?, pin(minus)?);
+                if plus == minus_name {
+                    return Err(fail(
+                        minus.span().start,
+                        "`plus` and `minus` are the same pin".into(),
+                    ));
+                }
+                InstrumentKind::Voltmeter {
+                    plus,
+                    minus: minus_name,
+                    meter: self.meter(raw, def, table)?,
+                }
+            }
+            "ammeter" => {
+                not_a_scope("an ammeter reads its `sense`")?;
+                not_a_generator("an ammeter reads its `sense`")?;
+                if let Some(extra) = raw.plus.as_ref().or(raw.minus.as_ref()) {
+                    return Err(fail(
+                        extra.span().start,
+                        "`plus` and `minus` are a voltmeter's; an ammeter reads its `sense`".into(),
+                    ));
+                }
+                let Some(sense) = &raw.sense else {
+                    return Err(fail(
+                        table,
+                        "an ammeter needs `sense`, the [[voltage_source]] whose current it reads"
+                            .into(),
+                    ));
+                };
+                let wanted = "`sense` must name a [[voltage_source]] of the component, whose current the ammeter reads";
+                let part = def
+                    .parts
+                    .iter()
+                    .find(|p| p.name.eq_ignore_ascii_case(sense.get_ref()));
+                match part {
+                    None => {
+                        return Err(fail(
+                            sense.span().start,
+                            format!("{wanted}; there is no part `{}`", sense.get_ref()),
+                        ));
+                    }
+                    Some(part) if !matches!(part.kind, PartKind::VoltageSource { .. }) => {
+                        return Err(fail(
+                            sense.span().start,
+                            format!("{wanted}; `{}` is {}", part.name, part.kind.description()),
+                        ));
+                    }
+                    Some(part) if part.when.is_some() => {
+                        return Err(fail(
+                            sense.span().start,
+                            format!(
+                                "`sense` names `{}`, which has a `when`; the part an ammeter reads must always be built",
+                                part.name
+                            ),
+                        ));
+                    }
+                    Some(part) => InstrumentKind::Ammeter {
+                        sense: part.name.clone(),
+                        meter: self.meter(raw, def, table)?,
+                    },
+                }
+            }
+            "oscilloscope" => {
+                not_a_generator("an oscilloscope shows its `channels`")?;
+                let meter_keys = [
+                    ("mode", &raw.mode),
+                    ("window", &raw.window),
+                    ("plus", &raw.plus),
+                    ("minus", &raw.minus),
+                    ("sense", &raw.sense),
+                ];
+                if let Some((key, Some(value))) = meter_keys.iter().find(|(_, v)| v.is_some()) {
+                    return Err(fail(
+                        value.span().start,
+                        format!("`{key}` is a meter's; an oscilloscope shows its `channels`"),
+                    ));
+                }
+                let Some(listed) = &raw.channels else {
+                    return Err(fail(
+                        table,
+                        "an oscilloscope needs `channels`, the pins it shows (1 to 4)".into(),
+                    ));
+                };
+                let count = listed.get_ref().len();
+                if !(1..=4).contains(&count) {
+                    return Err(fail(
+                        listed.span().start,
+                        format!("an oscilloscope has 1 to 4 `channels`, not {count}"),
+                    ));
+                }
+                let mut channels: Vec<String> = Vec::new();
+                for name in listed.get_ref() {
+                    let channel = pin(name)?;
+                    if channels.contains(&channel) {
+                        return Err(fail(
+                            name.span().start,
+                            format!("`channels` names pin `{channel}` twice"),
+                        ));
+                    }
+                    channels.push(channel);
+                }
+                InstrumentKind::Oscilloscope { channels }
+            }
+            "generator" => {
+                let drives = "a generator drives its `source`";
+                not_a_scope(drives)?;
+                let meter_keys = [
+                    ("mode", &raw.mode),
+                    ("window", &raw.window),
+                    ("plus", &raw.plus),
+                    ("minus", &raw.minus),
+                    ("sense", &raw.sense),
+                ];
+                if let Some((key, Some(value))) = meter_keys.iter().find(|(_, v)| v.is_some()) {
+                    return Err(fail(
+                        value.span().start,
+                        format!("`{key}` is a meter's; {drives}"),
+                    ));
+                }
+                let Some(source) = &raw.source else {
+                    return Err(fail(
+                        table,
+                        "a generator needs `source`, the [[generator]] its panel drives".into(),
+                    ));
+                };
+                let wanted = "`source` must name a [[generator]] of the component";
+                let part = def
+                    .parts
+                    .iter()
+                    .find(|p| p.name.eq_ignore_ascii_case(source.get_ref()));
+                let source_name = match part {
+                    None => {
+                        return Err(fail(
+                            source.span().start,
+                            format!("{wanted}; there is no part `{}`", source.get_ref()),
+                        ));
+                    }
+                    Some(part) if !matches!(part.kind, PartKind::Generator(_)) => {
+                        return Err(fail(
+                            source.span().start,
+                            format!("{wanted}; `{}` is {}", part.name, part.kind.description()),
+                        ));
+                    }
+                    Some(part) if part.when.is_some() => {
+                        return Err(fail(
+                            source.span().start,
+                            format!(
+                                "`source` names `{}`, which has a `when`; the part a generator's panel drives must always be built",
+                                part.name
+                            ),
+                        ));
+                    }
+                    Some(part) => part.name.clone(),
+                };
+                let Some(output) = &raw.output else {
+                    return Err(fail(
+                        table,
+                        "a generator needs `output`, the live parameter its OUTPUT key turns on and off"
+                            .into(),
+                    ));
+                };
+                let wanted = "`output` must name a live parameter from 0 to 1, which OUTPUT flips";
+                let output_name = match def.parameter(output.get_ref()) {
+                    Some(p) if p.live && p.min == Some(0.0) && p.max == Some(1.0) => p.name.clone(),
+                    found => {
+                        let problem = match found {
+                            None => format!("there is no parameter `{}`", output.get_ref()),
+                            Some(p) if !p.live => format!("`{}` is not live", p.name),
+                            Some(p) => format!(
+                                "`{}` goes from {} to {}",
+                                p.name,
+                                p.min.map_or("any value".to_string(), |v| v.to_string()),
+                                p.max.map_or("any value".to_string(), |v| v.to_string()),
+                            ),
+                        };
+                        return Err(fail(output.span().start, format!("{wanted}; {problem}")));
+                    }
+                };
+                InstrumentKind::Generator {
+                    source: source_name,
+                    output: output_name,
+                }
+            }
+            other => {
+                return Err(fail(
+                    raw.kind.span().start,
+                    format!(
+                        "`kind` is \"voltmeter\", \"ammeter\", \"oscilloscope\" or \"generator\", not \"{other}\""
+                    ),
+                ));
+            }
+        };
+        let [first, second] = raw.display.get_ref();
+        let (a, b) = (self.point(first)?, self.point(second)?);
+        if !(b[0] > a[0] && b[1] > a[1]) {
+            return Err(fail(
+                raw.display.span().start,
+                "`display` is the box [[left, top], [right, bottom]], with right > left and bottom > top".into(),
+            ));
+        }
+        Ok(Instrument {
+            kind,
+            display: [a, b],
+        })
+    }
+
+    /// A meter's `mode` and `window`, read once its kind's keys are.
+    fn meter(
+        &self,
+        raw: &RawInstrument,
+        def: &ComponentDef,
+        table: usize,
+    ) -> Result<Meter, ComponentError> {
+        let fail = |spanned_start: usize, message: String| {
+            self.error(self.line(spanned_start), format!("[instrument]: {message}"))
+        };
+        let Some(mode) = &raw.mode else {
+            return Err(fail(table, "a meter needs `mode`, \"dc\" or \"ac\"".into()));
+        };
+        let mode = match mode.get_ref().as_str() {
+            "dc" => MeterMode::Dc,
+            "ac" => MeterMode::Ac,
+            other => {
+                return Err(fail(
+                    mode.span().start,
+                    format!("`mode` is \"dc\" or \"ac\", not \"{other}\""),
+                ));
+            }
+        };
+        let Some(window) = &raw.window else {
+            return Err(fail(
+                table,
+                "a meter needs `window`, the number parameter that holds the time each reading is taken over".into(),
+            ));
+        };
+        let window_at = window.span().start;
+        let raw_window = window;
+        let window = match def.parameter(raw_window.get_ref().trim()) {
+            Some(p) if p.kind == ParameterKind::Number => {
+                let default = p.default.as_ref().map(|d| d.text.as_str()).unwrap_or("");
+                match simf_expr::parse_value(default) {
+                    Some(value) if value > 0.0 => p.name.clone(),
+                    Some(_) => {
+                        return Err(fail(
+                            window_at,
+                            format!(
+                                "`window` names `{}`, whose default is {default}; the window must be above 0",
+                                p.name
+                            ),
+                        ));
+                    }
+                    None => {
+                        return Err(fail(
+                            window_at,
+                            format!(
+                                "`window` names `{}`, whose default is a formula; it must be a plain value, as a schematic editor reads it without the circuit",
+                                p.name
+                            ),
+                        ));
+                    }
+                }
+            }
+            Some(p) => {
+                return Err(fail(
+                    window_at,
+                    format!(
+                        "`window` names `{}`, a text parameter; it must name a number parameter, the time each reading is taken over",
+                        p.name
+                    ),
+                ));
+            }
+            None => {
+                return Err(fail(
+                    window_at,
+                    format!(
+                        "`window` must name a number parameter, the time each reading is taken over; the component has no parameter `{}`",
+                        raw_window.get_ref().trim()
+                    ),
+                ));
+            }
+        };
+        Ok(Meter { mode, window })
+    }
+
     /// The `[serial]` table, read once the pins are.
     fn serial(
         &self,
@@ -1127,6 +1589,7 @@ impl Reader<'_> {
             Some(value) if value > 0.0 => Ok(SerialLine {
                 pin,
                 r: r.to_string(),
+                only_if_free: raw.only_if_free,
             }),
             _ => Err(self.at(
                 &raw.r,
@@ -1229,6 +1692,7 @@ impl Reader<'_> {
         let mut add = |start: usize,
                        name: &Spanned<String>,
                        kind: PartKind,
+                       when: Option<Text>,
                        lines: SubcomponentLines|
          -> Result<(), ComponentError> {
             pending.push(Pending {
@@ -1237,6 +1701,7 @@ impl Reader<'_> {
                     name: self.name(name)?,
                     line: self.line(start),
                     kind,
+                    when,
                     lines,
                 },
             });
@@ -1246,6 +1711,11 @@ impl Reader<'_> {
             |table: &str, name: &Spanned<String>| format!("[[{table}]] `{}`", name.get_ref());
         let value = |raw: &Spanned<Raw>, key: &str, part: &str| {
             self.text(raw, format!("the `{key}` of {part}"), false)
+        };
+        let when = |raw: &Option<Spanned<Raw>>, part: &str| {
+            raw.as_ref()
+                .map(|r| self.text(r, format!("the `when` of {part}"), true))
+                .transpose()
         };
 
         for (table, list) in [
@@ -1267,6 +1737,7 @@ impl Reader<'_> {
                     item.span().start,
                     &r.name,
                     kind,
+                    when(&r.when, &part)?,
                     SubcomponentLines::default(),
                 )?;
             }
@@ -1287,9 +1758,31 @@ impl Reader<'_> {
                     item.span().start,
                     &r.name,
                     kind,
+                    when(&r.when, &part)?,
                     SubcomponentLines::default(),
                 )?;
             }
+        }
+        for item in &raw.generator {
+            let r = item.get_ref();
+            let part = label("generator", &r.name);
+            let kind = PartKind::Generator(Box::new(Generator {
+                between: self.between(def, &r.between, &part)?,
+                shape: self.shape(def, &r.shape, &part)?,
+                frequency: value(&r.frequency, "frequency", &part)?,
+                amplitude: value(&r.amplitude, "amplitude", &part)?,
+                offset: self.optional(&r.offset, "offset", &part)?,
+                duty: self.optional(&r.duty, "duty", &part)?,
+                symmetry: self.optional(&r.symmetry, "symmetry", &part)?,
+                rise: self.optional(&r.rise, "rise", &part)?,
+            }));
+            add(
+                item.span().start,
+                &r.name,
+                kind,
+                when(&r.when, &part)?,
+                SubcomponentLines::default(),
+            )?;
         }
         for item in &raw.switch {
             let r = item.get_ref();
@@ -1304,6 +1797,7 @@ impl Reader<'_> {
                 item.span().start,
                 &r.name,
                 kind,
+                when(&r.when, &part)?,
                 SubcomponentLines::default(),
             )?;
         }
@@ -1320,6 +1814,7 @@ impl Reader<'_> {
                 item.span().start,
                 &r.name,
                 kind,
+                when(&r.when, &part)?,
                 SubcomponentLines::default(),
             )?;
         }
@@ -1342,6 +1837,7 @@ impl Reader<'_> {
                     item.span().start,
                     &r.name,
                     kind,
+                    when(&r.when, &part)?,
                     SubcomponentLines::default(),
                 )?;
             }
@@ -1373,6 +1869,7 @@ impl Reader<'_> {
                     item.span().start,
                     &r.name,
                     kind,
+                    when(&r.when, &part)?,
                     SubcomponentLines::default(),
                 )?;
             }
@@ -1420,7 +1917,13 @@ impl Reader<'_> {
                 parameters,
                 definition: None,
             };
-            add(item.span().start, &r.name, kind, lines)?;
+            add(
+                item.span().start,
+                &r.name,
+                kind,
+                when(&r.when, &part)?,
+                lines,
+            )?;
         }
         for item in &raw.mcu {
             let r = item.get_ref();
@@ -1466,11 +1969,12 @@ impl Reader<'_> {
                 item.span().start,
                 &r.name,
                 kind,
+                None,
                 SubcomponentLines::default(),
             )?;
         }
         for (start, name, kind) in self.digital_parts(raw, def)? {
-            add(start, name, kind, SubcomponentLines::default())?;
+            add(start, name, kind, None, SubcomponentLines::default())?;
         }
 
         pending.sort_by_key(|p| p.start);
@@ -1842,6 +2346,13 @@ impl Reader<'_> {
                 PartKind::Resistor { value, .. }
                 | PartKind::VoltageSource { value, .. }
                 | PartKind::CurrentSource { value, .. } => texts.push((value, Circuit)),
+                // Its `shape` is a text, checked when the part is read.
+                PartKind::Generator(_) => texts.extend(
+                    part.kind
+                        .generator_values()
+                        .into_iter()
+                        .map(|(_, t)| (t, Parameters)),
+                ),
                 PartKind::Capacitor { value, ic, .. } | PartKind::Inductor { value, ic, .. } => {
                     texts.push((value, Parameters));
                     texts.extend(ic.iter().map(|t| (t, Parameters)));
@@ -1877,6 +2388,7 @@ impl Reader<'_> {
                     texts.extend(start_high.iter().map(|t| (t, Parameters)));
                 }
             }
+            texts.extend(part.when.iter().map(|t| (t, Parameters)));
             for (text, reads) in texts {
                 self.formula(def, text, reads)?;
             }
@@ -1899,6 +2411,30 @@ impl Reader<'_> {
             }
             for (_, value) in &rule.set {
                 self.formula(def, value, Circuit)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Checks a generator's values that are plain numbers (a formula of parameters is
+    /// checked with the instance's values, when the circuit is built).
+    fn check_generators(&self, def: &ComponentDef) -> Result<(), ComponentError> {
+        for part in &def.parts {
+            for (key, text) in part.kind.generator_values() {
+                let Ok(expr) = parse(&text.text) else {
+                    continue;
+                };
+                let mut constant = true;
+                walk(&expr, &mut |e| {
+                    constant &= !matches!(e, Expr::Name(_) | Expr::Call(..));
+                });
+                if !constant {
+                    continue;
+                }
+                let value = expr.value(&mut |_| 0.0);
+                if let Err(rule) = check_generator_value(key, value) {
+                    return Err(self.error(text.line, format!("{} {rule}, not {value}", text.key)));
+                }
             }
         }
         Ok(())
@@ -2054,6 +2590,10 @@ fn check_use(def: &ComponentDef, expr: &Expr, reads: Reads) -> Option<Problem> {
                     "`I({device})`: `{}` is {}, which has no branch current; only voltage sources and inductors do",
                     part.name,
                     part.kind.description()
+                ))),
+                Some(part) if part.when.is_some() => Some(Problem::Other(format!(
+                    "`I({device})`: `{}` has a `when`, so it is not always built; nothing may read its current",
+                    part.name
                 ))),
                 Some(_) => None,
             }

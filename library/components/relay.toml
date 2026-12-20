@@ -17,6 +17,9 @@ format = 1
 [component]
 name = "relay"
 description = "Relay: a coil, and a changeover contact with pull-in and drop-out currents"
+title = "Relay"
+category = "Lights and switches"
+prefix = "RL"
 pins = ["coil1", "coil2", "com", "no", "nc"]
 nodes = ["m"]
 

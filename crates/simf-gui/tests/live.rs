@@ -12,8 +12,8 @@ use eframe::egui::{
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use simf_components::Control;
-use simf_gui::SimfApp;
 use simf_gui::run::{ManualClock, State};
+use simf_gui::{Drawer, SimfApp};
 use simf_schematic::{Document, Point};
 
 fn repository() -> PathBuf {
@@ -75,7 +75,7 @@ fn to(h: &mut Harness<'_, SimfApp>, clock: &ManualClock, t: f64) {
 }
 
 fn start(h: &mut Harness<'_, SimfApp>) {
-    h.state_mut().run_live();
+    h.state_mut().play();
     h.step();
     until(h, "the run starts", |app| {
         app.live_status().is_some_and(|s| s.state == State::Running)
@@ -193,7 +193,7 @@ fn a_knob_turned_by_dragging_and_by_the_wheel_changes_the_running_circuit() {
 #[test]
 fn the_status_line_says_when_the_run_has_started() {
     let (mut h, _clock) = divider();
-    h.state_mut().run_live();
+    h.state_mut().play();
     assert_eq!(h.state().status(), Some("Starting the live run…"));
     h.step();
     until(&mut h, "the run starts", |app| {
@@ -207,7 +207,7 @@ fn the_status_line_says_when_the_run_has_started() {
     h.key_press(Key::Escape);
     h.step();
     h.state_mut().wait_for_live();
-    h.state_mut().run_live();
+    h.state_mut().play();
     h.state_mut().run();
     let refused = "Stop the live run first (Esc)";
     assert_eq!(h.state().status(), Some(refused));
@@ -222,7 +222,7 @@ fn the_status_line_says_when_the_run_has_started() {
 #[test]
 fn a_knob_worked_while_the_run_starts_keeps_its_value() {
     let (mut h, clock) = divider();
-    h.state_mut().run_live();
+    h.state_mut().play();
     // Before the run has read its values (no frame yet): the knob is turned.
     h.state_mut().set_live_value("X1", "position", 0.8).unwrap();
     h.step();
@@ -564,7 +564,10 @@ at = [10, 0]
 fn an_led_glows_with_its_average_current() {
     let (mut h, clock) = schematic("led", LED_PWM);
     start(&mut h);
-    assert_eq!(h.state().live_brightness("XLED"), Some(0.0));
+    // Dark at the start: a loaded machine may have let the run take its first step (it
+    // may be a step ahead of its clock), whose leakage glows by some 1e-33.
+    let dark = h.state().live_brightness("XLED").unwrap();
+    assert!(dark < 1e-12, "{dark}");
     to(&mut h, &clock, 25e-3);
     // Half of about 14 mA, over 20 mA when fully lit: about a third.
     let brightness = h.state().live_brightness("XLED").unwrap();
@@ -591,15 +594,308 @@ fn an_led_glows_with_its_average_current() {
 }
 
 #[test]
-fn a_command_that_cannot_run_live_says_why() {
+fn play_runs_the_default_transient_in_place_of_another_analysis() {
     let mut document =
         Document::open(repository().join("examples/schematics/divider_pot.simf")).unwrap();
     document.change("command", |s| s.command = ".op".into());
+    let revision = document.revision();
+    let (mut h, clock) = window(document);
+    start(&mut h);
+    let netlist = h.state().live_netlist().unwrap().to_string();
+    let lines: Vec<&str> = netlist.lines().collect();
+    assert_eq!(lines[lines.len() - 2..], [".tran 0 1", ".end"], "{netlist}");
+    assert!(!netlist.contains(".op"), "{netlist}");
+    to(&mut h, &clock, 0.04);
+    // The file keeps its command: Play changed nothing in it.
+    assert_eq!(h.state().document().schematic().command, ".op");
+    assert_eq!(h.state().document().revision(), revision);
+    h.state_mut().stop();
+    h.state_mut().wait_for_live();
+    assert!(
+        h.state().problems().is_empty(),
+        "{:?}",
+        h.state().problems()
+    );
+}
+
+#[test]
+fn play_on_a_schematic_with_no_command_runs_the_default_transient() {
+    let mut document =
+        Document::open(repository().join("examples/schematics/divider_pot.simf")).unwrap();
+    document.change("command", |s| s.command.clear());
+    let (mut h, clock) = window(document);
+    start(&mut h);
+    let netlist = h.state().live_netlist().unwrap().to_string();
+    assert!(netlist.ends_with("\n.tran 0 1\n.end\n"), "{netlist}");
+    to(&mut h, &clock, 0.04);
+    assert_eq!(h.state().live_status().unwrap().state, State::Running);
+    // F5 while paused goes on, as Play does.
+    h.state_mut().pause_or_resume();
+    until(&mut h, "it pauses", |app| {
+        app.live_status().is_some_and(|s| s.state == State::Paused)
+    });
+    h.key_press(Key::F5);
+    h.step();
+    until(&mut h, "it goes on", |app| {
+        app.live_status().is_some_and(|s| s.state == State::Running)
+    });
+    h.state_mut().stop();
+    h.state_mut().wait_for_live();
+}
+
+#[test]
+fn play_refuses_an_analysis_in_the_directives_and_a_step_saying_why() {
+    let mut document =
+        Document::open(repository().join("examples/schematics/divider_pot.simf")).unwrap();
+    document.change("directives", |s| {
+        s.directives.push("  .ac dec 10 1 1k ".into());
+    });
+    let n = document.schematic().directives.len();
     let (mut h, _clock) = window(document);
-    h.state_mut().run_live();
+    h.state_mut().show_drawer(Drawer::Netlist);
+    h.state_mut().play();
+    h.step();
+    assert!(!h.state().is_live());
+    let said = h.state().status().unwrap().to_string();
+    assert!(
+        said.contains(&format!(
+            "directive {n} (`.ac dec 10 1 1k`) is an analysis, and Play runs one transient"
+        )),
+        "{said}"
+    );
+    // Its reason is in front.
+    assert_eq!(h.state().drawer(), Drawer::Messages);
+    assert_eq!(h.state().drawer_open(), Some(true));
+
+    // A .step: the netlist's refusal, about the analysis.
+    h.state_mut().document_mut().change("directives", |s| {
+        s.directives.pop();
+        s.directives.push(".param z=1".into());
+        s.directives.push(".step param z list 1 2".into());
+    });
+    h.state_mut().play();
     h.step();
     h.state_mut().wait_for_live();
     let said = h.state().status().unwrap().to_string();
-    assert!(said.contains("Run live needs one .tran command"), "{said}");
+    assert!(said.contains("Play cannot run .step lines"), "{said}");
     assert!(h.state().problems()[0].command);
+}
+
+#[test]
+fn play_runs_the_schematic_s_own_tran_and_locks_the_other_runs() {
+    // A `.tran` in any case is kept, with its steps.
+    let mut document =
+        Document::open(repository().join("examples/schematics/divider_pot.simf")).unwrap();
+    document.change("command", |s| s.command = ".TRAN 0 10m 0 1u".into());
+    let (mut h, _clock) = window(document);
+    start(&mut h);
+    let netlist = h.state().live_netlist().unwrap().to_string();
+    assert!(netlist.ends_with("\n.TRAN 0 10m 0 1u\n.end\n"), "{netlist}");
+    // Advanced analysis… and Run for… do not open while it plays.
+    h.state_mut().edit_command();
+    assert!(h.state_mut().command_dialog_mut().is_none());
+    h.state_mut().open_run_for();
+    assert!(h.state_mut().run_for_dialog_mut().is_none());
+    h.state_mut().stop();
+    h.state_mut().wait_for_live();
+}
+
+/// The astable 555 of the user's report: no operating point, no `.ic`.
+const ASTABLE_555: &str = include_str!("data/astable_555.simf");
+
+#[test]
+fn play_runs_an_astable_555_from_power_on() {
+    let (mut h, clock) = schematic("astable", ASTABLE_555);
+    assert!(
+        h.state().problems().is_empty(),
+        "{:?}",
+        h.state().problems()
+    );
+    start(&mut h);
+    // Messages says why at once, before the clock moves.
+    h.step();
+    assert_eq!(h.state().problems().len(), 1, "{:?}", h.state().problems());
+    // From 0 V, C1 charges to 2/3 of the supply in ln 3 · 221k · 1 µF = 0.243 s: the
+    // output is high until then, and low for the 0.155 s of the discharge after it.
+    // The clock moves 20 ms at a time: a run never leads it by more than MAX_LEAD.
+    let mut t = 0.0;
+    let mut to_time = |h: &mut Harness<'_, SimfApp>, end: f64| {
+        while t < end - 1e-9 {
+            t = (t + 0.02).min(end);
+            to(h, &clock, t);
+        }
+    };
+    to_time(&mut h, 0.1);
+    let high = newest(&h, "V(out)");
+    assert!(high > 4.0, "{high}");
+    to_time(&mut h, 0.3);
+    let low = newest(&h, "V(out)");
+    assert!(low < 1.0, "{low}");
+    // Messages says why it started from power-on.
+    let problems = h.state().problems();
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].warning, "{problems:?}");
+    assert!(
+        problems[0].message.contains("starts from power-on")
+            && problems[0].message.contains("X1:trigger"),
+        "{}",
+        problems[0].message
+    );
+    // Stopping keeps it listed.
+    h.state_mut().stop();
+    h.state_mut().wait_for_live();
+    h.step();
+    assert_eq!(h.state().problems().len(), 1, "{:?}", h.state().problems());
+}
+
+/// A warning given while a live run goes on reaches Messages after those it started
+/// with: an ATmega328P whose program writes a register SimF does not model (at
+/// 1.3 µs), beside an astable 555 that started the run from power-on.
+#[test]
+fn warnings_given_during_a_live_run_reach_messages() {
+    let hex = repository().join("crates/simf-netlist/tests/avr/unmodeled.hex");
+    let pins: Vec<String> = [
+        "pc6", "pd0", "pd1", "pd2", "pd3", "pd4", "vcc", "0", "pb6", "pb7", "pd5", "pd6", "pd7",
+        "pb0", "pb1", "pb2", "pb3", "pb4", "pb5", "vcc", "aref", "0", "pc0", "pc1", "pc2", "pc3",
+        "pc4", "pc5",
+    ]
+    .iter()
+    .map(|p| p.to_string())
+    .collect();
+    let text = format!(
+        "astable and a program
+V1 vcc 0 5
+R1 vcc dis 20k
+R2 dis c 10k
+C1 c 0 10n
+X1 0 c out vcc ctrl c dis vcc timer555
+RL out 0 10k
+XU1 {} atmega328p firmware={} lfuse=0xC0
+.tran 0 1
+",
+        pins.join(" "),
+        hex.display().to_string().replace('\\', "/")
+    );
+    let path = file("midrun", "main.cir", &text);
+    let clock = Arc::new(ManualClock::new());
+    let mut app = SimfApp::from_path(&path, Vec::new()).unwrap();
+    app.set_live_clock(clock.clone());
+    let mut h = Harness::builder()
+        .with_size(Vec2::new(1400.0, 1000.0))
+        .build_ui_state(|ui, app: &mut SimfApp| app.show(ui), app);
+    h.run();
+    start(&mut h);
+    to(&mut h, &clock, 1e-3);
+    let messages: Vec<String> = h
+        .state()
+        .problems()
+        .iter()
+        .map(|p| p.message.clone())
+        .collect();
+    assert!(messages[0].contains("starts from power-on"), "{messages:?}");
+    assert!(
+        messages[1..].iter().any(|m| m.contains("OSCCAL")),
+        "{messages:?}"
+    );
+    // Each once, however many frames went by.
+    let mut unique = messages.clone();
+    unique.sort();
+    unique.dedup();
+    assert_eq!(unique.len(), messages.len(), "{messages:?}");
+    h.state_mut().stop();
+    h.state_mut().wait_for_live();
+}
+
+#[test]
+fn an_led_named_led1_glows_and_plots_under_that_name() {
+    let text = LED_PWM.replace("name = \"XLED\"", "name = \"LED1\"");
+    let (mut h, clock) = schematic("led1", &text);
+    start(&mut h);
+    to(&mut h, &clock, 25e-3);
+    let brightness = h.state().live_brightness("LED1").unwrap();
+    assert!((0.3..0.38).contains(&brightness), "{brightness}");
+    // Its current is I(XLED1:a) in the run, labelled as the sheet names it.
+    h.state_mut().probe_at([10.0, -4.0]);
+    let viewer = h.state().waves().unwrap();
+    assert!(
+        viewer.trace_names(0).contains(&"I(XLED1:a)".to_string()),
+        "{:?}",
+        viewer.trace_names(0)
+    );
+    assert!(
+        viewer.trace_labels(0).contains(&"I(LED1:a)".to_string()),
+        "{:?}",
+        viewer.trace_labels(0)
+    );
+    h.run();
+    assert!(
+        h.query_all_by_label_contains("I(LED1:a)").next().is_some(),
+        "the legend"
+    );
+    let left: Vec<String> = h
+        .query_all_by_label_contains("XLED1")
+        .map(|n| format!("{n:?}").chars().take(300).collect())
+        .collect();
+    assert!(left.is_empty(), "{left:#?}");
+}
+
+#[test]
+fn a_touchpad_s_small_scrolls_add_up_to_a_notch_of_a_live_knob() {
+    let (mut h, clock) = divider();
+    start(&mut h);
+    to(&mut h, &clock, 1e-3);
+    h.key_press(Key::F);
+    h.step();
+    h.step();
+    let over = screen(&h, [10.5, 5.5]);
+    h.hover_at(over);
+    h.step();
+    let scroll = |h: &mut Harness<'_, SimfApp>, points: f32| {
+        h.event(Event::MouseWheel {
+            unit: MouseWheelUnit::Point,
+            delta: Vec2::new(0.0, points),
+            phase: TouchPhase::Move,
+            source: MouseWheelSource::Unknown,
+            modifiers: Modifiers::NONE,
+        });
+        h.step();
+    };
+    // Ten scrolls of 4 points, a frame each: 40 points, less than the 50 of a notch.
+    for _ in 0..10 {
+        scroll(&mut h, 4.0);
+    }
+    assert_eq!(knob_value(&h), 0.25, "no notch yet");
+    // Three more: 52 points, one notch (a hundredth), and the rest is kept.
+    for _ in 0..3 {
+        scroll(&mut h, 4.0);
+    }
+    assert!((knob_value(&h) - 0.26).abs() < 1e-9, "{}", knob_value(&h));
+    // Back down by 52: the 2 points kept and 50 more, one notch down.
+    for _ in 0..13 {
+        scroll(&mut h, -4.0);
+    }
+    assert!((knob_value(&h) - 0.25).abs() < 1e-9, "{}", knob_value(&h));
+}
+
+/// The live run's one knob's value.
+fn knob_value(h: &Harness<'_, SimfApp>) -> f64 {
+    h.state().live_controls()[0].value
+}
+
+#[test]
+fn a_knob_named_pot1_is_turned_by_that_name() {
+    let (mut h, clock) = divider();
+    // A friendly name: the netlist calls it XPOT1.
+    h.state_mut().document_mut().change("rename", |s| {
+        let id = s.part_named("X1").unwrap().id;
+        s.part_mut(id).unwrap().name = "POT1".into();
+    });
+    start(&mut h);
+    to(&mut h, &clock, 1e-3);
+    h.state_mut()
+        .set_live_value("POT1", "position", 0.8)
+        .unwrap();
+    to(&mut h, &clock, 2e-3);
+    h.state_mut().waves_mut().unwrap().add("V(out)").unwrap();
+    assert!((newest(&h, "V(out)") - out(0.8)).abs() < 1e-6);
 }

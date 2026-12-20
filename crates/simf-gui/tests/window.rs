@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use eframe::egui::Vec2;
+use eframe::egui::{Key, Modifiers, Vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use simf_gui::SimfApp;
@@ -24,9 +24,14 @@ fn the_window_shows_the_parts_and_the_netlist() {
     let document = Document::open(examples().join("divider_pot.simf")).unwrap();
     let mut h = harness(SimfApp::new(document, Vec::new()));
     h.run();
-    h.get_by_label("potentiometer");
-    h.get_by_label("atmega328p");
-    h.get_by_label_contains("R  Resistor");
+    // The parts list, by the names a person reads.
+    h.get_by_label("Potentiometer");
+    h.get_by_label("ATmega328P");
+    h.get_by_label("Resistor");
+    h.get_by_label("Lights and switches");
+    // The netlist, in its tab of the drawer.
+    h.get_by_label("Netlist").click();
+    h.run();
     h.get_by_label_contains("X1 n2 out 0 potentiometer position=0.25 r=10k");
     assert!(!h.state().document().is_dirty());
 }
@@ -40,11 +45,16 @@ fn mistakes_replace_the_netlist() {
     });
     let mut h = harness(SimfApp::new(document, Vec::new()));
     h.run();
-    h.get_by_label_contains("error: labels `vout` and `out` are on the same net");
+    h.get_by_label_contains("error: labels `vout` and `out` are on connected wires");
     // The netlist is gone (the toolbar still shows the command).
     assert!(h.query_by_label_contains("PULSE(0 1 0").is_none());
     assert!(h.state().document().is_dirty());
     assert!(h.state_mut().netlist_text().is_err());
+    // Run says so, in front: Messages, whatever tab was shown.
+    h.state_mut().show_drawer(simf_gui::Drawer::Netlist);
+    h.state_mut().run();
+    h.run();
+    assert_eq!(h.state().drawer(), simf_gui::Drawer::Messages);
 }
 
 #[test]
@@ -106,7 +116,7 @@ fn every_symbol_draws_in_every_turn() {
             for rotation in [Rotation::R0, Rotation::R90, Rotation::R180, Rotation::R270] {
                 for mirror in [false, true] {
                     let mut copy = part.clone().turned(rotation, mirror);
-                    copy.name = s.free_name(&part.name[..1]);
+                    copy.name = s.free_name(&part.name[..1], &part.kind);
                     copy.at = Point::new(x, y);
                     s.add_part(copy);
                     x += 30;
@@ -128,7 +138,7 @@ fn every_symbol_draws_in_every_turn() {
     assert!(h.state_mut().netlist_text().is_ok());
 }
 
-/// Export netlist writes what the netlist pane shows; outside the schematic's folder it
+/// Export netlist writes what the Netlist tab shows; outside the schematic's folder it
 /// says which paths are relative to that folder; a schematic with mistakes exports
 /// nothing.
 #[test]
@@ -168,4 +178,116 @@ fn export_writes_the_netlist_the_pane_shows() {
     assert!(refused.contains("nothing exported"), "{refused}");
     assert!(!dir.join("bad.cir").exists());
     assert_eq!(app.status(), Some(refused.as_str()));
+}
+
+#[test]
+fn a_search_narrows_the_parts_list_and_closed_categories_open_on_a_click() {
+    let mut h = harness(SimfApp::new(Document::default(), Vec::new()));
+    h.run();
+    // Logic ICs and the SPICE elements a beginner does not need start closed.
+    assert!(h.query_by_label("74HC00 2-input NAND").is_none());
+    assert!(h.query_by_label("Voltage-controlled switch").is_none());
+    // Scrolled to it first, as a person would: the list is long.
+    h.get_by_label("Logic ICs").scroll_to_me();
+    h.run();
+    h.get_by_label("Logic ICs").click();
+    h.run();
+    h.get_by_label("74HC00 2-input NAND");
+    // A search shows what it finds, in every category, closed ones too.
+    search(&h).focus();
+    h.run();
+    search(&h).type_text("switch");
+    h.run();
+    h.get_by_label("Toggle switch");
+    h.get_by_label("Voltage-controlled switch");
+    assert!(h.query_by_label("Resistor").is_none());
+    assert!(h.query_by_label("74HC00 2-input NAND").is_none());
+    // A part found is placed as one from the full list.
+    h.get_by_label("Toggle switch").click();
+    h.run();
+    assert!(matches!(h.state().tool(), simf_gui::Tool::Place { .. }));
+}
+
+#[test]
+fn the_window_wears_simf_s_colours_and_says_what_a_click_on_a_part_does() {
+    let mut h = harness(SimfApp::new(Document::default(), Vec::new()));
+    h.run();
+    let visuals = h.ctx.global_style().visuals.clone();
+    assert!(visuals.dark_mode);
+    // The sheet's navy, and the icon's orange for what is selected.
+    assert_eq!(
+        visuals.extreme_bg_color,
+        eframe::egui::Color32::from_rgb(0x0C, 0x10, 0x17)
+    );
+    assert_eq!(
+        visuals.selection.stroke.color,
+        eframe::egui::Color32::from_rgb(0xFD, 0x92, 0x22)
+    );
+    // Nothing selected: the property pane says what to do, and where the circuit's own
+    // values went.
+    h.get_by_label("Nothing selected");
+    h.get_by_label_contains("File › Circuit properties…");
+}
+
+/// The parts list's search box.
+fn search<'h>(h: &'h Harness<'_, SimfApp>) -> egui_kittest::Node<'h> {
+    h.get_by(|n| {
+        n.role() == eframe::egui::accesskit::Role::TextInput
+            && n.placeholder() == Some("Search parts")
+    })
+}
+
+#[test]
+fn circuit_properties_has_the_keys_and_escape_closes_it() {
+    let document = Document::open(examples().join("rc_filter.simf")).unwrap();
+    let mut h = harness(SimfApp::new(document, Vec::new()));
+    h.run();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run();
+    let parts = h.state().document().schematic().parts.len();
+    assert!(!h.state().document().selection().is_empty());
+    h.get_by_label("File").click();
+    h.run();
+    h.get_by_label("Circuit properties…").click();
+    h.run();
+    assert!(h.state().circuit_properties_open());
+    // Its title and directives; the command is in Simulate › Advanced analysis….
+    assert!(h.query_by_label("Title").is_some());
+    assert!(h.query_by_label("Directives, one per line").is_some());
+    assert!(h.query_by_label("Simulation command").is_none());
+    // Keys do not reach the sheet behind it.
+    h.key_press(Key::Delete);
+    h.run();
+    assert_eq!(h.state().document().schematic().parts.len(), parts);
+    // Escape closes it, and leaves the selection alone.
+    h.key_press(Key::Escape);
+    h.run();
+    assert!(!h.state().circuit_properties_open());
+    assert!(!h.state().document().selection().is_empty());
+}
+
+#[test]
+fn circuit_properties_does_not_open_in_a_window_of_waveforms_only() {
+    let mut app = SimfApp::new_waves_only(Vec::new());
+    app.open_circuit_properties();
+    let mut h = harness(app);
+    h.run();
+    assert!(!h.state().circuit_properties_open());
+}
+
+#[test]
+fn the_ground_tool_is_marked_in_the_toolbar_and_in_the_parts_list() {
+    let mut h = harness(SimfApp::new(Document::default(), Vec::new()));
+    h.run();
+    h.key_press(Key::G);
+    h.run();
+    assert!(matches!(h.state().tool(), simf_gui::Tool::Ground));
+    let chosen = h
+        .get_all_by_label("Ground")
+        .filter(|n| {
+            use egui_kittest::kittest::NodeT;
+            n.accesskit_node().toggled() == Some(eframe::egui::accesskit::Toggled::True)
+        })
+        .count();
+    assert_eq!(chosen, 2, "the toolbar's button and the list's row");
 }

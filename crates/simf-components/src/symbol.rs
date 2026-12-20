@@ -252,7 +252,7 @@ impl Reader<'_> {
         }
     }
 
-    fn point(&self, p: &RawPoint) -> Result<SymbolPoint, ComponentError> {
+    pub(crate) fn point(&self, p: &RawPoint) -> Result<SymbolPoint, ComponentError> {
         let [x, y] = *p.get_ref();
         Ok([
             self.coordinate(x, &p.span())?,

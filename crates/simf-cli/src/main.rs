@@ -88,7 +88,8 @@ struct ComponentsArgs {
 #[derive(Debug, Args)]
 struct RunArgs {
     /// The netlist file (the first line is the title, as in SPICE), or a schematic
-    /// (`.simf`), which is simulated from the netlist `simf netlist` prints.
+    /// (`.simf`), which is simulated from the netlist `simf netlist` prints (a
+    /// schematic with no analysis runs `.tran 0 1`, and says so).
     netlist: PathBuf,
     /// Save the results as an LTspice-compatible .raw file.
     #[arg(long, value_name = "FILE")]
@@ -161,7 +162,7 @@ fn run(args: &RunArgs) -> Result<()> {
         pin_currents: args.pin_currents.clone(),
         ..simf_netlist::ParseOptions::default()
     };
-    let netlist = read_netlist(path, &options)?;
+    let netlist = read_netlist(path, &options, true)?;
     // On stderr, like the warnings: what compiled the firmware, say.
     for note in netlist.notes() {
         eprintln!("note: {note}");
@@ -251,10 +252,12 @@ fn run(args: &RunArgs) -> Result<()> {
 }
 
 /// Reads the netlist file `path`, or the schematic `path` through its netlist, as
-/// `options` say. A schematic's warnings (pins left unconnected) are printed.
+/// `options` say. A schematic's warnings (pins left unconnected) are printed, and,
+/// when it is to be `run`, that it runs the default transient.
 fn read_netlist(
     path: &Path,
     options: &simf_netlist::ParseOptions,
+    run: bool,
 ) -> Result<simf_netlist::Netlist> {
     if !simf_schematic::is_schematic(path) {
         return simf_netlist::parse_file_with(path, options)
@@ -269,7 +272,22 @@ fn read_netlist(
     for warning in &parsed.generated.warnings {
         eprintln!("warning: {}: {warning}", path.display());
     }
+    if run {
+        default_note(path, &schematic, "ran");
+    }
     Ok(parsed.netlist)
+}
+
+/// Says on stderr, like the warnings, that the schematic `path` has no analysis and
+/// its netlist has the default transient (which it `did`: ran, wrote).
+fn default_note(path: &Path, schematic: &simf_schematic::Schematic, did: &str) {
+    if !simf_schematic::has_analysis(schematic) {
+        eprintln!(
+            "note: {} has no simulation command: {did} {} (the default)",
+            path.display(),
+            simf_schematic::DEFAULT_TRANSIENT
+        );
+    }
 }
 
 /// The schematic `path` and its netlist, its warnings printed.
@@ -283,6 +301,7 @@ fn schematic_netlist(path: &Path, libraries: &[PathBuf]) -> Result<simf_schemati
     for warning in &generated.warnings {
         eprintln!("warning: {}: {warning}", path.display());
     }
+    default_note(path, &schematic, "wrote");
     Ok(generated)
 }
 
@@ -355,7 +374,7 @@ fn build(args: &BuildArgs) -> Result<()> {
         firmware: settings,
         ..simf_netlist::ParseOptions::default()
     };
-    let netlist = read_netlist(input, &options)?;
+    let netlist = read_netlist(input, &options, false)?;
     for note in netlist.notes() {
         eprintln!("note: {note}");
     }

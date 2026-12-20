@@ -94,10 +94,11 @@ fn a_box_takes_what_lies_entirely_inside() {
 fn new_parts_get_free_names_and_values_that_run() {
     let mut s = Schematic::new();
     let r = PartKind::Element(Element::Resistor);
-    let a = place_part(&mut s, r.clone(), p(0, 0), Rotation::R90, true);
-    let b = place_part(&mut s, r, p(4, 0), Rotation::R0, false);
+    let a = place_part(&mut s, &catalog(), r.clone(), p(0, 0), Rotation::R90, true);
+    let b = place_part(&mut s, &catalog(), r, p(4, 0), Rotation::R0, false);
     let x = place_part(
         &mut s,
+        &catalog(),
         PartKind::Component("potentiometer".into()),
         p(8, 0),
         Rotation::R0,
@@ -107,7 +108,7 @@ fn new_parts_get_free_names_and_values_that_run() {
         .iter()
         .map(|&id| s.part(id).unwrap().name.as_str())
         .collect();
-    assert_eq!(names, ["R1", "R2", "X1"]);
+    assert_eq!(names, ["R1", "R2", "POT1"]);
     let first = s.part(a).unwrap();
     assert_eq!(first.value, "1k");
     assert_eq!((first.rotation, first.mirror), (Rotation::R90, true));
@@ -145,7 +146,14 @@ fn new_parts_get_free_names_and_values_that_run() {
             continue;
         }
         let mut s = Schematic::new();
-        place_part(&mut s, PartKind::Element(e), p(0, 0), Rotation::R0, false);
+        place_part(
+            &mut s,
+            &catalog(),
+            PartKind::Element(e),
+            p(0, 0),
+            Rotation::R0,
+            false,
+        );
         s.command = ".op".into();
         let generated = generate(&s, &catalog(), "t").unwrap();
         let text = generated.text;
@@ -194,9 +202,12 @@ fn names_are_checked_as_the_netlist_checks_them() {
             name_problem(&s, id, name).as_deref()
         );
     }
+    // C1 is fine for a resistor (RC1 in the netlist), unless that is R2's netlist name.
+    assert_eq!(name_problem(&s, r1, "C1"), None);
+    s.part_mut(r2).unwrap().name = "RC1".into();
     assert_eq!(
         name_problem(&s, r1, "C1").as_deref(),
-        Some("part `C1`: its name must start with R (Resistor)")
+        Some("parts `C1` and `RC1` would both be `RC1` in the netlist: rename one")
     );
     assert_eq!(
         name_problem(&s, r1, "R 1").as_deref(),
@@ -207,7 +218,13 @@ fn names_are_checked_as_the_netlist_checks_them() {
     let problems = generate(&s, &catalog(), "t").unwrap_err();
     assert_eq!(
         problems[0].message,
-        "part `C1`: its name must start with R (Resistor)"
+        "parts `C1` and `RC1` would both be `RC1` in the netlist: rename one"
+    );
+    s.part_mut(r1).unwrap().name = "R 1".into();
+    let problems = generate(&s, &catalog(), "t").unwrap_err();
+    assert_eq!(
+        Some(problems[0].message.as_str()),
+        name_problem(&s, r1, "R 1").as_deref()
     );
 }
 
@@ -679,12 +696,28 @@ fn copies_paste_at_the_pointer_with_free_names() {
 }
 
 #[test]
+fn a_pasted_part_whose_netlist_name_is_taken_gets_a_free_name() {
+    // An old file's `XLED1` and a copied `LED1` would both be `XLED1` in the netlist.
+    let led = || PartKind::Component("led".into());
+    let mut s = Schematic::new();
+    s.add_part(Part::new("XLED1", led(), p(0, 0)));
+    let mut source = Schematic::new();
+    let copied = source.add_part(Part::new("LED1", led(), p(0, 0)));
+    let text = copy_items(&source, &set(&[copied])).unwrap();
+    paste(&mut s, &text, p(10, 0)).unwrap();
+    let names: Vec<&str> = s.parts.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, ["XLED1", "LED2"]);
+    assert_eq!(s.parts[1].netlist_name(), "XLED2");
+}
+
+#[test]
 fn each_edit_is_one_undo_step() {
     let c = catalog();
     let mut d = Document::default();
     d.change("place", |s| {
         place_part(
             s,
+            &catalog(),
             PartKind::Element(Element::Resistor),
             p(0, 0),
             Rotation::R0,

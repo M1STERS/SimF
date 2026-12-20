@@ -10,6 +10,9 @@ format = 1
 [component]
 name = "ntc"
 description = "NTC thermistor, B-parameter equation"
+title = "NTC thermistor"
+category = "Sensors"
+prefix = "NTC"
 pins = ["a", "b"]
 
 [parameters]

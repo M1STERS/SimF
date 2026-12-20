@@ -57,6 +57,9 @@ format = 1
 [component]
 name = "74hc595"
 description = "8-bit shift register with a storage register and 3-state outputs, high-speed CMOS (2 V to 6 V)"
+title = "74HC595 shift register"
+category = "Logic ICs"
+prefix = "U"
 pins = ["qb", "qc", "qd", "qe", "qf", "qg", "qh", "gnd", "qh_prime", "srclr_n", "srclk", "rclk", "oe_n", "ser", "qa", "vcc"]
 nodes = [
     "shift_clock", "store_clock", "clear", "enable",

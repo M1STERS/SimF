@@ -419,6 +419,13 @@ impl Simulator {
         &self.warnings
     }
 
+    /// Adds `warning` to [`Simulator::warnings`], unless it is there already.
+    fn warn(&mut self, warning: String) {
+        if !self.warnings.contains(&warning) {
+            self.warnings.push(warning);
+        }
+    }
+
     /// The state variables' values now: after an analysis, those at its last point.
     pub fn states(&self) -> &[f64] {
         &self.states
@@ -459,8 +466,8 @@ impl Simulator {
         }
     }
 
-    /// A transient with `uic` starts each subsystem, with no operating point, from what
-    /// its watches read at the initial conditions `x`.
+    /// A transient with `uic`, or a start from power-on, starts each subsystem, with no
+    /// operating point, from what its watches read at the initial conditions `x`.
     fn start_subsystems(&mut self, x: &[f64]) -> Result<(), SimError> {
         let solution = Solution::new(x);
         for k in 0..self.watch_values.len() {
@@ -615,7 +622,9 @@ impl Simulator {
     ///
     /// Rules that are still changing the states after [`MAX_SETTLING_ROUNDS`] solutions
     /// are a cycle, such as a rule that flips a state whenever a voltage is high, or an
-    /// astable circuit that has no operating point; they are an error that names them.
+    /// astable circuit that has no operating point; they are an error that names them
+    /// (from which a transient starts from power-on instead: see
+    /// [`SimError::no_operating_point`]).
     ///
     /// Subsystems settle in the same rounds: each one whose watches read something new
     /// settles with it, and if that changes a driver, the circuit is solved again. A

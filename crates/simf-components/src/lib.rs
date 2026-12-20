@@ -77,8 +77,9 @@ mod read;
 mod symbol;
 
 pub use def::{
-    BoolExpr, ComponentDef, Control, DigitalKind, Glow, LogicKeys, LogicTable, Origin, Parameter,
-    ParameterKind, Part, PartKind, Polarity, Rule, SerialLine, State, Text,
+    BoolExpr, ComponentDef, Control, DigitalKind, GENERATOR_SHAPES, Generator, Glow, Instrument,
+    InstrumentKind, LogicKeys, LogicTable, Meter, MeterMode, Origin, Parameter, ParameterKind,
+    Part, PartKind, Polarity, Rule, SerialLine, State, Text, check_generator_value,
 };
 pub use error::ComponentError;
 pub use library::{Library, SHIPPED, SHIPPED_SYMBOLS, Shipped, shipped_symbol};

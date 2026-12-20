@@ -350,9 +350,21 @@ pub(crate) fn data_text(data: u16, bits: u32) -> String {
 /// data. `None` for any other event. The one reader of the texts `data_text` writes,
 /// kept beside it so that the two cannot drift apart.
 pub fn usart_sent(words: &str) -> Option<(&str, u16)> {
-    let (who, after) = match words.split_once(" USART0 sent 0x") {
+    usart_event(words, "USART0 sent 0x")
+}
+
+/// What a "USART0 received" event says: who received it and the frame's data, as
+/// [`usart_sent`] reads a sent one (a frame's error notes after the data are ignored).
+/// `None` for any other event.
+pub fn usart_received(words: &str) -> Option<(&str, u16)> {
+    usart_event(words, "USART0 received 0x")
+}
+
+/// Who and the data of an event whose words are `what` then the data's hex digits.
+fn usart_event<'a>(words: &'a str, what: &str) -> Option<(&'a str, u16)> {
+    let (who, after) = match words.split_once(&format!(" {what}")) {
         Some(found) => found,
-        None => ("", words.strip_prefix("USART0 sent 0x")?),
+        None => ("", words.strip_prefix(what)?),
     };
     let digits = after.split(|c: char| !c.is_ascii_hexdigit()).next()?;
     if !(2..=3).contains(&digits.len()) {
@@ -1401,6 +1413,27 @@ mod tests {
                 let named = format!("X12:chip {words}");
                 assert_eq!(usart_sent(&named), Some(("X12:chip", data)), "{named}");
             }
+        }
+    }
+
+    #[test]
+    fn every_received_text_reads_back_as_its_data() {
+        for bits in 5..=9 {
+            for data in 0..(1u16 << bits) {
+                let words = format!("USART0 received {}", data_text(data, bits));
+                assert_eq!(usart_received(&words), Some(("", data)), "{words}");
+                assert_eq!(usart_sent(&words), None, "{words}");
+                let named = format!("X12:chip {words} (frame error)");
+                assert_eq!(usart_received(&named), Some(("X12:chip", data)), "{named}");
+            }
+        }
+        for words in [
+            "X1:chip USART0 sent 0x41 'A'",
+            "USART0 received 0x",
+            "USART0 received 0x1234",
+            "",
+        ] {
+            assert_eq!(usart_received(words), None, "{words}");
         }
     }
 

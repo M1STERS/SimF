@@ -13,10 +13,10 @@
 //!   `0` and the ground symbols are node `0`.
 //!
 //! Nets get their names from their label, `0` for ground, `nc_<part>_<pin>` in lower
-//! case for a pin connected to nothing (with a warning; `_2`, `_3`, … added if the name
-//! is taken), and `n1`, `n2`, … for the others, in order of their topmost, then
-//! leftmost, point, skipping names labels use. Ties go by the sheet, never by the order
-//! of the file.
+//! case for a pin connected to nothing (with a warning, except for an oscilloscope's
+//! channels; `_2`, `_3`, … added if the name is taken), and `n1`, `n2`, … for the
+//! others, in order of their topmost, then leftmost, point, skipping names labels use.
+//! Ties go by the sheet, never by the order of the file.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -132,9 +132,39 @@ pub fn valid_net_name(name: &str) -> bool {
 /// Why `name` cannot name a net label, with the message the netlist would give, if it
 /// cannot ([`valid_net_name`]).
 pub fn label_name_problem(name: &str) -> Option<String> {
-    (!valid_net_name(name)).then(|| {
-        format!("label `{name}`: a net name has no spaces and none of ( ) = , \" ; {{ }} '")
-    })
+    (!valid_net_name(name))
+        .then(|| format!("label `{name}`: a label has no spaces and none of ( ) = , \" ; {{ }} '"))
+}
+
+/// The most pins an unconnected-pins warning names; past that it names the first
+/// [`NAMED_PINS`] and says how many more.
+const LISTED_PINS: usize = 4;
+
+/// How many pins a long unconnected-pins warning names.
+const NAMED_PINS: usize = 3;
+
+/// The warning about the pins `labels` (as the symbol labels them, in pin order) of
+/// part `part`, which are connected to nothing: one line for the part, "pin `p` of R1
+/// is not connected", "2 pins of R1 are not connected: `p` and `n`", "20 pins of Uno1
+/// are not connected: `D0`, `D1`, `D2` and 17 more".
+fn unconnected_message(part: &str, labels: &[String]) -> String {
+    let quoted: Vec<String> = labels.iter().map(|l| format!("`{l}`")).collect();
+    match quoted.as_slice() {
+        [one] => format!("pin {one} of {part} is not connected"),
+        _ => {
+            let list = if quoted.len() <= LISTED_PINS {
+                let (last, rest) = quoted.split_last().expect("two or more");
+                format!("{} and {last}", rest.join(", "))
+            } else {
+                format!(
+                    "{} and {} more",
+                    quoted[..NAMED_PINS].join(", "),
+                    quoted.len() - NAMED_PINS
+                )
+            };
+            format!("{} pins of {part} are not connected: {list}", quoted.len())
+        }
+    }
 }
 
 /// Connects the schematic's items. `pins` gives each part's pins on the sheet (parts
@@ -242,7 +272,10 @@ pub fn connect(schematic: &Schematic, pins: &[(ItemId, Vec<SymbolPin>)]) -> Conn
             if l.name != "0" {
                 errors.push(Problem::at(
                     l.id,
-                    format!("label `{}` is on the ground net (node 0)", l.name),
+                    format!(
+                        "label `{}` is on a ground wire, which is always named 0: remove the label",
+                        l.name
+                    ),
                 ));
             }
             continue;
@@ -255,7 +288,7 @@ pub fn connect(schematic: &Schematic, pins: &[(ItemId, Vec<SymbolPin>)]) -> Conn
             Some(name) => errors.push(Problem::at(
                 l.id,
                 format!(
-                    "labels `{name}` and `{}` are on the same net: it can have one name",
+                    "labels `{name}` and `{}` are on connected wires: connected wires have one name",
                     l.name
                 ),
             )),
@@ -309,16 +342,34 @@ pub fn connect(schematic: &Schematic, pins: &[(ItemId, Vec<SymbolPin>)]) -> Conn
         .filter(|r| !names.contains_key(r) && pins_of_set[r].len() == 1)
         .collect();
     lone.sort_by_key(|r| first_point[r].reading_order());
+    // Each part's free pins (index, label), the parts in the order their first is met.
+    let mut free: Vec<(ItemId, Vec<(usize, String)>)> = Vec::new();
     for root in lone {
         let on = &pins_of_set[&root];
-        let ((part, _), pin) = on[0];
-        let part = part_name(part);
-        warnings.push(Problem::at(
-            on[0].0.0,
-            format!("pin `{}` of {part} is not connected", pin.name),
-        ));
+        let ((id, k), pin) = on[0];
+        let part = part_name(id);
+        // An oscilloscope's unused channels are no mistake.
+        if !pin.optional {
+            let shown = if pin.label.is_empty() {
+                pin.name.clone()
+            } else {
+                pin.label.clone()
+            };
+            match free.iter_mut().find(|(p, _)| *p == id) {
+                Some((_, pins)) => pins.push((k, shown)),
+                None => free.push((id, vec![(k, shown)])),
+            }
+        }
         let base = format!("nc_{}_{}", part, pin.name).to_ascii_lowercase();
         names.insert(root, fresh(&base, &mut used));
+    }
+    for (id, mut pins) in free {
+        pins.sort_by_key(|(k, _)| *k);
+        let labels: Vec<String> = pins.into_iter().map(|(_, l)| l).collect();
+        warnings.push(Problem::at(
+            id,
+            unconnected_message(&part_name(id), &labels),
+        ));
     }
     let mut unnamed: Vec<usize> = set_order
         .iter()
@@ -441,5 +492,34 @@ pub fn connect(schematic: &Schematic, pins: &[(ItemId, Vec<SymbolPin>)]) -> Conn
         connectivity,
         errors,
         warnings,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::unconnected_message;
+
+    fn labels(names: &[&str]) -> Vec<String> {
+        names.iter().map(|n| n.to_string()).collect()
+    }
+
+    #[test]
+    fn four_free_pins_are_all_named_and_five_are_cut_short() {
+        assert_eq!(
+            unconnected_message("U1", &labels(&["a", "b", "c", "d"])),
+            "4 pins of U1 are not connected: `a`, `b`, `c` and `d`"
+        );
+        assert_eq!(
+            unconnected_message("U1", &labels(&["a", "b", "c", "d", "e"])),
+            "5 pins of U1 are not connected: `a`, `b`, `c` and 2 more"
+        );
+        assert_eq!(
+            unconnected_message("R1", &labels(&["p", "n"])),
+            "2 pins of R1 are not connected: `p` and `n`"
+        );
+        assert_eq!(
+            unconnected_message("R1", &labels(&["p"])),
+            "pin `p` of R1 is not connected"
+        );
     }
 }

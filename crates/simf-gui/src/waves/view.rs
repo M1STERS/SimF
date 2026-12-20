@@ -13,34 +13,17 @@ use simf_core::Dataset;
 use super::load::{Plot, PlotKind, Waves};
 use super::scale::{self, Scale};
 use super::store::{Edges, Table};
-
-/// The trace colours, in order, for a light and a dark background: the eight hues of a
-/// palette checked for colour-blind separation and contrast on egui's plot backgrounds
-/// (white and grey 10). Four light-theme hues are below 3:1 against white, so a trace
-/// is never told by its colour alone: the legend and the readout name it.
-const LIGHT: [Color32; 8] = [
-    Color32::from_rgb(0x25, 0x7d, 0xe0),
-    Color32::from_rgb(0xf4, 0x72, 0x30),
-    Color32::from_rgb(0x00, 0xb8, 0x94),
-    Color32::from_rgb(0xf2, 0xa6, 0x00),
-    Color32::from_rgb(0xee, 0x7f, 0xac),
-    Color32::from_rgb(0x00, 0x8a, 0x17),
-    Color32::from_rgb(0x6a, 0x4c, 0xe2),
-    Color32::from_rgb(0xec, 0x46, 0x47),
-];
-const DARK: [Color32; 8] = [
-    Color32::from_rgb(0x33, 0x8c, 0xed),
-    Color32::from_rgb(0xe7, 0x66, 0x24),
-    Color32::from_rgb(0x00, 0xa8, 0x88),
-    Color32::from_rgb(0xd2, 0x8e, 0x05),
-    Color32::from_rgb(0xe2, 0x4d, 0x8b),
-    Color32::from_rgb(0x0a, 0xac, 0x23),
-    Color32::from_rgb(0x98, 0x87, 0xef),
-    Color32::from_rgb(0xeb, 0x62, 0x63),
-];
+use crate::theme;
 
 /// Traces one pane holds: one per colour, so a colour is never used twice in a pane.
 pub const MAX_TRACES: usize = 8;
+
+/// What an empty pane says beside a schematic: how to plot something.
+pub const SHEET_HINT: &str = "Nothing plotted yet. Put a probe (P) on a wire or a pin, or \
+    Alt+click one; or double-click a signal on the left.";
+
+/// What an empty pane says otherwise (a netlist open as text, a waveform file).
+pub const LIST_HINT: &str = "Nothing plotted yet: double-click a signal on the left.";
 
 /// Room for the y labels on each side, and the x labels below the last pane.
 const LEFT_MARGIN: f32 = 64.0;
@@ -51,9 +34,9 @@ const NEAR: f32 = 6.0;
 
 fn palette(ui: &Ui) -> &'static [Color32; 8] {
     if ui.visuals().dark_mode {
-        &DARK
+        &theme::TRACES
     } else {
-        &LIGHT
+        &theme::TRACES_LIGHT
     }
 }
 
@@ -231,6 +214,11 @@ pub struct Viewer {
     follow_width: Option<f64>,
     /// Whether points have been pushed: the legend shows each trace's newest value.
     live: bool,
+    /// The parts the run names by their netlist names, as they are shown (`XLED1`,
+    /// `LED1`): the viewer labels `I(XLED1:a)` as `I(LED1:a)`.
+    names: Vec<(String, String)>,
+    /// What an empty pane says ([`SHEET_HINT`] or [`LIST_HINT`]).
+    hint: &'static str,
 }
 
 /// The newest `width` of x shown; `shown` is the x scale last set so, which the user
@@ -269,6 +257,8 @@ impl Viewer {
             follow: None,
             follow_width: None,
             live: false,
+            names: Vec::new(),
+            hint: LIST_HINT,
         };
         viewer.select_plot(plot);
         viewer
@@ -281,6 +271,8 @@ impl Viewer {
         let kind = self.plot().kind;
         let panes: Vec<Vec<String>> = (0..self.panes.len()).map(|p| self.trace_names(p)).collect();
         let mut next = Viewer::new(waves);
+        next.names = std::mem::take(&mut self.names);
+        next.hint = self.hint;
         if let Some(i) = next
             .waves
             .plots
@@ -411,6 +403,28 @@ impl Viewer {
         self.active
     }
 
+    /// Labels the signals of the parts in `names` (netlist name, shown name, as
+    /// [`crate::run::sheet::renamed_parts`] gives them) by their shown names.
+    pub fn name_parts(&mut self, names: Vec<(String, String)>) {
+        self.names = names;
+    }
+
+    /// Sets what an empty pane says: [`SHEET_HINT`] beside a schematic, else
+    /// [`LIST_HINT`].
+    pub fn set_hint(&mut self, hint: &'static str) {
+        self.hint = hint;
+    }
+
+    /// How the viewer labels signal `name`: `I(LED1:a)` for `I(XLED1:a)`.
+    pub fn label(&self, name: &str) -> String {
+        crate::run::sheet::shown_name_in(name, &self.names)
+    }
+
+    /// The labels of the traces of pane `p`, as its legend shows them.
+    pub fn trace_labels(&self, p: usize) -> Vec<String> {
+        self.trace_names(p).iter().map(|n| self.label(n)).collect()
+    }
+
     /// The names of the traces of pane `p`.
     pub fn trace_names(&self, p: usize) -> Vec<String> {
         self.panes[p]
@@ -496,7 +510,7 @@ impl Viewer {
         }
         let name = self.plot().signals[s].name.clone();
         if self.panes[self.active].traces.iter().any(|t| t.signal == s) {
-            self.message = Some(format!("{name} is already in this pane"));
+            self.message = Some(format!("{} is already in this pane", self.label(&name)));
             return self.active;
         }
         let target = if self.panes[self.active].traces.len() >= MAX_TRACES {
@@ -859,7 +873,7 @@ impl Viewer {
                 values.push(None);
                 continue;
             };
-            let name = &plot.signals[c.signal].name;
+            let name = self.label(&plot.signals[c.signal].name);
             let run = &plot.runs[c.run].label;
             let run = if run.is_empty() {
                 String::new()
@@ -1031,7 +1045,10 @@ impl Viewer {
                 .signals
                 .iter()
                 .enumerate()
-                .filter(|(_, s)| s.name.to_lowercase().contains(&needle))
+                .filter(|(_, s)| {
+                    self.label(&s.name).to_lowercase().contains(&needle)
+                        || s.name.to_lowercase().contains(&needle)
+                })
                 .map(|(i, _)| i)
                 .collect()
         };
@@ -1106,10 +1123,10 @@ impl Viewer {
                         format!(" [{}]", info.unit)
                     };
                     let response = ui
-                        .selectable_label(self.picked == Some(s), info.name.clone())
+                        .selectable_label(self.picked == Some(s), self.label(&info.name))
                         .on_hover_text(format!(
                             "{}{unit}\ndouble click: add to the active pane",
-                            info.name
+                            self.label(&info.name)
                         ));
                     if response.clicked() {
                         self.picked = Some(s);
@@ -1138,7 +1155,7 @@ impl Viewer {
                     }
                     ui.end_row();
                     for (s, info) in plot.signals.iter().enumerate() {
-                        ui.label(&info.name);
+                        ui.label(self.label(&info.name));
                         for run in &plot.runs {
                             ui.monospace(value_text(run.table.y(s)[0], &info.unit));
                         }
@@ -1233,8 +1250,8 @@ impl Viewer {
                     let name = info.name.clone();
                     // A live run's newest value beside the name.
                     let shown = match self.newest(&name).filter(|_| self.live) {
-                        Some(v) => format!("{name} = {}", value_text(v, &info.unit)),
-                        None => name.clone(),
+                        Some(v) => format!("{} = {}", self.label(&name), value_text(v, &info.unit)),
+                        None => self.label(&name),
                     };
                     let selected = self.selected == Some((p, t));
                     let id = ui.scope_id().with(("trace", p, t));
@@ -1253,9 +1270,6 @@ impl Viewer {
                     {
                         remove = Some(t);
                     }
-                }
-                if self.panes[p].traces.is_empty() {
-                    ui.label(RichText::new("empty pane: pick a signal on the left").weak());
                 }
             });
         }
@@ -1699,6 +1713,15 @@ impl Viewer {
             let (from, t) = *payload;
             self.move_trace(from, t, p);
         }
+
+        // An empty pane says how to plot something, rather than stay blank.
+        if p < self.panes.len() && self.panes[p].traces.is_empty() {
+            let size = Vec2::new((rect.width() - 32.0).max(80.0), rect.height().min(80.0));
+            ui.put(
+                Rect::from_center_size(rect.center(), size),
+                egui::Label::new(RichText::new(self.hint).color(weak)).wrap(),
+            );
+        }
     }
 
     fn pane_input(&mut self, ui: &Ui, p: usize, rect: Rect, response: &egui::Response) {
@@ -1897,7 +1920,7 @@ impl Viewer {
             };
             lines.push(format!(
                 "{}{run_text}: {}",
-                plot.signals[trace.signal].name,
+                self.label(&plot.signals[trace.signal].name),
                 values.join(", ")
             ));
         }

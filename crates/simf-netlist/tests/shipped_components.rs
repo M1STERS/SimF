@@ -109,12 +109,35 @@ RL out 0 10k
 .tran 1u 2m
 ";
 
-#[test]
-fn timer555_astable_keeps_the_datasheet_period() {
+/// The time the capacitor of an astable 555 on 5 V takes to discharge from 2/3 to 1/3 of
+/// the supply: through Rb + Ra‖rdis (rdis = 10 Ω, the discharge switch) towards the
+/// voltage Ra and rdis divide the supply to.
+fn astable_low(ra: f64, rb: f64, c: f64) -> f64 {
+    let rdis = 10.0;
+    let (rth, vth) = (ra * rdis / (ra + rdis), 5.0 * rdis / (ra + rdis));
+    (rb + rth) * c * ((10.0 / 3.0 - vth) / (5.0 / 3.0 - vth)).ln()
+}
+
+/// The times an astable's output rose (after its first fall, as a start from power-on
+/// adds one in its first step) and fell, after its first fall: each high time
+/// `falls[k] - rises[k - 1]`, each low time `rises[k - 1] - falls[k - 1]`.
+fn astable_edges(events: &[Event]) -> (Vec<f64>, Vec<f64>) {
+    let falls = times(events, "X1:threshold");
+    let first = *falls
+        .first()
+        .unwrap_or_else(|| panic!("no fall: {events:?}"));
+    let rises = times(events, "X1:trigger")
+        .into_iter()
+        .filter(|&t| t > first)
+        .collect();
+    (rises, falls)
+}
+
+/// Checks an astable 555 (Ra = 20k, Rb = 10k, C = 10n on 5 V, from C at 0 V) against the
+/// datasheet's period.
+fn check_astable(dataset: &Dataset, events: &[Event]) {
     let (ra, rb, c) = (20e3, 10e3, 10e-9);
-    let (dataset, events) = transient(ASTABLE);
-    let rises = times(&events, "X1:trigger");
-    let falls = times(&events, "X1:threshold");
+    let (rises, falls) = astable_edges(events);
     assert!(rises.len() >= 6 && falls.len() >= 6, "{events:?}");
     // From 0 V, the first charge to 2/3 of the supply takes ln(3)·(Ra+Rb)·C; from
     // then on the capacitor swings between 1/3 and 2/3.
@@ -123,11 +146,7 @@ fn timer555_astable_keeps_the_datasheet_period() {
     // The datasheet's formulas, which take the discharge switch as ideal.
     let high = 2f64.ln() * (ra + rb) * c;
     let low = 2f64.ln() * rb * c;
-    // With its 10 Ω, the capacitor discharges through Rb + Ra‖rdis towards the
-    // voltage Ra and rdis divide the supply to.
-    let rdis = 10.0;
-    let (rth, vth) = (ra * rdis / (ra + rdis), 5.0 * rdis / (ra + rdis));
-    let low_exact = (rb + rth) * c * ((10.0 / 3.0 - vth) / (5.0 / 3.0 - vth)).ln();
+    let low_exact = astable_low(ra, rb, c);
     // The output falls at each threshold event and rises at the trigger event after it.
     for k in 1..falls.len().min(rises.len()) {
         let t_low = rises[k - 1] - falls[k - 1];
@@ -151,6 +170,107 @@ fn timer555_astable_keeps_the_datasheet_period() {
     let out = dataset.signal("V(out)").unwrap();
     let peak = out.values.iter().copied().fold(f64::MIN, f64::max);
     assert!((peak - 5.0 * 10e3 / (10e3 + 10.0)).abs() < 1e-9, "{peak}");
+}
+
+#[test]
+fn timer555_astable_keeps_the_datasheet_period() {
+    let (dataset, events) = transient(ASTABLE);
+    check_astable(&dataset, &events);
+}
+
+/// An astable has no operating point: with no `.ic`, its transient starts from
+/// power-on, the capacitor at 0 V as `.ic V(c)=0` would have it, and says so.
+#[test]
+fn timer555_astable_runs_from_power_on() {
+    let netlist = ASTABLE.replace(".ic V(c)=0\n", "");
+    assert_ne!(netlist, ASTABLE);
+    let mut simulation = run(&netlist);
+    assert_eq!(simulation.warnings.len(), 1, "{:?}", simulation.warnings);
+    assert!(
+        simulation.warnings[0].starts_with("the circuit has no operating point (the rules `X1:")
+            && simulation.warnings[0].contains("starts from power-on"),
+        "{}",
+        simulation.warnings[0]
+    );
+    let dataset = simulation.runs.remove(0).datasets.remove(0);
+    let events = dataset.events.clone();
+    check_astable(&dataset, &events);
+}
+
+/// A capacitor's `ic=` applies to a start from power-on as to one with `uic`, and the
+/// warning about `ic=` without `uic` says so.
+#[test]
+fn an_ic_on_the_astable_s_capacitor_applies_from_power_on() {
+    let netlist = ASTABLE
+        .replace(".ic V(c)=0\n", "")
+        .replace("C1 c 0 10n", "C1 c 0 10n ic=1");
+    let fallen = run(&netlist);
+    let asked = run(&netlist.replace(".tran 1u 2m", ".tran 1u 2m uic"));
+    assert_eq!(fallen.runs[0].datasets[0], asked.runs[0].datasets[0]);
+    let warning = fallen
+        .warnings
+        .iter()
+        .find(|w| w.starts_with("`C1`"))
+        .unwrap_or_else(|| panic!("{:?}", fallen.warnings));
+    assert!(
+        warning
+            .contains("ic= only applies to a `.tran` with `uic` or one that starts from power-on"),
+        "{warning}"
+    );
+}
+
+/// The astable of the user's report, as the window's Play runs it (`.tran 0 1`, no
+/// `.ic`): a 1 µF capacitor on 1k and 220k, 10 nF on CONTROL, an LED on the output.
+#[test]
+fn the_users_astable_runs_with_play_s_default() {
+    let (ra, rb, c) = (1e3, 220e3, 1e-6);
+    let (_, events) = transient(
+        "555 astable with an LED
+V1 vcc 0 5
+R1 vcc dis 1k
+R2 dis c 220k
+C1 c 0 1u
+C2 ctrl 0 10n
+X1 0 c out vcc ctrl c dis vcc timer555
+R3 out a 330
+X2 a 0 led
+.tran 0 1
+",
+    );
+    let (rises, falls) = astable_edges(&events);
+    assert!(falls.len() >= 3, "{events:?}");
+    let period = 2f64.ln() * (ra + rb) * c + astable_low(ra, rb, c);
+    for k in 1..falls.len() {
+        let measured = falls[k] - falls[k - 1];
+        assert!(
+            relative(measured, period) < 1e-3,
+            "period {measured}, expected {period}"
+        );
+        assert!(rises[k - 1] > falls[k - 1] && rises[k - 1] < falls[k]);
+    }
+}
+
+/// Each run of a `.step` falls back on its own; the warning is given once.
+#[test]
+fn the_astable_steps_and_warns_once() {
+    let netlist = ASTABLE
+        .replace(
+            ".ic V(c)=0\n",
+            ".param rb=10k\n.step param rb list 10k 20k\n",
+        )
+        .replace("Rb dis c 10k", "Rb dis c {rb}");
+    let simulation = run(&netlist);
+    assert_eq!(simulation.runs.len(), 2);
+    for run in &simulation.runs {
+        let falls = times(&run.datasets[0].events, "X1:threshold");
+        assert!(falls.len() >= 4, "{:?}", run.datasets[0].events);
+    }
+    let power_on: Vec<_> = simulation
+        .warnings
+        .iter()
+        .filter(|w| w.contains("starts from power-on"))
+        .collect();
+    assert_eq!(power_on.len(), 1, "{:?}", simulation.warnings);
 }
 
 #[test]

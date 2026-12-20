@@ -5,11 +5,12 @@
 //! [`Document::change`](crate::Document::change), which makes it one undo step.
 //! Everything stays on the grid.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
-use crate::document::{Element, ItemId, Part, PartKind, Schematic};
+use crate::document::{Element, ItemId, Part, PartKind, ProbeKind, Schematic};
 use crate::file::FileError;
 use crate::geometry::{MAX_COORDINATE, Point, Rotation, place, strictly_inside};
+use crate::probe::drawn_place;
 use crate::symbol::Catalog;
 
 /// How wide a label's name is taken to be, in grid units per character, for clicks and
@@ -21,13 +22,13 @@ pub const LABEL_HEIGHT: f32 = 1.2;
 
 /// A box on the sheet, in grid units: its two corners.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Area {
-    low: [f32; 2],
-    high: [f32; 2],
+pub(crate) struct Area {
+    pub(crate) low: [f32; 2],
+    pub(crate) high: [f32; 2],
 }
 
 impl Area {
-    fn new(a: [f32; 2], b: [f32; 2]) -> Self {
+    pub(crate) fn new(a: [f32; 2], b: [f32; 2]) -> Self {
         Self {
             low: [a[0].min(b[0]), a[1].min(b[1])],
             high: [a[0].max(b[0]), a[1].max(b[1])],
@@ -55,13 +56,13 @@ impl Area {
     }
 }
 
-fn float(p: Point) -> [f32; 2] {
+pub(crate) fn float(p: Point) -> [f32; 2] {
     [p.x as f32, p.y as f32]
 }
 
 /// The box a part is clicked in: its symbol's body, placed; a box of one grid unit
 /// round its position when its symbol is unknown.
-fn part_area(catalog: &Catalog, part: &Part) -> Area {
+pub(crate) fn part_area(catalog: &Catalog, part: &Part) -> Area {
     match catalog.symbol(&part.kind) {
         Ok(symbol) => Area::new(
             float(place(symbol.body.0, part.at, part.rotation, part.mirror)),
@@ -108,7 +109,11 @@ fn through(area: Area, a: Point, b: Point) -> bool {
 
 /// The distance from `p` to the segment from `a` to `b`, in grid units.
 fn distance_to_segment(p: [f32; 2], a: Point, b: Point) -> f32 {
-    let (a, b) = (float(a), float(b));
+    distance_to_segment_f(p, float(a), float(b))
+}
+
+/// [`distance_to_segment`] between points off the grid.
+fn distance_to_segment_f(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
     let d = [b[0] - a[0], b[1] - a[1]];
     let length2 = d[0] * d[0] + d[1] * d[1];
     let t = if length2 == 0.0 {
@@ -121,16 +126,46 @@ fn distance_to_segment(p: [f32; 2], a: Point, b: Point) -> f32 {
 }
 
 /// The item under the point `at` of the sheet (grid units, fractions allowed), within
-/// `tolerance` grid units, if any. The small things come first (junctions, labels,
-/// grounds), then a part whose body holds the point, then a wire, then a part whose
-/// body is within `tolerance`. Among items of one kind, the one drawn last (on top)
-/// wins.
+/// `tolerance` grid units, if any. Probes come first (their tags and stems are drawn
+/// over everything), then the small things (junctions, labels, grounds), then a part
+/// whose body holds the point, then a wire, then a part whose body is within
+/// `tolerance`. Among items of one kind, the one drawn last (on top) wins. A probe's
+/// tag counts as [`PROBE_TAG_WIDTH`](crate::PROBE_TAG_WIDTH) wide: [`hit_drawn`] takes
+/// the boxes tags were drawn in.
 pub fn hit(
     schematic: &Schematic,
     catalog: &Catalog,
     at: [f32; 2],
     tolerance: f32,
 ) -> Option<ItemId> {
+    hit_drawn(schematic, catalog, at, tolerance, &TagBoxes::new())
+}
+
+/// Where probes' tags were drawn: each probe's tag box, two corners in grid units of
+/// the sheet. A tag's size follows its text and the zoom, which the sheet does not know.
+pub type TagBoxes = HashMap<ItemId, ([f32; 2], [f32; 2])>;
+
+/// The item under the point `at` as [`hit`] finds it, a probe's tag taken by the box it
+/// was drawn in (`drawn`), when it was drawn.
+pub fn hit_drawn(
+    schematic: &Schematic,
+    catalog: &Catalog,
+    at: [f32; 2],
+    tolerance: f32,
+    drawn: &TagBoxes,
+) -> Option<ItemId> {
+    if let Some(p) = schematic.probes.iter().rev().find(|p| {
+        drawn_place(schematic, catalog, p).is_some_and(|place| {
+            let (low, high) = drawn
+                .get(&p.id)
+                .copied()
+                .unwrap_or_else(|| place.tag_box(crate::probe::PROBE_TAG_WIDTH));
+            Area::new(low, high).grown(tolerance).contains(at)
+                || distance_to_segment_f(at, place.tip, place.anchor()) <= tolerance
+        })
+    }) {
+        return Some(p.id);
+    }
     if let Some(j) = schematic
         .junctions
         .iter()
@@ -219,12 +254,22 @@ pub fn items_in(schematic: &Schematic, catalog: &Catalog, a: [f32; 2], b: [f32; 
             .filter(|g| area.holds(ground_area(catalog, g.at)))
             .map(|g| g.id),
     );
+    found.extend(
+        schematic
+            .probes
+            .iter()
+            .filter(|p| {
+                drawn_place(schematic, catalog, p).is_some_and(|place| area.holds(place.area()))
+            })
+            .map(|p| p.id),
+    );
     found
 }
 
 /// The grid points of the item `id` that matter for its place: a part's position and
-/// its body's corners, a wire's ends, the point of a junction, label or ground (and
-/// a ground's body's corners).
+/// its body's corners, a wire's ends, the point of a junction, label, ground or voltage
+/// probe (and a ground's body's corners). A current probe has none: it is where its
+/// part is.
 fn item_points(schematic: &Schematic, catalog: &Catalog, id: ItemId) -> Vec<Point> {
     use crate::document::Item;
     match schematic.item(id) {
@@ -247,6 +292,10 @@ fn item_points(schematic: &Schematic, catalog: &Catalog, id: ItemId) -> Vec<Poin
             }
             points
         }
+        Some(Item::Probe(p)) => match p.kind {
+            ProbeKind::Voltage { at, .. } => vec![at],
+            ProbeKind::Current { .. } => Vec::new(),
+        },
         None => Vec::new(),
     }
 }
@@ -258,6 +307,7 @@ pub fn all_items(schematic: &Schematic) -> Vec<ItemId> {
     ids.extend(schematic.junctions.iter().map(|j| j.id));
     ids.extend(schematic.labels.iter().map(|l| l.id));
     ids.extend(schematic.grounds.iter().map(|g| g.id));
+    ids.extend(schematic.probes.iter().map(|p| p.id));
     ids
 }
 
@@ -308,26 +358,34 @@ pub fn default_value(element: Element) -> &'static str {
     }
 }
 
-/// The letters a new part's name starts with: its element's letter, `X` for a
-/// component.
-pub fn name_prefix(kind: &PartKind) -> String {
+/// The letters a new part's name starts with: its element's letter; for a component,
+/// the `prefix` its file gives (`LED`, `Uno`), or `X` when it gives none or cannot be
+/// read.
+pub fn name_prefix(kind: &PartKind, catalog: &Catalog) -> String {
     match kind {
         PartKind::Element(e) => e.letter().to_string(),
-        PartKind::Component(_) => "X".into(),
+        PartKind::Component(name) => catalog
+            .component(name)
+            .ok()
+            .map(|def| def.prefix.clone())
+            .filter(|p| !p.is_empty())
+            .unwrap_or_else(|| "X".into()),
     }
 }
 
 /// Adds a new part of the kind `kind` at `at`, turned and mirrored as given, with the
-/// first free name for its kind (`R3` after `R1` and `R2`) and, for an element, its
+/// first free name for its kind (`R3` after `R1` and `R2`, `LED1`: see [`name_prefix`]
+/// and [`Schematic::free_name`]) and, for an element, its
 /// [`default_value`]. Returns its id.
 pub fn place_part(
     schematic: &mut Schematic,
+    catalog: &Catalog,
     kind: PartKind,
     at: Point,
     rotation: Rotation,
     mirror: bool,
 ) -> ItemId {
-    let name = schematic.free_name(&name_prefix(&kind));
+    let name = schematic.free_name(&name_prefix(&kind, catalog), &kind);
     let value = match &kind {
         PartKind::Element(e) => default_value(*e),
         PartKind::Component(_) => "",
@@ -497,6 +555,15 @@ pub fn move_items(
     if moving.iter().any(|&p| !fits(p + delta)) {
         return false;
     }
+    // A probe connects nothing: it moves when it is moved, or when its point does (as
+    // a label does), and never takes anything with it.
+    let probe_moves = |id: ItemId, at: Point| ids.contains(&id) || moving.contains(&at);
+    if schematic.probes.iter().any(|p| match p.kind {
+        ProbeKind::Voltage { at, .. } => probe_moves(p.id, at) && !fits(at + delta),
+        ProbeKind::Current { .. } => false,
+    }) {
+        return false;
+    }
     // Every connection point before the move.
     let mut points: HashSet<Point> = HashSet::new();
     for part in &schematic.parts {
@@ -509,15 +576,21 @@ pub fn move_items(
     points.extend(schematic.labels.iter().map(|l| l.at));
     points.extend(schematic.grounds.iter().map(|g| g.at));
     // A wire that will stretch is first cut at every connection point on its inside,
-    // so that each piece stays, moves whole or stretches, and what lay on it stays on
-    // the end of a piece.
+    // and at every voltage probe on it, so that each piece stays, moves whole or
+    // stretches, and what lay on it stays on the end of a piece. (A probe only cuts:
+    // it connects nothing, so it never gets a wire of its own.)
+    let mut cuts = points.clone();
+    cuts.extend(schematic.probes.iter().filter_map(|p| match p.kind {
+        ProbeKind::Voltage { at, .. } => Some(at),
+        ProbeKind::Current { .. } => None,
+    }));
     let mut pieces: Vec<ItemId> = Vec::new();
     for index in 0..schematic.wires.len() {
         let w = schematic.wires[index];
         if ids.contains(&w.id) || moving.contains(&w.from) == moving.contains(&w.to) {
             continue;
         }
-        let mut inside: Vec<Point> = points
+        let mut inside: Vec<Point> = cuts
             .iter()
             .copied()
             .filter(|&p| strictly_inside(p, w.from, w.to))
@@ -585,6 +658,11 @@ pub fn move_items(
     }
     for g in &mut schematic.grounds {
         shift(g.id, &mut g.at);
+    }
+    for p in &mut schematic.probes {
+        if let ProbeKind::Voltage { at, .. } = &mut p.kind {
+            shift(p.id, at);
+        }
     }
 
     // Wires: those that move whole, and those with one end following, which may need
@@ -759,6 +837,7 @@ fn transform(
     ids: &BTreeSet<ItemId>,
     point: impl Fn(Point) -> Option<Point>,
     part: impl Fn(&mut Part),
+    turn: impl Fn(Rotation) -> Rotation,
 ) -> bool {
     let mut points = Vec::new();
     points.extend(
@@ -792,6 +871,10 @@ fn transform(
             .filter(|g| ids.contains(&g.id))
             .map(|g| g.at),
     );
+    points.extend(schematic.probes.iter().filter_map(|p| match p.kind {
+        ProbeKind::Voltage { at, .. } if ids.contains(&p.id) => Some(at),
+        _ => None,
+    }));
     if points.is_empty() || points.iter().any(|&p| point(p).is_none_or(|q| !fits(q))) {
         return false;
     }
@@ -817,6 +900,12 @@ fn transform(
     for g in schematic.grounds.iter_mut().filter(|g| ids.contains(&g.id)) {
         g.at = point(g.at);
     }
+    for p in schematic.probes.iter_mut().filter(|p| ids.contains(&p.id)) {
+        if let ProbeKind::Voltage { at, rotation } = &mut p.kind {
+            *at = point(*at);
+            *rotation = turn(*rotation);
+        }
+    }
     true
 }
 
@@ -833,10 +922,33 @@ fn halved(x: i64, y: i64) -> Option<Point> {
 
 /// Whether `ids` is one part of `schematic`, alone.
 fn lone_part(schematic: &Schematic, ids: &BTreeSet<ItemId>) -> Option<ItemId> {
+    lone(ids).filter(|&id| schematic.part(id).is_some())
+}
+
+/// Whether `ids` is one voltage probe of `schematic`, alone: it turns its tag about its
+/// tip.
+fn lone_probe(schematic: &Schematic, ids: &BTreeSet<ItemId>) -> Option<ItemId> {
+    lone(ids).filter(|&id| {
+        schematic
+            .probe(id)
+            .is_some_and(|p| matches!(p.kind, ProbeKind::Voltage { .. }))
+    })
+}
+
+/// The one item of `ids`, if it holds one.
+fn lone(ids: &BTreeSet<ItemId>) -> Option<ItemId> {
     let mut iter = ids.iter();
     match (iter.next(), iter.next()) {
-        (Some(&id), None) if schematic.part(id).is_some() => Some(id),
+        (Some(&id), None) => Some(id),
         _ => None,
+    }
+}
+
+/// Turns the tag of the voltage probe `id` by `turn`.
+fn turn_probe(schematic: &mut Schematic, id: ItemId, turn: impl Fn(Rotation) -> Rotation) {
+    if let Some(ProbeKind::Voltage { rotation, .. }) = schematic.probe_mut(id).map(|p| &mut p.kind)
+    {
+        *rotation = turn(*rotation);
     }
 }
 
@@ -858,6 +970,10 @@ pub fn rotate_items_about(schematic: &mut Schematic, ids: &BTreeSet<ItemId>, piv
         part.rotation = part.rotation.next();
         return true;
     }
+    if let Some(id) = lone_probe(schematic, ids) {
+        turn_probe(schematic, id, Rotation::next);
+        return true;
+    }
     let (cx, cy) = pivot.twice;
     // Right becomes down, as `place` turns: (x, y) - c → (-(y - c.y), x - c.x).
     transform(
@@ -868,6 +984,7 @@ pub fn rotate_items_about(schematic: &mut Schematic, ids: &BTreeSet<ItemId>, piv
             halved(cx - (y - cy), cy + (x - cx))
         },
         |part| part.rotation = part.rotation.next(),
+        Rotation::next,
     )
 }
 
@@ -884,6 +1001,10 @@ pub fn mirror_items(schematic: &mut Schematic, catalog: &Catalog, ids: &BTreeSet
         flip(schematic.part_mut(id).expect("a part"));
         return true;
     }
+    if let Some(id) = lone_probe(schematic, ids) {
+        turn_probe(schematic, id, Rotation::reversed);
+        return true;
+    }
     let Some((lo, hi)) = bounds(schematic, catalog, Some(ids)) else {
         return false;
     };
@@ -893,6 +1014,7 @@ pub fn mirror_items(schematic: &mut Schematic, catalog: &Catalog, ids: &BTreeSet
         ids,
         |p| Some(Point::new(i32::try_from(twice - i64::from(p.x)).ok()?, p.y)),
         flip,
+        Rotation::reversed,
     )
 }
 
@@ -910,9 +1032,10 @@ pub fn delete_items(schematic: &mut Schematic, ids: &BTreeSet<ItemId>) -> bool {
 /// command or directives): what copying puts on the clipboard. `None` when none of
 /// them is in the schematic.
 pub fn copy_items(schematic: &Schematic, ids: &BTreeSet<ItemId>) -> Option<String> {
+    let mut copied_parts = std::collections::HashMap::new();
     let mut fragment = Schematic::new();
     for p in schematic.parts.iter().filter(|p| ids.contains(&p.id)) {
-        fragment.add_part(p.clone());
+        copied_parts.insert(p.id, fragment.add_part(p.clone()));
     }
     for w in schematic.wires.iter().filter(|w| ids.contains(&w.id)) {
         fragment.add_wire(w.from, w.to);
@@ -926,13 +1049,31 @@ pub fn copy_items(schematic: &Schematic, ids: &BTreeSet<ItemId>) -> Option<Strin
     for g in schematic.grounds.iter().filter(|g| ids.contains(&g.id)) {
         fragment.add_ground(g.at);
     }
+    for p in &schematic.probes {
+        match &p.kind {
+            ProbeKind::Voltage { at, rotation } => {
+                if ids.contains(&p.id) {
+                    fragment.add_voltage_probe(*at, *rotation);
+                }
+            }
+            // A current probe goes with its part, selected or not (as deleting the
+            // part takes it), and never alone.
+            ProbeKind::Current { part, pin } => {
+                if let Some(&copied) = copied_parts.get(part) {
+                    fragment.add_current_probe(copied, pin.clone());
+                }
+            }
+        }
+    }
     (!fragment.is_empty()).then(|| fragment.to_file_text())
 }
 
 /// Adds the items of `text` (a `.simf` file, as [`copy_items`] writes) so that their
 /// top-left grid point (the lowest x and y of their positions, wire ends and points)
-/// lands on `at`. A part whose name is taken (in any case) gets the first free name
-/// with the same letters (`R1` → `R3` after `R1` and `R2`; `XPOT` → `XPOT1`).
+/// lands on `at`. A part whose name is taken (in any case), or whose netlist name
+/// another part's has (`LED1` when the sheet has an old `XLED1`), gets the first free
+/// name with the same letters (`R1` → `R3` after `R1` and `R2`; `XPOT` → `XPOT1`;
+/// `LED1` → `LED2`).
 /// The file's title, command and directives are not used. Returns the new items' ids.
 pub fn paste(schematic: &mut Schematic, text: &str, at: Point) -> Result<Vec<ItemId>, FileError> {
     let fragment = Schematic::parse(text)?;
@@ -943,6 +1084,10 @@ pub fn paste(schematic: &mut Schematic, text: &str, at: Point) -> Result<Vec<Ite
     points.extend(fragment.junctions.iter().map(|j| j.at));
     points.extend(fragment.labels.iter().map(|l| l.at));
     points.extend(fragment.grounds.iter().map(|g| g.at));
+    points.extend(fragment.probes.iter().filter_map(|p| match p.kind {
+        ProbeKind::Voltage { at, .. } => Some(at),
+        ProbeKind::Current { .. } => None,
+    }));
     let Some(low) = points
         .iter()
         .copied()
@@ -958,14 +1103,18 @@ pub fn paste(schematic: &mut Schematic, text: &str, at: Point) -> Result<Vec<Ite
         });
     }
     let mut added = Vec::new();
+    let mut pasted_parts = std::collections::HashMap::new();
     for part in fragment.parts {
         let mut part = part;
+        let from = part.id;
         part.at = part.at + delta;
-        if schematic.part_named(&part.name).is_some() {
+        if schematic.name_taken(&part.name, &part.kind) {
             let prefix = part.name.trim_end_matches(|c: char| c.is_ascii_digit());
-            part.name = schematic.free_name(prefix);
+            part.name = schematic.free_name(prefix, &part.kind);
         }
-        added.push(schematic.add_part(part));
+        let id = schematic.add_part(part);
+        pasted_parts.insert(from, id);
+        added.push(id);
     }
     for w in fragment.wires {
         added.push(schematic.add_wire(w.from + delta, w.to + delta));
@@ -978,6 +1127,18 @@ pub fn paste(schematic: &mut Schematic, text: &str, at: Point) -> Result<Vec<Ite
     }
     for g in fragment.grounds {
         added.push(schematic.add_ground(g.at + delta));
+    }
+    for p in fragment.probes {
+        match p.kind {
+            ProbeKind::Voltage { at, rotation } => {
+                added.push(schematic.add_voltage_probe(at + delta, rotation));
+            }
+            ProbeKind::Current { part, pin } => {
+                if let Some(&pasted) = pasted_parts.get(&part) {
+                    added.push(schematic.add_current_probe(pasted, pin));
+                }
+            }
+        }
     }
     Ok(added)
 }

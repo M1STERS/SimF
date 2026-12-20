@@ -1,5 +1,5 @@
-//! The serial terminal of a live run: a board's USB-serial line in the netlist that
-//! runs, typing into it, and what the chip sends back.
+//! The serial lines of a live run: a board's USB-serial line and a bare chip's adapter in
+//! the netlist that runs, typing into them, and what the chip sends back.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -7,8 +7,9 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::Vec2;
 use egui_kittest::Harness;
-use simf_gui::SimfApp;
-use simf_gui::run::{Ending, ManualClock, State};
+use egui_kittest::kittest::Queryable;
+use simf_gui::run::{ManualClock, State};
+use simf_gui::{Drawer, SimfApp};
 use simf_schematic::Document;
 
 fn repository() -> PathBuf {
@@ -90,16 +91,45 @@ at = [10, 13]
 }
 
 #[test]
+fn a_board_run_with_a_scope_opens_the_scope_s_panel_and_not_the_monitor() {
+    // The board's D9 to the scope's A (D9 is the Uno's 10th pin on its left, at (0, 9)).
+    let text = format!(
+        "{}\n[[part]]\nname = \"X1\"\ncomponent = \"oscilloscope\"\nat = [-12, 8]\n\
+         [[wire]]\nfrom = [-12, 9]\nto = [0, 9]\n",
+        echo_board("8m")
+    );
+    let path = sheet("scope", &text);
+    let (mut h, clock) = window(&path);
+    // Even after the Serial monitor was in front.
+    h.state_mut().show_drawer(Drawer::Serial);
+    h.state_mut().play();
+    h.step();
+    until(&mut h, "the run starts", |app| {
+        app.live_status().is_some_and(|s| s.state == State::Running)
+    });
+    to(&mut h, &clock, 1e-3);
+    assert_eq!(h.state().drawer(), Drawer::Instruments);
+    assert_ne!(h.state().scope_channels("X1").unwrap()[0], "not connected");
+    h.state_mut().stop();
+}
+
+#[test]
 fn a_live_run_gives_a_board_its_usb_serial_line() {
     let path = sheet("line", &echo_board("8m"));
-    let (mut h, _clock) = window(&path);
-    h.state_mut().set_serial_baud(19200);
-    h.state_mut().run_live();
+    let (mut h, clock) = window(&path);
+    assert!(h.state_mut().set_serial_baud("XUNO", 19200));
+    h.state_mut().play();
     h.step();
     until(&mut h, "the run starts", |app| {
         app.live_status().is_some_and(|s| s.state == State::Running)
     });
     let text = h.state().live_netlist().unwrap().to_string();
+    // The Serial monitor is in front, and stays there once the first points come.
+    assert_eq!(h.state().drawer(), Drawer::Serial);
+    to(&mut h, &clock, 1e-3);
+    assert!(h.state().waves().is_some(), "the first points");
+    assert_eq!(h.state().drawer(), Drawer::Serial);
+    assert_eq!(h.state().drawer_open(), Some(true));
     // D0 is the Uno's first pin: its node is the first after the name.
     let d0 = text
         .lines()
@@ -122,6 +152,10 @@ fn a_live_run_gives_a_board_its_usb_serial_line() {
     let ports = h.state().serial_ports();
     assert_eq!(ports.len(), 1, "{ports:?}");
     assert_eq!(ports[0].label, "XUNO");
+    // The Serial monitor keeps its tab after the run, while another tab is shown.
+    h.state_mut().show_drawer(Drawer::Messages);
+    h.run();
+    h.get_by_label("Serial monitor (1)");
     assert_eq!(ports[0].source.as_deref(), Some("VUSB_XUNO"));
 }
 
@@ -129,14 +163,13 @@ fn a_live_run_gives_a_board_its_usb_serial_line() {
 fn typed_bytes_reach_the_chip_as_a_uart_source_s_would() {
     let path = sheet("echo", &echo_board("8m"));
     let (mut h, clock) = window(&path);
-    h.state_mut().run_live();
+    h.state_mut().play();
     h.step();
     until(&mut h, "the run starts", |app| {
         app.live_status().is_some_and(|s| s.state == State::Running)
     });
     to(&mut h, &clock, 2e-3);
     let typed_at = h.state().live_status().unwrap().time;
-    h.state_mut().set_serial_ending(Ending::Newline);
     h.state_mut().send_serial("XUNO", "hi").unwrap();
     to(&mut h, &clock, 8e-3);
     assert_eq!(h.state().serial_output("XUNO"), "hi\n");
@@ -191,7 +224,9 @@ fn the_usb_line_takes_names_the_schematic_leaves_free() {
     let catalog = simf_schematic::Catalog::for_folder(&document.folder(), &[]);
     let mut generated = simf_schematic::generate(document.schematic(), &catalog, "sheet").unwrap();
     let lines_before = generated.lines.len();
-    let usb = simf_gui::run::add_usb_lines(document.schematic(), &catalog, &mut generated, 9600);
+    let usb =
+        simf_gui::run::add_usb_lines(document.schematic(), &catalog, &mut generated, |_| 9600)
+            .lines;
     assert_eq!(usb.len(), 1);
     assert_eq!(usb[0].source, "VUSB_XUNO");
     assert!(
@@ -233,7 +268,7 @@ fn the_usb_line_takes_names_the_schematic_leaves_free() {
 fn lines_sent_at_once_follow_each_other_on_the_line() {
     let path = sheet("queue", &echo_board("20m"));
     let (mut h, clock) = window(&path);
-    h.state_mut().run_live();
+    h.state_mut().play();
     h.step();
     until(&mut h, "the run starts", |app| {
         app.live_status().is_some_and(|s| s.state == State::Running)
@@ -246,4 +281,135 @@ fn lines_sent_at_once_follow_each_other_on_the_line() {
     assert_eq!(h.state().serial_output("XUNO"), "ab\ncd\n");
     h.state_mut().stop();
     h.state_mut().wait_for_live();
+}
+
+/// Two bare chips, XU1 and XU2, a scope X3 and a board XUNO, with `wiring` after them;
+/// `at(part, pin)` gives where a pin of the first sheet is, for that wiring.
+fn chips_sheet(test: &str, wiring: impl Fn(&dyn Fn(&str, &str) -> [i32; 2]) -> String) -> PathBuf {
+    let parts = "format = 1\n\n[simulation]\ncommand = \".tran 0 1m\"\n\n\
+         [[part]]\nname = \"XU1\"\ncomponent = \"atmega328p\"\nat = [0, 0]\n\
+         parameters = { firmware = \"a.hex\" }\n\n\
+         [[part]]\nname = \"XU2\"\ncomponent = \"atmega328p\"\nat = [40, 0]\n\
+         parameters = { firmware = \"b.hex\" }\n\n\
+         [[part]]\nname = \"X3\"\ncomponent = \"oscilloscope\"\nat = [80, 0]\n\n\
+         [[part]]\nname = \"XUNO\"\ncomponent = \"arduino_uno\"\nat = [120, 0]\n\
+         parameters = { firmware = \"c.hex\" }\n\n\
+         [[part]]\nname = \"X4\"\ncomponent = \"dc_voltmeter\"\nat = [160, 0]\n"
+        .to_string();
+    let first = sheet(test, &parts);
+    let document = Document::open(&first).unwrap();
+    let catalog = simf_schematic::Catalog::for_folder(&document.folder(), &[]);
+    let at = |part: &str, pin: &str| {
+        let part = document
+            .schematic()
+            .parts
+            .iter()
+            .find(|p| p.name == part)
+            .unwrap();
+        let pins = catalog.pins(part).unwrap();
+        let pin = pins.iter().find(|p| p.name == pin).unwrap();
+        [pin.at.x, pin.at.y]
+    };
+    sheet(test, &format!("{parts}\n{}", wiring(&at)))
+}
+
+fn label(name: &str, at: [i32; 2]) -> String {
+    format!(
+        "[[label]]\nname = \"{name}\"\nat = [{}, {}]\n\n",
+        at[0], at[1]
+    )
+}
+
+/// The serial lines a live run of `path` adds, with XU2 at 115200 baud and the others
+/// at 9600, and the netlist with them.
+fn usb_lines(path: &Path) -> (simf_gui::run::UsbLines, String, String) {
+    let document = Document::open(path).unwrap();
+    let catalog = simf_schematic::Catalog::for_folder(&document.folder(), &[]);
+    let mut generated = simf_schematic::generate(document.schematic(), &catalog, "sheet").unwrap();
+    let before = generated.text.clone();
+    let lines = simf_gui::run::add_usb_lines(document.schematic(), &catalog, &mut generated, |p| {
+        if p.name == "XU2" { 115_200 } else { 9600 }
+    });
+    (lines, before, generated.text)
+}
+
+#[test]
+fn a_bare_chip_gets_a_line_on_its_free_rxd_at_its_own_baud() {
+    // XU1's PD0 read by the scope only; XU2's PD0 by the voltmeter only; the Uno's D0
+    // tied to ground.
+    let path = chips_sheet("free", |at| {
+        format!(
+            "{}{}{}{}[[ground]]\nat = [{}, {}]\n",
+            label("rx1", at("XU1", "pd0")),
+            label("rx1", at("X3", "a")),
+            label("rx2", at("XU2", "pd0")),
+            label("rx2", at("X4", "p")),
+            at("XUNO", "d0")[0],
+            at("XUNO", "d0")[1],
+        )
+    });
+    let (usb, before, text) = usb_lines(&path);
+    let parts: Vec<&str> = usb.lines.iter().map(|l| l.part.as_str()).collect();
+    assert_eq!(parts, ["XU1", "XU2", "XUNO"], "{text}");
+    assert!(usb.listening.is_empty(), "{:?}", usb.listening);
+    assert!(
+        text.contains("\nVUSB_XU1 usb_xu1 0 uart(\"\" baud=9600)\n"),
+        "{text}"
+    );
+    assert!(text.contains("\nRUSB_XU1 usb_xu1 rx1 1k\n"), "{text}");
+    assert!(
+        text.contains("\nVUSB_XU2 usb_xu2 0 uart(\"\" baud=115200)\n"),
+        "{text}"
+    );
+    assert!(text.contains("\nRUSB_XU2 usb_xu2 rx2 1k\n"), "{text}");
+    // A board's line is always there, as its USB chip is soldered to D0.
+    assert!(text.contains("\nRUSB_XUNO usb_xuno 0 1k\n"), "{text}");
+    // The schematic's own netlist has none of it.
+    assert!(!before.contains("VUSB_"), "{before}");
+}
+
+#[test]
+fn a_bare_chip_whose_rxd_is_wired_only_listens_and_says_to_what() {
+    // XU1's PD0 to XU2's PD1 (TXD) and the Uno's D1; XU2's PD0 to ground.
+    let path = chips_sheet("wired", |at| {
+        format!(
+            "{}{}{}[[ground]]\nat = [{}, {}]\n",
+            label("link", at("XU1", "pd0")),
+            label("link", at("XU2", "pd1")),
+            label("link", at("XUNO", "d1")),
+            at("XU2", "pd0")[0],
+            at("XU2", "pd0")[1],
+        )
+    });
+    let (usb, _, text) = usb_lines(&path);
+    let parts: Vec<&str> = usb.lines.iter().map(|l| l.part.as_str()).collect();
+    assert_eq!(parts, ["XUNO"], "{text}");
+    assert!(
+        !text.contains("VUSB_XU1") && !text.contains("VUSB_XU2"),
+        "{text}"
+    );
+    let listening: Vec<(&str, &str, Vec<String>)> = usb
+        .listening
+        .iter()
+        .map(|l| (l.part.as_str(), l.pin.as_str(), l.wired_to.clone()))
+        .collect();
+    assert_eq!(
+        listening,
+        [
+            (
+                "XU1",
+                "pd0",
+                vec!["XU2's pd1".to_string(), "XUNO's D1".to_string()]
+            ),
+            ("XU2", "pd0", vec!["ground".to_string()]),
+        ]
+    );
+    assert_eq!(
+        usb.listening[0].reason(),
+        "RX (pd0) is wired to XU2's pd1 and XUNO's D1: this monitor only listens"
+    );
+    assert_eq!(
+        usb.listening[1].reason(),
+        "RX (pd0) is wired to ground: this monitor only listens"
+    );
 }

@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use crate::symbol::SymbolDef;
+use crate::symbol::{SymbolDef, SymbolPoint};
 
 /// A component, read from its file and checked.
 #[derive(Debug, Clone, PartialEq)]
@@ -12,6 +12,15 @@ pub struct ComponentDef {
     pub name: String,
     /// What it is, in a sentence; empty if the file gives none.
     pub description: String,
+    /// A short name for parts lists ("Red LED"); empty if the file gives none, when a
+    /// list shows `name`.
+    pub title: String,
+    /// The group a parts list puts it in ("Lights and switches"); empty if the file gives
+    /// none. The simulation ignores it.
+    pub category: String,
+    /// The letters a new part's name starts with (`LED` gives `LED1`); empty if the file
+    /// gives none, when it is `X`. The simulation ignores it.
+    pub prefix: String,
     /// The pins, in the order an `X` line connects them.
     pub pins: Vec<String>,
     /// The internal nodes.
@@ -34,6 +43,9 @@ pub struct ComponentDef {
     pub glow: Option<Glow>,
     /// Its USB-serial line (`[serial]`); `None` for a component without one.
     pub serial: Option<SerialLine>,
+    /// What it measures (`[instrument]`); `None` for a component that is not an
+    /// instrument.
+    pub instrument: Option<Instrument>,
     /// The file as errors name it: its path, or its name for a component shipped with
     /// SimF.
     pub file: String,
@@ -44,6 +56,19 @@ pub struct ComponentDef {
 }
 
 impl ComponentDef {
+    /// Whether it holds a microcontroller: an `[[mcu]]` of its own, or one in a
+    /// subcomponent (a board's chip), as far as a [`Library`](crate::Library) has found
+    /// the subcomponents.
+    pub fn has_mcu(&self) -> bool {
+        self.parts.iter().any(|p| match &p.kind {
+            PartKind::Mcu { .. } => true,
+            PartKind::Subcomponent { definition, .. } => {
+                definition.as_ref().is_some_and(|d| d.has_mcu())
+            }
+            _ => false,
+        })
+    }
+
     /// The parameter `name` (in any case), if there is one.
     pub fn parameter(&self, name: &str) -> Option<&Parameter> {
         self.parameters
@@ -156,15 +181,98 @@ pub struct Glow {
     pub color: [u8; 3],
 }
 
-/// A board's USB-serial line (its `[serial]` table), for a schematic editor's
-/// terminal: in a live run the terminal types into `pin` through `r`, as the board's
-/// USB chip does. The simulation ignores it.
+/// A measuring instrument (its `[instrument]` table), for a schematic editor: what the
+/// part reads and where its display is on its symbol. The simulation ignores it; the
+/// parts of the file make the circuit the instrument puts in (nothing, a resistor, a
+/// 0 V source).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Instrument {
+    /// What it reads.
+    pub kind: InstrumentKind,
+    /// The display's box on the symbol, `[[left, top], [right, bottom]]`, in grid units:
+    /// a meter's reading, an oscilloscope's small screen.
+    pub display: [SymbolPoint; 2],
+}
+
+impl Instrument {
+    /// How a meter reads, `None` for an oscilloscope or a generator.
+    pub fn meter(&self) -> Option<&Meter> {
+        match &self.kind {
+            InstrumentKind::Voltmeter { meter, .. } | InstrumentKind::Ammeter { meter, .. } => {
+                Some(meter)
+            }
+            InstrumentKind::Oscilloscope { .. } | InstrumentKind::Generator { .. } => None,
+        }
+    }
+}
+
+/// What an instrument reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InstrumentKind {
+    /// The voltage between two pins, `V(plus) - V(minus)`; pins as declared.
+    Voltmeter {
+        /// The pin read as positive.
+        plus: String,
+        /// The pin read against.
+        minus: String,
+        /// How it reads.
+        meter: Meter,
+    },
+    /// The current through a `[[voltage_source]]` of the component, by its name: the
+    /// current in at its first node and out at its second.
+    Ammeter {
+        /// The part whose current it reads.
+        sense: String,
+        /// How it reads.
+        meter: Meter,
+    },
+    /// The voltages of its channel pins against ground, each shown on a screen.
+    Oscilloscope {
+        /// The channel pins, as declared, in the order given (shown as A, B, …).
+        channels: Vec<String>,
+    },
+    /// A function generator's front panel, which sets a `[[generator]]` of the
+    /// component (its parameters, or the generator itself while the circuit runs) and
+    /// turns its output on and off.
+    Generator {
+        /// The `[[generator]]` the panel drives, by its name as declared.
+        source: String,
+        /// The live parameter from 0 to 1 that the OUTPUT key flips, as declared.
+        output: String,
+    },
+}
+
+/// How a meter reads: what it shows, over how long.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Meter {
+    /// Whether it shows the mean (`dc`) or the RMS of the part that varies (`ac`).
+    pub mode: MeterMode,
+    /// The number parameter that holds the time each reading is taken over.
+    pub window: String,
+}
+
+/// How a meter shows what it reads over its window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MeterMode {
+    /// The mean.
+    Dc,
+    /// The RMS of what is left once the mean is taken away.
+    Ac,
+}
+
+/// A component's serial line (its `[serial]` table), for a schematic editor's Serial
+/// monitor: in a live run the monitor types into `pin` through `r`, as a board's USB
+/// chip does, or as a USB-serial adapter clipped onto a bare chip's receive pin does.
+/// The simulation ignores it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SerialLine {
     /// The pin the line drives (the chip's receive pin, through `r`), as declared.
     pub pin: String,
     /// The resistance between the line and the pin, a plain value such as `1k`.
     pub r: String,
+    /// Whether the line is there only while nothing else is wired to `pin` (a bare
+    /// chip's adapter), rather than always (a board's USB chip, soldered to its pin).
+    pub only_if_free: bool,
 }
 /// A state variable: a number that only rules change.
 #[derive(Debug, Clone, PartialEq)]
@@ -330,6 +438,9 @@ pub struct Part {
     pub line: usize,
     /// What it is.
     pub kind: PartKind,
+    /// Its `when`: a formula of the parameters; where it is 0 the part is not built at
+    /// all. `None` means always. Analog parts and subcomponents may have one.
+    pub when: Option<Text>,
     /// Lines of a subcomponent's keys, for the checks made once its definition is found.
     pub(crate) lines: SubcomponentLines,
 }
@@ -341,6 +452,31 @@ pub(crate) struct SubcomponentLines {
     pub(crate) connect: usize,
     /// One per entry of `parameters`.
     pub(crate) parameters: Vec<usize>,
+}
+
+/// A `[[generator]]`: a function generator's output, the voltage of the first node over
+/// the second: a sine, a square or a triangle, which a program running the circuit may
+/// retune while it runs. Its values are formulas of the parameters (not live ones: the
+/// program retunes the generator itself).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Generator {
+    /// The output and the common node.
+    pub between: [String; 2],
+    /// `sine`, `square` or `triangle` (in any case), or the name of a text
+    /// parameter that holds one.
+    pub shape: Text,
+    /// In hertz.
+    pub frequency: Text,
+    /// Peak to peak, in volts.
+    pub amplitude: Text,
+    /// The middle of the wave, in volts; 0 if not given.
+    pub offset: Option<Text>,
+    /// Square: the fraction of the period it is high; 0.5 if not given.
+    pub duty: Option<Text>,
+    /// Triangle: the fraction of the period it rises; 0.5 if not given.
+    pub symmetry: Option<Text>,
+    /// Square: the time of each edge, in seconds; 0 if not given.
+    pub rise: Option<Text>,
 }
 
 /// The polarity of a transistor.
@@ -395,6 +531,8 @@ pub enum PartKind {
         /// The current, a formula that may read the circuit.
         value: Text,
     },
+    /// `[[generator]]`: a function generator's output (see [`Generator`]).
+    Generator(Box<Generator>),
     /// `[[switch]]`: `ron` while `closed` is true (above 0.5), `roff` otherwise.
     Switch {
         /// Its two nodes.
@@ -505,6 +643,7 @@ impl PartKind {
             PartKind::Inductor { .. } => "an inductor",
             PartKind::VoltageSource { .. } => "a voltage source",
             PartKind::CurrentSource { .. } => "a current source",
+            PartKind::Generator(_) => "a function generator",
             PartKind::Switch { .. } => "a switch",
             PartKind::Diode { .. } => "a diode",
             PartKind::Bjt { .. } => "a bipolar transistor",
@@ -532,7 +671,66 @@ impl PartKind {
     pub fn has_branch_current(&self) -> bool {
         matches!(
             self,
-            PartKind::VoltageSource { .. } | PartKind::Inductor { .. }
+            PartKind::VoltageSource { .. } | PartKind::Generator(_) | PartKind::Inductor { .. }
         )
+    }
+}
+
+impl PartKind {
+    /// A `[[generator]]`'s number keys that are given, each with its formula, by the
+    /// names [`check_generator_value`] takes; none for any other part.
+    pub fn generator_values(&self) -> Vec<(&'static str, &Text)> {
+        let PartKind::Generator(g) = self else {
+            return Vec::new();
+        };
+        let Generator {
+            frequency,
+            amplitude,
+            offset,
+            duty,
+            symmetry,
+            rise,
+            ..
+        } = g.as_ref();
+        [
+            ("frequency", Some(frequency)),
+            ("amplitude", Some(amplitude)),
+            ("offset", offset.as_ref()),
+            ("duty", duty.as_ref()),
+            ("symmetry", symmetry.as_ref()),
+            ("rise", rise.as_ref()),
+        ]
+        .into_iter()
+        .filter_map(|(key, text)| text.map(|t| (key, t)))
+        .collect()
+    }
+}
+
+/// The shapes a `[[generator]]` makes, as its `shape` names them.
+pub const GENERATOR_SHAPES: [&str; 3] = ["sine", "square", "triangle"];
+
+/// Checks the value of a `[[generator]]`'s number key (`frequency`, `amplitude`,
+/// `offset`, `duty`, `symmetry` or `rise`): `Err` says what it must be, such as
+/// "must be above 0 (hertz)". Any other key is not checked.
+pub fn check_generator_value(key: &str, value: f64) -> Result<(), String> {
+    let (ok, rule) = match key {
+        "frequency" => (value > 0.0, "must be above 0 (hertz)"),
+        "amplitude" => (value >= 0.0, "must not be below 0 (volts peak to peak)"),
+        "offset" => (true, "must be a number (volts)"),
+        "duty" => (
+            value > 0.0 && value < 1.0,
+            "must be above 0 and below 1 (a fraction of the period)",
+        ),
+        "symmetry" => (
+            (0.0..=1.0).contains(&value),
+            "must be from 0 to 1 (a fraction of the period)",
+        ),
+        "rise" => (value >= 0.0, "must not be below 0 (seconds)"),
+        _ => return Ok(()),
+    };
+    if ok && value.is_finite() {
+        Ok(())
+    } else {
+        Err(rule.to_string())
     }
 }

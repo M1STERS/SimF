@@ -1,5 +1,5 @@
 use super::VoltageBranch;
-use crate::waveform::SourceValue;
+use crate::waveform::{FunctionSettings, SourceValue};
 use crate::{
     AcContext, AcSolution, AcStamper, Complex64, DcEdge, Device, IndependentSource, LoadContext,
     Mode, NodeId, SetupContext, SignalKind, SimError, Stamper,
@@ -115,6 +115,10 @@ impl Device for VoltageSource {
     fn next_breakpoint(&self, time: f64) -> Option<f64> {
         self.value.waveform.as_ref()?.next_breakpoint(time)
     }
+
+    fn max_step(&self) -> Option<f64> {
+        self.value.waveform.as_ref()?.max_step()
+    }
 }
 
 impl IndependentSource for VoltageSource {
@@ -135,6 +139,15 @@ impl IndependentSource for VoltageSource {
         self.value.append(now, points)?;
         self.original.get_or_insert(before);
         Ok(())
+    }
+
+    fn retune(&mut self, now: f64, settings: &FunctionSettings) -> Result<bool, String> {
+        let before = self.value.clone();
+        let changed = self.value.retune(now, settings)?;
+        if changed {
+            self.original.get_or_insert(before);
+        }
+        Ok(changed)
     }
 
     fn restore_waveform(&mut self) {
@@ -232,6 +245,10 @@ impl Device for CurrentSource {
     fn next_breakpoint(&self, time: f64) -> Option<f64> {
         self.value.waveform.as_ref()?.next_breakpoint(time)
     }
+
+    fn max_step(&self) -> Option<f64> {
+        self.value.waveform.as_ref()?.max_step()
+    }
 }
 
 impl IndependentSource for CurrentSource {
@@ -252,6 +269,15 @@ impl IndependentSource for CurrentSource {
         self.value.append(now, points)?;
         self.original.get_or_insert(before);
         Ok(())
+    }
+
+    fn retune(&mut self, now: f64, settings: &FunctionSettings) -> Result<bool, String> {
+        let before = self.value.clone();
+        let changed = self.value.retune(now, settings)?;
+        if changed {
+            self.original.get_or_insert(before);
+        }
+        Ok(changed)
     }
 
     fn restore_waveform(&mut self) {

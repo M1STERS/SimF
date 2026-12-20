@@ -8,7 +8,7 @@
 
 use simf_core::Transient;
 use simf_core::waveform::{
-    AcStimulus, Exponential, PiecewiseLinear, Pulse, Sine, SourceValue, Waveform,
+    AcStimulus, Exponential, Function, PiecewiseLinear, Pulse, Sine, SourceValue, Waveform,
 };
 
 use crate::ast::{SourceSpec, WaveformSpec};
@@ -100,6 +100,7 @@ impl WaveformSpec {
             WaveformSpec::PiecewiseLinear(points) => Waveform::PiecewiseLinear(PiecewiseLinear {
                 points: points.clone(),
             }),
+            WaveformSpec::Function(settings) => Waveform::Function(Function::new(settings.clone())),
         }
     }
 }

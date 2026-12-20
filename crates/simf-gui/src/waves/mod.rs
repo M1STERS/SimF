@@ -15,4 +15,4 @@ mod view;
 
 pub use load::{Plot, PlotKind, Run, SignalInfo, Waves};
 pub use store::{BLOCK, Extremes, LIVE_BUDGET, Table, TableError};
-pub use view::{MAX_TRACES, Viewer};
+pub use view::{LIST_HINT, MAX_TRACES, SHEET_HINT, Viewer};

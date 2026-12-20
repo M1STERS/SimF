@@ -10,32 +10,46 @@ use simf_components::ComponentDef;
 use simf_core::{AnalysisKind, SolverKind};
 use simf_netlist::{ParseOptions, RunSettings, Simulation, check_parameters};
 use simf_schematic::{
-    Catalog, Document, Element, Generated, ItemId, PartKind, Point, Problem, Rotation, Schematic,
-    generate, relative_paths,
+    Catalog, Document, Element, Generated, ItemId, PartKind, Point, Problem, Reading, Schematic,
+    generate, generate_with_command, pin_reading, relative_paths,
 };
 
 use crate::canvas::{self, Scene, View};
 use crate::editor::{Editor, Tool};
+use crate::icons::{self, Icon, Look};
 use crate::properties::Properties;
-use crate::run::{Job, OpLabel, Outcome, Probe, Request, nearest, op_labels, probe};
+use crate::run::{Job, OpLabel, Outcome, Request, op_labels};
 use crate::runner::{
-    CommandDialog, DialogAnswer, Origin, RunProblem, TextNetlist, parse_problem, run_problem,
-    warning,
+    CommandDialog, DialogAnswer, Origin, RunForAnswer, RunForDialog, RunProblem, TextNetlist,
+    parse_problem, run_problem, warning,
 };
+use crate::theme;
 use crate::waves::{PlotKind, Viewer, Waves};
 
+mod drawer;
+mod generator;
+mod generator_panel;
 mod live_mode;
+mod meters;
+mod parts_pane;
+mod probes;
 mod rebuild;
+mod scope;
+mod scope_panel;
 mod serial_pane;
+mod start_page;
 
-pub use serial_pane::SerialPort;
+pub use drawer::Drawer;
+pub use generator::{GeneratorKey, GeneratorView};
+pub(crate) use meters::NO_READING;
+pub(crate) use parts_pane::element_title;
+pub use serial_pane::{Monitor, NOT_IN_TIME as SERIAL_NOT_IN_TIME, SerialPort};
 
 /// How close (in pixels) a probe click must be to a pin's end to take its current.
 const PIN_PIXELS: f32 = 8.0;
 
 /// What Export netlist says when the schematic cannot give one.
-const MISTAKES_NOT_EXPORTED: &str =
-    "The schematic has mistakes (see the netlist pane): nothing exported";
+const MISTAKES_NOT_EXPORTED: &str = "The schematic has mistakes (see Messages): nothing exported";
 
 /// What the user asked for that would lose unsaved changes.
 #[derive(Debug, Clone, PartialEq)]
@@ -47,6 +61,8 @@ enum Leave {
     Open,
     /// This schematic or netlist (a file dropped on the window).
     OpenPath(PathBuf),
+    /// A copy of the example `EXAMPLES[k]` (saved where the user chooses).
+    Example(usize),
     /// Close the window.
     Quit,
 }
@@ -70,16 +86,34 @@ struct Running {
 struct Ran {
     schematic: Schematic,
     generated: Generated,
+    /// The analysis line it ran in place of the schematic's (Play's default, Run for…).
+    command: Option<String>,
 }
 
 /// The last results.
 #[derive(Debug)]
 struct Results {
     simulation: Simulation,
-    /// The document's revision they were computed from (none for a text netlist).
-    revision: Option<u64>,
+    /// The circuit they are of: its netlist without the analysis line
+    /// ([`Generated::circuit_text`]); none for a text netlist. They are the schematic's
+    /// results while it writes the same circuit, whatever was moved or probed since.
+    circuit: Option<String>,
     /// The values of its operating point, on the schematic.
     values: Vec<OpLabel>,
+    /// The analysis line the run had in place of the schematic's (Run for…), for a
+    /// probe's run again.
+    command: Option<String>,
+    /// Which results they are ([`next_generation`]).
+    generation: u64,
+}
+
+/// Where on the viewer's axis a value was read.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Where {
+    /// The axis value (a time, a swept value).
+    at: f64,
+    /// Whether it is cursor 1 (else the end of the run).
+    cursor: bool,
 }
 
 /// The netlist of one state of the document.
@@ -88,8 +122,32 @@ struct NetlistView {
     revision: u64,
     path: Option<PathBuf>,
     result: Result<Generated, Vec<Problem>>,
+    /// Its circuit text ([`Generated::circuit_text`]), when it could be written.
+    circuit: Option<String>,
     /// Parameter values out of range or unreadable, as the netlist would refuse them.
     parameters: Vec<Problem>,
+}
+
+/// A line of the Messages tab ([`SimfApp::messages`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Message {
+    /// What it says, from `warning: ` or `error: ` on.
+    pub text: String,
+    /// A warning, not an error.
+    pub warning: bool,
+    /// The parts and wires it is about.
+    pub items: BTreeSet<ItemId>,
+    /// The run's problem it is ([`SimfApp::problems`]), when that points somewhere: a
+    /// line of a netlist open as text, or the simulation command, as well as items.
+    problem: Option<usize>,
+}
+
+impl Message {
+    /// Whether it has a Show button: it is about something on the sheet, or points at a
+    /// line or the simulation command.
+    pub fn can_show(&self) -> bool {
+        !self.items.is_empty() || self.problem.is_some()
+    }
 }
 
 /// The SimF window.
@@ -108,6 +166,8 @@ pub struct SimfApp {
     leaving: Option<Leave>,
     /// The window may close: the question was answered.
     may_close: bool,
+    /// Whether SimF's look (colours, fonts) has been put on the window yet.
+    themed: bool,
     title: String,
     editor: Editor,
     properties: Properties,
@@ -126,8 +186,12 @@ pub struct SimfApp {
     /// The document's revision the problems' items were found in: they are drawn in
     /// the error color only while it is the same.
     problems_revision: Option<u64>,
-    /// The simulation command dialog, while it is open.
+    /// Simulate › Advanced analysis…, while it is open.
     dialog: Option<CommandDialog>,
+    /// Simulate › Run for…, while it is open.
+    run_for: Option<RunForDialog>,
+    /// The time Run for… last ran, for the session (not saved in the file).
+    run_for_text: Option<String>,
     /// The solver and threads runs use (for the session; they change no result).
     solver: SolverKind,
     jobs: Option<usize>,
@@ -141,12 +205,41 @@ pub struct SimfApp {
     live: Option<Box<live_mode::LiveRun>>,
     /// What live runs are paced by, when not the wall clock (tests).
     live_clock: Option<Arc<dyn crate::run::Clock>>,
-    /// The serial terminal of live runs.
+    /// The Serial monitor.
     serial: serial_pane::SerialPane,
+    /// The tab the drawer below the sheet shows.
+    drawer: Drawer,
+    /// Whether the drawer is open (`None` until the first frame decides).
+    drawer_open: Option<bool>,
+    /// The parts list's search and open categories.
+    parts: parts_pane::PartsPane,
+    /// Whether File › Circuit properties… is open.
+    circuit_open: bool,
     /// The firmware files' modification times, for rebuild on save.
     watch: rebuild::Watch,
     /// Whether the operating point's values are written on the schematic.
     show_values: bool,
+    /// Each oscilloscope's state that is not saved, and its screen this frame.
+    scopes: std::collections::HashMap<ItemId, scope::ScopeUi>,
+    /// Each signal generator's panel state that is not saved.
+    generators: std::collections::HashMap<ItemId, generator::GeneratorUi>,
+    /// The last results' signals through AC coupling, by net, with the results'
+    /// generation.
+    scope_ac: (u64, std::collections::HashMap<String, Vec<f64>>),
+    /// A popped-out scope window to bring to the front this frame.
+    focus_viewport: Option<egui::ViewportId>,
+    /// Whether the start page is shown in place of the sheet.
+    start: bool,
+    /// The files opened or saved last.
+    recent: crate::recent::RecentFiles,
+    /// The examples' schematics, read once, for their pictures.
+    pictures: Option<Vec<Schematic>>,
+}
+
+/// A number no earlier results or live run had: what a scope tells them apart by.
+fn next_generation() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 impl std::fmt::Debug for SimfApp {
@@ -174,6 +267,7 @@ impl SimfApp {
             status: None,
             leaving: None,
             may_close: false,
+            themed: false,
             title: String::new(),
             editor: Editor::default(),
             waves: None,
@@ -183,17 +277,30 @@ impl SimfApp {
             live: None,
             live_clock: None,
             serial: serial_pane::SerialPane::default(),
+            drawer: Drawer::default(),
+            drawer_open: None,
+            parts: parts_pane::PartsPane::default(),
+            circuit_open: false,
             watch: rebuild::Watch::default(),
             results: None,
             problems: Vec::new(),
             problems_revision: None,
             dialog: None,
+            run_for: None,
+            run_for_text: None,
             solver: SolverKind::default(),
             jobs: None,
             probes: BTreeSet::new(),
             probe_pending: None,
             waves_from_run: false,
             show_values: true,
+            scopes: std::collections::HashMap::new(),
+            generators: std::collections::HashMap::new(),
+            scope_ac: (0, std::collections::HashMap::new()),
+            focus_viewport: None,
+            start: false,
+            recent: crate::recent::RecentFiles::default(),
+            pictures: None,
         };
         app.reload_library();
         app
@@ -246,9 +353,13 @@ impl SimfApp {
         self.waves_only
     }
 
-    /// Shows `waves` in the viewer, in place of what it showed.
+    /// Shows `waves` in the viewer, in place of what it showed (leaving the start page, to
+    /// show it).
     pub fn show_waves(&mut self, waves: Waves) {
         self.waves = Some(Viewer::new(waves));
+        self.start = false;
+        self.drawer = Drawer::Graphs;
+        self.drawer_open = Some(true);
         self.waves_from_run = false;
     }
 
@@ -270,6 +381,10 @@ impl SimfApp {
 
     /// Whether the pointer is over the viewer (by where it was in the last frame).
     fn over_waves(&self, ctx: &egui::Context) -> bool {
+        let graphs_shown = self.drawer == Drawer::Graphs && self.drawer_open == Some(true);
+        if !self.waves_only && !graphs_shown {
+            return false;
+        }
         let rect = self.waves.as_ref().and_then(Viewer::rect);
         rect.zip(ctx.pointer_hover_pos())
             .is_some_and(|(r, p)| r.contains(p))
@@ -315,11 +430,10 @@ impl SimfApp {
         self.results.as_ref().map_or(&[], |r| &r.values)
     }
 
-    /// Whether the values on the schematic are from an older version of it.
+    /// Whether the values on the schematic are of another circuit than the one it
+    /// shows now (an edit changed what the netlist says).
     pub fn values_stale(&self) -> bool {
-        self.results
-            .as_ref()
-            .is_some_and(|r| r.revision.is_some_and(|v| v != self.document.revision()))
+        self.results.is_some() && !self.results_current()
     }
 
     /// The pins whose currents runs record (`X1.a`).
@@ -374,6 +488,11 @@ impl SimfApp {
         self.view = View::default();
         self.editor = Editor::default();
         self.properties = Properties::new(self.libraries.clone());
+        self.circuit_open = false;
+        self.start = false;
+        // Ids start again in each document: no instrument's panel state carries over.
+        self.scopes.clear();
+        self.generators.clear();
         self.forget_runs();
         self.reload_library();
     }
@@ -390,8 +509,10 @@ impl SimfApp {
         self.problems.clear();
         self.problems_revision = None;
         self.dialog = None;
+        self.run_for = None;
         self.probes.clear();
         self.probe_pending = None;
+        self.serial.forget();
         // Its firmware is no longer watched: the next run's is.
         self.watch = rebuild::Watch::default();
     }
@@ -439,9 +560,27 @@ impl SimfApp {
         self.netlist = Some(NetlistView {
             revision,
             path,
+            circuit: result.as_ref().ok().map(Generated::circuit_text),
             result,
             parameters,
         });
+        // Results that are still the circuit's (a move that renamed no net): their
+        // operating point's values go where the parts and wires are now.
+        if self.results_current()
+            && let Some(Ok(generated)) = self.netlist.as_ref().map(|n| &n.result)
+            && let Some(results) = self.results.as_ref().filter(|r| r.circuit.is_some())
+            && let Some(op) = operating_point(&results.simulation)
+        {
+            let values = op_labels(
+                self.document.schematic(),
+                &self.catalog,
+                &generated.connectivity,
+                op,
+            );
+            if let Some(results) = &mut self.results {
+                results.values = values;
+            }
+        }
     }
 
     fn window_title(&self) -> String {
@@ -480,6 +619,7 @@ impl SimfApp {
             Leave::New => self.replace_document(Document::default()),
             Leave::Open => self.open_dialog(),
             Leave::OpenPath(path) => self.open(&path),
+            Leave::Example(k) => self.example_dialog(k),
             Leave::Quit => {
                 self.may_close = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -551,6 +691,7 @@ impl SimfApp {
                     self.replace_document(Document::default());
                     self.text = Some(netlist);
                     self.status = None;
+                    self.recent.add(path);
                 }
                 Err(e) => self.status = Some(format!("Cannot open {}: {e}", path.display())),
             }
@@ -560,6 +701,7 @@ impl SimfApp {
             Ok(document) => {
                 self.replace_document(document);
                 self.status = None;
+                self.recent.add(path);
             }
             Err(e) => self.status = Some(format!("Cannot open {}: {e}", path.display())),
         }
@@ -622,6 +764,7 @@ impl SimfApp {
         match self.document.save_as(&path) {
             Ok(()) => {
                 self.status = Some(format!("Saved {}", path.display()));
+                self.recent.add(&path);
                 if folder_changes {
                     self.reload_library();
                 }
@@ -656,6 +799,7 @@ impl SimfApp {
         match text.save_as(&path) {
             Ok(()) => {
                 self.status = Some(format!("Saved {}", path.display()));
+                self.recent.add(&path);
                 true
             }
             Err(e) => {
@@ -685,7 +829,7 @@ impl SimfApp {
         }
     }
 
-    /// Writes the schematic's netlist, as the netlist pane shows it, to `path` (File →
+    /// Writes the schematic's netlist, as the Netlist tab shows it, to `path` (File →
     /// Export netlist… without its dialog). What it did is also the status line: where
     /// it wrote, and the paths the netlist names relative to the schematic's folder when
     /// `path` is elsewhere. Nothing is written while the schematic has mistakes.
@@ -726,9 +870,26 @@ impl SimfApp {
     // Running
     // -----------------------------------------------------------------------------
 
-    /// Starts simulating what is open (on its own thread), unless a simulation is
-    /// running. A schematic with mistakes is not simulated: its mistakes are listed.
+    /// Starts simulating what is open as a batch (on its own thread), unless a
+    /// simulation is running: the schematic's command (with none, the default
+    /// transient), or the netlist open as text. A schematic with mistakes is not
+    /// simulated: its mistakes are listed.
     pub fn run(&mut self) {
+        self.batch(None);
+    }
+
+    /// Simulate › Run for… without its dialog: runs the schematic for `seconds`
+    /// (`.tran 0 <seconds>` in place of its command, for this run only) as a batch, as
+    /// fast as it can. Not for a netlist open as text, which has its own commands.
+    pub fn run_for(&mut self, seconds: f64) {
+        if self.text.is_some() || !(seconds.is_finite() && seconds > 0.0) {
+            return;
+        }
+        self.batch(Some(format!(".tran 0 {seconds}")));
+    }
+
+    /// A batch run of what is open, with `command` in place of the schematic's.
+    fn batch(&mut self, command: Option<String>) {
         if self.running.is_some() || self.waves_only {
             return;
         }
@@ -752,7 +913,7 @@ impl SimfApp {
             self.status = None;
             return;
         }
-        let Some((request, ran)) = self.schematic_request() else {
+        let Some((request, ran)) = self.schematic_request(command.as_deref()) else {
             return;
         };
         self.running = Some(Running {
@@ -796,28 +957,73 @@ impl SimfApp {
     }
 
     /// What a run of the schematic reads: its netlist, with the pins probed and the
-    /// glowing parts' pins recorded; and the schematic as it is. A schematic with
-    /// mistakes gives none: its mistakes are listed.
-    fn schematic_request(&mut self) -> Option<(Request, Ran)> {
+    /// glowing parts' pins recorded; and the schematic as it is. `command`, when given,
+    /// is its analysis line in place of the schematic's, for this run only. A schematic
+    /// with mistakes gives none: its mistakes are listed.
+    fn schematic_request(&mut self, command: Option<&str>) -> Option<(Request, Ran)> {
         let revision = self.document.revision();
         let settings = self.settings();
         self.refresh_netlist();
         let netlist = self.netlist.as_ref().expect("refreshed");
-        let generated = match &netlist.result {
+        let given;
+        let result = match command {
+            None => &netlist.result,
+            Some(command) => {
+                given = generate_with_command(
+                    self.document.schematic(),
+                    &self.catalog,
+                    &self.document.fallback_title(),
+                    Some(command),
+                );
+                &given
+            }
+        };
+        let generated = match result {
             Ok(generated) => generated.clone(),
             Err(problems) => {
                 self.problems = problems
                     .iter()
                     .map(crate::runner::schematic_problem)
                     .collect();
+                self.drawer = Drawer::Messages;
+                self.drawer_open = Some(true);
                 self.problems_revision = Some(revision);
-                self.status = Some("The schematic has mistakes (see Problems): nothing ran".into());
+                self.status = Some("The schematic has mistakes (see Messages): nothing ran".into());
                 return None;
             }
         };
+        // An ammeter a wire runs through: a loop of 0 V sources no run can solve, said
+        // at the meter rather than at its inner parts.
+        let shorted = meters::shorted_ammeters(
+            self.document.schematic(),
+            &self.catalog,
+            &generated.connectivity,
+        );
+        if !shorted.is_empty() {
+            self.problems = shorted
+                .into_iter()
+                .map(|(id, message)| {
+                    let mut problem = RunProblem::new(message);
+                    problem.items.insert(id);
+                    problem
+                })
+                .collect();
+            self.drawer = Drawer::Messages;
+            self.drawer_open = Some(true);
+            self.problems_revision = Some(revision);
+            self.status = Some(format!("Error: {}", self.problems[0].message));
+            return None;
+        }
         let schematic = self.document.schematic();
         let catalog = &self.catalog;
         let glowing = crate::run::glow_pins(schematic, catalog);
+        // The component pins the sheet's current probes are on.
+        let probed = schematic.probes.iter().filter_map(|p| {
+            match simf_schematic::probe_reading(schematic, catalog, None, p) {
+                Reading::Ammeter { request, .. } => Some(request),
+                _ => None,
+            }
+        });
         let pin_currents: BTreeSet<String> = self
             .probes
             .iter()
@@ -835,6 +1041,7 @@ impl SimfApp {
             })
             .cloned()
             .chain(glowing)
+            .chain(probed)
             .collect();
         let pin_currents = pin_currents.into_iter().collect();
         let request = Request {
@@ -850,6 +1057,7 @@ impl SimfApp {
         let ran = Ran {
             schematic: schematic.clone(),
             generated,
+            command: command.map(str::to_string),
         };
         Some((request, ran))
     }
@@ -921,6 +1129,7 @@ impl SimfApp {
         source: &str,
         elapsed: Duration,
     ) {
+        let probe_signals = self.probe_signals();
         // Problems and values are placed on the schematic that ran, which an edit made
         // during the run (and undone since) has not changed.
         let schematic = match &ran {
@@ -941,11 +1150,33 @@ impl SimfApp {
                     .map(|w| warning(w, origin.as_ref()))
                     .collect();
                 self.problems_revision = Some(revision);
+                let names = origin
+                    .as_ref()
+                    .map(|o| crate::run::sheet::renamed_parts(o.schematic))
+                    .unwrap_or_default();
+                self.serial.after_batch(&finished.simulation, names.clone());
                 let waves = Waves::from_simulation(&finished.simulation, source);
                 match &mut self.waves {
                     Some(viewer) => viewer.replace_waves(waves),
                     None => self.waves = Some(Viewer::new(waves)),
                 }
+                if let Some(viewer) = &mut self.waves {
+                    viewer.name_parts(names);
+                    SimfApp::plot_if_empty(viewer, &probe_signals);
+                }
+                // A run in time shows on the scopes' screens, if there are any.
+                let in_time = finished
+                    .simulation
+                    .runs
+                    .first()
+                    .and_then(|r| r.datasets.first())
+                    .is_some_and(|d| d.analysis == AnalysisKind::Transient);
+                self.drawer = if in_time && self.has_scope() {
+                    Drawer::Instruments
+                } else {
+                    Drawer::Graphs
+                };
+                self.drawer_open = Some(true);
                 self.waves_from_run = true;
                 let values = ran
                     .as_ref()
@@ -957,15 +1188,20 @@ impl SimfApp {
                 let mut status = format!("Simulated in {:.2} s", finished.elapsed.as_secs_f64());
                 if !self.problems.is_empty() {
                     status.push_str(&format!(
-                        " ({} warnings: see Problems)",
+                        " ({} warnings: see Messages)",
                         self.problems.len()
                     ));
                 }
                 self.status = Some(status);
                 self.results = Some(Results {
                     simulation: finished.simulation,
-                    revision: self.text.is_none().then_some(revision),
+                    circuit: ran
+                        .as_ref()
+                        .filter(|_| self.text.is_none())
+                        .map(|r| r.generated.circuit_text()),
                     values,
+                    command: ran.as_ref().and_then(|r| r.command.clone()),
+                    generation: next_generation(),
                 });
                 // The run a probe asked for: show what it was for.
                 if let Some(signal) = pending {
@@ -988,58 +1224,36 @@ impl SimfApp {
             text.mark_line(line);
         }
         self.problems = crate::runner::listed(error);
+        self.drawer = Drawer::Messages;
+        self.drawer_open = Some(true);
         self.status = Some(format!("Error: {}", self.problems[0].message));
         self.problems_revision = Some(revision);
     }
 
-    /// Plots what lies at `at` on the sheet: a wire's voltage, a pin's current. Says in
-    /// the status line what it did, or why not.
+    /// Plots what lies at `at` on the sheet, placing nothing (Alt+click): a wire's
+    /// voltage, a pin's current. Says in the status line what it did, or why not.
     pub fn probe_at(&mut self, at: [f32; 2]) {
         self.refresh_netlist();
         let schematic = self.document.schematic();
-        let tolerance = PIN_PIXELS / self.view.scale;
-        // The pin ends near the click: the nearest; where pins of several parts meet,
-        // the pin of the part whose middle (the mean of its pins) is nearest.
-        let mut candidates = Vec::new();
-        for part in &schematic.parts {
-            let Ok(pins) = self.catalog.pins(part) else {
-                continue;
-            };
-            let n = pins.len().max(1) as f32;
-            let middle = [
-                pins.iter().map(|p| p.at.x as f32).sum::<f32>() / n,
-                pins.iter().map(|p| p.at.y as f32).sum::<f32>() / n,
-            ];
-            let side = (middle[0] - at[0]).hypot(middle[1] - at[1]);
-            for (k, pin) in pins.iter().enumerate() {
-                let (dx, dy) = (pin.at.x as f32 - at[0], pin.at.y as f32 - at[1]);
-                let distance = dx.hypot(dy);
-                if distance <= tolerance {
-                    candidates.push((distance, side, probe(part, k, &pin.name)));
-                }
-            }
-        }
-        let wanted = match nearest(candidates) {
-            Some(found) => found,
+        let wanted = match self.pin_near(at) {
+            Some((part, k, pin)) => pin_reading(schematic.part(part).expect("found"), k, &pin),
             None => match self.net_at(at) {
-                Ok(net) if net == "0" => {
-                    self.status = Some("That is ground: 0 V".into());
-                    return;
-                }
-                Ok(net) => Probe::Signal(format!("V({net})")),
-                Err(why) => {
-                    self.status = Some(why);
-                    return;
-                }
+                Ok(net) if net == "0" => Reading::Ground,
+                Ok(net) => Reading::Signal(format!("V({net})")),
+                Err(why) => Reading::Nothing(why),
             },
         };
         let signal = match wanted {
-            Probe::Signal(signal) => signal,
-            Probe::Nothing(why) => {
+            Reading::Signal(signal) => signal,
+            Reading::Ground => {
+                self.status = Some("That is ground: 0 V".into());
+                return;
+            }
+            Reading::Nothing(why) => {
                 self.status = Some(why);
                 return;
             }
-            Probe::Ammeter { request, signal } => {
+            Reading::Ammeter { request, signal } => {
                 if self.live.is_some() {
                     let recorded = self
                         .waves
@@ -1064,7 +1278,9 @@ impl SimfApp {
                 if !recorded {
                     self.probes.insert(request);
                     if self.results.is_some() && self.running.is_none() {
-                        self.run();
+                        // The run the results came from: Run for… with its length.
+                        let command = self.results.as_ref().and_then(|r| r.command.clone());
+                        self.batch(command);
                         if self.running.is_some() {
                             self.probe_pending = Some(signal.clone());
                             self.status = Some(format!("Running again to record {signal}"));
@@ -1082,38 +1298,47 @@ impl SimfApp {
 
     /// Adds `signal` to the viewer, or (for an operating point) says its value.
     fn plot_signal(&mut self, signal: &str) {
+        // The run names parts by their netlist names: say the names shown.
+        let shown = crate::run::sheet::shown_name(signal, self.document.schematic());
         if self.live.is_some() {
+            if self.waves.is_some() {
+                self.drawer = Drawer::Graphs;
+                self.drawer_open = Some(true);
+            }
             self.status = Some(match self.waves.as_mut().map(|v| v.add(signal)) {
-                Some(Ok(_)) => format!("Plotted {signal}"),
-                Some(Err(e)) => format!("Cannot plot {signal}: {e}"),
-                None => format!("{signal} shows once the live run has its first points"),
+                Some(Ok(_)) => format!("Plotted {shown}"),
+                Some(Err(e)) => format!("Cannot plot {shown}: {e}"),
+                None => format!("{shown} shows once the live run has its first points"),
             });
             return;
         }
         let Some(results) = &self.results else {
-            self.status = Some(format!("Run a simulation first (F5) to see {signal}"));
+            self.status = Some(format!(
+                "Press Play (F5) and probe while it runs, or Run for… (Shift+F5), to see {shown}"
+            ));
             return;
         };
         // An edit may have renamed the nets: the old results could be another net's.
         if !self.results_current() {
             self.status = Some(format!(
-                "The schematic changed since the last run: run it again (F5) to see {signal}"
+                "The schematic changed since the last run: run it again to see {shown}"
             ));
             return;
         }
         if self.waves.is_some() && !self.waves_from_run {
             self.status = Some(format!(
-                "The viewer shows a waveform file, not the last run: run again (F5) to see \
-                 {signal}"
+                "The viewer shows a waveform file, not the last run: run again to see {shown}"
             ));
             return;
         }
         if let Some(viewer) = &mut self.waves
             && viewer.plot().kind != PlotKind::OperatingPoint
         {
+            self.drawer = Drawer::Graphs;
+            self.drawer_open = Some(true);
             self.status = Some(match viewer.add(signal) {
-                Ok(_) => format!("Plotted {signal}"),
-                Err(e) => format!("Cannot plot {signal}: {e}"),
+                Ok(_) => format!("Plotted {shown}"),
+                Err(e) => format!("Cannot plot {shown}: {e}"),
             });
             return;
         }
@@ -1122,10 +1347,10 @@ impl SimfApp {
                 .and_then(|op| crate::run::sheet::value(op, signal))
             {
                 Some(v) => format!(
-                    "{signal} = {}",
+                    "{shown} = {}",
                     crate::waves::scale::engineering(v, unit_of(signal))
                 ),
-                None => format!("No {signal} in the results"),
+                None => format!("No {shown} in the results"),
             },
         );
     }
@@ -1135,7 +1360,13 @@ impl SimfApp {
     fn net_at(&self, at: [f32; 2]) -> Result<String, String> {
         let schematic = self.document.schematic();
         let tolerance = PIN_PIXELS / self.view.scale;
-        let Some(id) = simf_schematic::hit(schematic, &self.catalog, at, tolerance) else {
+        let Some(id) = simf_schematic::hit_drawn(
+            schematic,
+            &self.catalog,
+            at,
+            tolerance,
+            self.editor.tag_boxes(),
+        ) else {
             return Err("Nothing there: click a wire, or the end of a pin".into());
         };
         let connectivity = match self.netlist.as_ref().map(|n| &n.result) {
@@ -1154,12 +1385,17 @@ impl SimfApp {
         Err("Click a wire for its voltage, or the end of a pin for its current".into())
     }
 
-    /// Whether there are results of the schematic as it is now (or of the netlist edited
-    /// as text, whatever its text: it names its nodes itself).
+    /// Whether there are results of the schematic as it is now: the circuit that ran is
+    /// the one its netlist writes now, line for line but the analysis (or the netlist
+    /// is edited as text, whatever its text: it names its nodes itself). Until the
+    /// netlist of the document as it is has been written, they are not.
     fn results_current(&self) -> bool {
         self.results.as_ref().is_some_and(|r| {
-            r.revision
-                .is_none_or(|revision| revision == self.document.revision())
+            r.circuit.as_ref().is_none_or(|ran| {
+                self.netlist.as_ref().is_some_and(|n| {
+                    n.revision == self.document.revision() && n.circuit.as_ref() == Some(ran)
+                })
+            })
         })
     }
 
@@ -1167,11 +1403,12 @@ impl SimfApp {
     /// cursor 1 of the viewer, or at the end.
     fn hover_value(&self, at: [f32; 2]) -> Option<String> {
         if let Some(live) = &self.live {
-            let over = simf_schematic::hit(
+            let over = simf_schematic::hit_drawn(
                 self.document.schematic(),
                 &self.catalog,
                 at,
                 8.0 / self.view.scale,
+                self.editor.tag_boxes(),
             );
             if let Some(text) = over.and_then(|id| live.glow_text(id)) {
                 return Some(text);
@@ -1190,31 +1427,41 @@ impl SimfApp {
         if !self.results_current() || !self.waves_from_run {
             return None;
         }
-        let viewer = self.waves.as_ref()?;
-        let plot = viewer.plot();
-        if !matches!(plot.kind, PlotKind::Transient | PlotKind::Sweep) {
-            return None;
-        }
         let net = self.net_at(at).ok()?;
         let name = format!("V({net})");
         if net == "0" {
             return Some(format!("{name} = 0 V"));
         }
-        let s = plot.signal(&name)?;
-        let run = plot.runs.first()?;
-        let x = viewer
-            .cursor_x(0)
-            .or_else(|| run.table.x_range().map(|(_, hi)| hi))?;
-        let value = run.table.value_entering(plot.columns(s).0, x)?;
-        let where_ = if viewer.cursor_x(0).is_some() {
-            "cursor 1"
-        } else {
-            "the end"
-        };
+        let (value, x) = self.value_at_cursor(&name)?;
+        let plot = self.waves.as_ref()?.plot();
+        let where_ = if x.cursor { "cursor 1" } else { "the end" };
         Some(format!(
             "{name} = {} at {} ({where_})",
             crate::waves::scale::engineering(value, "V"),
-            crate::waves::scale::engineering(x, &plot.axis.unit)
+            crate::waves::scale::engineering(x.at, &plot.axis.unit)
+        ))
+    }
+
+    /// The value of `name` in the viewer's plot, when it is a transient or a DC sweep:
+    /// at cursor 1, or at the end of the first run without one; and where that is.
+    /// Whether the viewer shows this circuit's last run is the caller's to check.
+    fn value_at_cursor(&self, name: &str) -> Option<(f64, Where)> {
+        let viewer = self.waves.as_ref()?;
+        let plot = viewer.plot();
+        if !matches!(plot.kind, PlotKind::Transient | PlotKind::Sweep) {
+            return None;
+        }
+        let s = plot.signal(name)?;
+        let run = plot.runs.first()?;
+        let cursor = viewer.cursor_x(0);
+        let at = cursor.or_else(|| run.table.x_range().map(|(_, hi)| hi))?;
+        let value = run.table.value_entering(plot.columns(s).0, at)?;
+        Some((
+            value,
+            Where {
+                at,
+                cursor: cursor.is_some(),
+            },
         ))
     }
 
@@ -1234,7 +1481,8 @@ impl SimfApp {
                     PartKind::Element(Element::VoltageSource | Element::CurrentSource)
                 )
             })
-            .map(|p| p.name.clone())
+            // A `.dc` sweeps a source by its netlist name (`VBAT` for a source named BAT).
+            .map(|p| p.netlist_name())
             .collect();
         match dialog.show(ctx, &sources) {
             DialogAnswer::Open => {}
@@ -1245,20 +1493,91 @@ impl SimfApp {
                     self.document
                         .change("Simulation command", |s| s.command = command);
                 }
+                self.run();
+            }
+            DialogAnswer::Clear => {
+                self.dialog = None;
+                if !self.document.schematic().command.is_empty() {
+                    self.document
+                        .change("Simulation command", |s| s.command.clear());
+                }
+                self.status = Some(if simf_schematic::has_analysis(self.document.schematic()) {
+                    "Command cleared: the analysis in the directives is what runs".into()
+                } else {
+                    format!(
+                        "The circuit has no analysis: Play and simf run use {}",
+                        simf_schematic::DEFAULT_TRANSIENT
+                    )
+                });
             }
         }
     }
 
-    /// Opens the command dialog on the schematic's command.
+    /// Opens Simulate › Advanced analysis… on the schematic's command. Not while a run
+    /// goes on: its Run would not start.
     pub fn edit_command(&mut self) {
-        if self.text.is_none() && !self.waves_only {
+        if self.text.is_none() && !self.waves_only && self.live.is_none() && self.running.is_none()
+        {
             self.dialog = Some(CommandDialog::new(&self.document.schematic().command));
         }
     }
 
-    /// The command dialog, if open, to fill in (for tests).
+    /// Simulate › Advanced analysis…, if open, to fill in (for tests).
     pub fn command_dialog_mut(&mut self) -> Option<&mut CommandDialog> {
         self.dialog.as_mut()
+    }
+
+    /// The time Run for… shows first: the last one run this session; else the stop
+    /// time of the schematic's `.tran`; else the default transient's.
+    fn run_for_first(&self) -> String {
+        if let Some(text) = &self.run_for_text {
+            return text.clone();
+        }
+        // (An empty command reads as the transient's fields with their own defaults.)
+        let command = &self.document.schematic().command;
+        let own = crate::run::Fields::read(command)
+            .filter(|f| {
+                !command.trim().is_empty()
+                    && f.analysis == crate::run::Analysis::Tran
+                    && !f.stop.is_empty()
+            })
+            .map(|f| f.stop);
+        own.unwrap_or_else(|| {
+            crate::run::Fields::read(simf_schematic::DEFAULT_TRANSIENT)
+                .map(|f| f.stop)
+                .unwrap_or_default()
+        })
+    }
+
+    /// Opens Simulate › Run for… (Shift+F5). Not for a netlist open as text.
+    pub fn open_run_for(&mut self) {
+        if self.text.is_none() && !self.waves_only && self.running.is_none() && self.live.is_none()
+        {
+            let mut dialog = RunForDialog::new(&self.run_for_first());
+            dialog.sine = self.fastest_sine();
+            self.run_for = Some(dialog);
+        }
+    }
+
+    /// Simulate › Run for…, if open, to fill in (for tests).
+    pub fn run_for_dialog_mut(&mut self) -> Option<&mut RunForDialog> {
+        self.run_for.as_mut()
+    }
+
+    /// Run for…, while open.
+    fn run_for_dialog(&mut self, ctx: &egui::Context) {
+        let Some(dialog) = &mut self.run_for else {
+            return;
+        };
+        match dialog.show(ctx) {
+            RunForAnswer::Open => {}
+            RunForAnswer::Cancel => self.run_for = None,
+            RunForAnswer::Run(seconds) => {
+                self.run_for_text = Some(dialog.text.trim().to_string());
+                self.run_for = None;
+                self.run_for(seconds);
+            }
+        }
     }
 
     /// Writes "Save results as…": each analysis of the last results as a `.raw` file
@@ -1323,20 +1642,7 @@ impl SimfApp {
             text.mark_line(line);
             return;
         }
-        let items: BTreeSet<ItemId> = problem
-            .items
-            .iter()
-            .copied()
-            .filter(|&id| self.document.schematic().contains(id))
-            .collect();
-        if !items.is_empty() {
-            if let Some(bounds) =
-                simf_schematic::bounds(self.document.schematic(), &self.catalog, Some(&items))
-            {
-                self.view.center_on(bounds);
-            }
-            self.document.select(items);
-        }
+        self.show_items(&problem.items);
         if problem.command {
             self.edit_command();
         }
@@ -1350,7 +1656,26 @@ impl SimfApp {
         let pressed = |modifiers: Modifiers, key: Key| {
             ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(modifiers, key)))
         };
+        // Read before anything else, so that a panel no longer drawn loses the keys.
+        let generator_keys = self.generator_with_keys();
+        // A dialog has the keys: none reaches the sheet, the viewer or the run behind it
+        // (Escape closes the dialog).
+        if self.dialog.is_some() || self.run_for.is_some() || self.circuit_open {
+            return;
+        }
+        // A generator's panel that was clicked takes its keys first: Esc then drops what is
+        // typed on it rather than stopping a run.
+        self.generator_keyboard(ctx, generator_keys);
         let shift_command = Modifiers::COMMAND | Modifiers::SHIFT;
+        // The start page: only opening a file, or a new one.
+        if self.start {
+            if pressed(Modifiers::COMMAND, Key::O) {
+                self.ask_or(Leave::Open, ctx);
+            } else if pressed(Modifiers::COMMAND, Key::N) {
+                self.ask_or(Leave::New, ctx);
+            }
+            return;
+        }
         // A netlist edited as text: the text field undoes and redoes its own typing. A
         // live run locks the schematic.
         if self.text.is_none() && self.live.is_none() {
@@ -1372,16 +1697,15 @@ impl SimfApp {
             self.ask_or(Leave::New, ctx);
         }
         if pressed(Modifiers::SHIFT, Key::F5) {
-            self.run_live();
+            self.open_run_for();
         } else if pressed(Modifiers::NONE, Key::F5) {
-            self.run();
+            self.play();
         }
         if self.live.is_some() && pressed(Modifiers::NONE, Key::F6) {
             self.pause_or_resume();
         }
-        // Escape stops a run, unless a text field or the dialog has it.
+        // Escape stops a run, unless a text field has it.
         if (self.running.is_some() || self.live.is_some())
-            && self.dialog.is_none()
             && !ctx.text_edit_focused()
             && pressed(Modifiers::NONE, Key::Escape)
         {
@@ -1413,6 +1737,17 @@ impl SimfApp {
         let ctx = ui.ctx().clone();
         egui::MenuBar::new().ui(ui, |ui| {
             ui.menu_button("File", |ui| {
+                if ui
+                    .add_enabled(
+                        !self.start && !self.waves_only && self.live.is_none(),
+                        egui::Button::new("Start page"),
+                    )
+                    .on_hover_text("New circuit, Open…, the recent files and the examples")
+                    .clicked()
+                {
+                    self.show_start_page();
+                    ui.close();
+                }
                 if ui.button("New").clicked() {
                     self.ask_or(Leave::New, &ctx);
                     ui.close();
@@ -1435,10 +1770,27 @@ impl SimfApp {
                 }
                 ui.separator();
                 if ui
-                    .add_enabled(self.text.is_none(), egui::Button::new("Export netlist…"))
+                    .add_enabled(
+                        self.text.is_none() && !self.start,
+                        egui::Button::new("Export netlist…"),
+                    )
                     .clicked()
                 {
                     self.export_netlist();
+                    ui.close();
+                }
+                if ui
+                    .add_enabled(
+                        self.text.is_none()
+                            && self.live.is_none()
+                            && !self.waves_only
+                            && !self.start,
+                        egui::Button::new("Circuit properties…"),
+                    )
+                    .on_hover_text("The circuit's title and directives")
+                    .clicked()
+                {
+                    self.circuit_open = true;
                     ui.close();
                 }
                 ui.separator();
@@ -1458,12 +1810,12 @@ impl SimfApp {
                 }
                 if ui
                     .add_enabled(
-                        self.results.is_some(),
+                        self.results.is_some() && !self.start,
                         egui::Button::new("Save results as…"),
                     )
                     .on_hover_text("The last run's results as .raw files, as simf run --raw")
                     .on_disabled_hover_text(
-                        "No results to save: run (F5) first. A live run's points are not \
+                        "No results to save: Run for… (Shift+F5) first. Play's points are not \
                          saved: the viewer thins them as they come",
                     )
                     .clicked()
@@ -1477,9 +1829,13 @@ impl SimfApp {
                     ui.close();
                 }
             });
+            // The start page has nothing to edit, run or view.
+            if self.start {
+                return;
+            }
             ui.menu_button("Edit", |ui| {
                 if self.live.is_some() {
-                    ui.label(RichText::new("Stop the live run (Esc) to edit").weak());
+                    ui.label(RichText::new("Stop Play (Esc) to edit").weak());
                     return;
                 }
                 let undo = self
@@ -1572,24 +1928,16 @@ impl SimfApp {
             });
             ui.menu_button("Simulate", |ui| {
                 let can_run = !self.waves_only && self.running.is_none() && self.live.is_none();
+                let schematic = self.text.is_none() && !self.waves_only;
                 if ui
-                    .add_enabled(can_run, egui::Button::new("Run").shortcut_text("F5"))
-                    .clicked()
-                {
-                    self.run();
-                    ui.close();
-                }
-                if ui
-                    .add_enabled(
-                        can_run,
-                        egui::Button::new("Run live").shortcut_text("Shift+F5"),
-                    )
+                    .add_enabled(can_run, egui::Button::new("Play").shortcut_text("F5"))
                     .on_hover_text(
-                        "Open-ended, kept to real time; its parts are worked by the pointer",
+                        "Run the circuit in real time until Stop; its parts are worked by \
+                         the pointer",
                     )
                     .clicked()
                 {
-                    self.run_live();
+                    self.play();
                     ui.close();
                 }
                 let paused = self
@@ -1617,16 +1965,41 @@ impl SimfApp {
                     ui.close();
                 }
                 ui.separator();
+                if self.text.is_some()
+                    && ui
+                        .add_enabled(can_run, egui::Button::new("Run"))
+                        .on_hover_text("Run the netlist's own commands, as simf run does")
+                        .clicked()
+                {
+                    self.run();
+                    ui.close();
+                }
                 if ui
                     .add_enabled(
-                        self.text.is_none() && !self.waves_only && self.live.is_none(),
-                        egui::Button::new("Simulation command…"),
+                        schematic && can_run,
+                        egui::Button::new("Run for…").shortcut_text("Shift+F5"),
+                    )
+                    .on_hover_text("A transient of a set length, run as fast as it can")
+                    .clicked()
+                {
+                    self.open_run_for();
+                    ui.close();
+                }
+                if ui
+                    .add_enabled(
+                        schematic && can_run,
+                        egui::Button::new("Advanced analysis…"),
+                    )
+                    .on_hover_text(
+                        "The circuit's analysis: operating point, DC or AC sweep, transient, \
+                         or a command of your own",
                     )
                     .clicked()
                 {
                     self.edit_command();
                     ui.close();
                 }
+                ui.separator();
                 ui.menu_button("Linear solver", |ui| {
                     for (kind, name) in [
                         (SolverKind::Auto, "Automatic"),
@@ -1659,117 +2032,6 @@ impl SimfApp {
                 }
             });
         });
-    }
-
-    fn parts_list(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Parts");
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            egui::CollapsingHeader::new("SPICE elements")
-                .default_open(true)
-                .show(ui, |ui| {
-                    for e in Element::ALL {
-                        let kind = PartKind::Element(e);
-                        let chosen =
-                            matches!(&self.editor.tool, Tool::Place { kind: k, .. } if *k == kind);
-                        if ui
-                            .selectable_label(
-                                chosen,
-                                format!("{}  {}", e.letter(), e.description()),
-                            )
-                            .on_hover_text(format!(
-                                "pins: {}\nclick, then click on the sheet to place",
-                                e.pins().join(", ")
-                            ))
-                            .clicked()
-                        {
-                            self.editor.set_tool(Tool::Place {
-                                kind,
-                                rotation: Rotation::R0,
-                                mirror: false,
-                            });
-                        }
-                    }
-                });
-            egui::CollapsingHeader::new("Components")
-                .default_open(true)
-                .show(ui, |ui| {
-                    for c in &self.components {
-                        let kind = PartKind::Component(c.name.clone());
-                        let chosen =
-                            matches!(&self.editor.tool, Tool::Place { kind: k, .. } if *k == kind);
-                        if ui
-                            .selectable_label(chosen, RichText::new(&c.name).strong())
-                            .on_hover_text(format!(
-                                "{}\npins: {}\nfrom: {}\nclick, then click on the sheet to place",
-                                c.description,
-                                c.pins.join(", "),
-                                c.file
-                            ))
-                            .clicked()
-                        {
-                            self.editor.set_tool(Tool::Place {
-                                kind,
-                                rotation: Rotation::R0,
-                                mirror: false,
-                            });
-                        }
-                        if !c.description.is_empty() {
-                            ui.label(RichText::new(&c.description).small().weak());
-                        }
-                    }
-                    for e in &self.component_errors {
-                        ui.colored_label(ui.visuals().error_fg_color, e);
-                    }
-                });
-        });
-    }
-
-    fn netlist_pane(&mut self, ui: &mut egui::Ui) {
-        self.refresh_netlist();
-        let serial = ui
-            .horizontal(|ui| {
-                let serial = self.bottom_tabs(ui);
-                ui.separator();
-                ui.label(RichText::new(self.editor.tool.hint()).weak());
-                if let Some(status) = self.editor.message.as_ref().or(self.status.as_ref()) {
-                    ui.separator();
-                    ui.label(status);
-                }
-                serial
-            })
-            .inner;
-        if serial {
-            self.serial_ui(ui);
-            return;
-        }
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                if !self.problems.is_empty() {
-                    ui.strong("Problems");
-                    self.problems_list(ui);
-                    ui.separator();
-                }
-                let netlist = self.netlist.as_ref().expect("refreshed");
-                for p in &netlist.parameters {
-                    ui.colored_label(ui.visuals().error_fg_color, format!("error: {p}"));
-                }
-                match &netlist.result {
-                    Ok(generated) => {
-                        for w in &generated.warnings {
-                            ui.colored_label(ui.visuals().warn_fg_color, format!("warning: {w}"));
-                        }
-                        // While live: what runs, with the boards' USB-serial lines.
-                        let text = self.live.as_ref().map_or(&generated.text, |l| &l.text);
-                        ui.label(RichText::new(text).monospace());
-                    }
-                    Err(problems) => {
-                        for p in problems {
-                            ui.colored_label(ui.visuals().error_fg_color, format!("error: {p}"));
-                        }
-                    }
-                }
-            });
     }
 
     fn save_question(&mut self, ctx: &egui::Context) {
@@ -1814,84 +2076,109 @@ impl SimfApp {
         }
     }
 
-    /// The tools, and what can be done to the selection.
+    /// The toolbar: the tools and what can be done to the selection on the left (for a
+    /// schematic), the command and the run's controls on the right.
     fn toolbar(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal_wrapped(|ui| {
-            if self.live.is_some() {
-                // The schematic is locked: only the live run's own controls.
-                ui.label(RichText::new("Live run: the schematic is locked").weak());
-                ui.separator();
-                self.live_controls_ui(ui);
-                return;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            if self.text.is_none() {
+                let unlocked = self.live.is_none();
+                ui.add_enabled_ui(unlocked, |ui| self.tools(ui));
             }
-            let tools = [
-                (Tool::Select, "S"),
-                (Tool::Wire, "W"),
-                (Tool::Label, "L"),
-                (Tool::Ground, "G"),
-                (Tool::Junction, "J"),
-                (Tool::Probe, "P"),
-            ];
-            for (tool, key) in tools {
-                let on = std::mem::discriminant(&self.editor.tool) == std::mem::discriminant(&tool);
-                if ui
-                    .selectable_label(on, tool.name())
-                    .on_hover_text(format!("{} ({key})", tool.hint()))
-                    .clicked()
-                {
-                    self.editor.set_tool(tool);
-                }
-            }
-            if let Tool::Place { kind, .. } = &self.editor.tool {
-                let what = match kind {
-                    PartKind::Element(e) => e.description().to_string(),
-                    PartKind::Component(c) => c.clone(),
-                };
-                ui.label(RichText::new(format!("Placing: {what}")).strong());
-            }
-            ui.separator();
-            if ui.button("Rotate").on_hover_text("R").clicked() {
-                self.editor.rotate(&mut self.document, &self.catalog);
-            }
-            if ui.button("Mirror").on_hover_text("M").clicked() {
-                self.editor.mirror(&mut self.document, &self.catalog);
-            }
-            if ui.button("Delete").on_hover_text("Del").clicked() {
-                self.editor.delete(&mut self.document);
-            }
-            ui.separator();
-            let command = self.document.schematic().command.trim().to_string();
-            let shown = if command.is_empty() {
-                "Set the command…".to_string()
-            } else {
-                command
-            };
-            if ui
-                .button(RichText::new(shown).monospace())
-                .on_hover_text("The simulation command: click to change it")
-                .clicked()
-            {
-                self.edit_command();
-            }
-            self.run_controls(ui);
-            if self.running.is_none() {
-                self.live_controls_ui(ui);
-            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                self.run_controls(ui);
+            });
         });
     }
 
-    /// Run or Stop, and the progress of the run.
+    /// The tools, then rotate, mirror and delete, then what is being placed.
+    fn tools(&mut self, ui: &mut egui::Ui) {
+        // Junction is the one tool shown by its icon alone: it is seldom needed.
+        let tools = [
+            (Tool::Select, Icon::Select, true, "S"),
+            (Tool::Wire, Icon::Wire, true, "W"),
+            (Tool::Label, Icon::Label, true, "L"),
+            (Tool::Ground, Icon::Ground, true, "G"),
+            (Tool::Junction, Icon::Junction, false, "J"),
+            (Tool::Probe, Icon::Probe, true, "P"),
+        ];
+        for (tool, icon, labelled, key) in tools {
+            let on = std::mem::discriminant(&self.editor.tool) == std::mem::discriminant(&tool);
+            let name = tool.name();
+            if icons::button(ui, icon, labelled.then_some(name), name, Look::Quiet, on)
+                .on_hover_text(format!("{name} ({key}): {}", tool.hint()))
+                .clicked()
+            {
+                self.editor.set_tool(tool);
+            }
+        }
+        icons::divider(ui);
+        if icons::button(ui, Icon::Rotate, None, "Rotate", Look::Quiet, false)
+            .on_hover_text("Rotate (R)")
+            .clicked()
+        {
+            self.editor.rotate(&mut self.document, &self.catalog);
+        }
+        if icons::button(ui, Icon::Mirror, None, "Mirror", Look::Quiet, false)
+            .on_hover_text("Mirror (M)")
+            .clicked()
+        {
+            self.editor.mirror(&mut self.document, &self.catalog);
+        }
+        if icons::button(ui, Icon::Delete, None, "Delete", Look::Quiet, false)
+            .on_hover_text("Delete (Del)")
+            .clicked()
+        {
+            self.editor.delete(&mut self.document);
+        }
+        if let Tool::Place { kind, .. } = &self.editor.tool {
+            let what = match kind {
+                PartKind::Element(e) => element_title(*e).to_string(),
+                PartKind::Component(c) => self
+                    .catalog
+                    .component(c)
+                    .ok()
+                    .filter(|d| !d.title.is_empty())
+                    .map_or_else(|| c.clone(), |d| d.title.clone()),
+            };
+            icons::divider(ui);
+            ui.label(RichText::new(format!("Placing: {what}")).color(theme::ORANGE));
+        }
+    }
+
+    /// Play (and, for a netlist open as text, Run); or a run's Stop and progress; or
+    /// the live run's controls. Laid out right to left: the last control comes first.
     fn run_controls(&mut self, ui: &mut egui::Ui) {
+        if self.live.is_some() {
+            self.live_controls_ui(ui);
+            return;
+        }
         match &self.running {
             None => {
-                if ui.button("Run").on_hover_text("Simulate (F5)").clicked() {
+                if icons::button(ui, Icon::Play, Some("Play"), "Play", Look::Primary, false)
+                    .on_hover_text(
+                        "Run the circuit in real time until Stop; work its parts with the \
+                         pointer (F5)",
+                    )
+                    .clicked()
+                {
+                    self.play();
+                }
+                if self.text.is_some()
+                    && icons::button(ui, Icon::Run, Some("Run"), "Run", Look::Outlined, false)
+                        .on_hover_text("Run the netlist's own commands, as simf run does")
+                        .clicked()
+                {
                     self.run();
                 }
             }
             Some(running) => {
                 let stopping = running.job.is_stopping();
-                if ui
-                    .add_enabled(!stopping, egui::Button::new("Stop"))
+                let stop = ui.add_enabled_ui(!stopping, |ui| {
+                    icons::button(ui, Icon::Stop, Some("Stop"), "Stop", Look::Outlined, false)
+                });
+                if stop
+                    .inner
                     .on_hover_text("Stop the simulation (Esc)")
                     .clicked()
                 {
@@ -1914,77 +2201,177 @@ impl SimfApp {
     }
 
     /// What the last run reported: click one to see what it is about.
-    fn problems_list(&mut self, ui: &mut egui::Ui) {
+    /// The lines of the Messages tab, in order: the last run's problems, then (for a
+    /// schematic) its instruments' settings that cannot be read, its parameters out of
+    /// range, and its netlist's warnings or mistakes.
+    pub fn messages(&self) -> Vec<Message> {
+        let line = |warning: bool, text: &str, items: BTreeSet<ItemId>| Message {
+            text: format!("{}: {text}", if warning { "warning" } else { "error" }),
+            warning,
+            items,
+            problem: None,
+        };
+        let mut out: Vec<Message> = self
+            .problems
+            .iter()
+            .enumerate()
+            .map(|(k, p)| {
+                let pointing = !p.items.is_empty() || p.command || p.line.is_some();
+                Message {
+                    problem: pointing.then_some(k),
+                    ..line(p.warning, &p.message, p.items.clone())
+                }
+            })
+            .collect();
+        if self.text.is_some() {
+            return out;
+        }
+        for (id, w) in self
+            .scope_problems()
+            .into_iter()
+            .chain(self.monitor_problems())
+        {
+            out.push(line(true, &w, [id].into_iter().collect()));
+        }
+        let Some(netlist) = &self.netlist else {
+            return out;
+        };
+        let of = |p: &Problem| p.item.into_iter().collect::<BTreeSet<ItemId>>();
+        for p in &netlist.parameters {
+            out.push(line(false, &p.message, of(p)));
+        }
+        match &netlist.result {
+            Ok(generated) => {
+                for p in &generated.warnings {
+                    out.push(line(true, &p.message, of(p)));
+                }
+            }
+            Err(problems) => {
+                for p in problems {
+                    out.push(line(false, &p.message, of(p)));
+                }
+            }
+        }
+        out
+    }
+
+    /// What Show on line `k` of [`SimfApp::messages`] does: selects the parts and wires
+    /// the line is about and centres the sheet on them; for a run's problem, also goes
+    /// to its line of a netlist open as text, or opens the simulation command.
+    pub fn show_message(&mut self, k: usize) {
+        let Some(message) = self.messages().into_iter().nth(k) else {
+            return;
+        };
+        match message.problem {
+            Some(problem) => self.go_to_problem(problem),
+            None => self.show_items(&message.items),
+        }
+    }
+
+    /// Selects `items` (those still on the sheet) and centres the sheet on them.
+    fn show_items(&mut self, items: &BTreeSet<ItemId>) {
+        let items: BTreeSet<ItemId> = items
+            .iter()
+            .copied()
+            .filter(|&id| self.document.schematic().contains(id))
+            .collect();
+        if items.is_empty() {
+            return;
+        }
+        if let Some(bounds) =
+            simf_schematic::bounds(self.document.schematic(), &self.catalog, Some(&items))
+        {
+            self.view.center_on(bounds);
+        }
+        self.document.select(items);
+    }
+
+    /// The Messages tab's lines, each about a part or a wire with its Show button.
+    fn messages_list(&mut self, ui: &mut egui::Ui) -> bool {
+        let messages = self.messages();
         let mut clicked = None;
-        for (k, p) in self.problems.iter().enumerate() {
-            let (color, kind) = if p.warning {
-                (ui.visuals().warn_fg_color, "warning")
-            } else {
-                (ui.visuals().error_fg_color, "error")
-            };
-            let pointing = !p.items.is_empty() || p.command || p.line.is_some();
-            let text = RichText::new(format!("{kind}: {}", p.message)).color(color);
-            if pointing {
-                if ui
-                    .link(text)
-                    .on_hover_text("Show what it is about")
-                    .clicked()
+        for (k, m) in messages.iter().enumerate() {
+            let color = if m.warning { theme::WARN } else { theme::ERROR };
+            ui.horizontal_wrapped(|ui| {
+                if m.can_show()
+                    && ui
+                        .small_button("Show")
+                        .on_hover_text("Select what it is about and show it on the sheet")
+                        .clicked()
                 {
                     clicked = Some(k);
                 }
-            } else {
-                ui.label(text);
-            }
+                ui.label(RichText::new(&m.text).color(color));
+            });
         }
         if let Some(k) = clicked {
-            self.go_to_problem(k);
+            self.show_message(k);
+        }
+        !messages.is_empty()
+    }
+
+    /// The centre for a netlist open as text: its name, and the text.
+    fn text_centre(&mut self, ui: &mut egui::Ui) {
+        let name = self.current_path().and_then(Path::file_name).map_or_else(
+            || "new netlist".into(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        let label = ui
+            .label(RichText::new(format!("Netlist: {name}")).strong())
+            .id;
+        if let Some(text) = &mut self.text {
+            text.show(ui, label);
         }
     }
 
-    /// The bottom pane of a netlist open as text: the status and the problems.
-    fn text_pane(&mut self, ui: &mut egui::Ui) {
-        let serial = ui
-            .horizontal(|ui| {
-                let serial = self.bottom_tabs(ui);
-                if let Some(status) = &self.status {
-                    ui.separator();
-                    ui.label(status);
-                }
-                serial
-            })
-            .inner;
-        if serial {
-            self.serial_ui(ui);
+    /// File › Circuit properties…: the circuit's title and directives.
+    fn circuit_dialog(&mut self, ctx: &egui::Context) {
+        if !self.circuit_open {
             return;
         }
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| self.problems_list(ui));
+        if self.text.is_some() || self.live.is_some() || self.waves_only {
+            self.close_circuit_properties();
+            return;
+        }
+        let mut close = false;
+        let modal = egui::Modal::new(egui::Id::unique("circuit properties")).show(ctx, |ui| {
+            ui.set_width(440.0);
+            ui.heading("Circuit properties");
+            ui.add_space(4.0);
+            self.properties.circuit(ui, &mut self.document);
+            ui.add_space(8.0);
+            if ui.button("Close").clicked() {
+                close = true;
+            }
+        });
+        if close || modal.should_close() {
+            self.close_circuit_properties();
+        }
     }
 
-    /// The centre for a netlist open as text: the run controls and the text.
-    fn text_centre(&mut self, ui: &mut egui::Ui) {
-        let label = ui.horizontal(|ui| {
-            let name = self.current_path().and_then(Path::file_name).map_or_else(
-                || "new netlist".into(),
-                |n| n.to_string_lossy().into_owned(),
-            );
-            let label = ui.label(RichText::new(format!("Netlist: {name}")).strong());
-            ui.separator();
-            self.run_controls(ui);
-            if self.running.is_none() {
-                self.live_controls_ui(ui);
-            }
-            label.id
-        });
-        if let Some(text) = &mut self.text {
-            text.show(ui, label.inner);
-        }
+    /// Opens File › Circuit properties….
+    pub fn open_circuit_properties(&mut self) {
+        self.circuit_open = true;
+    }
+
+    /// Closes File › Circuit properties…, dropping what was typed and not entered.
+    fn close_circuit_properties(&mut self) {
+        self.circuit_open = false;
+        self.properties.forget_circuit_edits();
+    }
+
+    /// Whether File › Circuit properties… is open.
+    pub fn circuit_properties_open(&self) -> bool {
+        self.circuit_open
     }
 
     /// Draws the whole window in `ui`.
     pub fn show(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        if !self.themed {
+            crate::theme::apply(&ctx);
+            self.themed = true;
+        }
         // Not while the question waits: Ctrl+Z would change what it asks about.
         if self.leaving.is_none() {
             self.shortcuts(&ctx);
@@ -2003,27 +2390,35 @@ impl SimfApp {
         // Wakes the window to look at the firmware files even while nothing happens.
         ctx.request_repaint_after(rebuild::EVERY);
         egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
-        if self.waves_only {
-            self.waves_alone(ui);
+        if self.start && !self.waves_only {
+            egui::CentralPanel::default().show(ui, |ui| self.start_page(ui));
             self.save_question(&ctx);
             return;
         }
+        if self.waves_only {
+            self.waves_alone(ui);
+            // Closes File › Circuit properties… if it was asked for: there is no circuit.
+            self.circuit_dialog(&ctx);
+            self.save_question(&ctx);
+            return;
+        }
+        egui::Panel::top("toolbar")
+            .frame(
+                egui::Frame::new()
+                    .fill(theme::CHROME)
+                    .inner_margin(egui::Margin::symmetric(8, 6)),
+            )
+            .show(ui, |ui| self.toolbar(ui));
         if self.text.is_some() {
-            egui::Panel::bottom("netlist")
-                .resizable(true)
-                .default_size(140.0)
-                .show(ui, |ui| self.text_pane(ui));
-            egui::CentralPanel::default().show(ui, |ui| {
-                self.waves_split(ui);
-                self.text_centre(ui);
-            });
+            self.drawer_panel(ui);
+            egui::CentralPanel::default().show(ui, |ui| self.text_centre(ui));
             self.save_question(&ctx);
             self.editor.frame_end(&ctx);
             return;
         }
         egui::Panel::left("parts")
             .resizable(true)
-            .default_size(240.0)
+            .default_size(250.0)
             .show(ui, |ui| {
                 let unlocked = self.live.is_none();
                 ui.add_enabled_ui(unlocked, |ui| self.parts_list(ui));
@@ -2032,92 +2427,148 @@ impl SimfApp {
             .resizable(true)
             .default_size(280.0)
             .show(ui, |ui| {
+                ui.add_space(4.0);
                 if self.live.is_some() {
                     ui.label(
-                        RichText::new("A live run is going on: stop it (Esc) to edit.").weak(),
+                        RichText::new("A live run is going on: stop it (Esc) to edit.")
+                            .color(theme::WEAK),
                     );
                 }
                 let unlocked = self.live.is_none();
+                // The netlist of the schematic as it is (the sheet may have changed it
+                // last frame), for what the probe reads.
+                self.refresh_netlist();
+                let probe = self.probe_view();
+                let meter = self.meter_view();
+                self.properties
+                    .set_scope(self.scope_view().or_else(|| self.generator_property_view()));
                 ui.add_enabled_ui(unlocked, |ui| {
-                    self.properties
-                        .show(ui, &mut self.document, &self.catalog, &mut self.editor);
+                    self.properties.show(
+                        ui,
+                        &mut self.document,
+                        &self.catalog,
+                        &mut self.editor,
+                        probe.as_ref(),
+                        meter.as_ref(),
+                    );
                 });
-            });
-        egui::Panel::bottom("netlist")
-            .resizable(true)
-            .default_size(200.0)
-            .show(ui, |ui| self.netlist_pane(ui));
-        egui::CentralPanel::default().show(ui, |ui| {
-            self.waves_split(ui);
-            self.toolbar(ui);
-            self.refresh_netlist();
-            let netlist = self.netlist.as_ref().expect("refreshed");
-            let mut faulty: HashSet<ItemId> = match &netlist.result {
-                Ok(_) => HashSet::new(),
-                Err(problems) => problems.iter().filter_map(|p| p.item).collect(),
-            };
-            faulty.extend(netlist.parameters.iter().filter_map(|p| p.item));
-            // What the last run's errors name, while the schematic is as it was.
-            if self.problems_revision == Some(self.document.revision()) {
-                faulty.extend(
-                    self.problems
-                        .iter()
-                        .filter(|p| !p.warning)
-                        .flat_map(|p| p.items.iter().copied()),
-                );
-            }
-            let connectivity = netlist.result.as_ref().ok().map(|g| &g.connectivity);
-            let stale = self.values_stale();
-            let values = match &self.results {
-                Some(r) if self.show_values => r.values.as_slice(),
-                _ => &[],
-            };
-            let scene = Scene {
-                catalog: &self.catalog,
-                connectivity,
-                faulty: &faulty,
-                values,
-                stale,
-            };
-            let live_scene = self.live_scene();
-            let live = match (&live_scene, &mut self.live) {
-                (Some((controls, glows)), Some(live)) => {
-                    Some((canvas::LiveScene { controls, glows }, &mut live.gesture))
+                if let Some(signal) = self.properties.take_plot() {
+                    self.plot_signal(&signal);
                 }
-                _ => None,
-            };
-            let shown = canvas::show(
-                ui,
-                &mut self.document,
-                &mut self.view,
-                &mut self.editor,
-                &scene,
-                live,
-            );
-            self.live_actions(shown.actions);
-            if let Some(at) = self.editor.take_probe() {
-                self.probe_at(at);
-            }
-            if let Some(text) = shown.hover.and_then(|at| self.hover_value(at)) {
-                shown.response.on_hover_text_at_pointer(text);
-            }
-        });
+                if let Some(id) = self.properties.take_plot_meter() {
+                    self.plot_meter(id);
+                }
+                if let Some(id) = self.properties.take_show_scope() {
+                    self.show_instrument_panel(id);
+                }
+            });
+        // Each scope's screen, once, for its panel in the drawer and its face.
+        self.update_scopes();
+        self.drawer_panel(ui);
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(theme::SHEET))
+            .show(ui, |ui| {
+                self.refresh_netlist();
+                let netlist = self.netlist.as_ref().expect("refreshed");
+                let mut faulty: HashSet<ItemId> = match &netlist.result {
+                    Ok(_) => HashSet::new(),
+                    Err(problems) => problems.iter().filter_map(|p| p.item).collect(),
+                };
+                faulty.extend(netlist.parameters.iter().filter_map(|p| p.item));
+                // What the last run's errors name, while the schematic is as it was.
+                if self.problems_revision == Some(self.document.revision()) {
+                    faulty.extend(
+                        self.problems
+                            .iter()
+                            .filter(|p| !p.warning)
+                            .flat_map(|p| p.items.iter().copied()),
+                    );
+                }
+                let stale = self.values_stale();
+                let tags = self.probe_tags();
+                let meters = self.meter_faces();
+                let scopes = self.scope_faces();
+                let generators = self.generator_faces();
+                let connectivity = netlist.result.as_ref().ok().map(|g| &g.connectivity);
+                let values = match &self.results {
+                    Some(r) if self.show_values => r.values.as_slice(),
+                    _ => &[],
+                };
+                let scene = Scene {
+                    catalog: &self.catalog,
+                    connectivity,
+                    faulty: &faulty,
+                    values,
+                    stale,
+                    tags: &tags,
+                    meters: &meters,
+                    scopes: &scopes,
+                    generators: &generators,
+                };
+                let live_scene = self.live_scene();
+                let live = match (&live_scene, &mut self.live) {
+                    (Some((controls, glows)), Some(live)) => {
+                        Some((canvas::LiveScene { controls, glows }, &mut live.gesture))
+                    }
+                    _ => None,
+                };
+                let shown = canvas::show(
+                    ui,
+                    &mut self.document,
+                    &mut self.view,
+                    &mut self.editor,
+                    &scene,
+                    live,
+                );
+                self.live_actions(shown.actions);
+                if let Some(at) = self.editor.take_probe() {
+                    self.probe_at(at);
+                }
+                if let Some(at) = self.editor.take_place_probe() {
+                    self.place_probe_at(at);
+                }
+                if let Some(id) = self.editor.take_plot_probe() {
+                    if self.is_meter(id) {
+                        self.plot_meter(id);
+                    } else if self.is_scope(id) || self.is_generator(id) {
+                        self.show_instrument_panel(id);
+                    } else {
+                        self.plot_probe(id);
+                    }
+                }
+                // The canvas may have edited the document: read its nets as they are.
+                self.refresh_netlist();
+                let over = shown.hover.and_then(|at| {
+                    simf_schematic::hit_drawn(
+                        self.document.schematic(),
+                        &self.catalog,
+                        at,
+                        PIN_PIXELS / self.view.scale,
+                        self.editor.tag_boxes(),
+                    )
+                });
+                let over_probe = over.filter(|&id| self.document.schematic().probe(id).is_some());
+                if let Some(text) = over_probe.and_then(|id| self.probe_hover(id)) {
+                    shown.response.on_hover_text_at_pointer(text);
+                } else if let Some(text) = over.and_then(|id| self.meter_hover(id)) {
+                    shown.response.on_hover_text_at_pointer(text);
+                } else if let Some(text) = over.and_then(|id| self.scope_hover(id)) {
+                    shown.response.on_hover_text_at_pointer(text);
+                } else if let Some(text) = over.and_then(|id| self.generator_hover(id)) {
+                    shown.response.on_hover_text_at_pointer(text);
+                } else if let Some(text) = shown.hover.and_then(|at| self.hover_value(at)) {
+                    shown.response.on_hover_text_at_pointer(text);
+                }
+            });
 
+        self.scope_windows(&ctx);
+        self.serial_windows(&ctx);
+        self.generator_windows(&ctx);
         self.command_dialog(&ctx);
+        self.run_for_dialog(&ctx);
+        self.circuit_dialog(&ctx);
         self.save_question(&ctx);
         self.editor.frame_end(&ctx);
-    }
-
-    /// The viewer, below the rest of the centre, once there are waveforms.
-    fn waves_split(&mut self, ui: &mut egui::Ui) {
-        if let Some(viewer) = &mut self.waves {
-            let height = ui.available_height();
-            egui::Panel::bottom("waves")
-                .resizable(true)
-                .default_size(height * 0.45)
-                .size_range(120.0..=(height - 80.0).max(120.0))
-                .show(ui, |ui| viewer.show(ui));
-        }
     }
 
     /// The window as a viewer only: the viewer, and a status line.

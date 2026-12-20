@@ -33,6 +33,9 @@ format = 1
 [component]
 name = "74hc125"
 description = "Quadruple bus buffers, 3-state outputs enabled by a low OE, high-speed CMOS (2 V to 6 V)"
+title = "74HC125 bus buffers"
+category = "Logic ICs"
+prefix = "U"
 pins = ["oe1_n", "a1", "y1", "oe2_n", "a2", "y2", "gnd", "y3", "a3", "oe3_n", "y4", "a4", "oe4_n", "vcc"]
 nodes = ["en1", "en2", "en3", "en4"]
 

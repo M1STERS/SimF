@@ -25,6 +25,10 @@ value = "1u"
 
 [[wire]]
 from = [0, 0]
+to = [0, -4]
+
+[[wire]]
+from = [0, -4]
 to = [4, -4]
 
 [[wire]]

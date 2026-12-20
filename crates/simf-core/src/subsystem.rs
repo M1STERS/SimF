@@ -13,8 +13,9 @@
 //! subsystem settles with what its watches read; if a driver changes, the circuit is
 //! solved again, until nothing changes. The points of a DC sweep after the first are
 //! reached from the one before ([`Settling`]), so a clock that the sweep raises is an
-//! edge. A transient with `uic` has no operating point: it starts the subsystem from
-//! what its watches read at the initial conditions.
+//! edge. A transient with `uic`, or of a circuit with no operating point (a start from
+//! power-on), has none: it starts the subsystem from what its watches read at the
+//! initial conditions.
 
 use std::fmt;
 
@@ -182,9 +183,10 @@ pub trait Subsystem: fmt::Debug + Send + Sync {
     /// on drivers changed: the circuit is then solved again.
     fn settle(&mut self, inputs: &[bool], settling: Settling) -> Result<Vec<String>, SimError>;
 
-    /// Starts a transient with `uic` from the initial conditions, with no operating
-    /// point: watch `k` reads `inputs[k]` at time 0, and every part reacts to what it
-    /// reads as if everything had just been switched on. After it, as after
+    /// Starts a transient with `uic` (or a start from power-on) from the initial
+    /// conditions, with no operating point: watch `k` reads `inputs[k]` at time 0, and
+    /// every part reacts to what it reads as if everything had just been switched on.
+    /// After it, as after
     /// [`settle`](Self::settle), every output's level is constant from time 0.
     fn start(&mut self, inputs: &[bool]) -> Result<(), SimError>;
 

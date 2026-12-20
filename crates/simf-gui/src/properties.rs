@@ -13,6 +13,7 @@ use simf_schematic::{
 };
 
 use crate::editor::Editor;
+use crate::theme;
 
 /// The text of the fields being edited, until they are left.
 #[derive(Debug, Default)]
@@ -28,6 +29,48 @@ pub struct Properties {
     /// The last check of a part's parameters: the document's revision, the part, the
     /// values given, and what was found (included files are not read every frame).
     checked: Option<Checked>,
+    /// The signal Plot in Graphs asked for, until the window takes it.
+    plot: Option<String>,
+    /// The meter Plot in Graphs asked for, until the window takes it.
+    plot_meter: Option<ItemId>,
+    /// What the selected oscilloscope reads, as the window gives it each frame.
+    scope: Option<ScopeView>,
+    /// The scope whose panel Show its panel asked for, until the window takes it.
+    show_scope: Option<ItemId>,
+}
+
+/// What the panel shows for an oscilloscope: the window works out its channels.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScopeView {
+    /// The scope.
+    pub part: ItemId,
+    /// What each channel reads, in words (`A: V(out)`, `B: not connected`).
+    pub channels: Vec<String>,
+    /// Whether its panel is in a window of its own.
+    pub popped: bool,
+}
+
+/// What the panel shows for a meter: the window works out its reading.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MeterView {
+    /// The meter.
+    pub part: ItemId,
+    /// Its reading (`2.5 V`) and what it was taken over, or why there is none.
+    pub reading: Result<(String, String), String>,
+}
+
+/// What the panel shows for a probe: the window works it out from the netlist.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProbeView {
+    /// Whether it is a voltage probe (else a current probe).
+    pub voltage: bool,
+    /// What it reads (`V(out)`), or why it reads nothing.
+    pub reads: Result<String, String>,
+    /// The signal Plot in Graphs plots, if any.
+    pub signal: Option<String>,
+    /// Its value now in words (`V(out) = 2.35 V now`), or why there is none; none when
+    /// it reads nothing.
+    pub value: Option<String>,
 }
 
 /// A part's parameters as last checked.
@@ -117,18 +160,71 @@ impl Properties {
         Field { text, committed }
     }
 
+    /// Drops what was typed in the circuit's fields and not entered (the dialog closed).
+    pub fn forget_circuit_edits(&mut self) {
+        for key in ["title", "directives"] {
+            self.edits.remove(key);
+        }
+    }
+
     /// Keeps `text` in the field `key` (a value that cannot be used yet).
     fn keep(&mut self, key: &str, text: String) {
         self.edits.insert(key.to_string(), text);
     }
 
-    /// Draws the panel for the document's selection.
+    /// The signal Plot in Graphs asked for, once.
+    pub fn take_plot(&mut self) -> Option<String> {
+        self.plot.take()
+    }
+
+    /// The meter Plot in Graphs asked for, once.
+    pub fn take_plot_meter(&mut self) -> Option<ItemId> {
+        self.plot_meter.take()
+    }
+
+    /// What the selected oscilloscope reads, for the next [`Properties::show`].
+    pub fn set_scope(&mut self, scope: Option<ScopeView>) {
+        self.scope = scope;
+    }
+
+    /// The scope whose panel Show its panel asked for, once.
+    pub fn take_show_scope(&mut self) -> Option<ItemId> {
+        self.show_scope.take()
+    }
+
+    /// An oscilloscope's channels, and the key to its panel.
+    fn scope(&mut self, ui: &mut egui::Ui, part: ItemId) {
+        let Some(scope) = self.scope.clone().filter(|s| s.part == part) else {
+            return;
+        };
+        ui.add_space(4.0);
+        // A generator has no channels: only the key to its panel.
+        if !scope.channels.is_empty() {
+            ui.label("Its channels read");
+            for line in &scope.channels {
+                ui.label(RichText::new(line).monospace().color(theme::WEAK));
+            }
+        }
+        let text = if scope.popped {
+            "Bring its window to the front"
+        } else {
+            "Show its panel"
+        };
+        if ui.button(text).clicked() {
+            self.show_scope = Some(part);
+        }
+    }
+
+    /// Draws the panel for the document's selection. `probe` is what the selected
+    /// probe reads, when one alone is selected.
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
         document: &mut Document,
         catalog: &Catalog,
         editor: &mut Editor,
+        probe: Option<&ProbeView>,
+        meter: Option<&MeterView>,
     ) {
         if *document.selection() != self.selection {
             self.selection = document.selection().clone();
@@ -138,17 +234,29 @@ impl Properties {
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| match ids.as_slice() {
-                [] => self.sheet(ui, document),
+                [] => {
+                    ui.label(RichText::new("Nothing selected").font(theme::bold_font(17.0)));
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(
+                            "Click a part on the sheet to see its values and change them. \
+                             The circuit's title and directives are in File › \
+                             Circuit properties…; Play (F5) needs no simulation command",
+                        )
+                        .color(theme::WEAK),
+                    );
+                }
                 [id] => match document.schematic().item(*id) {
                     Some(Item::Part(part)) => {
                         let part = part.clone();
-                        self.part(ui, document, catalog, &part);
+                        let meter = meter.filter(|m| m.part == part.id);
+                        self.part(ui, document, catalog, &part, meter);
                     }
                     Some(Item::Label(label)) => {
                         let (id, name) = (label.id, label.name.clone());
                         ui.heading("Net label");
                         let label = ui.label("Name").id;
-                        let field = self.field(ui, label, "label", &name, "net name", false);
+                        let field = self.field(ui, label, "label", &name, "wire name", false);
                         let problem = label_name_problem(&field.text);
                         if let Some(problem) = &problem {
                             ui.colored_label(ui.visuals().error_fg_color, problem);
@@ -175,7 +283,12 @@ impl Properties {
                     }
                     Some(Item::Ground(g)) => {
                         ui.heading("Ground");
-                        ui.label(format!("at {} (node 0)", g.at));
+                        ui.label(format!("at {} (0 V)", g.at));
+                    }
+                    Some(Item::Probe(_)) => {
+                        if let Some(probe) = probe {
+                            self.probe(ui, document, catalog, editor, probe);
+                        }
                     }
                     None => {}
                 },
@@ -196,9 +309,95 @@ impl Properties {
             });
     }
 
-    /// The sheet's own values: its title, command and directives.
-    fn sheet(&mut self, ui: &mut egui::Ui, document: &mut Document) {
-        ui.heading("Schematic");
+    /// A probe: what it reads (or why nothing), Plot in Graphs, and for a voltage
+    /// probe a turn of its tag.
+    fn probe(
+        &mut self,
+        ui: &mut egui::Ui,
+        document: &mut Document,
+        catalog: &Catalog,
+        editor: &mut Editor,
+        probe: &ProbeView,
+    ) {
+        ui.label(
+            RichText::new(if probe.voltage {
+                "Voltage probe"
+            } else {
+                "Current probe"
+            })
+            .font(theme::bold_font(17.0)),
+        );
+        ui.add_space(4.0);
+        match &probe.reads {
+            Ok(reads) => {
+                ui.horizontal(|ui| {
+                    ui.label("Reads");
+                    ui.label(RichText::new(reads).monospace().color(theme::CYAN));
+                });
+            }
+            Err(why) => {
+                ui.colored_label(theme::WARN, why);
+            }
+        }
+        if let Some(value) = &probe.value {
+            ui.label(RichText::new(value).monospace().color(theme::TEXT));
+        }
+        ui.label(
+            RichText::new(if probe.voltage {
+                "Its value shows on the sheet during Play, and after a run."
+            } else {
+                "Its value shows on the sheet during Play, and after a run. The arrow \
+                 shows which way a positive current flows."
+            })
+            .color(theme::WEAK),
+        );
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            let plot = ui.add_enabled(probe.signal.is_some(), egui::Button::new("Plot in Graphs"));
+            if plot.clicked() {
+                self.plot = probe.signal.clone();
+            }
+            if probe.voltage && ui.button("Turn tag").on_hover_text("R").clicked() {
+                editor.rotate(document, catalog);
+            }
+            if ui.button("Delete").on_hover_text("Del").clicked() {
+                editor.delete(document);
+            }
+        });
+    }
+
+    /// A meter's reading, what it was taken over, and Plot in Graphs.
+    fn reading(&mut self, ui: &mut egui::Ui, meter: &MeterView) {
+        ui.add_space(4.0);
+        match &meter.reading {
+            Ok((value, over)) => {
+                ui.horizontal(|ui| {
+                    ui.label("Reading");
+                    ui.label(RichText::new(value).monospace().color(theme::CYAN));
+                });
+                ui.label(RichText::new(over).color(theme::WEAK));
+            }
+            Err(why) => {
+                ui.horizontal(|ui| {
+                    ui.label("Reading");
+                    ui.label(
+                        RichText::new(crate::app::NO_READING)
+                            .monospace()
+                            .color(theme::WEAK),
+                    );
+                });
+                ui.label(RichText::new(why).color(theme::WEAK));
+            }
+        }
+        if ui.button("Plot in Graphs").clicked() {
+            self.plot_meter = Some(meter.part);
+        }
+        ui.add_space(4.0);
+    }
+
+    /// The circuit's own values: its title and directives (File › Circuit properties…;
+    /// the simulation command is in Simulate › Advanced analysis…).
+    pub fn circuit(&mut self, ui: &mut egui::Ui, document: &mut Document) {
         let s = document.schematic().clone();
         let label = ui.label("Title").id;
         if let Some(title) = self
@@ -206,13 +405,6 @@ impl Properties {
             .committed
         {
             document.change("Title", |s| s.title = title);
-        }
-        let label = ui.label("Simulation command").id;
-        if let Some(command) = self
-            .field(ui, label, "command", &s.command, ".tran 0 10m", false)
-            .committed
-        {
-            document.change("Simulation command", |s| s.command = command.trim().into());
         }
         let label = ui.label("Directives, one per line").id;
         let text = s.directives.join("\n");
@@ -239,21 +431,47 @@ impl Properties {
     }
 
     /// One part: its name, turn, and value or parameters.
-    fn part(&mut self, ui: &mut egui::Ui, document: &mut Document, catalog: &Catalog, part: &Part) {
+    fn part(
+        &mut self,
+        ui: &mut egui::Ui,
+        document: &mut Document,
+        catalog: &Catalog,
+        part: &Part,
+        meter: Option<&MeterView>,
+    ) {
         let id = part.id;
         match &part.kind {
             PartKind::Element(e) => {
-                ui.heading(format!("{} — {}", e.letter(), e.description()));
+                ui.heading(crate::app::element_title(*e));
+                // The note on its value, if it has one: "(value: its model)".
+                let note = e
+                    .description()
+                    .split_once(" (")
+                    .map(|(_, note)| note.trim_end_matches(')'));
+                let what = match note {
+                    Some(note) => format!("SPICE element {}; {note}", e.letter()),
+                    None => format!("SPICE element {}", e.letter()),
+                };
+                ui.label(RichText::new(what).color(theme::WEAK));
             }
             PartKind::Component(c) => {
-                ui.heading(c);
-                if let Ok(def) = catalog.component(c)
-                    && !def.description.is_empty()
-                {
-                    ui.label(RichText::new(&def.description).weak());
+                let def = catalog.component(c).ok();
+                let title = def
+                    .as_ref()
+                    .filter(|d| !d.title.is_empty())
+                    .map_or(c.as_str(), |d| d.title.as_str());
+                ui.heading(title);
+                let mut what = format!("Component {c}");
+                if let Some(def) = def.as_ref().filter(|d| !d.description.is_empty()) {
+                    what = format!("{what}: {}", def.description);
                 }
+                ui.label(RichText::new(what).color(theme::WEAK));
             }
         }
+        if let Some(meter) = meter {
+            self.reading(ui, meter);
+        }
+        self.scope(ui, id);
 
         let label = ui.label("Name").id;
         let field = self.field(ui, label, "name", &part.name, "", false);

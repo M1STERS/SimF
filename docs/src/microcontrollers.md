@@ -800,8 +800,12 @@ What the serial interfaces do is a simulation event, listed with `simf run --eve
 in time order: each byte USART0 sends (at the end of its last stop bit) or receives
 (when it moves to the FIFO, with `(frame error)`, `(parity error)` or `(data overrun
 before it)`), each byte SPI shifts, and each status code TWI enters, in the datasheet's
-words. In the window, a [live run's serial terminal](gui-live.md#serial-terminal) shows
-what USART0 sends and types into the chip as it runs.
+words. In the window, the [Serial monitor](gui-live.md#serial-monitor) has a pane for
+each chip on the schematic: what its USART0 sends, and a line to type into it as it runs.
+A board types through its USB chip's line; a bare chip through an adapter on PD0, only
+while nothing else is wired to PD0. Several chips wired to each other (one's TX to
+another's RX) each show what they send, side by side or in one log in time order; a
+chip whose RX another drives only listens.
 
 A voltage source can type into the chip with the `uart()` waveform, a SimF extension:
 
@@ -889,7 +893,8 @@ GND.
 
 At `.op`, `.dc` and `.ac` the chip is held in reset: every pin floats, and PC6 pulls up
 through its RESET pull-up. A transient powers it up at time 0: from the supply at the
-operating point it counts its start-up, and a supply that ramps up (or `uic`, from 0 V)
+operating point it counts its start-up, and a supply that ramps up (or `uic`, or a start
+from power-on, from 0 V)
 holds it in reset until the power-on reset and the brown-out detector let go.
 
 ## Errors

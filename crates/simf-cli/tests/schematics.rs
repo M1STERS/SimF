@@ -117,9 +117,77 @@ fn a_schematic_runs_as_its_exported_netlist() {
 }
 
 #[test]
+fn a_schematic_without_a_command_runs_the_default_transient_and_says_so() {
+    let dir = folder("default");
+    let bare = RC.replace("[simulation]\ncommand = \".tran 0 3m\"\n", "");
+    assert_ne!(bare, RC);
+    std::fs::write(dir.join("bare.simf"), &bare).unwrap();
+
+    // The export has the default line, and says so.
+    let written = simf(&dir, &["netlist", "bare.simf", "-o", "bare.cir"]);
+    assert!(written.status.success(), "{}", text(&written.stderr));
+    assert_eq!(
+        text(&written.stderr),
+        "note: bare.simf has no simulation command: wrote .tran 0 1 (the default)\n"
+    );
+    let exported = std::fs::read_to_string(dir.join("bare.cir")).unwrap();
+    assert!(
+        exported.ends_with("C1 out 0 1u\n.tran 0 1\n.end\n"),
+        "{exported}"
+    );
+
+    // The run is the default transient, as the export's run is.
+    let from_schematic = simf(&dir, &["run", "bare.simf", "-q", "--csv", "a.csv"]);
+    assert!(
+        from_schematic.status.success(),
+        "{}",
+        text(&from_schematic.stderr)
+    );
+    assert_eq!(
+        text(&from_schematic.stderr),
+        "note: bare.simf has no simulation command: ran .tran 0 1 (the default)\n"
+    );
+    let from_netlist = simf(&dir, &["run", "bare.cir", "-q", "--csv", "b.csv"]);
+    assert!(
+        from_netlist.status.success(),
+        "{}",
+        text(&from_netlist.stderr)
+    );
+    assert_eq!(text(&from_netlist.stderr), "");
+    let a = std::fs::read_to_string(dir.join("a.csv")).unwrap();
+    assert_eq!(a, std::fs::read_to_string(dir.join("b.csv")).unwrap());
+    // It ran to 1 s.
+    let last = a.lines().last().unwrap();
+    let t: f64 = last.split(',').next().unwrap().trim().parse().unwrap();
+    assert_eq!(t, 1.0, "{last}");
+
+    // An analysis among the directives is what runs: no note, no default.
+    let directive = bare.replacen(
+        "[[part]]",
+        "[simulation]\ndirectives = [\".op\"]\n\n[[part]]",
+        1,
+    );
+    std::fs::write(dir.join("op.simf"), directive).unwrap();
+    let out = simf(&dir, &["netlist", "op.simf"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(text(&out.stderr), "");
+    assert!(text(&out.stdout).ends_with("C1 out 0 1u\n.op\n.end\n"));
+
+    // A netlist file without an analysis still fails.
+    std::fs::write(dir.join("none.cir"), "t\nR1 a 0 1\n.end\n").unwrap();
+    let out = simf(&dir, &["run", "none.cir"]);
+    assert!(!out.status.success());
+    assert!(
+        text(&out.stderr).contains("the netlist has no analysis command"),
+        "{}",
+        text(&out.stderr)
+    );
+}
+
+#[test]
 fn warnings_go_to_stderr_and_mistakes_fail_naming_the_part() {
     let dir = folder("mistakes");
-    // C1 moved off the wire: its top pin is unconnected.
+    // C1 moved off the wire and its ground: both its pins are unconnected, one line.
     let loose = RC.replace(
         "at = [10, 0]\nvalue = \"1u\"",
         "at = [12, 0]\nvalue = \"1u\"",
@@ -129,19 +197,28 @@ fn warnings_go_to_stderr_and_mistakes_fail_naming_the_part() {
     assert!(out.status.success());
     let stderr = text(&out.stderr);
     assert!(
-        stderr.contains("warning: loose.simf: pin `p` of C1 is not connected"),
+        stderr.contains("warning: loose.simf: 2 pins of C1 are not connected: `p` and `n`"),
         "{stderr}"
     );
 
+    // A capacitor named R2 is CR2 in the netlist; one named r1 has R1's name.
     let renamed = RC.replace("name = \"C1\"", "name = \"R2\"");
+    std::fs::write(dir.join("renamed.simf"), &renamed).unwrap();
+    let out = simf(&dir, &["netlist", "renamed.simf"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(
+        text(&out.stdout).contains("\nCR2 "),
+        "{}",
+        text(&out.stdout)
+    );
+    let renamed = RC.replace("name = \"C1\"", "name = \"r1\"");
     std::fs::write(dir.join("renamed.simf"), &renamed).unwrap();
     for command in ["netlist", "run"] {
         let out = simf(&dir, &[command, "renamed.simf"]);
         assert!(!out.status.success(), "{command}");
         let stderr = text(&out.stderr);
         assert!(
-            stderr.contains("renamed.simf")
-                && stderr.contains("part `R2`: its name must start with C"),
+            stderr.contains("renamed.simf") && stderr.contains("two parts are named `r1` and `R1`"),
             "{command}: {stderr}"
         );
     }
@@ -245,4 +322,22 @@ fn the_uno_example_runs_its_sketch() {
     assert!((duty - 127.0 / 255.0).abs() < 0.02, "duty {duty}");
     // On, the LED has (5 V - about 1.8 V) / 220 Ω, about 14.5 mA.
     assert!(mean > 6.5e-3 && mean < 7.8e-3, "mean current {mean}");
+}
+
+#[test]
+fn a_part_s_unconnected_pins_are_one_warning_line() {
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/schematics");
+    let out = simf(&examples, &["netlist", "uno_pot_led.simf"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let stderr = text(&out.stderr);
+    let warnings: Vec<&str> = stderr
+        .lines()
+        .filter(|l| l.starts_with("warning:"))
+        .collect();
+    assert_eq!(
+        warnings,
+        [
+            "warning: uno_pot_led.simf: 20 pins of XUNO are not connected: `D0`, `D1`, `D2` and 17 more"
+        ]
+    );
 }

@@ -25,6 +25,9 @@ format = 1
 [component]
 name = "arduino_uno"
 description = "Arduino Uno board: an ATmega328P at 16 MHz running its program, header pins D0–D13 and A0–A5, powered with 5 V as from USB"
+title = "Arduino Uno"
+category = "Boards and chips"
+prefix = "Uno"
 pins = ["d0", "d1", "d2", "d3", "d4", "d5", "d6", "d7", "d8", "d9", "d10", "d11", "d12", "d13", "a0", "a1", "a2", "a3", "a4", "a5", "v5", "gnd", "aref", "reset"]
 nodes = ["xtal1", "xtal2"]
 

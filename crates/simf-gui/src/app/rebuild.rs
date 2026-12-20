@@ -178,7 +178,7 @@ impl SimfApp {
         if self.live.is_some() {
             // As an upload resets the board: the run starts again from 0 s, built anew.
             self.live = None;
-            self.run_live();
+            self.play();
             if self.live.is_some() {
                 self.status = Some(format!("{name} changed: rebuilt, run restarted"));
             }
@@ -242,7 +242,8 @@ impl SimfApp {
                         self.status = Some(format!("Error: {}", first[0].message));
                         self.problems.extend(first);
                         self.problems_revision = Some(self.document.revision());
-                        self.serial.shown = false;
+                        self.drawer = super::Drawer::Messages;
+                        self.drawer_open = Some(true);
                     }
                     Err(TryRecvError::Empty) => break,
                     Err(TryRecvError::Disconnected) => {

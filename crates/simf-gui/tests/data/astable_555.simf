@@ -1,0 +1,144 @@
+format = 1
+
+[[part]]
+name = "V1"
+element = "V"
+at = [0, 0]
+value = "5"
+
+[[part]]
+name = "X1"
+component = "timer555"
+at = [20, 0]
+
+[[part]]
+name = "R1"
+element = "R"
+at = [40, 0]
+value = "1k"
+
+[[part]]
+name = "R2"
+element = "R"
+at = [44, 0]
+value = "220k"
+
+[[part]]
+name = "C1"
+element = "C"
+at = [48, 0]
+value = "1u"
+
+[[part]]
+name = "C2"
+element = "C"
+at = [52, 0]
+value = "10n"
+
+[[part]]
+name = "R3"
+element = "R"
+at = [56, 0]
+value = "330"
+
+[[part]]
+name = "X2"
+component = "led"
+at = [60, 0]
+
+[[part]]
+name = "X3"
+component = "oscilloscope"
+at = [42, -14]
+settings = { "a.position" = "-2.98", "cursor.a" = "0.45999999999999996", "cursor.b" = "4.46", "cursor.mode" = "voltage", measure = "vpp:a,mean:a,rms:a,freq:a,period:a", time = "0.1", "trigger.level" = "2.4524717265608578" }
+
+[[wire]]
+from = [42, -13]
+to = [40, -13]
+
+[[label]]
+name = "vcc"
+at = [0, 0]
+
+[[label]]
+name = "c"
+at = [20, 1]
+
+[[label]]
+name = "out"
+at = [20, 2]
+
+[[label]]
+name = "vcc"
+at = [20, 3]
+
+[[label]]
+name = "vcc"
+at = [26, 0]
+
+[[label]]
+name = "dis"
+at = [26, 1]
+
+[[label]]
+name = "c"
+at = [26, 2]
+
+[[label]]
+name = "ctrl"
+at = [26, 3]
+
+[[label]]
+name = "vcc"
+at = [40, 0]
+
+[[label]]
+name = "dis"
+at = [40, 4]
+
+[[label]]
+name = "dis"
+at = [44, 0]
+
+[[label]]
+name = "c"
+at = [44, 4]
+
+[[label]]
+name = "c"
+at = [48, 0]
+
+[[label]]
+name = "ctrl"
+at = [52, 0]
+
+[[label]]
+name = "out"
+at = [56, 0]
+
+[[label]]
+name = "a"
+at = [56, 4]
+
+[[label]]
+name = "a"
+at = [60, 0]
+
+[[label]]
+name = "out"
+at = [40, -13]
+
+[[ground]]
+at = [0, 4]
+
+[[ground]]
+at = [20, 0]
+
+[[ground]]
+at = [48, 4]
+
+[[ground]]
+at = [52, 4]
+
+[[ground]]
+at = [60, 4]

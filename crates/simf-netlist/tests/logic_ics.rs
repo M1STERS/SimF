@@ -2047,3 +2047,68 @@ fn hc595_s_storage_is_a_clock_behind_with_the_clocks_tied() {
         hc595_model(),
     );
 }
+
+// ---------------------------------------------------------------------------------
+// Oscillators: circuits with no operating point start from power-on
+// ---------------------------------------------------------------------------------
+
+/// The times `name` rises through `level`, interpolated linearly.
+fn rising_edges(ds: &Dataset, name: &str, level: f64) -> Vec<f64> {
+    let (t, v) = (&ds.axis.as_ref().unwrap().values, signal(ds, name));
+    (1..t.len())
+        .filter(|&k| v[k - 1] < level && v[k] >= level)
+        .map(|k| t[k - 1] + (t[k] - t[k - 1]) * (level - v[k - 1]) / (v[k] - v[k - 1]))
+        .collect()
+}
+
+/// Runs `netlist`, which has no operating point: its transient starts from power-on and
+/// says so, once.
+fn from_power_on(netlist: &str) -> Dataset {
+    let mut simulation = run(netlist);
+    assert_eq!(simulation.warnings.len(), 1, "{:?}", simulation.warnings);
+    assert!(
+        simulation.warnings[0].starts_with("the circuit has no operating point (")
+            && simulation.warnings[0].contains("starts from power-on"),
+        "{}",
+        simulation.warnings[0]
+    );
+    simulation.runs.remove(0).datasets.remove(0)
+}
+
+/// The Schmitt-trigger RC oscillator: one gate of a 74HC14, 10k from its output back to
+/// its input, 100 nF from its input to ground. At DC the input follows the output, so
+/// there is no operating point; from power-on it oscillates with a steady period.
+#[test]
+fn a_74hc14_rc_oscillator_runs_from_power_on() {
+    let ds = from_power_on(
+        "74hc14 rc oscillator
+V1 vcc 0 5
+X1 in out 0 y2 0 y3 0 y4 0 y5 0 y6 0 vcc 74hc14
+R1 out in 10k
+C1 in 0 100n
+.tran 0 10m
+",
+    );
+    let edges = rising_edges(&ds, "V(out)", 2.5);
+    assert!(edges.len() >= 4, "{edges:?}");
+    let periods: Vec<f64> = edges.windows(2).map(|w| w[1] - w[0]).collect();
+    // The first period starts from C at 0 V; the next ones swing between the trip points.
+    for pair in periods[1..].windows(2) {
+        assert!(within(pair[1], pair[0], 1e-3), "{periods:?}");
+    }
+}
+
+/// Three gates of one 74HC04 in a ring: no consistent state, so no operating point;
+/// from power-on it runs.
+#[test]
+fn a_ring_of_three_74hc04_gates_runs_from_power_on() {
+    let ds = from_power_on(
+        "74hc04 ring
+V1 vcc 0 5
+X1 n1 n2 n2 n3 n3 n1 0 y4 0 y5 0 y6 0 vcc 74hc04
+.tran 0 1u
+",
+    );
+    let edges = rising_edges(&ds, "V(n1)", 2.5);
+    assert!(edges.len() >= 3, "{edges:?}");
+}

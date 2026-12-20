@@ -5,6 +5,7 @@ use std::process::ExitCode;
 
 use clap::Parser;
 use simf_gui::SimfApp;
+use simf_gui::recent::RecentFiles;
 use simf_schematic::Document;
 
 #[derive(Debug, Parser)]
@@ -24,8 +25,12 @@ struct Cli {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    let app = match &cli.file {
-        None => SimfApp::new(Document::default(), cli.libraries),
+    let mut app = match &cli.file {
+        None => {
+            let mut app = SimfApp::new(Document::default(), cli.libraries);
+            app.show_start_page();
+            app
+        }
         Some(path) => match SimfApp::from_path(path, cli.libraries) {
             Ok(app) => app,
             Err(e) => {
@@ -34,13 +39,23 @@ fn main() -> ExitCode {
             }
         },
     };
+    app.use_recent_list(RecentFiles::for_user());
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_inner_size([1200.0, 800.0])
-            .with_title("SimF"),
+            .with_title("SimF")
+            .with_icon(simf_gui::window_icon()),
         ..eframe::NativeOptions::default()
     };
-    match eframe::run_native("SimF", options, Box::new(|_| Ok(Box::new(app)))) {
+    match eframe::run_native(
+        "SimF",
+        options,
+        Box::new(|cc| {
+            // Before the first frame, so no frame is drawn in egui's own look.
+            simf_gui::apply_theme(&cc.egui_ctx);
+            Ok(Box::new(app))
+        }),
+    ) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("error: {e}");

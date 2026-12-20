@@ -461,12 +461,12 @@ fn an_uno_a_potentiometer_and_an_led_built_and_run_in_the_window() {
     h.run();
 
     // Built as a person builds it: the parts from the list, R to turn, M to mirror.
-    place(&mut h, "arduino_uno", 0, false, 0, 0);
-    place(&mut h, "potentiometer", 0, true, 14, -2);
+    place(&mut h, "Arduino Uno", 0, false, 0, 0);
+    place(&mut h, "Potentiometer", 0, true, 14, -2);
     // Room on the left for the LED.
     pan(&mut h, 6.0);
-    place(&mut h, "R  Resistor", 1, false, -2, 9);
-    place(&mut h, "led", 1, false, -6, 9);
+    place(&mut h, "Resistor", 1, false, -2, 9);
+    place(&mut h, "Red LED", 1, false, -6, 9);
     // Everything in view.
     key(&mut h, Key::F);
     let parts = &h.state().document().schematic().parts;
@@ -490,26 +490,49 @@ fn an_uno_a_potentiometer_and_an_led_built_and_run_in_the_window() {
         ground(&mut h, x, y);
     }
     // Names and values in the property panel.
-    select(&mut h, [5.0, 3.0], "X1");
+    select(&mut h, [5.0, 3.0], "Uno1");
     set(&mut h, "Name", "XUNO");
     set(&mut h, "firmware", "pot_led/pot_led.ino");
     set(&mut h, "lfuse", "0xDF");
-    select(&mut h, [14.0, -0.5], "X2");
+    select(&mut h, [14.0, -0.5], "POT1");
     set(&mut h, "Name", "XPOT");
     set(&mut h, "position", "0.5");
     set(&mut h, "r", "10k");
     select(&mut h, [-4.0, 9.3], "R1");
     set(&mut h, "Value (the rest of its netlist line)", "220");
-    select(&mut h, [-8.0, 9.0], "X3");
+    select(&mut h, [-8.0, 9.0], "LED1");
     set(&mut h, "Name", "XLED");
     key(&mut h, Key::Escape);
     assert!(h.state().document().selection().is_empty());
+    // The circuit's own values: File › Circuit properties….
+    h.get_by_label("File").click();
+    h.run();
+    h.get_by_label("Circuit properties…").click();
+    h.run();
     set(
         &mut h,
         "Title",
         "Arduino Uno: a potentiometer on A0 sets an LED's brightness on D9",
     );
-    set(&mut h, "Simulation command", ".tran 0 100m");
+    h.get_by_label("Close").click();
+    h.run();
+    // Its analysis, finer than Play's default: Simulate › Advanced analysis…, whose
+    // Run saves it and runs it once as a batch (the sketch is built there).
+    h.get_by_label("Simulate").click();
+    h.run();
+    h.get_by_label("Advanced analysis…").click();
+    h.run();
+    set(&mut h, "Time step", "0");
+    set(&mut h, "Stop time", "100m");
+    h.get_by_label("Run").click();
+    h.step();
+    assert_eq!(h.state().document().schematic().command, ".tran 0 100m");
+    h.state_mut().wait_for_run();
+    assert!(
+        h.state().simulation().is_some(),
+        "{:?}",
+        h.state().problems()
+    );
 
     // (6) The same circuit as the example.
     let mut example = SimfApp::new(
@@ -522,8 +545,8 @@ fn an_uno_a_potentiometer_and_an_led_built_and_run_in_the_window() {
         .unwrap_or_else(|e| panic!("{e:?}"));
     assert_eq!(built, example.netlist_text().unwrap());
 
-    // Live, from the toolbar. The sketch is built first.
-    h.get_by_label("Live").click();
+    // Play, from the toolbar.
+    h.get_by_label("Play").click();
     h.step();
     until(&mut h, "the run starts", |app| {
         app.live_status().is_some_and(|s| s.state == State::Running)

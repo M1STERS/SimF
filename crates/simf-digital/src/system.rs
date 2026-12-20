@@ -303,7 +303,13 @@ impl DigitalSystem {
 }
 
 fn error(e: DigitalError) -> SimError {
-    SimError::Subsystem(e.to_string())
+    match e {
+        // A transient starts such a loop from power-on instead.
+        DigitalError::NoOperatingPoint { parts } => SimError::NoOperatingPoint {
+            cause: DigitalError::loop_cause(&parts),
+        },
+        e => SimError::Subsystem(e.to_string()),
+    }
 }
 
 fn segment(t: &Transition, conductances: &Conductances) -> Segment {

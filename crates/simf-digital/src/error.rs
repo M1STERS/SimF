@@ -33,8 +33,8 @@ impl fmt::Display for DigitalError {
             DigitalError::InvalidPart { part, reason } => write!(f, "`{part}`: {reason}"),
             DigitalError::NoOperatingPoint { parts } => write!(
                 f,
-                "the digital loop through {} has no operating point: no state of it is consistent, as in a ring of an odd number of inverters; start it with `.ic` on one of its nodes, an enable input, or `.tran ... uic`",
-                parts.join(", ")
+                "{}: the circuit has no operating point; a transient starts it from power-on",
+                DigitalError::loop_cause(parts)
             ),
             DigitalError::ZeroDelayLoop { parts, time } => write!(
                 f,
@@ -46,3 +46,13 @@ impl fmt::Display for DigitalError {
 }
 
 impl std::error::Error for DigitalError {}
+
+impl DigitalError {
+    /// Why a loop of `parts` has no operating point, as the start of a message.
+    pub fn loop_cause(parts: &[String]) -> String {
+        format!(
+            "the digital loop through {} has no consistent state, as a ring of an odd number of inverters",
+            parts.join(", ")
+        )
+    }
+}

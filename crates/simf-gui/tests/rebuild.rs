@@ -89,7 +89,7 @@ fn a_saved_firmware_restarts_a_live_run_from_the_start() {
     let dir = folder("live", "fw.hex");
     std::fs::write(dir.join("fw.hex"), hex("echo")).unwrap();
     let (mut h, clock) = window(&dir);
-    h.state_mut().run_live();
+    h.state_mut().play();
     h.step();
     until(&mut h, "running", |app| {
         app.live_status().is_some_and(|s| s.state == State::Running)

@@ -165,11 +165,14 @@ pub enum SimError {
     },
 
     /// Rules kept changing the state variables at one point: each round of them made
-    /// another one fire.
+    /// another one fire. At an operating point (`time` is `None`) the circuit has none,
+    /// and a transient starts from power-on instead (see
+    /// [`SimError::no_operating_point`]).
     #[error(
-        "the rules {} keep changing the state variables{}, so they never settle",
+        "the rules {} keep changing the state variables{}, so they never settle{}",
         rule_list(rules),
-        at_time(*time)
+        at_time(*time),
+        if time.is_none() { OSCILLATES } else { "" }
     )]
     EventCycle {
         /// The rules that fired in the last round.
@@ -179,14 +182,16 @@ pub enum SimError {
     },
 
     /// A part simulated by events (see [`crate::subsystem`]) cannot go on, such as
-    /// digital gates in a loop with no operating point.
+    /// digital gates in a loop with no delay. (A loop with no operating point is
+    /// [`SimError::NoOperatingPoint`].)
     #[error("{0}")]
     Subsystem(String),
 
     /// Parts simulated by events kept changing at a DC solution: each time the circuit
-    /// was solved again with their new outputs, they changed again.
+    /// was solved again with their new outputs, they changed again. A transient starts
+    /// from power-on instead (see [`SimError::no_operating_point`]).
     #[error(
-        "the {subsystem} {} keep changing at the operating point: through the analog circuit between them they form a loop with no operating point, as a ring of an odd number of inverters; start it with `.ic` on one of its nodes, an enable input, or `.tran ... uic`",
+        "the {subsystem} {} keep changing at the operating point: through the analog circuit between them they form a loop, as a ring of an odd number of inverters{OSCILLATES}",
         rule_list(parts)
     )]
     SubsystemCycle {
@@ -195,6 +200,41 @@ pub enum SimError {
         /// The parts whose outputs changed in the last round.
         parts: Vec<String>,
     },
+
+    /// A subsystem found no consistent state of its own at a DC solution, such as a
+    /// ring of an odd number of digital inverters. A transient starts from power-on
+    /// instead (see [`SimError::no_operating_point`]).
+    #[error("{cause}{OSCILLATES}")]
+    NoOperatingPoint {
+        /// What has no consistent state, such as "the digital loop through A1, A2, A3
+        /// has no consistent state".
+        cause: String,
+    },
+}
+
+/// The end of the message of an error that means the circuit has no operating point.
+const OSCILLATES: &str =
+    ": the circuit has no operating point; a transient starts it from power-on";
+
+impl SimError {
+    /// Why the circuit has no operating point, if that is what this error means: the
+    /// rules kept changing the states at an operating point, parts simulated by events
+    /// kept changing through the analog circuit, or a subsystem found no consistent
+    /// state. A transient starts such a circuit from power-on instead of failing.
+    pub fn no_operating_point(&self) -> Option<String> {
+        match self {
+            SimError::EventCycle { rules, time: None } => Some(format!(
+                "the rules {} keep changing the state variables",
+                rule_list(rules)
+            )),
+            SimError::SubsystemCycle { subsystem, parts } => Some(format!(
+                "the {subsystem} {} keep changing",
+                rule_list(parts)
+            )),
+            SimError::NoOperatingPoint { cause } => Some(cause.clone()),
+            _ => None,
+        }
+    }
 }
 
 /// `a`, `a` and `b`, or `a, b and c`, each in backquotes.

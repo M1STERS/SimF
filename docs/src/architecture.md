@@ -49,10 +49,13 @@
   [Expressions](#expressions)).
 - **simf-io**: waveform file formats.
 - **simf-schematic**: schematic documents: `.simf` files, undo and redo, which pins
-  the wires connect, and the netlist text a schematic is simulated from (see
-  [Schematics](#schematics)). It has no GUI dependency, and needs the engine's Rust.
-- **simf-gui**: the `simf-gui` window (egui and eframe): the canvas, the tools, the
-  property pane, the waveform viewer (see [Waveforms](#waveforms)), running
+  the wires connect, the netlist text a schematic is simulated from (see
+  [Schematics](#schematics)), and what its probes read (`probe.rs`). It has no GUI
+  dependency, and needs the engine's Rust.
+- **simf-gui**: the `simf-gui` window (egui and eframe): its look (`theme.rs`, where every
+  colour and typeface is set, apart from a glowing part's light, which its component
+  file gives; `icons.rs`, icons drawn as lines), the canvas, the
+  tools, the parts list, the property pane, the drawer below the sheet, the waveform viewer (see [Waveforms](#waveforms)), running
   simulations (see [Running from the window](#running-from-the-window)) and live runs
   (see [Live runs from the window](#live-runs-from-the-window)). Its tests drive the
   window headless with `egui_kittest`. It alone needs
@@ -162,7 +165,7 @@ on how the component is used is made:
 
   | Key | May read |
   | --- | --- |
-  | parameter defaults, state initial values, capacitor and inductor values, `ic`, `ron`, `roff`, models, MOSFET `l`/`w`, a subcomponent's and an mcu's parameters | parameters (not text parameters) |
+  | parameter defaults, state initial values, capacitor and inductor values, `ic`, `ron`, `roff`, models, MOSFET `l`/`w`, a subcomponent's and an mcu's parameters, a part's `when` | parameters (not text parameters) |
   | a switch's `closed` | parameters and states |
   | resistor and source values, `if`, `while`, `set` | parameters, states, `time`, `V(node)`, `V(a, b)`, and `I(part)` of a voltage source or an inductor |
   | digital parts' `start_high` | parameters |
@@ -202,6 +205,9 @@ component that contains itself, directly or not, is an error.
   text parameter of the outer component passes its text on; the library checks that a
   text goes to a text parameter and a formula to a number once it has found the
   subcomponent.
+- **`when`.** A part whose `when` is 0 for the instance is left out before it is built
+  (`expand_component`): no element, no node, no name. `I(part)` of such a part is
+  refused when the file is read, since the part may not be there.
 - **Parts.** Each becomes an element:
 
   | Part | Element |
@@ -329,6 +335,10 @@ netlist does not.
   spelling), so the order of items in the file never changes a name.
 - **The netlist** (`netlist.rs`) has a line per part, in file order, then the
   directives, the command and `.end`, and a map from each line to what it comes from.
+  With no command and no directive that is an analysis (`has_analysis`), the command
+  line is `DEFAULT_TRANSIENT` (`.tran 0 1`); `generate_with_command` puts another
+  line in its place for one run (Play's default, Run for…). Either is still the
+  `Command` line, and a message about it quotes it (``the analysis `.tran 0 1`: …``).
   An error from `simf-netlist` in a part's line is reported as that part's
   (`part R1: ...`, by `parse` and so by the CLI); the GUI marks the parts of the
   schematic's own mistakes.
@@ -424,6 +434,17 @@ of the engine is written for the window:
   through `Waves::from_simulation`, and **Save results** writes them with
   `simf_netlist::raw_plot` and `output_path`, the CLI's own functions, so the files are
   the ones `simf run --raw` writes.
+- **Probes** (`simf-schematic/src/probe.rs`, `simf-gui/src/app/probes.rs`) are items of
+  the schematic that the netlist never sees: `probe_reading` names the signal one reads
+  (a voltage probe's net from the connectivity at its point; a current probe's pin by
+  `pin_reading`, the rule Alt+click uses too), and a run adds the current probes'
+  component pins to `pin_currents`. Their values, the values on the sheet and hovering
+  read the last results only while they are current: `Generated::circuit_text`, the
+  netlist without its analysis line, title and comments, is the text that ran.
+  Positions are not in it, so a move that renames no net keeps them (and `refresh_netlist`
+  writes the `.op` values where the parts are now); a value or a connection changed
+  drops them. A file the circuit reads (an `.include`, a component file, a firmware)
+  is not in it: one changed on disk is not noticed.
 
 The user's side is in [Running simulations](gui-running.md).
 
@@ -444,7 +465,7 @@ simf-core is unchanged by it.
   notices of each piece go into a buffer behind a `Mutex` that the window empties each
   frame; the worker keeps none, and stops advancing while the buffer holds more than
   2^24 values, times and signal values counted (a window that is not drawn, minimized,
-  takes none). The serial terminal keeps the newest 64 KiB of each part.
+  takes none). The Serial monitor keeps the newest 64 KiB each part sent.
 - **Pacing** (`Pacer`): the run may go to `run₀ + (now − wall₀)`, the time since it
   started less the time paused; when it is behind by more than `MAX_LEAD` (50 ms),
   `run₀` and `wall₀` are moved up so that it never races to catch up. The speed shown
@@ -458,21 +479,92 @@ simf-core is unchanged by it.
   while its scale is the one it set; a zoom or pan changes the scale, which ends it.
 - **Parts** (`app/live_mode.rs`, `canvas.rs`): the component files' `control` and
   `[glow]` say which parts are worked and which glow; the canvas turns the pointer into
-  `LiveAction`s, the window into `LiveJob::set`. A glow (`run/glow.rs`) keeps the glow
-  pin's current over the last 20 ms of run time and averages it by the trapezoid rule,
-  the window's start interpolated.
-- **The serial terminal** (`run/serial.rs`, `app/serial_pane.rs`): the chips' output is
-  read from the run's events with `simf_avr::usart_sent`, the reader of the very texts
-  the USART writes (kept beside the code that writes them). A part whose component has
-  `[serial]` gets, in the live netlist only, a `uart("" baud=…)` source behind the
-  table's resistance to its pin (`add_usb_lines`, its lines mapped back to the part for
-  errors); typed bytes are `Uart::frames` appended with `append_waveform`.
+  `LiveAction`s, the window into `LiveJob::set`. A glow (`run/glow.rs`) is a meter's
+  `Window` (below) over the last 20 ms of the glow pin's current: its mean.
+- **Meters** (`run/meter.rs`, `app/meters.rs`): a component with `[instrument]` is a
+  meter. A voltmeter's signal is V(+net) − V(−net), ground being 0, taken point by
+  point (both are in the same dataset, on the same times); an ammeter's is its `sense`
+  source's current, which every run records. `Window` keeps a live run's points of the
+  last `window` seconds as they come, `over` reads a finished run's full results (never
+  the viewer's thinned copy) over the window ending at cursor 1 or the end. Both read
+  the straight lines between points exactly, in two passes: the mean by trapezoids,
+  then the RMS of the signal minus that mean by the integral of each straight piece's
+  square, h (y₀² + y₀y₁ + y₁²)/3, so a large offset costs no digits; both are measured
+  from the window's first value, so a steady signal reads exactly itself and an RMS
+  of exactly 0. An ammeter whose pins are on one net (a wire runs through it) would
+  make a loop of 0 V sources: `schematic_request` refuses the run with that, at the
+  meter. A live run's
+  `LiveMeter`s take each piece's points as the glows do; after a run, `meter_value`
+  follows the probes' rules (results current, `.op`, `.ac` idle, `.step` first run).
+- **Oscilloscope** (`run/scope.rs` without egui; `app/scope.rs`, `app/scope_panel.rs`,
+  `knob.rs`): an `[instrument]` of kind `oscilloscope` whose channels are pins; it has
+  no parts, so the netlist runs as without it (a test compares the results bit for
+  bit). Each channel reads its pin's net, ground being 0. The math is exact for the
+  straight lines between points: a crossing is `v[k−1] < L ≤ v[k]` (falling the other
+  way), its time interpolated on that piece; `find_sweep` puts the trigger at the
+  screen's centre plus the delay and picks the sweep by mode (Normal the last whose screen ends by the end, or by cursor
+  1; Auto the same unless it is more than `AUTO_TIMEOUT`, 0.2 s, older than the newest
+  possible trigger, when it runs untriggered; Single the first after it was armed);
+  `measure` takes min, max, mean and RMS over the screen (by `meter::over`, the
+  screen's edges interpolated), and period and duty from crossings of the middle with a
+  hysteresis of 10 % of the peak-to-peak. AC coupling (`HighPass`) is an exact
+  first-order 10 Hz high-pass for straight-line input, run from the signal's start
+  (its capacitor empty), with `exp_m1` for short steps; a finished run's coupled values
+  are cached per net and results. Drawn traces are thinned to each pixel column's
+  first, lowest, highest and last points (`columns`), so a spike is never lost. A live
+  run keeps each scope's channels in a `LiveBuffer` (filtered as they come), trimmed to
+  twice the screen plus the delay (at least the 200 ms AUTOSET reads), and to
+  `LIVE_POINTS` (1 M) points once it holds 10 % more (so the drop is amortised). The panel's
+  **settings are not in the netlist**: they are `Part::settings` (text keys, written to
+  the `.simf` file only when not the defaults), changed by `Document::set_settings`,
+  which marks the document unsaved but makes no step of undo and leaves the circuit
+  text, so results stay current; undo and redo keep the settings as they are. A popped
+  panel is an immediate viewport (an egui window inside the root when the platform, or
+  the test harness, has no viewports).
+- **The Serial monitor** (`run/serial.rs`, `app/serial_pane.rs`): the chips' output is
+  read from the run's events with `simf_avr::usart_sent` (and the RX lamp's times with
+  `usart_received`), the readers of the very texts the USART writes (kept beside the
+  code that writes them). `Terminal` keeps, by part, each byte sent and its time, the
+  last byte received, and what was typed (for Echo); `lines` splits a part's bytes after
+  each `\n` (with Echo, also at the first byte after a typed line, so that an answer
+  shows below what was typed), a line timed by its first byte, and `merged` sorts the
+  shown parts' lines by that time (stably: at one time, in the order of the parts).
+  The panes are the parts whose component `has_mcu` (an `[[mcu]]`, or one in a subcomponent); their
+  settings (`MonitorSettings`, keys `serial.*`) are `Part::settings`, as a scope's are.
+  A part whose component has `[serial]` gets, in the live netlist only, a
+  `uart("" baud=…)` source at its own baud behind the table's resistance to its pin
+  (`add_usb_lines`, its lines mapped back to the part for errors), unless the table says
+  `only_if_free` and the pin's net (from the run's connectivity) has ground or another
+  part's pin on it, a voltmeter's or an oscilloscope's aside: the part is then listed as
+  `Listening`, with what drives its pin. Typed bytes are `Uart::frames` appended with
+  `append_waveform`. A batch run in time feeds its first dataset's events to the
+  monitor at its end.
 - **Rebuild on save** (`app/rebuild.rs`): the window compares the modification times
   of the schematic's `file = true` parameters' files (and of the sketch files beside
   source code) once a second; no file-watching crate. A change restarts a live run, or
   compiles the source on a thread of its own with the CLI's `Compiler`.
+- **What Play runs** (`app/live_mode.rs`, `play`): the schematic's netlist as it is
+  when its command is a `.tran`; otherwise `generate_with_command` writes
+  `DEFAULT_TRANSIENT` (`simf-schematic`) in place of the command line, for that run
+  only. A directive that is an analysis is refused before the netlist is read. Run
+  for… is the same with `.tran 0 <time>`, as a batch.
+- **The start page** (`app/start_page.rs`, `examples.rs`, `recent.rs`): shown in place
+  of the sheet when the window opens with no file. The examples are compiled in
+  (`include_str!` of `examples/schematics`, with the sketch), written to a folder the
+  user picks (a changed file of the same name is never written over) and opened from
+  there; their pictures are the canvas's own drawing (`draw_picture`) without texts.
+  The recent files (8) are a TOML list in the user's settings folder, written at
+  each open or save; files deleted since are left out. Only the File menu is there,
+  with its items that act on the circuit behind (Export netlist…, Circuit properties…,
+  Save results as…) off, and only Ctrl+O and Ctrl+N answer; opening waveforms leaves
+  the page.
+- **Names** (`simf-schematic`: `Part::netlist_name`, `Schematic::name_taken`): a
+  part is stored and shown under its own name (`LED1`, a component file's `prefix`
+  and a number); the netlist puts the element's SPICE letter in front unless the name
+  starts with it. The window maps a run's names back (`run/sheet.rs`: `shown_name`,
+  `shown_message`) for messages, the viewer, the meters and the Serial monitor.
 
-The user's side is in [Live runs](gui-live.md).
+The user's side is in [Live runs](gui-live.md) and [Instruments](gui-instruments.md).
 
 ## Expressions
 
@@ -884,7 +976,17 @@ from every node to ground in every analysis.
    values (their equation is replaced). With `uic` this solve is skipped and the
    transient starts from the initial conditions: `.ic` node voltages, and the `ic=`
    of capacitors and inductors, 0 elsewhere. As in SPICE3, `ic=` applies only with
-   `uic`; without it the netlist layer warns that it is ignored.
+   `uic` (and a start from power-on, below); without it the netlist layer warns that
+   it is ignored from an operating point. A circuit with **no
+   operating point**, an oscillator, starts from power-on instead: when the solve
+   fails because the rules keep changing the states, parts simulated by events keep
+   changing through the analog circuit, or the digital engine finds no consistent
+   state (`SimError::no_operating_point`), the transient starts as `uic` does, with
+   whatever the failed solve left forgotten (states, events, subsystems; the
+   statistics keep its work, as work done), and
+   `Simulator::warnings` says why. Any other failure (no convergence, a node with no
+   DC path, a rule setting a state to infinity) stops the run as before, and a circuit
+   that has an operating point runs exactly as it did.
 2. **Companion models.** Each capacitor charge and inductor flux is integrated with
    the trapezoidal rule (default), Gear-2 or Backward Euler. Every method writes the
    derivative at the new point as `a0·q + rest`, so a capacitor becomes a conductance
@@ -943,7 +1045,8 @@ Each analysis starts with the states at their initial values:
   is one that a transient would have seen become true on the way there. Rules still
   changing the states after 10 solutions are a cycle, such as a rule that flips a
   state whenever a voltage is high, or an astable circuit, which has no operating
-  point; the error names them.
+  point; the error names them. A transient starts such a circuit from power-on
+  instead (see [Transient analysis](#transient-analysis)).
 - **A DC sweep** carries the states from one point to the next, so hysteresis shows:
   a comparator swept up switches at its upper threshold, swept down at its lower one.
 - **A transient** checks every step that passed its truncation check: a rule whose
@@ -1030,11 +1133,42 @@ parameter, so nothing computed once at the start (another parameter's default, a
 capacitance, a model) can depend on it. `LiveParameter::set` checks the value against
 the parameter's `min` and `max`, then sets the state.
 
-For a serial terminal, `Netlist::uart(source)` gives a `uart()` source's line, and
+For the Serial monitor, `Netlist::uart(source)` gives a `uart()` source's line, and
 `Uart::frames(bytes, start)` the points of more bytes' frames from `start`, with the
 time the last one ends; appended to the source, they reach the line as the same bytes
 in a `uart()` source with that `delay` would. They start no earlier than the end of
 the netlist's own text (`Uart::text_end`), so that its last stop bit keeps its length.
+
+### Function generator waveforms
+
+A signal generator (a `[[generator]]` part, see
+[Component files](components.md#generator)) becomes a voltage source whose waveform is
+`Waveform::Function`: `FunctionSettings` (shape, frequency, peak-to-peak amplitude,
+offset, duty and symmetry as fractions, edge time) kept as a list of **stretches**.
+Each stretch holds the settings in force from its start and the cycle position reached
+there, and computes its values as the SIN or PULSE those settings stand for, with the
+cycle starting that many periods before the stretch's start. So a square or a triangle
+is exactly a PULSE and a sine exactly a SIN, and a new stretch goes on from the phase
+the last one reached: a new frequency or shape makes no jump in the cycle, a new
+amplitude or offset jumps just after the change. A square's edge is cut to the
+shorter of its high and low times, so a fast square stays a square. Corners of a
+square or a triangle, and each change, are breakpoints.
+
+A sine has no corners to stop the step growing, so the source limits the step:
+`Device::max_step` gives a 64th of the period (`SINE_STEPS_PER_PERIOD`; the straight
+lines between the points then stay within 0.12 % of the amplitude), and the run's
+largest step is the smallest of the transient's own and every device's. It is taken
+after the initial point, which puts back every source's built waveform, so a run that
+follows a retuned one starts with the built generator's limit.
+
+`Simulator::retune(&mut run, source, settings)` changes a generator at the run's
+time, as a live input does: what is simulated stays, a new stretch starts at
+`run.t` (a second change at the same time replaces the first; settings equal to those
+in force change nothing), the change is logged as an event (`V1 = sine 2 kHz 2 Vpp
+offset 0 V`), the largest step is taken again (a new sine's period sets it), and the
+next step is short and starts with Backward Euler, as after a corner. The window
+sends it as `Command::Retune` to the live run's thread; turning OUTPUT on and off is
+a live parameter of the generator's part (its relay), set like any other.
 
 ## Digital engine
 
@@ -1093,8 +1227,9 @@ where a digital pin meets an analog node, a bridge connects the two (see
 - **The operating point** is found by evaluating parts with no delay until nothing
   changes, from every net low. Flip-flops keep their state: no clock edge happens at
   an operating point, even for a clock that is high there. A loop with no consistent
-  state, such as a free ring of an odd number of inverters, is an error naming its
-  parts and what to add (`.ic` on a node, an enable input, or `uic`). In a transient,
+  state, such as a free ring of an odd number of inverters, has no operating point:
+  `.op`, `.dc` and `.ac` stop with an error naming its parts, and a transient starts
+  from power-on instead, as below (see [Transient analysis](#transient-analysis)). In a transient,
   parts that keep changing at one instant, a loop with no delay, are an error too.
 - **The points of a DC sweep** after the first are reached from the one before, as if
   the sweep moved slowly: the engine settles again from its last state, dropping what
@@ -1102,7 +1237,7 @@ where a digital pin meets an analog node, a bridge connects the two (see
   high now is clocked, with D as it reads at the new point. What that changes can
   clock other flip-flops at the same point, as in a ripple counter. A Schmitt trigger
   keeps what it read, so a sweep shows its hysteresis.
-- **Starting without an operating point** (`uic`): every output starts low, as every
+- **Starting without an operating point** (`uic`, or a circuit with none): every output starts low, as every
   node does, each input reads its net, and every part changes what disagrees with its
   inputs after its delay. A free ring of inverters starts this way: all of them switch
   together, every `td`.

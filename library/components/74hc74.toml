@@ -41,6 +41,9 @@ format = 1
 [component]
 name = "74hc74"
 description = "Dual D flip-flops with preset and clear, high-speed CMOS (2 V to 6 V)"
+title = "74HC74 D flip-flops"
+category = "Logic ICs"
+prefix = "U"
 pins = ["clr1_n", "d1", "clk1", "pre1_n", "q1", "q1_n", "gnd", "q2_n", "q2", "pre2_n", "clk2", "d2", "clr2_n", "vcc"]
 nodes = ["set1", "reset1", "state1", "set2", "reset2", "state2"]
 

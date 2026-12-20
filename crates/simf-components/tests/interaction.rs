@@ -224,12 +224,43 @@ fn the_shipped_parts_say_how_they_are_worked() {
         load("arduino_uno").serial,
         Some(SerialLine {
             pin: "d0".into(),
-            r: "1k".into()
+            r: "1k".into(),
+            only_if_free: false,
         })
     );
-    for part in ["atmega328p", "led", "potentiometer"] {
+    // A bare chip's adapter, on its RXD pin while nothing else is wired to it.
+    assert_eq!(
+        load("atmega328p").serial,
+        Some(SerialLine {
+            pin: "pd0".into(),
+            r: "1k".into(),
+            only_if_free: true,
+        })
+    );
+    for part in ["led", "potentiometer"] {
         assert!(load(part).serial.is_none(), "{part}");
     }
+}
+
+#[test]
+fn a_chip_or_a_board_holding_one_has_a_microcontroller() {
+    let library = Library::new(Vec::new());
+    let load = |name: &str| library.load(name).unwrap().unwrap();
+    for (part, mcu) in [
+        ("atmega328p", true),
+        ("arduino_uno", true),
+        ("led", false),
+        ("oscilloscope", false),
+        ("timer555", false),
+    ] {
+        assert_eq!(load(part).has_mcu(), mcu, "{part}");
+    }
+    // A subcomponent not found (read alone, with no library) holds none that is known.
+    let board = parse(&with(
+        "x = 1",
+        "\n[[subcomponent]]\nname = \"u\"\ncomponent = \"atmega328p\"\nconnect = { pd0 = \"a\" }\n",
+    ));
+    assert!(!board.has_mcu());
 }
 
 #[test]
@@ -239,7 +270,20 @@ fn a_board_may_have_a_serial_line() {
         def.serial,
         Some(SerialLine {
             pin: "b".into(),
-            r: "1k".into()
+            r: "1k".into(),
+            only_if_free: false,
+        })
+    );
+    let def = parse(&with(
+        "x = 1",
+        "\n[serial]\npin = \"a\"\nr = \"2.2k\"\nonly_if_free = true\n",
+    ));
+    assert_eq!(
+        def.serial,
+        Some(SerialLine {
+            pin: "a".into(),
+            r: "2.2k".into(),
+            only_if_free: true,
         })
     );
     assert!(parse(&with("x = 1", "")).serial.is_none());
@@ -253,5 +297,10 @@ fn a_board_may_have_a_serial_line() {
         &serial("pin = \"a\"\nr = \"1k\"\nbaud = 9600"),
         17,
         "unknown key `baud`",
+    );
+    fails(
+        &serial("pin = \"a\"\nr = \"1k\"\nonly_if_free = \"yes\""),
+        17,
+        "expected a boolean",
     );
 }

@@ -40,7 +40,7 @@ fn main() {
         frame(&mut app);
     }
 
-    app.run_live();
+    app.play();
     let started = Instant::now();
     while app
         .live_status()

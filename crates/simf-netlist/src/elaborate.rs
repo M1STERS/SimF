@@ -23,7 +23,7 @@ use std::sync::Arc;
 use crate::ast::{
     DigitalModel, DigitalParams, DigitalSpec, DigitalSupply, Element, ElementKind, LiveParameter,
     McuSpec, ModelDef, Netlist, PolyControls, PolyOutput, RuleDef, SourceSpec, StateDef,
-    SwitchControl,
+    SwitchControl, WaveformSpec,
 };
 use crate::behavioral::{self, is_behavioral};
 use crate::mcu::Firmwares;
@@ -33,8 +33,9 @@ use crate::parser::{
 use crate::step::{MAX_STEPS, Step, StepTarget, parse_step};
 use simf_components::{
     ComponentDef, ComponentError, DigitalKind, Library, Origin, Parameter, ParameterKind, PartKind,
-    Polarity, Text,
+    Polarity, Text, check_generator_value,
 };
+use simf_core::waveform::{FunctionSettings, Shape};
 use simf_expr::parse_value;
 use simf_expr::{BinaryOp, DEFAULT_SEED, Draws, Expr, Function, Input, Names};
 
@@ -1884,6 +1885,12 @@ fn expand_component(inst: &Instance<'_>, netlist: &mut Netlist) -> Result<(), Pa
     };
 
     for part in &def.parts {
+        // A part whose `when` is 0 is not built at all (it reads parameters only).
+        if let Some(when) = &part.when
+            && number(when)? == 0.0
+        {
+            continue;
+        }
         let name = format!("{}{}", inst.prefix, part.name);
         let kind = match &part.kind {
             PartKind::Resistor {
@@ -1967,6 +1974,70 @@ fn expand_component(inst: &Instance<'_>, netlist: &mut Netlist) -> Result<(), Pa
                             PolyOutput::Current
                         },
                         formula,
+                    },
+                }
+            }
+            PartKind::Generator(generator) => {
+                let [a, b] = &generator.between;
+                let shape = &generator.shape;
+                // The shape is written plainly, or names a text parameter that holds it;
+                // a wrong one is reported where it is written.
+                let (written, file, line) = match def
+                    .text_parameter(&shape.text)
+                    .and_then(|p| inst.texts.get(&p.name.to_ascii_lowercase()))
+                {
+                    Some(value) => (value.text.clone(), value.file.clone(), value.line),
+                    None => (shape.text.clone(), Some(def.file.clone()), shape.line),
+                };
+                let shape = match written.trim().to_ascii_lowercase().as_str() {
+                    "sine" => Shape::Sine,
+                    "square" => Shape::Square,
+                    "triangle" => Shape::Triangle,
+                    _ => {
+                        return Err(ParseError {
+                            line,
+                            file,
+                            message: format!(
+                                "{}: {} is `{written}`; it must be `sine`, `square` or `triangle`",
+                                inst.prefix.trim_end_matches(':'),
+                                shape.key
+                            ),
+                        });
+                    }
+                };
+                let mut settings = FunctionSettings {
+                    shape,
+                    frequency: 0.0,
+                    amplitude: 0.0,
+                    offset: 0.0,
+                    duty: 0.5,
+                    symmetry: 0.5,
+                    rise: 0.0,
+                };
+                for (key, text) in part.kind.generator_values() {
+                    let v = number(text)?;
+                    check_generator_value(key, v)
+                        .map_err(|rule| at(text, format!("{} {rule}, not {v}", text.key)))?;
+                    let field = match key {
+                        "frequency" => &mut settings.frequency,
+                        "amplitude" => &mut settings.amplitude,
+                        "offset" => &mut settings.offset,
+                        "duty" => &mut settings.duty,
+                        "symmetry" => &mut settings.symmetry,
+                        _ => &mut settings.rise,
+                    };
+                    *field = v;
+                }
+                // DC analyses see the offset; an AC analysis a sine of the amplitude's
+                // peak, at phase 0, so a Bode plot reads in real volts.
+                ElementKind::VoltageSource {
+                    p: node(a),
+                    n: node(b),
+                    value: SourceSpec {
+                        dc: Some(settings.offset),
+                        ac: Some((settings.amplitude / 2.0, 0.0)),
+                        waveform: Some(WaveformSpec::Function(settings)),
+                        uart: None,
                     },
                 }
             }

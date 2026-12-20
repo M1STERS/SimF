@@ -53,6 +53,9 @@ format = 1
 [component]
 name = "atmega328p"
 description = "8-bit AVR microcontroller in its 28-pin PDIP, running its program (source code SimF compiles, or an Intel HEX file)"
+title = "ATmega328P"
+category = "Boards and chips"
+prefix = "U"
 pins = ["pc6", "pd0", "pd1", "pd2", "pd3", "pd4", "vcc", "gnd", "pb6", "pb7", "pd5", "pd6", "pd7", "pb0", "pb1", "pb2", "pb3", "pb4", "pb5", "avcc", "aref", "gnd2", "pc0", "pc1", "pc2", "pc3", "pc4", "pc5"]
 
 [parameters]
@@ -64,6 +67,14 @@ lfuse = { type = "text", default = "0xFF", description = "The low fuse byte: CKD
 hfuse = { type = "text", default = "0xDF", description = "The high fuse byte: RSTDISBL, DWEN, SPIEN, WDTON, EESAVE, BOOTSZ1:0, BOOTRST" }
 efuse = { type = "text", default = "0xFD", description = "The extended fuse byte: BODLEVEL2:0" }
 eeprom = { type = "text", default = "", file = true, description = "The EEPROM's contents, relative to the file of the X line: an Intel HEX file (a .eep, as avr-objcopy writes it), or empty for an erased EEPROM (every byte 0xFF)" }
+
+# The serial line, for a schematic editor's Serial monitor (the simulation ignores it):
+# in a live run, SimF's window types into RXD (PD0) through 1 kΩ, as a USB-serial
+# adapter clipped onto the chip would, but only while nothing else is wired to PD0.
+[serial]
+pin = "pd0"
+r = "1k"
+only_if_free = true
 
 # The model's pins have the names of the component's.
 [[mcu]]

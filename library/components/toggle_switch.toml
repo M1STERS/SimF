@@ -11,6 +11,9 @@ format = 1
 [component]
 name = "toggle_switch"
 description = "Toggle switch: a contact that stays on or off (SPST)"
+title = "Toggle switch"
+category = "Lights and switches"
+prefix = "SW"
 pins = ["a", "b"]
 
 [parameters]

@@ -137,6 +137,9 @@ a parameter or a state, because formulas give them their own meaning.
 | --- | --- | --- |
 | `name` | yes | The name `X` lines use; the file is `<name>.toml`. |
 | `description` | no | One sentence, shown by `simf components`. |
+| `title` | no | A short name for the window's parts list (`"Red LED"`); without it the list shows `name`. |
+| `category` | no | The group the window's parts list puts it in, such as `"Lights and switches"`; without it, *Other parts*. The simulation ignores it. |
+| `prefix` | no | What the window names new parts with, before a number: `"LED"` gives `LED1`, `LED2`. A letter, then letters, digits and `_`, not ending in a digit. Without it, `X` (`X1`). A netlist line puts `X` in front of a name that does not start with it (see [Writing schematics](schematics.md)). The simulation ignores it. |
 | `pins` | yes | The pins, in the order an `X` line connects them. At least one. |
 | `nodes` | no | Internal nodes: nodes of the component that are not pins. |
 
@@ -207,11 +210,12 @@ Every node is a pin, an internal node or `0`.
 | Table | Keys | What it becomes |
 | --- | --- | --- |
 | `[[resistor]]` | `name`, `between`, `value` (ohms) | A resistor. A value that reads the circuit (below) makes the current `V(a, b)/value` instead. |
-| `[[capacitor]]` | `name`, `between`, `value` (farads), `ic` | A capacitor. `ic` is its initial voltage with `.tran ... uic`. |
-| `[[inductor]]` | `name`, `between`, `value` (henries), `ic` | An inductor. `ic` is its initial current with `.tran ... uic`. |
+| `[[capacitor]]` | `name`, `between`, `value` (farads), `ic` | A capacitor. `ic` is its initial voltage with `.tran ... uic`, or in a start from power-on. |
+| `[[inductor]]` | `name`, `between`, `value` (henries), `ic` | An inductor. `ic` is its initial current with `.tran ... uic`, or in a start from power-on. |
 | `[[voltage_source]]` | `name`, `between`, `value` (volts) | The first node is `value` above the second. |
 | `[[current_source]]` | `name`, `between`, `value` (amperes) | `value` flows through the source from its first node to its second, as in SPICE: out of the circuit at the first node and back in at the second. |
 | `[[switch]]` | `name`, `between`, `closed`, `ron`, `roff` | `ron` (1 Ω if not given) while `closed` is above 0.5, `roff` (1 TΩ) otherwise. |
+| `[[generator]]` | `name`, `between`, `shape`, `frequency`, `amplitude`, `offset`, `duty`, `symmetry`, `rise` | A function generator's output: a sine, square or triangle wave from the second node to the first (see [`generator`](#generator)). |
 | `[[diode]]` | `name`, `anode`, `cathode`, `model` | A diode. |
 | `[[npn]]`, `[[pnp]]` | `name`, `collector`, `base`, `emitter`, `model` | A Gummel-Poon bipolar transistor. |
 | `[[nmos]]`, `[[pmos]]` | `name`, `drain`, `gate`, `source`, `bulk`, `l`, `w`, `model` | A level-1 MOSFET. `bulk` is the source if not given. |
@@ -226,6 +230,78 @@ derivatives SimF computes itself.
 `model` is an inline table of the parameters a `.model` card of that device takes,
 such as `model = { is = 1e-14, n = "1.9", rs = 0.5 }`; what is left out has SPICE's
 default.
+
+#### `generator`
+
+A `[[generator]]` is a bench function generator's output: a voltage source whose wave a
+schematic editor's panel can change while the circuit runs, with the phase going on.
+
+```toml
+[[generator]]
+name = "out"
+between = ["s", "n"]
+shape = "shape"
+frequency = "frequency"
+amplitude = "amplitude"
+offset = "offset"
+duty = "duty / 100"
+```
+
+| Key | What it is | If not given |
+| --- | --- | --- |
+| `shape` | `"sine"`, `"square"` or `"triangle"` (any case), or the name of a text parameter that holds one | required |
+| `frequency` | In hertz, above 0 | required |
+| `amplitude` | Peak to peak, not below 0 | required |
+| `offset` | The middle of the wave | 0 |
+| `duty` | Square: the fraction of the period from the start of its rise to the start of its fall, above 0 and below 1 | 0.5 |
+| `symmetry` | Triangle: the fraction of the period it rises, from 0 to 1 (1 is a rising ramp) | 0.5 |
+| `rise` | Square: the time each edge takes, not below 0. An edge longer than the high or the low part of the period is cut to the shorter of the two | 0 |
+
+Each value but `shape` is a formula of the parameters. Values that read the circuit, or
+a live parameter, are refused: the wave is changed by the panel, not by a formula. A
+constant value out of its range is refused at its line. A value that comes out of its
+range from an instance's parameters is refused when the netlist is read, at the
+component file's line (``the `duty` of [[generator]] `out` must be above 0 and below 1
+(a fraction of the period), not 1``). A shape that is none of the three is refused at
+the instance, with its name
+(``X1: the `shape` of [[generator]] `out` is `saw`; it must be `sine`, `square` or
+`triangle` ``).
+
+It becomes a voltage source whose value is, at each point of the cycle:
+
+- sine: `offset + amplitude/2 · sin(2π·cycle)`;
+- square: high (`offset + amplitude/2`) from the start of each cycle, low from `duty`
+  on, each edge taking `rise`;
+- triangle: rising from its minimum at the start of each cycle to its maximum at
+  `symmetry`, then falling.
+
+These are exactly the values of the `SIN` or `PULSE` source of the same wave. In `.op`
+and `.dc` it is `offset`; in `.ac` its AC value is `amplitude/2` at phase 0. A sine
+keeps a transient to at least 64 steps a period (see
+[Architecture](architecture.md#function-generator-waveforms)); the square's and the
+triangle's corners are time points of their own.
+
+#### `when`: a part that is not always there
+
+Any analog part and any `[[subcomponent]]` may have a `when`: a formula of the
+parameters. Where it is 0 (false), the part is not built at all, as if the file did
+not have it; otherwise it is built as written. `true` and `false` may be written
+plainly.
+
+```toml
+[[resistor]]
+name = "r"
+between = ["p", "n"]
+value = "rin"
+when = "rin > 0"
+```
+
+This is how a meter is ideal by default: with `rin = 0` it has no resistor, rather
+than one so large that it still changes the last digits. A `when` reads parameters
+only, and not live ones: it is evaluated once, when the run starts. It cannot read
+the circuit (`V(...)`, `I(...)`, `time`) or a state. Nothing may read the current of
+a part with a `when` (`I(name)` is refused), because the part may not be there.
+Digital parts and `[[mcu]]` have no `when`.
 
 #### `subcomponent`
 
@@ -411,10 +487,9 @@ within ±1000. Pins are on grid points (whole numbers); the drawing may use frac
 The built-in elements' symbols are files of their own in `library/symbols`, with
 `format = 1` and a `[symbol]` table.
 
-### `[glow]` and `[serial]`: for a schematic editor
+### `[glow]`, `[serial]` and `[instrument]`: for a schematic editor
 
-Two tables tell the window's [live runs](gui-live.md) what a part is; the simulation
-ignores both.
+Three tables tell the window what a part is; the simulation ignores them.
 
 ```toml
 [glow]
@@ -427,19 +502,87 @@ pin = "d0"
 r = "1k"
 ```
 
+A bare chip's table adds `only_if_free = true` (the `atmega328p`'s: `pin = "pd0"`).
+
 | Table | Key | What it is |
 | --- | --- | --- |
 | `[glow]` | `pin` | The pin whose current into the part lights it. |
 | | `full` | The current at which it is fully lit: the name of a number parameter whose default is a plain value above 0 (an instance may give another), or a value such as `"20m"`. |
 | | `color` | Its light's colour, `"#rrggbb"`. |
-| `[serial]` | `pin` | The pin a board's USB-serial line drives: the chip's receive pin. |
+| `[serial]` | `pin` | The pin the part's serial line drives: the chip's receive pin. |
 | | `r` | The resistance between the line and the pin, a plain value above 0, such as `"1k"`. |
+| | `only_if_free` | Optional, `false` at first. `true`: the line is there only while nothing else is wired to `pin` (a USB-serial adapter clipped onto a bare chip); `false`: always (a board's USB chip, soldered to its pin). |
 
 A part with `[glow]` glows with the average current into its pin (see
 [Glowing LEDs](gui-live.md#glowing-leds)); every run of a schematic records that
-current. A part with `[serial]` gets a USB-serial line in a live run, which the
-[serial terminal](gui-live.md#serial-terminal) types into. Each key is required, a
-pin must be one of the component's, and any other key is an error.
+current. A part with `[serial]` gets a serial line in a live run, which the
+[Serial monitor](gui-live.md#serial-monitor) types into. Each key is required but
+`only_if_free`, a pin must be one of the component's, and any other key is an error.
+
+`[instrument]` makes the part a [meter](gui-instruments.md#meters), an
+[oscilloscope](gui-instruments.md#oscilloscope) or a
+[signal generator](gui-instruments.md#signal-generator): the window shows its reading
+on its face, or a front panel. The parts of the file are what the instrument puts in the
+circuit (nothing, a resistor, a 0 V source), so the same file runs in the command line.
+
+```toml
+[instrument]
+kind = "ammeter"
+mode = "dc"
+sense = "sense"
+window = "window"
+display = [[1.5, 0.5], [6.5, 2.5]]
+```
+
+| Key | What it is |
+| --- | --- |
+| `kind` | `"voltmeter"`, `"ammeter"`, `"oscilloscope"` or `"generator"` (below). |
+| `mode` | `"dc"`: the mean over the window; `"ac"`: the RMS of what is left once the mean is taken away. |
+| `plus`, `minus` | A voltmeter's two pins: it reads V(plus) − V(minus). Two different pins; an ammeter has neither. |
+| `sense` | An ammeter's `[[voltage_source]]`, whose current it reads: in at its first node, out at its second. It may not have a `when`; a voltmeter has none. |
+| `window` | The number parameter that holds the time each reading is taken over; its default is a plain value above 0. |
+| `display` | Where the reading (or a scope's small screen) is drawn on the symbol: the box `[[left, top], [right, bottom]]`, in grid units, with right > left and bottom > top. |
+
+An oscilloscope has its own `kind` and one more key, and none of a meter's (`mode`,
+`plus`, `minus`, `sense`, `window`):
+
+```toml
+[instrument]
+kind = "oscilloscope"
+channels = ["a", "b", "c", "d"]
+display = [[2.5, 0.5], [9.5, 4.5]]
+```
+
+| Key | What it is |
+| --- | --- |
+| `channels` | Its channel pins, 1 to 4 different pins of the component, in order: channel A, B, C, D. Each reads the voltage of its pin against ground. |
+
+A channel pin may be left unconnected: the schematic gives it a net of its own, as any
+lone pin, but no "not connected" warning. The shipped oscilloscope has no parts, so it
+puts nothing in the circuit.
+
+A signal generator has its own `kind` and two more keys, and none of a meter's or a
+scope's:
+
+```toml
+[instrument]
+kind = "generator"
+source = "out"
+output = "output"
+display = [[0.5, 0.5], [8.5, 4.5]]
+```
+
+| Key | What it is |
+| --- | --- |
+| `source` | The `[[generator]]` its panel drives. It may not have a `when`. |
+| `output` | The parameter its OUTPUT key flips: a live parameter from 0 to 1, which the file uses to open the output (as the shipped generator's relay does). |
+
+The panel sets the parameters of the generator's values by name (`shape`, `frequency`,
+`amplitude`, `offset`, `duty`, `symmetry`), in the units the shipped file gives them
+(duty and symmetry in %).
+
+A component with `[instrument]` needs a `[symbol]`. Each mistake is refused at its
+line.
 
 ## Formulas
 
@@ -490,7 +633,7 @@ How each analysis uses them:
 - **An operating point** starts with the states at their initial values, applies the
   rules whose `if` and `while` hold, solves again, and repeats until no state changes.
   Rules still changing after 10 rounds are an error that names them: an astable
-  circuit has no operating point (see below).
+  circuit has no operating point (see below), and a transient starts it from power-on.
 - **A `.dc` sweep** carries the states from one point to the next, so hysteresis
   shows when you sweep up and then down.
 - **A transient** finds the instant a trigger becomes true, to a billionth of the
@@ -536,9 +679,14 @@ set = { q = false }
 ### Circuits without an operating point
 
 An oscillator built from states, such as a 555 in astable mode, has no DC operating
-point: at DC its capacitor would charge and discharge for ever, and SimF reports the
-rules that keep firing. Start its transient from a given state instead, with
-`.ic V(c)=0` on the timing capacitor (or `uic`).
+point: at DC its capacitor would charge and discharge for ever. Its transient starts
+from power-on, as a real circuit does when it is switched on: every node at 0 V (the
+capacitors empty), the states at their initial values, then the supply rises in the
+first step and the rules fire as their conditions become true. A warning names the
+rules that kept firing. `.op`, `.dc` and `.ac` need an operating point, so for such a
+circuit they stop with that error. To start the transient from another state, give it:
+`.ic V(c)=2` on the timing capacitor holds it there for an operating point, if the
+circuit then has one.
 
 ## Building a logic IC
 
@@ -1064,7 +1212,7 @@ about 1 ms after power-up instead of 65 ms). Wire `gnd` to ground, as any part's
 
 Not modeled: the "L" LED on D13 and its buffer, the RX/TX and power LEDs, the
 USB-to-serial chip (USART0 is on D0 and D1; in a
-[live run](gui-live.md#serial-terminal) the window types into D0 through 1 kΩ, as its
+[live run](gui-live.md#serial-monitor) the window types into D0 through 1 kΩ, as its
 `[serial]` table says), the 3.3 V regulator, VIN and the barrel jack, and AVCC's
 filter.
 
@@ -1074,3 +1222,41 @@ for bit (`fade`, and `analog` reading A0); a test checks every header pin agains
 board's pinout; D0–D5 come back on D8–D13, each with a code of its own, through a
 program that copies port D to port B; and `examples/schematics/uno_pot_led.simf` runs
 from the command line, its LED's PWM duty following the potentiometer.
+
+### `dc_voltmeter`, `ac_voltmeter`, `dc_ammeter` and `ac_ammeter`: meters
+
+`X1 p n dc_voltmeter [window=100m] [rin=0]`, and the same for the other three.
+
+The [meters](gui-instruments.md) of the window's Instruments category. A voltmeter
+reads V(p) − V(n); with `rin` above 0 it is that resistance between `p` and `n`, and
+otherwise nothing at all. An ammeter reads the current in at `p` and out at `n`: its
+0 V source `sense` (`I(X1:sense)`) from `p` to an internal node `m`, then `rin` from
+`m` to `n`, or, with `rin = 0`, a second 0 V source. `window` (100 ms, at most 10 s)
+is the time each reading is taken over: the mean for the DC meters, the RMS of the AC part for
+the AC ones.
+
+Checked: an ideal voltmeter leaves every result of a circuit bit for bit as it was;
+`rin = 1k` across the lower half of a 1k/1k divider of 5 V reads 5 · 500/1500 V; an
+ammeter in series with 1k + 1k from 5 V reads 2.5 mA, turned round −2.5 mA, and with
+`rin = 1k` 5/3 mA (`crates/simf-netlist/tests/components.rs`). The window's readings
+are checked against arithmetic, and against the mean and the RMS worked out from the
+exported netlist run as `simf run` runs it (`crates/simf-gui/tests/meters.rs`).
+
+### `signal_generator`
+
+`X1 p n signal_generator [shape=sine] [frequency=1k] [amplitude=1] [offset=0] [duty=50]
+[symmetry=50] [rise=10n] [rout=0] [output=1]`
+
+The [signal generator](gui-instruments.md#signal-generator) of the window's Instruments
+category: a `[[generator]]` from an internal node `s` to `n`, and a relay from `s` to
+`p` that is OUTPUT. `amplitude` is peak to peak; `duty` and `symmetry` are in % (the
+file divides them by 100 for the `[[generator]]`). The relay is open (1 TΩ) with
+`output = 0`; closed, it is `rout`, or 1 µΩ when `rout` is 0 (a switch's resistance
+must be above 0), so a 1 kΩ load gets the wave to a part in 10⁹.
+
+Checked: through a 1 kΩ load, each shape matches its formula at every time point;
+`.op` gives the offset and `.ac` amplitude/2; `rout = 50` into 50 Ω halves the wave, and
+`output = 0` gives the load nothing (`crates/simf-netlist/tests/components.rs`). The
+window's panel is checked against arithmetic on the wave and against the scope, the
+meters and the exported netlist run as `simf run` runs it
+(`crates/simf-gui/tests/generator.rs`).

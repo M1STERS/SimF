@@ -10,8 +10,9 @@ use std::time::{Duration, Instant};
 use eframe::egui::{Event, Key, Modifiers, PointerButton, Pos2, Vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use simf_gui::SimfApp;
+use simf_core::AnalysisKind;
 use simf_gui::run::{Analysis, LabelKind};
+use simf_gui::{Drawer, SimfApp};
 use simf_schematic::{Catalog, Document, Point};
 
 fn repository() -> PathBuf {
@@ -119,9 +120,9 @@ at = [6, 8]
 "#;
 
 #[test]
-fn f5_runs_an_operating_point_whose_values_go_on_the_schematic() {
+fn run_gives_an_operating_point_whose_values_go_on_the_schematic() {
     let mut h = schematic("op", DIVIDER);
-    h.key_press(Key::F5);
+    h.state_mut().run();
     h.step();
     until_done(&mut h);
     let app = h.state();
@@ -164,16 +165,14 @@ fn rc_filter() -> Harness<'static, SimfApp> {
 }
 
 #[test]
-fn a_probe_click_on_a_wire_plots_its_voltage_as_the_cli_computes_it() {
+fn an_alt_click_on_a_wire_plots_its_voltage_as_the_cli_computes_it() {
     let mut h = rc_filter();
     h.state_mut().run();
     until_done(&mut h);
-    // The Probe tool (key P), then a click on the wire of `out`.
-    h.hover_at(screen(&h, [20.0, 20.0]));
-    h.key_press(Key::P);
-    h.run();
+    // Alt and a click on the wire of `out`: plotted, and no probe placed.
     let pos = screen(&h, [10.0, -2.0]);
-    click_at(&mut h, pos, Modifiers::NONE);
+    click_at(&mut h, pos, Modifiers::ALT);
+    assert!(h.state().document().schematic().probes.is_empty());
     let viewer = h.state().waves().expect("results in the viewer");
     assert_eq!(
         viewer.trace_names(0),
@@ -326,8 +325,9 @@ fn a_part_with_a_bad_value_is_named_highlighted_and_shown() {
         .unwrap()
         .id;
     assert!(problems[0].items.contains(&r2));
-    // Its line in the Problems list selects it.
-    h.get_by_label_contains("error: part `R2`").click();
+    // Show on its line in Messages selects it.
+    h.get_by_label_contains("error: part `R2`");
+    h.get_by_label("Show").click();
     h.run();
     assert_eq!(
         h.state()
@@ -360,6 +360,21 @@ fn a_warning_about_a_line_says_what_is_written_there() {
         "{}",
         problems[0].message
     );
+    // On the analysis line: the analysis, quoted, and the warning points at it.
+    let text = DIVIDER.replace("command = \".op\"", "command = \".ac dec 2 1 10\"");
+    let mut h = schematic("warning_ac", &text);
+    h.state_mut().run();
+    until_done(&mut h);
+    let problems = h.state().problems().to_vec();
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(
+        problems[0]
+            .message
+            .starts_with("the analysis `.ac dec 2 1 10`: no source has an `AC` value"),
+        "{}",
+        problems[0].message
+    );
+    assert!(problems[0].command);
     // In a netlist edited as text: its line, to jump to.
     let path = file(
         "warning",
@@ -448,13 +463,18 @@ fn the_command_dialog_writes_and_reads_back() {
     h.run();
     h.get_by_label("oct").click();
     h.run();
-    h.get_by_label("OK").click();
-    h.run();
+    // Run saves the command and runs it.
+    h.get_by_label("Run").click();
+    h.step();
     assert!(h.state_mut().command_dialog_mut().is_none());
     assert_eq!(
         h.state().document().schematic().command,
         ".ac oct 20 1 1meg"
     );
+    assert!(h.state().is_running());
+    until_done(&mut h);
+    let simulation = h.state().simulation().expect("it ran");
+    assert_eq!(simulation.runs[0].datasets[0].analysis, AnalysisKind::Ac);
     // Undo takes it back, as any edit.
     h.state_mut().document_mut().undo();
     assert_eq!(h.state().document().schematic().command, ".tran 0 5m");
@@ -469,7 +489,7 @@ fn the_command_dialog_writes_and_reads_back() {
     h.get_by_label("Cancel").click();
     h.run();
     assert!(h.state_mut().command_dialog_mut().is_none());
-    // The command dialog's error: a field that is not a number keeps OK disabled.
+    // The command dialog's error: a field that is not a number keeps Run disabled.
     h.state_mut().edit_command();
     h.state_mut().command_dialog_mut().unwrap().text = None;
     h.state_mut().command_dialog_mut().unwrap().fields.stop = "soon".into();
@@ -555,7 +575,8 @@ fn a_netlist_opens_as_text_runs_and_marks_its_error_line() {
     let case = repository().join("tests/circuits/tran_rc_step/circuit.cir");
     let mut h = harness(SimfApp::from_path(&case, Vec::new()).unwrap());
     assert!(h.state().text_netlist().is_some());
-    h.key_press(Key::F5);
+    // Run, on the toolbar beside Play: the text's own commands.
+    h.get_by_label("Run").click();
     h.step();
     until_done(&mut h);
     let cli = simf_netlist::simulate(&simf_netlist::parse_file(&case).unwrap()).unwrap();
@@ -827,4 +848,301 @@ fn an_led_s_current_is_recorded_without_a_probe() {
     assert!(!h.state().is_running());
     let names = h.state().waves().unwrap().trace_names(0);
     assert!(names.contains(&"I(XLED:a)".to_string()), "{names:?}");
+}
+
+#[test]
+fn the_drawer_shows_the_graphs_after_a_run_and_the_messages_after_a_failure() {
+    let mut h = rc_filter();
+    // Nothing to show yet: folded to its tabs, which open it.
+    assert_eq!(h.state().drawer_open(), Some(false));
+    assert!(h.query_by_label("No problems.").is_none());
+    h.get_by_label("Messages").click();
+    h.run();
+    h.get_by_label("No problems.");
+    // A click on the tab shown folds it again.
+    h.get_by_label("Messages").click();
+    h.run();
+    assert_eq!(h.state().drawer_open(), Some(false));
+    h.state_mut().run();
+    until_done(&mut h);
+    assert_eq!(h.state().drawer(), Drawer::Graphs);
+    h.get_by_label("Graphs");
+    // A run that fails: its error is in front.
+    let text = DIVIDER.replace("value = \"2k\"", "value = \"2kk ohms\"");
+    let mut h = schematic("drawer", &text);
+    h.state_mut().show_drawer(Drawer::Netlist);
+    h.state_mut().run();
+    until_done(&mut h);
+    assert_eq!(h.state().drawer(), Drawer::Messages);
+    h.get_by_label_contains("error: part `R2`");
+}
+
+#[test]
+fn keys_go_to_the_sheet_where_a_hidden_viewer_was() {
+    let mut h = rc_filter();
+    h.state_mut().run();
+    until_done(&mut h);
+    let viewer = h
+        .state()
+        .waves()
+        .unwrap()
+        .rect()
+        .expect("the viewer was drawn");
+    // The viewer hidden behind Messages, the pointer where it was: the sheet takes the
+    // keys (Ctrl+A selects everything, Delete deletes it), as the viewer is not there.
+    h.get_by_label("Messages").click();
+    h.run();
+    h.hover_at(viewer.center());
+    h.run();
+    assert!(!h.state().document().schematic().parts.is_empty());
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run();
+    h.key_press(Key::Delete);
+    h.run();
+    assert!(h.state().document().schematic().parts.is_empty());
+}
+
+#[test]
+fn run_for_runs_the_schematic_that_long_as_the_cli_runs_its_export() {
+    let mut h = rc_filter();
+    let revision = h.state().document().revision();
+    // Shift+F5 opens Run for…, on the stop time of the schematic's own .tran.
+    h.key_press_modifiers(Modifiers::SHIFT, Key::F5);
+    h.run();
+    assert_eq!(h.state_mut().run_for_dialog_mut().unwrap().text, "5m");
+    // What is not a time keeps Run disabled, and says why.
+    h.state_mut().run_for_dialog_mut().unwrap().text = "soon".into();
+    h.run();
+    assert!(h.query_by_label_contains("`soon` is not a time").is_some());
+    h.state_mut().run_for_dialog_mut().unwrap().text = "0".into();
+    h.run();
+    assert!(h.query_by_label_contains("more than 0").is_some());
+    h.state_mut().run_for_dialog_mut().unwrap().text = "1e999".into();
+    h.run();
+    assert!(
+        h.query_by_label_contains("`1e999` is too large a time")
+            .is_some()
+    );
+    h.get_by_label("Run").click();
+    h.run();
+    assert!(!h.state().is_running());
+    // 2 ms, and Run.
+    h.state_mut().run_for_dialog_mut().unwrap().text = "2m".into();
+    h.run();
+    h.get_by_label("Run").click();
+    h.step();
+    assert!(h.state_mut().run_for_dialog_mut().is_none());
+    until_done(&mut h);
+    assert!(
+        h.state().problems().is_empty(),
+        "{:?}",
+        h.state().problems()
+    );
+    // The schematic keeps its command, unchanged.
+    assert_eq!(h.state().document().schematic().command, ".tran 0 5m");
+    assert_eq!(h.state().document().revision(), revision);
+    let gui = h.state().simulation().unwrap().runs[0].datasets[0]
+        .signal("V(out)")
+        .unwrap()
+        .values
+        .clone();
+    // The exported netlist with `.tran 0 2m`, run as `simf run` runs a file.
+    let path = file("run_for", "rc.cir", "");
+    h.state_mut().export_netlist_to(&path).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("\n.tran 0 5m\n"), "{text}");
+    std::fs::write(&path, text.replace("\n.tran 0 5m\n", "\n.tran 0 2m\n")).unwrap();
+    let cli = simf_netlist::simulate(&simf_netlist::parse_file(&path).unwrap()).unwrap();
+    let cli = &cli.runs[0].datasets[0];
+    assert_eq!(*cli.axis.as_ref().unwrap().values.last().unwrap(), 2e-3);
+    let cli: Vec<u64> = cli
+        .signal("V(out)")
+        .unwrap()
+        .values
+        .iter()
+        .map(|v| v.to_bits())
+        .collect();
+    let gui: Vec<u64> = gui.iter().map(|v| v.to_bits()).collect();
+    assert_eq!(gui, cli);
+    // Its results are in Graphs, and the dialog keeps 2m for the session.
+    assert_eq!(h.state().drawer(), Drawer::Graphs);
+    h.state_mut().open_run_for();
+    h.run();
+    assert_eq!(h.state_mut().run_for_dialog_mut().unwrap().text, "2m");
+    // Enter runs it as Run does.
+    h.state_mut().run_for_dialog_mut().unwrap().text = "3m".into();
+    h.run();
+    h.key_press(Key::Enter);
+    h.step();
+    assert!(h.state_mut().run_for_dialog_mut().is_none());
+    until_done(&mut h);
+    let t = h.state().simulation().unwrap().runs[0].datasets[0]
+        .axis
+        .as_ref()
+        .unwrap()
+        .values
+        .clone();
+    assert_eq!(*t.last().unwrap(), 3e-3);
+}
+
+#[test]
+fn run_for_starts_from_the_default_length_and_a_probe_runs_it_again() {
+    // No command: the first length is the default transient's.
+    let mut h = rc_filter();
+    h.state_mut()
+        .document_mut()
+        .change("command", |s| s.command.clear());
+    h.state_mut().open_run_for();
+    h.run();
+    assert_eq!(h.state_mut().run_for_dialog_mut().unwrap().text, "1");
+    h.get_by_label("Cancel").click();
+    h.run();
+    assert!(h.state_mut().run_for_dialog_mut().is_none());
+    // A probe that asks for a pin's current runs again for Run for…'s length, not
+    // the schematic's `.op`.
+    let path = repository().join("examples/schematics/divider_pot.simf");
+    let mut document = Document::open(&path).unwrap();
+    // A fast pulse, so that a long run is long (a step at each edge).
+    document.change("pulse", |s| {
+        s.parts[0].value = "PULSE(0 5 0 1n 1n 1u 2u)".into()
+    });
+    let mut h = harness(SimfApp::new(document, Vec::new()));
+    // Its command is `.op`: Run for… starts from the default's length.
+    h.state_mut().open_run_for();
+    h.run();
+    assert_eq!(h.state_mut().run_for_dialog_mut().unwrap().text, "1");
+    h.get_by_label("Cancel").click();
+    h.run();
+    h.state_mut().run_for(1e-3);
+    until_done(&mut h);
+    // A longer run, stopped: the results stay the 1 ms run's, and so does the probe's.
+    h.state_mut().run_for(100.0);
+    assert!(h.state().is_running());
+    h.state_mut().stop();
+    until_done(&mut h);
+    // Nor does Advanced analysis… open while a run goes on.
+    h.state_mut().run_for(100.0);
+    h.state_mut().edit_command();
+    assert!(h.state_mut().command_dialog_mut().is_none());
+    h.state_mut().stop();
+    until_done(&mut h);
+    h.state_mut().probe_at([10.0, 4.1]);
+    assert!(h.state().is_running(), "{:?}", h.state().status());
+    until_done(&mut h);
+    let simulation = h.state().simulation().unwrap();
+    let t = simulation.runs[0].datasets[0].axis.as_ref().unwrap();
+    assert_eq!(*t.values.last().unwrap(), 1e-3);
+    assert!(simulation.runs[0].datasets[0].signal("I(X1:a)").is_some());
+}
+
+#[test]
+fn clear_removes_the_command_and_the_netlist_has_the_default() {
+    let mut h = rc_filter();
+    h.state_mut().edit_command();
+    h.run();
+    h.get_by_label("Clear").click();
+    h.run();
+    assert!(h.state_mut().command_dialog_mut().is_none());
+    assert_eq!(h.state().document().schematic().command, "");
+    assert!(!h.state().is_running());
+    assert_eq!(
+        h.state().status(),
+        Some("The circuit has no analysis: Play and simf run use .tran 0 1")
+    );
+    let text = h.state_mut().netlist_text().unwrap();
+    assert!(text.ends_with("\n.tran 0 1\n.end\n"), "{text}");
+    // Export writes it too.
+    let path = file("clear", "rc.cir", "");
+    h.state_mut().export_netlist_to(&path).unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+    // One undo step brings the command back.
+    h.state_mut().document_mut().undo();
+    assert_eq!(h.state().document().schematic().command, ".tran 0 5m");
+    // With no command, the dialog has no Clear.
+    h.state_mut()
+        .document_mut()
+        .change("command", |s| s.command.clear());
+    h.state_mut().edit_command();
+    h.run();
+    assert!(h.query_by_label("Clear").is_none());
+    assert!(h.query_by_label("Run").is_some());
+    // It opens on the default transient, what Play runs.
+    let dialog = h.state_mut().command_dialog_mut().unwrap();
+    assert_eq!(
+        (dialog.fields.step.as_str(), dialog.fields.stop.as_str()),
+        ("0", "1")
+    );
+    assert_eq!(dialog.result(), Ok(".tran 0 1".to_string()));
+    h.get_by_label("Cancel").click();
+    h.run();
+    // With an analysis among the directives, Clear says that is what runs.
+    h.state_mut().document_mut().change("both", |s| {
+        s.command = ".op".into();
+        s.directives.push(".ac dec 2 1 10".into());
+    });
+    h.state_mut().edit_command();
+    h.run();
+    h.get_by_label("Clear").click();
+    h.run();
+    assert_eq!(
+        h.state().status(),
+        Some("Command cleared: the analysis in the directives is what runs")
+    );
+}
+
+#[test]
+fn the_toolbar_has_play_for_a_schematic_and_run_too_for_a_text_netlist() {
+    let h = rc_filter();
+    assert!(h.query_by_label("Play").is_some());
+    assert!(h.query_by_label("Run").is_none());
+    assert!(h.query_by_label("Live").is_none());
+    let case = repository().join("tests/circuits/tran_rc_step/circuit.cir");
+    let mut h = harness(SimfApp::from_path(&case, Vec::new()).unwrap());
+    assert!(h.query_by_label("Play").is_some());
+    assert!(h.query_by_label("Run").is_some());
+    // Run for… and Advanced analysis… are the schematic's: not for text.
+    h.state_mut().open_run_for();
+    h.state_mut().edit_command();
+    h.run();
+    assert!(h.state_mut().run_for_dialog_mut().is_none());
+    assert!(h.state_mut().command_dialog_mut().is_none());
+    // Nor does Run for… run one.
+    h.state_mut().run_for(1e-3);
+    assert!(!h.state().is_running());
+    // F5 plays the text, live.
+    h.key_press(Key::F5);
+    h.step();
+    assert!(h.state().is_live());
+    h.state_mut().stop();
+    h.state_mut().wait_for_live();
+}
+
+#[test]
+fn run_for_an_astable_warns_in_messages() {
+    let mut h = schematic("astable", include_str!("data/astable_555.simf"));
+    h.state_mut().run_for(1.0);
+    until_done(&mut h);
+    assert!(h.state().simulation().is_some(), "{:?}", h.state().status());
+    let problems = h.state().problems();
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(
+        problems[0].warning && problems[0].message.contains("starts from power-on"),
+        "{problems:?}"
+    );
+}
+
+#[test]
+fn an_empty_pane_says_what_to_probe() {
+    // Nothing probed: the pane is not left blank, it says how to plot something.
+    let mut h = rc_filter();
+    h.state_mut().run();
+    until_done(&mut h);
+    h.state_mut().show_drawer(Drawer::Graphs);
+    h.run();
+    assert!(h.state().waves().unwrap().trace_names(0).is_empty());
+    h.get_by_label(simf_gui::waves::SHEET_HINT);
+    // Something plotted: the hint goes.
+    h.state_mut().waves_mut().unwrap().add("V(out)").unwrap();
+    h.run();
+    assert!(h.query_by_label(simf_gui::waves::SHEET_HINT).is_none());
 }

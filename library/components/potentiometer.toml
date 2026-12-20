@@ -16,6 +16,9 @@ format = 1
 [component]
 name = "potentiometer"
 description = "Potentiometer: a linear track with a wiper"
+title = "Potentiometer"
+category = "Basic"
+prefix = "POT"
 pins = ["a", "wiper", "b"]
 
 [parameters]

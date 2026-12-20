@@ -33,6 +33,9 @@ format = 1
 [component]
 name = "led"
 description = "Red LED, 5 mm (fitted to the Vishay TLHR5400's forward curve)"
+title = "Red LED"
+category = "Lights and switches"
+prefix = "LED"
 pins = ["a", "k"]
 
 [parameters]

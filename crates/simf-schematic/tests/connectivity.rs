@@ -256,6 +256,8 @@ fn mistakes_are_reported_with_their_items() {
         )
         .with_value("1k"),
     );
+    // C1 is RC1 in the netlist, which clashes with a resistor of that name.
+    let clash = resistor(&mut s, "RC1", 20, 10);
     let bad_name = resistor(&mut s, "R 9", 30, 0);
     let x = s.add_part(Part::new(
         "U1",
@@ -285,14 +287,22 @@ fn mistakes_are_reported_with_their_items() {
         );
     };
     expect(dup, "two parts are named `r1` and `R1`");
-    expect(wrong, "its name must start with R");
+    expect(
+        clash,
+        "parts `C1` and `RC1` would both be `RC1` in the netlist",
+    );
     expect(bad_name, "a name is letters, digits and _");
-    expect(x, "its name must start with X");
     expect(missing, "no component `no_such_component`");
-    expect(second, "labels `a` and `b` are on the same net");
-    expect(on_ground, "label `vss` is on the ground net");
-    expect(spaced, "label `my net`: a net name has no spaces");
-    assert!(!found.iter().any(|(i, _)| *i == Some(r1)), "{found:#?}");
+    expect(second, "labels `a` and `b` are on connected wires");
+    expect(on_ground, "label `vss` is on a ground wire");
+    expect(spaced, "label `my net`: a label has no spaces");
+    // A name need not start with its letter: the netlist puts it in front.
+    for fine in [r1, wrong, x] {
+        assert!(
+            !found.iter().any(|(i, _)| *i == Some(fine)),
+            "{fine}: {found:#?}"
+        );
+    }
 }
 
 #[test]
@@ -376,7 +386,10 @@ fn the_label_0_is_the_ground_net_itself() {
     let found = errors(&s);
     assert_eq!(found.len(), 1, "{found:?}");
     assert_eq!(found[0].item, Some(x));
-    assert_eq!(found[0].message, "label `x` is on the ground net (node 0)");
+    assert_eq!(
+        found[0].message,
+        "label `x` is on a ground wire, which is always named 0: remove the label"
+    );
     // Without the `x`: one ground net, holding both resistors' lower pins.
     s.labels.retain(|l| l.id != x);
     let g = netlist(&s);
@@ -432,4 +445,69 @@ fn names_in_lower_case_are_fine() {
     let g = netlist(&s);
     assert_eq!(nodes(&g, "r1"), ["a", "0"]);
     assert_eq!(nodes(&g, "x7"), ["a", "a", "a"]);
+}
+
+/// The warnings of `s`, each with its item.
+fn warnings(s: &Schematic) -> Vec<(Option<simf_schematic::ItemId>, String)> {
+    netlist(s)
+        .warnings
+        .into_iter()
+        .map(|w| (w.item, w.message))
+        .collect()
+}
+
+#[test]
+fn a_part_s_unconnected_pins_are_one_warning_naming_a_few_of_them() {
+    // The Uno example leaves 20 of its board's pins free: one line, in the pins' order,
+    // with the names written on the board.
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/schematics/uno_pot_led.simf");
+    let s = Schematic::load(&path).unwrap();
+    let uno = s.part_named("XUNO").unwrap().id;
+    assert_eq!(
+        warnings(&s),
+        [(
+            Some(uno),
+            "20 pins of XUNO are not connected: `D0`, `D1`, `D2` and 17 more".to_string()
+        )]
+    );
+}
+
+#[test]
+fn two_to_four_unconnected_pins_are_all_named_and_one_keeps_its_line() {
+    let mut s = Schematic::new();
+    // R1 free at both ends; R2 with one end on ground.
+    let r1 = resistor(&mut s, "R1", 0, 0);
+    let r2 = resistor(&mut s, "R2", 10, 0);
+    s.add_ground(Point::new(10, 4));
+    // A transistor with nothing on its three pins; a MOSFET with nothing on its four.
+    let q = s.add_part(Part::new(
+        "Q1",
+        PartKind::Element(Element::Bjt),
+        Point::new(20, 0),
+    ));
+    let m = s.add_part(Part::new(
+        "M1",
+        PartKind::Element(Element::Mosfet),
+        Point::new(30, 0),
+    ));
+    s.directives = vec![".model QN NPN".into()];
+    let found = warnings(&s);
+    let of = |id| {
+        found
+            .iter()
+            .filter(|(item, _)| *item == Some(id))
+            .map(|(_, m)| m.as_str())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(of(r1), ["2 pins of R1 are not connected: `p` and `n`"]);
+    assert_eq!(of(r2), ["pin `p` of R2 is not connected"]);
+    assert_eq!(of(q), ["3 pins of Q1 are not connected: `c`, `b` and `e`"]);
+    assert_eq!(
+        of(m),
+        ["4 pins of M1 are not connected: `d`, `g`, `s` and `b`"]
+    );
+    // One line per part, in reading order of their first free pin.
+    let parts: Vec<_> = found.iter().map(|(item, _)| item.unwrap()).collect();
+    assert_eq!(parts, [r1, r2, q, m]);
 }

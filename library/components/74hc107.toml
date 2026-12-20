@@ -42,6 +42,9 @@ format = 1
 [component]
 name = "74hc107"
 description = "Dual JK flip-flops with reset, negative-edge triggered, high-speed CMOS (2 V to 6 V)"
+title = "74HC107 JK flip-flops"
+category = "Logic ICs"
+prefix = "U"
 pins = ["j1", "q1_n", "q1", "k1", "q2", "q2_n", "gnd", "j2", "cp2_n", "r2_n", "k2", "cp1_n", "r1_n", "vcc"]
 nodes = ["clock1", "reset1", "next1", "state1", "clock2", "reset2", "next2", "state2"]
 

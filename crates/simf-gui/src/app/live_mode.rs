@@ -1,6 +1,6 @@
 //! Live runs from the window: starting one from the schematic (or a netlist as text),
 //! the parts worked on the canvas, the points streamed into the viewer, the glowing
-//! parts, and how the run ended.
+//! parts and the meters, and how the run ended.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -9,13 +9,18 @@ use eframe::egui::{self, RichText};
 use simf_components::Control;
 use simf_core::{Dataset, Event};
 use simf_netlist::parse_value;
-use simf_schematic::{ItemId, PartKind, Schematic};
+use simf_schematic::{DEFAULT_TRANSIENT, ItemId, PartKind, Schematic, is_analysis};
 
-use super::{Ran, SimfApp};
+use super::generator::{LiveGenerator, live_generators};
+use super::meters::{LiveMeter, live_meters};
+use super::scope::{LiveScope, live_scopes};
+use super::{Drawer, Ran, SimfApp};
 use crate::canvas::{ControlState, Gesture, GlowState, LiveAction};
+use crate::icons::{self, Icon, Look};
 use crate::run::live::{Clock, End, LiveJob, State, Status, WallClock};
-use crate::run::{Glow, add_usb_lines};
-use crate::runner::{Origin, RunProblem, crash_problem, parse_problem, run_problem};
+use crate::run::{Glow, MonitorSettings, add_usb_lines};
+use crate::runner::{Origin, RunProblem, crash_problem, parse_problem, run_problem, warning};
+use crate::theme;
 use crate::waves::scale::engineering;
 use crate::waves::{Viewer, Waves};
 
@@ -39,6 +44,14 @@ pub(super) struct LiveRun {
     /// The parts worked: each one's request (`x1.position`) and state.
     pub(super) controls: Vec<(String, ControlState)>,
     pub(super) glows: Vec<LiveGlow>,
+    /// The meters on the sheet, each with its last window of points.
+    pub(super) meters: Vec<LiveMeter>,
+    /// The oscilloscopes on the sheet, each with its newest points.
+    pub(super) scopes: Vec<LiveScope>,
+    /// The signal generators on the sheet, as their panels set them.
+    pub(super) generators: Vec<LiveGenerator>,
+    /// Which live run it is, for the scopes to start afresh on a new one.
+    pub(super) generation: u64,
     pub(super) gesture: Gesture,
     /// Whether the viewer has its points (the first came).
     started: bool,
@@ -49,7 +62,9 @@ pub(super) struct LiveRun {
     worked: Vec<usize>,
     /// Its events so far.
     pub(super) events: Vec<Event>,
-    /// The netlist it runs, as the netlist pane shows it while it runs (with the
+    /// How many of its warnings Messages lists.
+    warned: usize,
+    /// The netlist it runs, as the Netlist tab shows it while it runs (with the
     /// boards' USB-serial lines).
     pub(super) text: String,
 }
@@ -98,7 +113,7 @@ impl LiveRun {
 
 /// The value of parameter `name` of `part` as written (in any case), if it is a plain
 /// value, else `default` read the same way.
-fn value_of(
+pub(super) fn value_of(
     parameters: &std::collections::BTreeMap<String, String>,
     name: &str,
     default: Option<&str>,
@@ -131,7 +146,7 @@ fn parts(
             let default = p.default.as_ref().map(|d| d.text.as_str());
             let value = value_of(&part.parameters, &p.name, default).unwrap_or(min);
             controls.push((
-                format!("{}.{}", part.name, p.name),
+                format!("{}.{}", part.netlist_name(), p.name),
                 ControlState {
                     part: part.id,
                     control,
@@ -139,6 +154,7 @@ fn parts(
                     value,
                     min,
                     max,
+                    on_sheet: def.instrument.is_none(),
                 },
             ));
         }
@@ -154,7 +170,7 @@ fn parts(
             glows.push(LiveGlow {
                 part: part.id,
                 name: part.name.clone(),
-                signal: format!("I({}:{})", part.name, glow.pin),
+                signal: format!("I({}:{})", part.netlist_name(), glow.pin),
                 full: full.unwrap_or(f64::INFINITY),
                 color: glow.color,
                 glow: Glow::new(),
@@ -174,11 +190,41 @@ fn series<'a>(points: &'a Dataset, name: &str) -> Option<(&'a [f64], &'a [f64])>
     Some((t, &s.values))
 }
 
+/// Why Play cannot run `schematic`, if it cannot before its netlist is read: a
+/// directive line that is an analysis (Play runs one transient).
+fn directive_refusal(schematic: &Schematic) -> Option<String> {
+    let (i, line) = schematic
+        .directives
+        .iter()
+        .enumerate()
+        .find(|(_, d)| is_analysis(d))?;
+    Some(format!(
+        "directive {} (`{}`) is an analysis, and Play runs one transient: delete it, or \
+         set it in Simulate › Advanced analysis… and Run it",
+        i + 1,
+        line.trim()
+    ))
+}
+
+/// The analysis line Play runs in place of the schematic's command, for this run: none
+/// when the command is a `.tran` (its steps are kept), else the default transient.
+fn play_command(schematic: &Schematic) -> Option<&'static str> {
+    let own = schematic.command.split_whitespace().next().unwrap_or("");
+    (!own.eq_ignore_ascii_case(".tran")).then_some(DEFAULT_TRANSIENT)
+}
+
 impl SimfApp {
-    /// Starts what is open live (on its own thread): open-ended, paced to real time
-    /// (see [`MAX_LEAD`](crate::run::live::MAX_LEAD)); its parts are worked on the canvas while
-    /// it runs. Not while another run goes on.
-    pub fn run_live(&mut self) {
+    /// Play: runs what is open live (on its own thread), open-ended and paced to real
+    /// time (see [`MAX_LEAD`](crate::run::live::MAX_LEAD)); its parts are worked on the
+    /// canvas while it runs. A schematic runs its `.tran` command, or the default
+    /// transient (whose stop time is the time scale) in place of any other for this run;
+    /// the file keeps its command. While a live run is paused, Play resumes it. Not
+    /// while a batch run goes on.
+    pub fn play(&mut self) {
+        if self.live_status().is_some_and(|s| s.state == State::Paused) {
+            self.pause_or_resume();
+            return;
+        }
         if self.running.is_some() || self.live.is_some() || self.waves_only {
             return;
         }
@@ -194,7 +240,7 @@ impl SimfApp {
                 return;
             };
             let text = request.text.clone();
-            self.serial.begin(Vec::new());
+            self.serial.begin(Default::default(), Vec::new());
             self.live = Some(Box::new(LiveRun {
                 job: LiveJob::start(request, clock),
                 ran: None,
@@ -202,14 +248,27 @@ impl SimfApp {
                 source,
                 controls: Vec::new(),
                 glows: Vec::new(),
+                meters: Vec::new(),
+                scopes: Vec::new(),
+                generators: Vec::new(),
+                generation: super::next_generation(),
                 gesture: Gesture::default(),
                 started: false,
                 initial: false,
                 worked: Vec::new(),
                 events: Vec::new(),
+                warned: 0,
                 text,
             }));
             self.status = Some(STARTING.into());
+            return;
+        }
+        if let Some(why) = directive_refusal(self.document.schematic()) {
+            self.drawer = Drawer::Messages;
+            self.drawer_open = Some(true);
+            self.problems = vec![RunProblem::new(why)];
+            self.status = Some(format!("Error: {}", self.problems[0].message));
+            self.problems_revision = Some(revision);
             return;
         }
         let (controls, glows) = parts(self.document.schematic(), &self.catalog);
@@ -217,20 +276,41 @@ impl SimfApp {
             .iter()
             .map(|(request, _)| request.clone())
             .collect();
-        let Some((mut request, mut ran)) = self.schematic_request() else {
+        let command = play_command(self.document.schematic());
+        let Some((mut request, mut ran)) = self.schematic_request(command) else {
             return;
         };
         request.options.live = live;
-        // Each board's USB-serial line, for the terminal: in this run only.
+        // Each micro part's serial line, for the Serial monitor: in this run only, at
+        // the part's baud.
         let usb = add_usb_lines(
             self.document.schematic(),
             &self.catalog,
             &mut ran.generated,
-            self.serial.baud,
+            |part| MonitorSettings::from_map(&part.settings).0.baud,
         );
         request.text = ran.generated.text.clone();
         let text = request.text.clone();
-        self.serial.begin(usb);
+        let meters = live_meters(
+            self.document.schematic(),
+            &self.catalog,
+            &ran.generated.connectivity,
+        );
+        let scopes = live_scopes(
+            self.document.schematic(),
+            &self.catalog,
+            &ran.generated.connectivity,
+        );
+        let generators = live_generators(self.document.schematic(), &self.catalog);
+        // The Serial monitor comes to the front, unless there is a scope to watch.
+        if !self.serial_monitors().is_empty() && scopes.is_empty() {
+            self.drawer = Drawer::Serial;
+            self.drawer_open = Some(true);
+        }
+        self.serial.begin(
+            usb,
+            crate::run::sheet::renamed_parts(self.document.schematic()),
+        );
         self.live = Some(Box::new(LiveRun {
             job: LiveJob::start(request, clock),
             ran: Some(ran),
@@ -238,11 +318,16 @@ impl SimfApp {
             source: self.document.fallback_title(),
             controls,
             glows,
+            meters,
+            scopes,
+            generators,
+            generation: super::next_generation(),
             gesture: Gesture::default(),
             started: false,
             initial: false,
             worked: Vec::new(),
             events: Vec::new(),
+            warned: 0,
             text,
         }));
         self.status = Some(STARTING.into());
@@ -322,8 +407,8 @@ impl SimfApp {
         }
     }
 
-    /// Works the live run's part named `name` as a click or drag would: sets its live
-    /// parameter `parameter` to `value` (for scripts and tests).
+    /// Works the live run's part named `name` (as the window shows it) as a click or drag
+    /// would: sets its live parameter `parameter` to `value` (for scripts and tests).
     pub fn set_live_value(
         &mut self,
         name: &str,
@@ -331,7 +416,12 @@ impl SimfApp {
         value: f64,
     ) -> Result<(), String> {
         let live = self.live.as_ref().ok_or("no live run")?;
-        let request = format!("{name}.{parameter}");
+        let netlist = self
+            .document
+            .schematic()
+            .part_named(name)
+            .map_or_else(|| name.to_string(), |p| p.netlist_name());
+        let request = format!("{netlist}.{parameter}");
         let index = live
             .controls
             .iter()
@@ -347,7 +437,18 @@ impl SimfApp {
             match action {
                 LiveAction::Set { index, value } => self.set_control(index, value),
                 LiveAction::Probe(at) => self.probe_at(at),
-                LiveAction::Select(Some(id)) => self.document.select([id]),
+                LiveAction::Select(Some(id)) => {
+                    self.document.select([id]);
+                    // A click on a probe or a meter plots it: nothing on the sheet is
+                    // edited now.
+                    if self.document.schematic().probe(id).is_some() {
+                        self.plot_probe(id);
+                    } else if self.is_meter(id) {
+                        self.plot_meter(id);
+                    } else if self.is_scope(id) || self.is_generator(id) {
+                        self.show_instrument_panel(id);
+                    }
+                }
                 LiveAction::Select(None) => self.document.clear_selection(),
             }
         }
@@ -373,6 +474,17 @@ impl SimfApp {
     /// What the window does each frame, without the window: takes what the live run
     /// gave.
     pub fn take_live(&mut self) {
+        // The probes' signals, for the viewer the first points (or the points after it
+        // was closed) open.
+        let probe_signals = if self
+            .live
+            .as_ref()
+            .is_some_and(|l| !l.started || self.waves.is_none())
+        {
+            self.probe_signals()
+        } else {
+            Vec::new()
+        };
         let Some(live) = &mut self.live else {
             return;
         };
@@ -405,6 +517,12 @@ impl SimfApp {
                     }
                 }
             }
+            for scope in &mut live.scopes {
+                scope.push(&points);
+            }
+            for meter in &mut live.meters {
+                meter.push(&points);
+            }
             if live.started
                 && let Some(viewer) = &mut self.waves
             {
@@ -426,6 +544,20 @@ impl SimfApp {
                     None => self.waves = Some(Viewer::new(waves)),
                 }
                 if let Some(viewer) = &mut self.waves {
+                    viewer.name_parts(crate::run::sheet::renamed_parts(self.document.schematic()));
+                    SimfApp::plot_if_empty(viewer, &probe_signals);
+                }
+                // The scopes' panels show the run first, if there are any (even over a
+                // Serial monitor left in front); otherwise the monitor stays in front.
+                if !live.started && (!live.scopes.is_empty() || self.drawer != Drawer::Serial) {
+                    self.drawer = if live.scopes.is_empty() {
+                        Drawer::Graphs
+                    } else {
+                        Drawer::Instruments
+                    };
+                    self.drawer_open = Some(true);
+                }
+                if let Some(viewer) = &mut self.waves {
                     viewer.follow(live.job.time_scale().unwrap_or(1.0));
                 }
                 self.waves_from_run = true;
@@ -441,6 +573,19 @@ impl SimfApp {
         if let Some(notice) = output.notices.last() {
             self.status = Some(notice.clone());
         }
+        // The simulator's warnings are listed in Messages, as a batch run's are.
+        let warnings = live.job.warnings();
+        if warnings.len() > live.warned {
+            let origin = live.ran.as_ref().map(|r| Origin {
+                schematic: &r.schematic,
+                generated: &r.generated,
+            });
+            for w in &warnings[live.warned..] {
+                self.problems.push(warning(w, origin.as_ref()));
+            }
+            live.warned = warnings.len();
+            self.problems_revision = Some(live.revision);
+        }
         if let Some(end) = live.job.take_end() {
             let live = self.live.take().expect("checked");
             self.finish_live(end, *live, status);
@@ -448,7 +593,14 @@ impl SimfApp {
     }
 
     fn finish_live(&mut self, end: End, live: LiveRun, status: Status) {
+        // The generators stay where they were set (their problems' items are the same).
+        let kept = self.keep_generator_values(&live);
         let LiveRun { ran, revision, .. } = live;
+        let revision = if kept {
+            self.document.revision()
+        } else {
+            revision
+        };
         let schematic = match &ran {
             Some(ran) => &ran.schematic,
             None => self.document.schematic(),
@@ -474,8 +626,9 @@ impl SimfApp {
             }
             End::Crashed(message) => crash_problem(&message),
         };
-        // The problem is listed in the netlist tab.
-        self.serial.shown = false;
+        // The problem is listed in Messages.
+        self.drawer = Drawer::Messages;
+        self.drawer_open = Some(true);
         if let (Some(text), Some(line)) = (&mut self.text, problem.line) {
             text.mark_line(line);
         }
@@ -484,40 +637,36 @@ impl SimfApp {
         self.problems_revision = Some(revision);
     }
 
-    /// The live run's buttons and speed, in the toolbar.
+    /// The live run's controls in the toolbar, laid out right to left: Stop, Pause or
+    /// Resume, then how the run goes.
     pub(super) fn live_controls_ui(&mut self, ui: &mut egui::Ui) {
         let Some(live) = &self.live else {
-            if ui
-                .button("Live")
-                .on_hover_text(
-                    "Run live: paced to real time, its parts worked by the pointer (Shift+F5)",
-                )
-                .clicked()
-            {
-                self.run_live();
-            }
             return;
         };
         let status = live.job.status();
-        let pause = match status.state {
-            State::Paused => "Resume",
-            _ => "Pause",
+        if icons::button(ui, Icon::Stop, None, "Stop", Look::Quiet, false)
+            .on_hover_text("Stop the live run (Esc)")
+            .clicked()
+        {
+            self.stop();
+            return;
+        }
+        let (icon, name) = match status.state {
+            State::Paused => (Icon::Play, "Resume"),
+            _ => (Icon::Pause, "Pause"),
         };
+        let can = matches!(status.state, State::Running | State::Paused);
         if ui
-            .add_enabled(
-                matches!(status.state, State::Running | State::Paused),
-                egui::Button::new(pause),
-            )
-            .on_hover_text("F6")
+            .add_enabled_ui(can, |ui| {
+                icons::button(ui, icon, None, name, Look::Quiet, false)
+            })
+            .inner
+            .on_hover_text(format!("{name} (F6)"))
             .clicked()
         {
             self.pause_or_resume();
         }
-        if ui.button("Stop").on_hover_text("Esc").clicked() {
-            self.stop();
-            return;
-        }
-        ui.label(RichText::new(live_text(status)).strong());
+        ui.label(RichText::new(live_text(status)).color(theme::CYAN));
     }
 }
 

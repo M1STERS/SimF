@@ -7,11 +7,44 @@
 mod app;
 mod canvas;
 mod editor;
+pub mod examples;
+mod icons;
+pub mod knob;
 mod properties;
+pub mod recent;
 pub mod run;
 mod runner;
+mod theme;
 pub mod waves;
 
-pub use app::{SerialPort, SimfApp};
-pub use canvas::{KNOB_NOTCH, KNOB_TRAVEL, View};
+pub use app::{
+    Drawer, GeneratorKey, GeneratorView, Message, Monitor, SERIAL_NOT_IN_TIME, SerialPort, SimfApp,
+};
+pub use canvas::{
+    GeneratorFace, KNOB_NOTCH, KNOB_TRAVEL, MeterFace, ProbeTag, ScopeFace, TagState, View,
+};
 pub use editor::Tool;
+
+/// Puts SimF's look (colours, fonts) on `ctx`. The window does it itself on its first
+/// frame; `simf-gui` does it before, from eframe's creation context.
+pub fn apply_theme(ctx: &eframe::egui::Context) {
+    theme::apply(ctx);
+}
+
+/// SimF's icon, for the window's title bar and the task bar (256 × 256).
+pub fn window_icon() -> eframe::egui::IconData {
+    eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png"))
+        .expect("the icon shipped in assets/ is a valid PNG")
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_window_icon_is_256_pixels_square() {
+        let icon = super::window_icon();
+        assert_eq!((icon.width, icon.height), (256, 256));
+        assert_eq!(icon.rgba.len(), 256 * 256 * 4);
+        // Transparent corners: the icon is a shape, not a square.
+        assert_eq!(icon.rgba[3], 0);
+    }
+}

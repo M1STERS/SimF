@@ -483,3 +483,14 @@ fn every_signal_of_every_circuits_raw_file_becomes_a_drawn_trace() {
     }
     assert!(drawn > 300, "{drawn}");
 }
+
+#[test]
+fn a_waveform_file_s_empty_pane_says_to_pick_a_signal() {
+    // A waveform file in a window of its own: only the list on the left can plot.
+    let mut app = SimfApp::new_waves_only(Vec::new());
+    app.open_waves(&case("tran_rc_step"));
+    let mut h = harness(app);
+    h.run();
+    h.get_by_label(simf_gui::waves::LIST_HINT);
+    assert!(h.query_by_label(simf_gui::waves::SHEET_HINT).is_none());
+}

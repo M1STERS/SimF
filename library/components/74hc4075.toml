@@ -26,6 +26,9 @@ format = 1
 [component]
 name = "74hc4075"
 description = "Triple 3-input OR gates, high-speed CMOS (2 V to 6 V)"
+title = "74HC4075 3-input OR"
+category = "Logic ICs"
+prefix = "U"
 pins = ["a2", "b2", "a1", "b1", "c1", "y1", "gnd", "c2", "y2", "y3", "a3", "b3", "c3", "vcc"]
 
 [logic]

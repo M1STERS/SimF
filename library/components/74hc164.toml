@@ -40,6 +40,9 @@ format = 1
 [component]
 name = "74hc164"
 description = "8-bit serial-in, parallel-out shift register with clear, high-speed CMOS (2 V to 6 V)"
+title = "74HC164 shift register"
+category = "Logic ICs"
+prefix = "U"
 pins = ["a", "b", "qa", "qb", "qc", "qd", "gnd", "clk", "clr_n", "qe", "qf", "qg", "qh", "vcc"]
 nodes = [
     "data", "clock", "clear",

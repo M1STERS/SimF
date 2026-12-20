@@ -125,7 +125,7 @@ fn netlist(h: &mut Harness<'_, SimfApp>) -> String {
 #[test]
 fn a_part_chosen_in_the_list_is_placed_where_the_sheet_is_clicked() {
     let mut h = harness(Document::default());
-    h.get_by_label("R  Resistor").click();
+    h.get_by_label("Resistor").click();
     h.run();
     assert!(matches!(h.state().tool(), Tool::Place { .. }));
     // R turns the next one.
@@ -382,7 +382,7 @@ fn a_parameter_out_of_range_shows_the_netlists_message() {
         h.state().document().schematic().parts[0].parameters["position"],
         "1.5"
     );
-    // The netlist pane says so too.
+    // Messages says so too.
     h.get_by_label_contains(&format!("error: part `X1`: {message}"));
 
     // Back in range: the messages go.
@@ -418,14 +418,14 @@ fn one_letter_keys_type_into_a_field_instead_of_editing() {
         Rotation::R0
     );
     assert_eq!(h.state().tool(), &Tool::Select);
-    // A name that is not a resistor's is refused, with the netlist's message.
+    // A name that cannot be a part's is refused, with the netlist's message.
     field(&h, "R1W").focus();
     h.run();
     h.key_press_modifiers(Modifiers::COMMAND, Key::A);
     h.run();
-    field(&h, "R1W").type_text("C9");
+    field(&h, "R1W").type_text("9C");
     h.run();
-    h.get_by_label_contains("its name must start with R");
+    h.get_by_label_contains("a name is letters, digits and _");
     key(&mut h, Key::Enter);
     assert_eq!(h.state().document().schematic().parts[0].name, "R1");
 }
@@ -439,7 +439,7 @@ fn a_label_is_named_where_it_is_placed() {
     // A bad name is said so and not placed; a good one is.
     focused(&h).type_text("a b");
     h.run();
-    h.get_by_label_contains("label `a b`: a net name has no spaces");
+    h.get_by_label_contains("label `a b`: a label has no spaces");
     key(&mut h, Key::Enter);
     assert!(h.state().document().schematic().labels.is_empty());
     for _ in 0..3 {
@@ -503,7 +503,7 @@ fn four_turns_give_a_group_back() {
     let mut h = harness(resistors(&[(0, 0), (3, 0)]));
     let start = h.state().document().schematic().clone();
     let from = near(&h, Point::new(-3, -3), 0.0, 0.0);
-    let to = near(&h, Point::new(5, 6), 0.0, 0.0);
+    let to = near(&h, Point::new(4, 5), 0.0, 0.0);
     drag(&mut h, from, to);
     assert_eq!(h.state().document().selection().len(), 2);
     for k in 1..=4 {

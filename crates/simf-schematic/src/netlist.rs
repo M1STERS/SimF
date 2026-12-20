@@ -47,6 +47,25 @@ impl Generated {
     pub fn source(&self, line: usize) -> Option<LineSource> {
         line.checked_sub(1).and_then(|i| self.lines.get(i)).copied()
     }
+
+    /// The netlist without its analysis line, its title (a file name before the first
+    /// save) and SimF's comments: the circuit, whatever analysis runs it. Two
+    /// schematics whose circuit texts are equal have the same parts, values and nets,
+    /// with the same names. (The files they read, an `.include`d model, a component
+    /// file, a firmware, may still have changed on disk.)
+    pub fn circuit_text(&self) -> String {
+        self.text
+            .lines()
+            .enumerate()
+            .filter(|&(i, _)| {
+                !matches!(
+                    self.lines.get(i),
+                    Some(LineSource::Command | LineSource::Title | LineSource::Comment)
+                )
+            })
+            .map(|(_, line)| format!("{line}\n"))
+            .collect()
+    }
 }
 
 /// Whether `name` can be a part's name: letters, digits and `_`, starting with a letter.
@@ -60,15 +79,10 @@ fn invalid_name_message(name: &str) -> String {
     format!("part `{name}`: a name is letters, digits and _, starting with a letter")
 }
 
-/// Why `name` cannot name a part of the kind `kind` (it must start with the element's
-/// letter, or `X` for a component), if it cannot.
-fn letter_problem(name: &str, kind: &PartKind) -> Option<String> {
-    let (letter, what) = match kind {
-        PartKind::Element(e) => (e.letter(), format!("{} ({})", e.letter(), e.description())),
-        PartKind::Component(c) => ('X', format!("X (the component `{c}`)")),
-    };
-    (!name.starts_with([letter, letter.to_ascii_lowercase()]))
-        .then(|| format!("part `{name}`: its name must start with {what}"))
+/// The message for two parts, `first` then `second`, whose netlist names are both
+/// `netlist`.
+fn same_netlist_name_message(first: &str, second: &str, netlist: &str) -> String {
+    format!("parts `{first}` and `{second}` would both be `{netlist}` in the netlist: rename one")
 }
 
 fn same_name_message(name: &str, first: &str) -> String {
@@ -83,52 +97,118 @@ fn same_name_message(name: &str, first: &str) -> String {
 }
 
 /// Why the part `id` of `schematic` cannot be named `name`, with the message the
-/// netlist would give, if it cannot: a name is letters, digits and `_`, starts with
-/// its element's letter (`X` for a component), and no other part has it in any case.
+/// netlist would give, if it cannot: a name is letters, digits and `_`, starting with a
+/// letter; no other part has it in any case, nor the same
+/// [netlist name](crate::Part::netlist_name) (`R1` and `XR1` for two components).
 pub fn name_problem(schematic: &Schematic, id: ItemId, name: &str) -> Option<String> {
     let part = schematic.part(id)?;
     if !valid_part_name(name) {
         return Some(invalid_name_message(name));
     }
-    if let Some(message) = letter_problem(name, &part.kind) {
-        return Some(message);
-    }
+    let mut renamed = part.clone();
+    renamed.name = name.to_string();
+    let netlist = renamed.netlist_name();
     // As the netlist says it: about the later of the two, naming the first.
     let index = schematic.parts.iter().position(|p| p.id == id)?;
-    let (other_index, other) = schematic
-        .parts
-        .iter()
-        .enumerate()
-        .find(|(_, p)| p.id != id && p.name.eq_ignore_ascii_case(name))?;
+    let others = || {
+        schematic
+            .parts
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.id != id)
+    };
+    if let Some((other_index, other)) = others().find(|(_, p)| p.name.eq_ignore_ascii_case(name)) {
+        return Some(if other_index < index {
+            same_name_message(name, &other.name)
+        } else {
+            same_name_message(&other.name, name)
+        });
+    }
+    let (other_index, other) =
+        others().find(|(_, p)| p.netlist_name().eq_ignore_ascii_case(&netlist))?;
     Some(if other_index < index {
-        same_name_message(name, &other.name)
+        same_netlist_name_message(&other.name, name, &other.netlist_name())
     } else {
-        same_name_message(&other.name, name)
+        same_netlist_name_message(name, &other.name, &netlist)
     })
 }
 
+/// The analysis a schematic with none runs: a transient of 1 s. Play runs it in real
+/// time, Run for… starts from its length, and `simf run` and Export netlist write it,
+/// so the window and the CLI run the same thing.
+pub const DEFAULT_TRANSIENT: &str = ".tran 0 1";
+
+/// Whether the netlist line `line` is an analysis (`.op`, `.dc`, `.ac` or `.tran`, in
+/// any case).
+pub fn is_analysis(line: &str) -> bool {
+    let word = line.split_whitespace().next().unwrap_or("");
+    [".op", ".dc", ".ac", ".tran"]
+        .iter()
+        .any(|a| word.eq_ignore_ascii_case(a))
+}
+
+/// How a message names the analysis line `line` it is about: "the analysis `.tran 0
+/// 1`". The line is quoted because it may not be the schematic's own command (Play's
+/// default, Run for…'s length).
+pub fn analysis_named(line: &str) -> String {
+    format!("the analysis `{}`", line.trim())
+}
+
+/// Whether `schematic` says what to run: a simulation command, or a directive line
+/// that is an analysis. Without either, its netlist runs [`DEFAULT_TRANSIENT`].
+pub fn has_analysis(schematic: &Schematic) -> bool {
+    !schematic.command.trim().is_empty() || schematic.directives.iter().any(|d| is_analysis(d))
+}
+
 /// The netlist of `schematic`, its components found by `catalog`. `fallback_title` is
-/// the title line when the schematic has none (the file's name). On mistakes, every one
-/// found.
+/// the title line when the schematic has none (the file's name). A schematic with no
+/// analysis ([`has_analysis`]) gets [`DEFAULT_TRANSIENT`] as its command line. On
+/// mistakes, every one found.
 pub fn generate(
     schematic: &Schematic,
     catalog: &Catalog,
     fallback_title: &str,
 ) -> Result<Generated, Vec<Problem>> {
+    generate_with_command(schematic, catalog, fallback_title, None)
+}
+
+/// The netlist of `schematic` as [`generate`] writes it, with `command` (when given) in
+/// place of its command line, for one run: the schematic keeps its own. The line is
+/// still [`LineSource::Command`], so errors on it point at the analysis.
+pub fn generate_with_command(
+    schematic: &Schematic,
+    catalog: &Catalog,
+    fallback_title: &str,
+    command: Option<&str>,
+) -> Result<Generated, Vec<Problem>> {
+    let command = match command {
+        Some(given) => given,
+        None if has_analysis(schematic) => schematic.command.as_str(),
+        None => DEFAULT_TRANSIENT,
+    };
     let mut errors = Vec::new();
 
     // Names.
     let mut seen: HashMap<String, &str> = HashMap::new();
+    let mut netlist_names: HashMap<String, (&str, String)> = HashMap::new();
     for part in &schematic.parts {
         if !valid_part_name(&part.name) {
             errors.push(Problem::at(part.id, invalid_name_message(&part.name)));
             continue;
         }
-        if let Some(message) = letter_problem(&part.name, &part.kind) {
-            errors.push(Problem::at(part.id, message));
-        }
         if let Some(first) = seen.insert(part.name.to_ascii_lowercase(), &part.name) {
             errors.push(Problem::at(part.id, same_name_message(&part.name, first)));
+            continue;
+        }
+        let netlist = part.netlist_name();
+        match netlist_names.get(&netlist.to_ascii_lowercase()) {
+            Some((first, first_netlist)) => errors.push(Problem::at(
+                part.id,
+                same_netlist_name_message(first, &part.name, first_netlist),
+            )),
+            None => {
+                netlist_names.insert(netlist.to_ascii_lowercase(), (&part.name, netlist));
+            }
         }
     }
 
@@ -151,13 +231,13 @@ pub fn generate(
             message: "the title is one line".into(),
         });
     }
-    if !one_line(&schematic.command) {
+    if !one_line(command) {
         errors.push(Problem {
             item: None,
             message: "the simulation command is one line".into(),
         });
     }
-    if schematic.command.trim_start().starts_with('+') {
+    if command.trim_start().starts_with('+') {
         errors.push(Problem {
             item: None,
             message:
@@ -210,7 +290,7 @@ pub fn generate(
         let Some((id, part_pins)) = pins.iter().find(|(id, _)| *id == part.id) else {
             continue;
         };
-        let mut line = part.name.clone();
+        let mut line = part.netlist_name();
         for k in 0..part_pins.len() {
             let net = connectivity
                 .pin_net((*id, k))
@@ -263,8 +343,8 @@ pub fn generate(
     for (i, d) in schematic.directives.iter().enumerate() {
         push(d, LineSource::Directive(i), &mut text);
     }
-    if !schematic.command.trim().is_empty() {
-        push(schematic.command.trim(), LineSource::Command, &mut text);
+    if !command.trim().is_empty() {
+        push(command.trim(), LineSource::Command, &mut text);
     }
     push(".end", LineSource::End, &mut text);
 
@@ -389,7 +469,8 @@ impl fmt::Display for SchematicError {
                         write!(f, "directive {} (`{line}`): {message}", i + 1)
                     }
                     (Some(LineSource::Command), _) => {
-                        write!(f, "the simulation command: {message}")
+                        let line = generated.text.lines().nth(error.line - 1).unwrap_or("");
+                        write!(f, "{}: {message}", analysis_named(line))
                     }
                     _ if error.line > 0 => {
                         write!(f, "line {} of the netlist: {message}", error.line)

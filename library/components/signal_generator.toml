@@ -1,0 +1,88 @@
+# Signal generator: a bench function generator's output, a sine, a square or a
+# triangle between `+` and `−`.
+#
+# Wire `+` to the circuit's input and `−` to its ground, as a BNC lead's centre and
+# shield. `−` is not tied to ground: it goes where it is wired.
+#
+# Its parameters are what a real generator is set to. `amplitude` is peak to peak, as
+# bench generators show it; `duty` is the percentage of a square's period it is high,
+# and `symmetry` the percentage of a triangle's period it rises (100 is a rising ramp).
+# In `.op` and `.dc` the output is `offset`; in `.ac` it is a sine of `amplitude/2`
+# peak, at phase 0, so a Bode plot reads in real volts.
+#
+# Ideal by default: `rout = 0`. A real generator has 50 Ω (`rout = 50`): a 50 Ω load
+# then gets half the amplitude shown.
+#
+# `output` is the OUTPUT key: 0 opens the output (a relay of 1 TΩ), 1 closes it. The
+# closed relay is `rout`, or 1 µΩ when `rout` is 0, so a 1 kΩ load gets the wave to a
+# part in 10⁹.
+#
+# A schematic editor's front panel changes the generator while the circuit runs, as a
+# real one's knob does: the frequency and the shape change with the phase going on,
+# the amplitude and the offset at once. That is the generator itself, not a live
+# parameter; `output` is the only live one.
+#
+# The simulation ignores `[instrument]`: it is how a schematic editor knows which part
+# its panel drives and which parameter OUTPUT flips.
+#
+#   X2 in 0 signal_generator shape=square frequency=1k amplitude=2 offset=0 duty=50
+
+format = 1
+
+[component]
+name = "signal_generator"
+description = "Signal generator: a sine, square or triangle between + and −"
+title = "Signal generator"
+category = "Instruments"
+prefix = "Gen"
+pins = ["p", "n"]
+nodes = ["s"]
+
+[parameters]
+shape = { type = "text", default = "sine", description = "The waveform: sine, square or triangle" }
+frequency = { default = "1k", unit = "Hz", min = 1e-3, max = 10e6, description = "The frequency" }
+amplitude = { default = 1, unit = "Vpp", min = 0, max = 20, description = "Peak to peak" }
+offset = { default = 0, unit = "V", min = -10, max = 10, description = "The middle of the wave" }
+duty = { default = 50, unit = "%", min = 1, max = 99, description = "Square: the part of the period it is high" }
+symmetry = { default = 50, unit = "%", min = 0, max = 100, description = "Triangle: the part of the period it rises" }
+rise = { default = "10n", unit = "s", min = 0, max = 1e-3, description = "Square: the time each edge takes" }
+rout = { default = 0, unit = "ohm", min = 0, description = "Output resistance; 0 is ideal" }
+output = { default = 1, min = 0, max = 1, live = true, control = "toggle", description = "OUTPUT: 1 on, 0 off (the lead is open)" }
+
+[[generator]]
+name = "out"
+between = ["s", "n"]
+shape = "shape"
+frequency = "frequency"
+amplitude = "amplitude"
+offset = "offset"
+duty = "duty / 100"
+symmetry = "symmetry / 100"
+rise = "rise"
+
+# OUTPUT: a relay in series, closed through the output resistance.
+[[switch]]
+name = "relay"
+between = ["s", "p"]
+closed = "output"
+ron = "max(rout, 1u)"
+
+[instrument]
+kind = "generator"
+source = "out"
+output = "output"
+display = [[0.5, 0.5], [8.5, 4.5]]
+
+# A box with a display; `+` and `−` on the right.
+[symbol]
+pins = [{ name = "p", at = [11, 1] }, { name = "n", at = [11, 4] }]
+lines = [
+  [[0, 0], [10, 0], [10, 5], [0, 5], [0, 0]],
+  [[10, 1], [11, 1]],
+  [[10, 4], [11, 4]],
+]
+texts = [
+  { at = [9.6, 1.35], text = "+", align = "right" },
+  { at = [9.6, 4.35], text = "−", align = "right" },
+]
+name = { at = [5, -0.7], align = "center" }

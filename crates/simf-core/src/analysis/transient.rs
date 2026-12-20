@@ -6,6 +6,7 @@
 //! uses Backward Euler, which stops the trapezoidal rule from ringing after a corner.
 
 use super::{Driven, MAX_SETTLING_ROUNDS, Point, Simulator, WatchCrossing, load_context, sample};
+use crate::waveform::FunctionSettings;
 use crate::{
     AnalysisKind, Dataset, Event, Integration, IntegrationMethod, Iteration, Mode, Signal,
     SignalKind, SimError, Solution,
@@ -267,7 +268,8 @@ impl Simulator {
 
     /// Begins a transient analysis to be run in pieces with [`Simulator::advance`]:
     /// computes the initial operating point (or applies the initial conditions with
-    /// `uic`), whose point is the first that [`TransientRun::take_points`] gives.
+    /// `uic`, or for a circuit with no operating point), whose point is the first that
+    /// [`TransientRun::take_points`] gives.
     ///
     /// With [`Transient::open_ended`] the run has no end: `tstop` only sets its scale.
     /// Running any other analysis on this simulator ends the run.
@@ -407,6 +409,70 @@ impl Simulator {
         independent.append_waveform(run.t, points).map_err(fail)
     }
 
+    /// Sets the function generator of the independent source `source` (named in any
+    /// case) to `settings` at the run's time, as turning a real generator's knob would
+    /// (see [`Function::retune`](crate::waveform::Function::retune)): what is already
+    /// simulated does not change, the cycle goes on from where it was, the change is
+    /// logged as an event ("`V1` = `sine 2 kHz 2 Vpp offset 0 V`"), and the next step
+    /// is short and starts again with Backward Euler, as after any corner. The run's
+    /// largest step is taken again from the devices' limits (see
+    /// [`Device::max_step`](crate::Device::max_step)), so a new sine's period sets
+    /// it. Settings equal to those in force change nothing.
+    pub fn retune(
+        &mut self,
+        run: &mut TransientRun,
+        source: &str,
+        settings: &FunctionSettings,
+    ) -> Result<(), SimError> {
+        let fail = |reason: String| SimError::LiveInput {
+            what: source.to_string(),
+            reason,
+        };
+        self.check_live(run).map_err(fail)?;
+        let device = self
+            .circuit
+            .devices_mut()
+            .iter_mut()
+            .find(|d| d.name().eq_ignore_ascii_case(source))
+            .ok_or_else(|| fail("there is no device of that name".into()))?;
+        let name = device.name().to_string();
+        let independent = device
+            .as_source_mut()
+            .ok_or_else(|| fail("it is not an independent source".into()))?;
+        if !independent.retune(run.t, settings).map_err(fail)? {
+            return Ok(());
+        }
+        let t = run.t;
+        self.log_event(
+            Event {
+                time: t,
+                sweep: None,
+                what: format!("{name} = {settings}"),
+            },
+            false,
+        );
+        self.stats.events += 1;
+        if let Some(fresh) = self.fresh_events.as_mut() {
+            run.events.append(fresh);
+        }
+        run.tmax = self.largest_step(&run.spec);
+        // The source may have jumped: the next step is short, as after a corner.
+        let gap = self.next_breakpoint(t, &run.spec, run.hmin) - t;
+        run.h = run.h.min(AFTER_BREAKPOINT * run.steps[0].min(gap));
+        run.order = 1;
+        Ok(())
+    }
+
+    /// The largest step of a transient `spec`: its own (`tmax`, or SPICE's default),
+    /// or a device's limit if one is smaller (see [`Device::max_step`](crate::Device::max_step)).
+    fn largest_step(&self, spec: &Transient) -> f64 {
+        self.circuit
+            .devices()
+            .iter()
+            .filter_map(|d| d.max_step())
+            .fold(spec.max_step(), f64::min)
+    }
+
     /// Whether `run` can still be changed: not finished, and the simulator's analysis.
     fn check_live(&self, run: &TransientRun) -> Result<(), String> {
         if run.finished {
@@ -416,6 +482,23 @@ impl Simulator {
         } else {
             Ok(())
         }
+    }
+
+    /// The operating point a transient starts from, at `point`, into `x`: the states and
+    /// subsystems start again, and the rules and subsystems settle on the solution.
+    /// With `stream`, the events logged are also kept for the run.
+    fn initial_operating_point(
+        &mut self,
+        x: &mut [f64],
+        point: &Point<'_>,
+        stream: bool,
+    ) -> Result<(), SimError> {
+        self.start_analysis()?;
+        if stream {
+            self.fresh_events = Some(Vec::new());
+        }
+        self.solve_dc(x, point, "transient initial operating point")?;
+        self.settle(x, point, "transient initial operating point")
     }
 
     /// The start of a transient: the initial point, and the loop's state before its
@@ -431,10 +514,6 @@ impl Simulator {
             self.require_dc_path()?;
         }
         let forced = self.forced_rows(&spec.initial_voltages)?;
-        let tmax = spec.max_step();
-        // Below this, steps are no longer meaningful (SPICE uses 1e-11·tmax); the
-        // second term keeps `t + h` distinguishable from `t` in double precision.
-        let hmin = (1e-11 * tmax).max(1e-14 * spec.tstop);
         let method = self.options.method;
         let event_tolerance = EVENT_TOLERANCE * spec.tstop;
         // Each subsystem's watches are read within its time resolution, if finer.
@@ -449,14 +528,6 @@ impl Simulator {
             })
             .collect();
         let finest = tolerances.iter().copied().fold(event_tolerance, f64::min);
-        if spec.uic {
-            self.reset_analysis();
-        } else {
-            self.start_analysis()?;
-        }
-        if stream {
-            self.fresh_events = Some(Vec::new());
-        }
 
         let mut points = self.empty_dataset(
             AnalysisKind::Transient,
@@ -464,13 +535,42 @@ impl Simulator {
         );
         let mut x = vec![0.0; self.system.size];
 
-        // The initial point.
+        // The initial point: the operating point, unless `uic` skips it or the circuit
+        // has none (an oscillator), when the run starts from power-on as `uic` does.
+        let mut power_on = spec.uic;
+        if !spec.uic {
+            let operating_point = Point {
+                mode: Mode::TransientOp { uic: false },
+                forced: &forced,
+                ..Point::DC
+            };
+            match self.initial_operating_point(&mut x, &operating_point, stream) {
+                Ok(()) => {
+                    if spec.tstart <= 0.0 {
+                        self.record_time(&x, 0.0, &operating_point, &mut points);
+                    }
+                }
+                Err(error) => {
+                    let cause = error.no_operating_point().ok_or(error)?;
+                    self.warn(format!(
+                        "the circuit has no operating point ({cause}), so the transient starts from power-on: every node at 0 V and every inductor at 0 A, except the `.ic` and `ic=` values given, and the states and digital parts at their start"
+                    ));
+                    power_on = true;
+                }
+            }
+        }
         let initial = Point {
-            mode: Mode::TransientOp { uic: spec.uic },
+            mode: Mode::TransientOp { uic: power_on },
             forced: &forced,
             ..Point::DC
         };
-        if spec.uic {
+        if power_on {
+            // Whatever a failed operating point left is forgotten.
+            self.reset_analysis();
+            if stream {
+                self.fresh_events = Some(Vec::new());
+            }
+            x.fill(0.0);
             // Device `ic=` values apply only here, as in SPICE3.
             for &(row, volts) in &forced {
                 x[row] = volts;
@@ -481,15 +581,9 @@ impl Simulator {
             // With no operating point, the subsystems start from what their watches
             // read there.
             self.start_subsystems(&x)?;
-        } else {
-            self.solve_dc(&mut x, &initial, "transient initial operating point")?;
-            self.settle(&mut x, &initial, "transient initial operating point")?;
-            if spec.tstart <= 0.0 {
-                self.record_time(&x, 0.0, &initial, &mut points);
-            }
         }
         self.accept(&x, &initial);
-        if spec.uic && spec.tstart <= 0.0 {
+        if power_on && spec.tstart <= 0.0 {
             // Not a solved point: the initial-condition vector, with capacitors at rest.
             let start = Point {
                 mode: Mode::Transient,
@@ -498,6 +592,12 @@ impl Simulator {
             self.record_time(&x, 0.0, &start, &mut points);
         }
 
+        // Taken once the initial point has restored every source's waveform (an earlier
+        // run may have retuned a generator), so a device's limit is the built one.
+        let tmax = self.largest_step(spec);
+        // Below this, steps are no longer meaningful (SPICE uses 1e-11·tmax); the
+        // second term keeps `t + h` distinguishable from `t` in double precision.
+        let hmin = (1e-11 * tmax).max(1e-14 * spec.tstop);
         let t = 0.0;
         let first_gap = self.next_breakpoint(t, spec, hmin) - t;
         let h = if spec.fixed_step {
@@ -928,9 +1028,7 @@ impl Simulator {
             driven = driven.max(self.apply_changes(k));
         }
         for warning in given {
-            if !self.warnings.contains(&warning) {
-                self.warnings.push(warning);
-            }
+            self.warn(warning);
         }
         for (time, what) in events {
             let event = Event {

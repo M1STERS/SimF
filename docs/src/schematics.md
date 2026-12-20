@@ -1,7 +1,8 @@
 # Schematics
 
 A schematic is a `.simf` file: parts, wires, junctions, net labels and grounds on a
-grid, and the simulation to run. SimF simulates it by writing its **netlist**, the same
+grid, and the simulation to run, if any (without one it runs the default transient,
+`.tran 0 1`). SimF simulates it by writing its **netlist**, the same
 text you could write by hand, and reading that as it reads any netlist. So a schematic
 and its exported netlist give the same results, when the netlist is run from the
 schematic's folder with the same `--lib` folders.
@@ -19,17 +20,41 @@ with the same options (`--lib`, `--arduino-cli`, ...). Examples are in
 
 ## The window
 
-`simf-gui` opens a schematic, or an empty sheet without one. The parts list on the
-left shows the SPICE elements and every component the schematic's folder can use (see
-[Where SimF looks](components.md#where-simf-looks)). The middle shows the schematic,
-with the tools above it; the right pane shows what is selected; the bottom pane shows
-the netlist, or the mistakes that stop it (those parts are drawn in red), and the
-problems of the last run.
+`simf-gui` opens a schematic, or without one the **start page**: New circuit, Open…, the
+last 8 files opened or saved (kept in `%APPDATA%\SimF\recent.toml` on Windows,
+`~/.config/SimF/recent.toml` elsewhere, never in a schematic), and the built-in examples,
+each opened as a copy saved in a folder you choose (**File → Start page** shows it
+again; see [The window](gui.md#start-here)). The **toolbar** across the
+top holds the tools on the left and, on the right, **Play**: a schematic needs no
+simulation command to run (see [Running simulations](gui-running.md)). The **parts
+list** on the left shows every part that can be placed, each with its symbol, in categories: Basic, Lights and switches, Semiconductors, Power (the
+sources and the ground), Sensors, Integrated circuits, Logic ICs, Instruments (the [meters](gui-instruments.md)), Boards and chips,
+then any category a component file names that SimF does not know, Other parts
+(components that name none), and last the SPICE elements a first circuit does not need
+(B, E, G, F, H, S, W). Logic ICs and the SPICE elements start closed; a click on a
+category opens or closes it. A component is listed by its `title` and put in its
+`category` (see [`[component]`](components.md#component)); every component the
+schematic's folder can use is there (see
+[Where SimF looks](components.md#where-simf-looks)). **Search parts** keeps the parts
+whose name, letter, description or category has a word starting with what is typed
+(`led` finds the Red LED, not the controlled sources; `595` finds the 74HC595), in
+every category, closed ones too.
+
+The middle shows the schematic. The right pane shows what is selected. The **drawer**
+below the sheet has a tab at a time: **Messages** (the mistakes that stop the netlist,
+whose parts are drawn in red, its warnings, and the problems of the last run, with
+their count beside the tab), **Serial monitor** (a pane for each chip on the schematic,
+see [Live runs](gui-live.md#serial-monitor)), **Graphs** (the waveform viewer, once there
+are waveforms) and **Netlist** (what a run reads). It starts folded down to its row of tabs when
+the schematic has no messages; a click on a tab opens it there, a click on the tab
+shown folds it again. It opens on Graphs when a run gives results, on Messages when
+one fails, and on Serial when a live run starts with a board's USB-serial line. The status line and the tool's hint are beside the tabs.
 
 The menus open, save and export (**File → Export netlist**), edit (**Edit**), run
-(**Simulate**, or F5: see [Running simulations](gui-running.md)), and fit
+(**Simulate**: Play with F5, Run for…, Advanced analysis…; see
+[Running simulations](gui-running.md)), and fit
 the sheet in the window (**View**, or F). **File → Open waveforms…** shows a `.raw` file
-below the schematic (see [Waveforms](waveforms.md)); one-letter keys then act on
+in the Graphs tab (see [Waveforms](waveforms.md)); one-letter keys then act on
 what the pointer is over. **File → Open…** also opens a netlist, as text. Closing the
 window, opening another file or starting a new one with unsaved changes asks first.
 
@@ -45,9 +70,10 @@ a drag is one step, however far it goes.
 | Wire | W | Click where it starts, then at each corner. Between clicks it runs horizontally, then vertically (Space flips that). A click on something that connects (a pin, a wire, a label, a ground, a junction) ends it there; so do a double click and Esc. A right click takes back its last segment. |
 | Label | L | Click where it goes and type the net's name; Enter places it. |
 | Ground, Junction | G, J | Click where it goes. A junction joins wires that cross there. |
-| Rotate, Mirror | R, M | One part turns a quarter turn clockwise, or mirrors left to right, about its position; several items about the middle of the selection. Four turns give the items back where they were. |
-| Delete | Del, Backspace | Removes the selection. The wires of a deleted part stay. |
-| Cut, Copy, Paste | Ctrl+X, Ctrl+C, Ctrl+V | The clipboard holds the items as a `.simf` file's text, so they paste into another window too. Paste puts their top left corner at the pointer (from the menu: where the pointer last was on the sheet), selected; a part whose name is taken gets the next free one (`R1` → `R2`, `XPOT` → `XPOT1`). Title, command and directives are not copied. |
+| Probe | P | A click on a wire places a voltage probe, on the end of a pin a current probe; they show their values after a run (see [Probes](gui-running.md#probes)). |
+| Rotate, Mirror | R, M | One part turns a quarter turn clockwise, or mirrors left to right, about its position; several items about the middle of the selection. Four turns give the items back where they were. A voltage probe alone turns its tag. A probe on the pin of a part turned alone stays where it was, as a label does. |
+| Delete | Del, Backspace | Removes the selection. The wires of a deleted part stay; its current probes go with it. |
+| Cut, Copy, Paste | Ctrl+X, Ctrl+C, Ctrl+V | The clipboard holds the items as a `.simf` file's text, so they paste into another window too. Paste puts their top left corner at the pointer (from the menu: where the pointer last was on the sheet), selected; a part whose name is taken gets the next free one (`R1` → `R2`, `XPOT` → `XPOT1`). Title, command and directives are not copied; a part's current probes go with it, and a current probe alone is not copied. |
 | Select all | Ctrl+A | |
 | Pan, zoom | middle drag, right drag (with Select), or Space and drag; the wheel | |
 
@@ -74,15 +100,17 @@ one, overlapping it, joins it into one wire, unless that would leave another wir
 end, which ended on one of them, only crossing the joined wire. Joining never changes
 what is connected.
 
-**The right pane** shows the sheet's title, simulation command and directives when
-nothing is selected; for one part, its name, turn, and value (an element's: the rest
+**The right pane** shows what is selected; with nothing selected it says so, and that
+the circuit's own values, its title and directives, are in **File → Circuit
+properties…** (its simulation command, if it has one, is in **Simulate → Advanced
+analysis…**). For one part it shows its name, turn, and value (an element's: the rest
 of its netlist line) or parameters (a component's: each with its default greyed, its
 unit, its range, whether it is live, and its description on hover). A field's change
 is made when the field is left (Enter, Tab, or a click elsewhere). Names are checked as
 the netlist checks them; parameters too, **with the netlist's own messages**, as you
 type: a value out of range, a formula that cannot be evaluated (it may use the
 directives' `.param` lines, also those of the files they include), a missing text. The message is shown under the field, in
-the netlist pane, and the part is drawn in red. An element's value is checked when the
+Messages, and the part is drawn in red. An element's value is checked when the
 netlist is read.
 
 A new element starts with a value it runs with (R `1k`, C `1u`, L `1m`, V `5`, I `1m`,
@@ -119,7 +147,7 @@ A transistor is drawn as an NPN or N-channel MOSFET unless one of the schematic'
 directives defines its model (the first word of its value) as `PNP` or `PMOS`
 (`.model QP PNP(...)`); a model from an included file is not looked into. Only the
 drawing changes: the pins are the same. `examples/schematics/symbols.simf` shows every
-symbol SimF ships.
+element's symbol and a sample of the components'.
 
 ## The file
 
@@ -128,7 +156,7 @@ format = 1
 title = "LED on D9"                  # optional: the netlist's title line
 
 [simulation]
-command = ".tran 0 2"                # the analysis, as in a netlist
+command = ".tran 0 2"                # optional: the analysis, as in a netlist
 directives = [                       # other lines, written after the parts
     ".model red D(Is=1e-19 N=1.8)",
 ]
@@ -160,6 +188,14 @@ at = [3, 3]
 
 [[ground]]
 at = [12, 10]
+
+[[probe]]                            # a voltage probe: the net at its point
+at = [12, 6]
+rotation = 90                        # its tag's side: 0 above, 90 right, 180 below, 270 left
+
+[[probe]]                            # a current probe: the current at a part's pin
+part = "R1"
+pin = "p"
 ```
 
 - **Elements** are the SPICE elements with a fixed number of nodes, by their letter:
@@ -167,15 +203,71 @@ at = [12, 10]
   controlling `cp`, `cn`), `F`, `H`, `S` (like `E`), `W`, `Q` (`c`, `b`, `e`) and `M`
   (`d`, `g`, `s`, `b`); the others have `p` and `n`. `value` is the rest of the
   element's line, written as in a netlist (`PULSE(0 5 0 1n 1n 1m 2m)`, `QN`, `Vsense
-  10`). A part's name starts with its element's letter.
+  10`).
 - **Components** are component files (see [Writing components](components.md)), found
-  as a netlist in the schematic's folder finds them. A part's name starts with `X`.
+  as a netlist in the schematic's folder finds them.
   `parameters` gives the values that differ from the defaults, as text or numbers; text
   parameters (a firmware's file) are quoted in the netlist.
+- **Names** are what the window shows: letters, digits and `_`, starting with a letter,
+  each part's its own in any case. A new part gets its component's `prefix` and the
+  first free number (`LED1`, `Uno1`, `Scope1`; see [`[component]`](components.md#component)),
+  an element its letter (`R1`). The netlist line puts SPICE's letter in front only when
+  the name does not start with it already, in any case: `LED1` is written `XLED1`, a
+  resistor named `Load` is `RLoad`, while `R1` and an older file's `XUNO` are written as
+  they are. A run names parts that way (`I(XLED1:a)`); the window shows the sheet's
+  names (`I(LED1:a)`). Two names that would be written the same (a component `R1` and a
+  component `XR1`) are refused: rename one.
 - **Directives** are lines written into the netlist as they are: `.model`, `.param`,
   `.include`, `.step`, `.options`, `.ic`, couplings (`K`), `POLY` sources, comments.
 - **Paths** in parameters and directives are relative to the schematic's folder, as in
   a netlist in that folder.
+- **Probes** (see [Probes](gui-running.md#probes)) are for the window: they do not change
+  the netlist, and `simf run` and `simf netlist` ignore them. A voltage probe has `at`
+  and, if not 0, `rotation`; a current probe has `part` and `pin` (a pin's name: see
+  [Symbols](#symbols), or the component's file), and turns with its part. A probe on a
+  part the file does not have is refused.
+
+### A part's settings
+
+An instrument's panel is set on the part, in `settings`: how an
+[oscilloscope](gui-instruments.md#oscilloscope) was left, for example.
+
+```toml
+[[part]]
+name = "X1"
+component = "oscilloscope"
+at = [14, -1]
+settings = { "a.scale" = "0.5", time = "0.0005", "trigger.level" = "2.5", measure = "freq:a,duty:a" }
+```
+
+Settings are for the window, as probes are: they are not in the netlist, so they do not
+change a run, and `simf run` and `simf netlist` ignore them. Each is text. Only those
+that differ from their defaults are written. A setting the window does not understand
+is put back to its default, with a warning in the Messages tab; the file still opens.
+
+An oscilloscope's settings:
+
+| Key | Values | Default |
+| --- | --- | --- |
+| `a.on` … `d.on` | `true`, `false` | on when the channel's pin has a wire (`A` when none has) |
+| `a.scale` … | volts per division, `0.001` to `100` (the knob steps 1-2-5) | `1` |
+| `a.position` … | divisions, −4 to 4 | `0` |
+| `a.coupling` … | `dc`, `ac`, `gnd` | `dc` |
+| `a.invert` … | `true`, `false` | `false` |
+| `selected` | `a` … `d` | the first channel that is on |
+| `time` | seconds per division, `1e-6` to `10` (the knob steps 1-2-5) | `0.001` |
+| `delay` | seconds, up to 50 divisions either way | `0` |
+| `trigger.source` | `a` … `d` | the first channel that is on |
+| `trigger.slope` | `rising`, `falling` | `rising` |
+| `trigger.level` | volts | `0` |
+| `trigger.mode` | `auto`, `normal`, `single` | `auto` |
+| `measure` | `kind:channel`, comma-separated, up to 5; kinds `freq`, `period`, `duty`, `max`, `min`, `vpp`, `mean`, `rms` | none |
+| `cursor.mode` | `off`, `time`, `voltage` | `off` |
+| `cursor.source` | `a` … `d` | `a` |
+| `cursor.a`, `cursor.b` | seconds from the screen's centre, or volts | `0` |
+
+A change of settings marks the schematic as changed but is no step of Undo; Undo and
+Redo keep the settings as they are.
 
 Unknown keys, a missing `format` or a newer one are refused, with the line. SimF writes
 keys and items in a fixed order, so a file it wrote reads and writes back to the same
@@ -204,8 +296,8 @@ name.
 
 **Mistakes** stop the netlist, each naming the part, label or directive: two
 different labels on one net, a label on a grounded net, two parts whose names differ
-only in case, a name that does not start with its element's letter (`X` for a
-component), a component that cannot be found, a value, directive, title or command of
+only in case, two parts that would have the same netlist name (two components named
+`R1` and `XR1`), a component that cannot be found, a value, directive, title or command of
 more than one line, a directive or command starting with `+` (which would continue the
 line before it), a coordinate beyond ±1,000,000. **Warnings** do not
 stop it: a pin connected to nothing, a wire end touching nothing, a label or ground off
@@ -217,4 +309,13 @@ every wire and pin.
 names files (a firmware, an `.include`) as the schematic does, relative to the
 schematic's folder: export it there, or the window warns which paths it would not
 find. An error the netlist reader finds in the schematic's netlist names the part,
-directive or command of that line (`part R1: ...`).
+directive or analysis of that line (`part R1: ...`).
+
+**No analysis.** A schematic with no command and no directive that is an analysis
+(`.op`, `.dc`, `.ac`, `.tran`, in any case) gets the default transient, `.tran 0 1`,
+as its command line: in the window's Netlist tab, in the exported netlist, and in
+`simf run`. `simf run` and `simf netlist` say so on stderr
+(`note: x.simf has no simulation command: ran .tran 0 1 (the default)`). A netlist
+file (`.cir`) is not changed: without an analysis it is still an error. An analysis
+in a file that a directive includes (`.include sim.cir`) is not counted: the default
+is added beside it, and Play refuses the two; write the analysis as the command.

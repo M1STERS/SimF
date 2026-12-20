@@ -149,13 +149,23 @@ pub enum PartKind {
     Component(String),
 }
 
+impl PartKind {
+    /// The letter its netlist line starts with: its element's, `X` for a component.
+    pub fn letter(&self) -> char {
+        match self {
+            PartKind::Element(e) => e.letter(),
+            PartKind::Component(_) => 'X',
+        }
+    }
+}
+
 /// A part on the sheet.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Part {
     /// Its identity while the schematic is open.
     pub id: ItemId,
-    /// Its name in the netlist (`R1`, `X1`): it starts with its element's letter, or
-    /// `X` for a component.
+    /// Its name, as the window shows it and the file stores it (`R1`, `LED1`, `Uno1`).
+    /// Its netlist line may put a letter in front: see [`Part::netlist_name`].
     pub name: String,
     /// What it is.
     pub kind: PartKind,
@@ -171,11 +181,28 @@ pub struct Part {
     /// A component's parameters, as written; the others keep their defaults. Empty for
     /// an element.
     pub parameters: BTreeMap<String, String>,
+    /// How its knobs are set (an instrument's), as a schematic editor writes them. They
+    /// are saved with the schematic but are never part of its netlist, so changing one
+    /// changes nothing the simulation reads; this crate keeps them without reading them.
+    pub settings: BTreeMap<String, String>,
 }
 
 impl Part {
-    /// A part with no rotation, no mirror, no value and no parameters; its id is given
-    /// when it is added to a schematic.
+    /// Its name in the netlist: [`name`](Self::name) with SPICE's letter in front (its
+    /// element's letter, `X` for a component) when it does not start with that letter
+    /// already, in any case: `LED1` is `XLED1`, while `R1`, an old file's `XUNO` and
+    /// `xled` stay as they are. A run's results name the part this way (`I(XLED1:a)`).
+    pub fn netlist_name(&self) -> String {
+        let letter = self.kind.letter();
+        if self.name.starts_with([letter, letter.to_ascii_lowercase()]) {
+            self.name.clone()
+        } else {
+            format!("{letter}{}", self.name)
+        }
+    }
+
+    /// A part with no rotation, no mirror, no value, no parameters and no settings; its
+    /// id is given when it is added to a schematic.
     pub fn new(name: impl Into<String>, kind: PartKind, at: Point) -> Self {
         Self {
             id: ItemId(0),
@@ -186,6 +213,7 @@ impl Part {
             mirror: false,
             value: String::new(),
             parameters: BTreeMap::new(),
+            settings: BTreeMap::new(),
         }
     }
 
@@ -251,6 +279,38 @@ pub struct Ground {
     pub at: Point,
 }
 
+/// What a probe reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProbeKind {
+    /// The voltage of the net at its point: a wire's end or inside, a pin's end, a
+    /// label, a junction or a ground there. It connects nothing: dropped where two wires
+    /// cross, it does not join them.
+    Voltage {
+        /// Where its tip is.
+        at: Point,
+        /// Which way its tag points from the tip: up as drawn, turned clockwise.
+        rotation: Rotation,
+    },
+    /// The current of a part's pin, drawn at the pin's end. It moves, turns and goes
+    /// with its part.
+    Current {
+        /// The part.
+        part: ItemId,
+        /// The pin's name in the part's symbol.
+        pin: String,
+    },
+}
+
+/// A probe: shows on the sheet what the circuit does at a net or a pin. It is not in
+/// the netlist.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Probe {
+    /// Its identity while the schematic is open.
+    pub id: ItemId,
+    /// What it reads.
+    pub kind: ProbeKind,
+}
+
 /// A schematic: what is on the sheet, and the simulation to run. Two schematics are
 /// equal when they hold the same items with the same ids, whatever ids they would give
 /// next.
@@ -273,6 +333,8 @@ pub struct Schematic {
     pub labels: Vec<Label>,
     /// The ground symbols.
     pub grounds: Vec<Ground>,
+    /// The probes.
+    pub probes: Vec<Probe>,
     /// The last id given: the next added item gets the one after it.
     next_id: u64,
 }
@@ -288,6 +350,7 @@ impl PartialEq for Schematic {
             && self.junctions == other.junctions
             && self.labels == other.labels
             && self.grounds == other.grounds
+            && self.probes == other.probes
     }
 }
 
@@ -304,6 +367,8 @@ pub enum Item<'a> {
     Label(&'a Label),
     /// A ground symbol.
     Ground(&'a Ground),
+    /// A probe.
+    Probe(&'a Probe),
 }
 
 impl Schematic {
@@ -367,6 +432,30 @@ impl Schematic {
         id
     }
 
+    /// Adds a voltage probe with its tip at `at`, its tag turned by `rotation`, and
+    /// returns its id.
+    pub fn add_voltage_probe(&mut self, at: Point, rotation: Rotation) -> ItemId {
+        let id = self.take_id();
+        self.probes.push(Probe {
+            id,
+            kind: ProbeKind::Voltage { at, rotation },
+        });
+        id
+    }
+
+    /// Adds a current probe on the pin `pin` of the part `part` and returns its id.
+    pub fn add_current_probe(&mut self, part: ItemId, pin: impl Into<String>) -> ItemId {
+        let id = self.take_id();
+        self.probes.push(Probe {
+            id,
+            kind: ProbeKind::Current {
+                part,
+                pin: pin.into(),
+            },
+        });
+        id
+    }
+
     /// The item `id`, if the schematic has it.
     pub fn item(&self, id: ItemId) -> Option<Item<'_>> {
         if let Some(p) = self.parts.iter().find(|p| p.id == id) {
@@ -381,7 +470,10 @@ impl Schematic {
         if let Some(l) = self.labels.iter().find(|l| l.id == id) {
             return Some(Item::Label(l));
         }
-        self.grounds.iter().find(|g| g.id == id).map(Item::Ground)
+        if let Some(g) = self.grounds.iter().find(|g| g.id == id) {
+            return Some(Item::Ground(g));
+        }
+        self.probes.iter().find(|p| p.id == id).map(Item::Probe)
     }
 
     /// Whether the schematic has the item `id`.
@@ -392,6 +484,16 @@ impl Schematic {
     /// The part `id`, if it is one.
     pub fn part(&self, id: ItemId) -> Option<&Part> {
         self.parts.iter().find(|p| p.id == id)
+    }
+
+    /// The probe `id`, if it is one.
+    pub fn probe(&self, id: ItemId) -> Option<&Probe> {
+        self.probes.iter().find(|p| p.id == id)
+    }
+
+    /// The probe `id`, to change it.
+    pub fn probe_mut(&mut self, id: ItemId) -> Option<&mut Probe> {
+        self.probes.iter_mut().find(|p| p.id == id)
     }
 
     /// The part `id`, to change it.
@@ -406,7 +508,8 @@ impl Schematic {
             .find(|p| p.name.eq_ignore_ascii_case(name))
     }
 
-    /// Removes the item `id`; whether there was one.
+    /// Removes the item `id`; whether there was one. A part takes its current probes
+    /// with it.
     pub fn remove(&mut self, id: ItemId) -> bool {
         let before = self.len();
         self.parts.retain(|p| p.id != id);
@@ -414,6 +517,9 @@ impl Schematic {
         self.junctions.retain(|j| j.id != id);
         self.labels.retain(|l| l.id != id);
         self.grounds.retain(|g| g.id != id);
+        self.probes.retain(|p| {
+            p.id != id && !matches!(p.kind, ProbeKind::Current { part, .. } if part == id)
+        });
         self.len() != before
     }
 
@@ -424,6 +530,7 @@ impl Schematic {
             + self.junctions.len()
             + self.labels.len()
             + self.grounds.len()
+            + self.probes.len()
     }
 
     /// Whether the sheet is empty.
@@ -431,12 +538,23 @@ impl Schematic {
         self.len() == 0
     }
 
-    /// The first free name `<prefix><n>` (n from 1), no part's name in any case: `R3`
-    /// after `R1` and `R2`.
-    pub fn free_name(&self, prefix: &str) -> String {
+    /// Whether a new part of the kind `kind` named `name` would clash: another part has
+    /// that name in any case, or the same [netlist name](Part::netlist_name).
+    pub fn name_taken(&self, name: &str, kind: &PartKind) -> bool {
+        let netlist = Part::new(name, kind.clone(), Point::new(0, 0)).netlist_name();
+        self.parts.iter().any(|p| {
+            p.name.eq_ignore_ascii_case(name) || p.netlist_name().eq_ignore_ascii_case(&netlist)
+        })
+    }
+
+    /// The first free name `<prefix><n>` (n from 1) for a part of the kind `kind`: no
+    /// part's name in any case (`R3` after `R1` and `R2`), and no part's
+    /// [netlist name](Part::netlist_name) once its own is written (`LED2` when an old
+    /// file has `XLED1`).
+    pub fn free_name(&self, prefix: &str, kind: &PartKind) -> String {
         (1..)
             .map(|n| format!("{prefix}{n}"))
-            .find(|name| self.part_named(name).is_none())
+            .find(|name| !self.name_taken(name, kind))
             .expect("some number is free")
     }
 }
@@ -470,8 +588,14 @@ mod tests {
         let r = PartKind::Element(Element::Resistor);
         s.add_part(Part::new("R1", r.clone(), Point::new(0, 0)));
         s.add_part(Part::new("r2", r, Point::new(0, 0)));
-        assert_eq!(s.free_name("R"), "R3");
-        assert_eq!(s.free_name("C"), "C1");
+        assert_eq!(
+            s.free_name("R", &PartKind::Element(Element::Resistor)),
+            "R3"
+        );
+        assert_eq!(
+            s.free_name("C", &PartKind::Element(Element::Capacitor)),
+            "C1"
+        );
     }
 
     #[test]

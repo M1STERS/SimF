@@ -12,7 +12,7 @@ use std::path::Path;
 use serde::Deserialize;
 use toml::Spanned;
 
-use crate::document::{Element, Part, PartKind, Schematic};
+use crate::document::{Element, Part, PartKind, ProbeKind, Schematic};
 use crate::geometry::{MAX_COORDINATE, Point, Rotation};
 
 /// The version of the format this crate reads and writes.
@@ -85,6 +85,8 @@ struct RawFile {
     label: Vec<Spanned<RawLabel>>,
     #[serde(default)]
     ground: Vec<Spanned<RawAt>>,
+    #[serde(default)]
+    probe: Vec<Spanned<RawProbe>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -108,6 +110,8 @@ struct RawPart {
     mirror: bool,
     value: Option<Spanned<String>>,
     parameters: Option<Spanned<BTreeMap<String, RawValue>>>,
+    #[serde(default)]
+    settings: BTreeMap<String, RawValue>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -121,6 +125,15 @@ struct RawWire {
 #[serde(deny_unknown_fields)]
 struct RawAt {
     at: [i32; 2],
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawProbe {
+    at: Option<[i32; 2]>,
+    rotation: Option<Spanned<i64>>,
+    part: Option<String>,
+    pin: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -245,6 +258,11 @@ impl Schematic {
                 point(text, span.start, raw.at)?,
             )
             .turned(rotation, raw.mirror);
+            part.settings = raw
+                .settings
+                .into_iter()
+                .map(|(k, v)| (k, v.into_text()))
+                .collect();
             match (&kind, raw.value, raw.parameters) {
                 (PartKind::Component(_), Some(value), _) => {
                     return Err(error(
@@ -296,6 +314,63 @@ impl Schematic {
         for g in raw.ground {
             let start = g.span().start;
             schematic.add_ground(point(text, start, g.into_inner().at)?);
+        }
+        for spanned in raw.probe {
+            let span = spanned.span();
+            let start = span.start;
+            let p = spanned.into_inner();
+            match (p.at, p.part, p.pin) {
+                (Some(at), None, None) => {
+                    let rotation = match p.rotation {
+                        None => Rotation::R0,
+                        Some(r) => Rotation::from_degrees(*r.get_ref()).ok_or_else(|| {
+                            error(
+                                Some(r.span()),
+                                format!(
+                                    "a probe's `rotation = {}` must be 0, 90, 180 or 270",
+                                    r.get_ref()
+                                ),
+                            )
+                        })?,
+                    };
+                    schematic.add_voltage_probe(point(text, start, at)?, rotation);
+                }
+                (None, Some(part), Some(pin)) => {
+                    if let Some(r) = p.rotation {
+                        return Err(error(
+                            Some(r.span()),
+                            format!(
+                                "the probe on `{part}` turns with its part: it takes no `rotation`"
+                            ),
+                        ));
+                    }
+                    let Some(id) = schematic.part_named(&part).map(|q| q.id) else {
+                        return Err(error(
+                            Some(span),
+                            format!("a probe is on part `{part}`, which the file does not have"),
+                        ));
+                    };
+                    schematic.add_current_probe(id, pin);
+                }
+                (Some(_), _, _) => {
+                    return Err(error(
+                        Some(span),
+                        "a probe has `at` (a voltage probe) or `part` and `pin` (a current probe), not both".into(),
+                    ));
+                }
+                (None, None, None) => {
+                    return Err(error(
+                        Some(span),
+                        "a probe needs `at` (a voltage probe) or `part` and `pin` (a current probe)".into(),
+                    ));
+                }
+                (None, _, _) => {
+                    return Err(error(
+                        Some(span),
+                        "a current probe needs both `part` and `pin`".into(),
+                    ));
+                }
+            }
         }
         Ok(schematic)
     }
@@ -358,6 +433,14 @@ impl Schematic {
                     .collect();
                 out.push_str(&format!("parameters = {{ {} }}\n", entries.join(", ")));
             }
+            if !part.settings.is_empty() {
+                let entries: Vec<String> = part
+                    .settings
+                    .iter()
+                    .map(|(k, v)| format!("{} = {}", key(k), quoted(v)))
+                    .collect();
+                out.push_str(&format!("settings = {{ {} }}\n", entries.join(", ")));
+            }
         }
         for w in &self.wires {
             out.push_str(&format!(
@@ -378,6 +461,26 @@ impl Schematic {
         }
         for g in &self.grounds {
             out.push_str(&format!("\n[[ground]]\nat = {}\n", array(g.at)));
+        }
+        for probe in &self.probes {
+            match &probe.kind {
+                ProbeKind::Voltage { at, rotation } => {
+                    out.push_str(&format!("\n[[probe]]\nat = {}\n", array(*at)));
+                    if *rotation != Rotation::R0 {
+                        out.push_str(&format!("rotation = {}\n", rotation.degrees()));
+                    }
+                }
+                ProbeKind::Current { part, pin } => {
+                    // A probe whose part is gone is not written (a schematic keeps none).
+                    if let Some(part) = self.part(*part) {
+                        out.push_str(&format!(
+                            "\n[[probe]]\npart = {}\npin = {}\n",
+                            quoted(&part.name),
+                            quoted(pin)
+                        ));
+                    }
+                }
+            }
         }
         out
     }

@@ -5,17 +5,26 @@
 //! Averaging over simulated time, not over each frame of the window, keeps a PWM-driven
 //! LED steady however slowly the run goes: a frame of a run at 0.3× real time covers
 //! about 5 ms, less than a few periods of Arduino's 490 Hz PWM.
+//!
+//! The average is a meter's mean ([`super::meter`]) over [`WINDOW`].
 
-use std::collections::VecDeque;
+use super::meter::Window;
 
 /// The stretch of simulated time a glow averages over, in seconds.
 pub const WINDOW: f64 = 20e-3;
 
 /// The current through a glowing part over the last [`WINDOW`], kept as it comes.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct Glow {
-    /// Points (time, current) from the last one before the window to the newest.
-    points: VecDeque<(f64, f64)>,
+    window: Window,
+}
+
+impl Default for Glow {
+    fn default() -> Self {
+        Self {
+            window: Window::new(WINDOW),
+        }
+    }
 }
 
 impl Glow {
@@ -27,43 +36,13 @@ impl Glow {
     /// Adds the point (`t`, `current`); `t` is after the points before it (one at the
     /// same time replaces the last).
     pub fn push(&mut self, t: f64, current: f64) {
-        match self.points.back_mut() {
-            Some(last) if t <= last.0 => *last = (last.0, current),
-            _ => self.points.push_back((t, current)),
-        }
-        // Keep one point at or before the window's start, to interpolate there.
-        let start = t - WINDOW;
-        while self.points.len() > 2 && self.points[1].0 <= start {
-            self.points.pop_front();
-        }
+        self.window.push(t, current);
     }
 
     /// The average current over the last [`WINDOW`] (or over all the points, while the
     /// run is shorter); the newest value with a single point, `None` without one.
     pub fn average(&self) -> Option<f64> {
-        let (&(end, last), first) = (self.points.back()?, self.points.front()?);
-        let start = (end - WINDOW).max(first.0);
-        if end <= start {
-            return Some(last);
-        }
-        let mut area = 0.0;
-        let mut points = self.points.iter().copied();
-        let mut previous = points.next()?;
-        for (t, i) in points {
-            let (t0, i0) = previous;
-            previous = (t, i);
-            if t <= start {
-                continue;
-            }
-            // The part of the segment inside the window, its start interpolated.
-            let (a, ia) = if t0 < start {
-                (start, i0 + (i - i0) * (start - t0) / (t - t0))
-            } else {
-                (t0, i0)
-            };
-            area += 0.5 * (ia + i) * (t - a);
-        }
-        Some(area / (end - start))
+        self.window.reading().map(|reading| reading.mean)
     }
 
     /// The brightness from 0 (dark) to 1 (fully lit at `full` amperes or more): the
@@ -77,7 +56,7 @@ impl Glow {
 
     /// Forgets every point (a new run).
     pub fn clear(&mut self) {
-        self.points.clear();
+        self.window.clear();
     }
 }
 
@@ -122,8 +101,8 @@ mod tests {
             "{average}"
         );
         // Older points are dropped, but one before the window stays.
-        assert!(glow.points.len() <= 4);
-        assert!(glow.points[0].0 <= 0.115 - WINDOW);
+        assert!(glow.window.kept().len() <= 4);
+        assert!(glow.window.kept()[0].0 <= 0.115 - WINDOW);
     }
 
     #[test]

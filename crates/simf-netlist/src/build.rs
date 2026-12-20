@@ -587,7 +587,8 @@ impl Netlist {
     /// shows them with the simulator's own warnings.
     pub fn warnings(&self) -> Vec<String> {
         let mut warnings = Vec::new();
-        // As in SPICE3, device initial conditions only apply with `uic`.
+        // As in SPICE3, device initial conditions only apply with `uic`, and to a start
+        // from power-on, which is one (a circuit with no operating point).
         let tran_without_uic = self
             .analyses
             .iter()
@@ -604,7 +605,7 @@ impl Netlist {
                     _ => continue,
                 };
                 warnings.push(format!(
-                    "`{}`: {what} only applies to a `.tran` with `uic`, so it is ignored and the transient starts from the operating point; use `.ic V(node)=...` or add `uic`",
+                    "`{}`: {what} only applies to a `.tran` with `uic` or one that starts from power-on (a circuit with no operating point), so it is ignored when the transient starts from the operating point; use `.ic V(node)=...` or add `uic`",
                     element.name
                 ));
             }

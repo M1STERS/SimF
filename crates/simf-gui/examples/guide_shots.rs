@@ -1,0 +1,236 @@
+//! The pictures of the beginner's guide (`docs/src/gui.md`), drawn offscreen with the
+//! window's own renderer (no screen capture), so that they can be made again after any
+//! change to the look:
+//!
+//! ```text
+//! cargo run -p simf-gui --example guide_shots [-- <folder>]
+//! ```
+//!
+//! They go to `docs/src/images/` unless a folder is given. The Serial monitor's picture
+//! builds a sketch: it needs arduino-cli, as the window does.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use eframe::egui::Vec2;
+use egui_kittest::Harness;
+use simf_gui::examples::EXAMPLES;
+use simf_gui::recent::RecentFiles;
+use simf_gui::run::{ManualClock, State};
+use simf_gui::{Drawer, SimfApp};
+use simf_schematic::Document;
+
+/// The window's size in the pictures, in pixels.
+const SIZE: Vec2 = Vec2::new(1280.0, 800.0);
+
+/// The guide's first circuit, as the guide builds it: a 5 V supply, 220 Ω and a red
+/// LED, a DC voltmeter across the LED, and the scope on the supply and the LED.
+const FIRST_CIRCUIT: &str = r#"format = 1
+
+[[part]]
+name = "V1"
+element = "V"
+at = [0, 8]
+value = "5"
+
+[[part]]
+name = "R1"
+element = "R"
+at = [8, 8]
+rotation = 90
+value = "220"
+
+[[part]]
+name = "LED1"
+component = "led"
+at = [12, 8]
+
+[[part]]
+name = "VM1"
+component = "dc_voltmeter"
+at = [14, 4]
+
+[[part]]
+name = "Scope1"
+component = "oscilloscope"
+at = [40, 4]
+mirror = true
+
+[[wire]]
+from = [0, 8]
+to = [4, 8]
+
+[[wire]]
+from = [8, 8]
+to = [12, 8]
+
+[[wire]]
+from = [12, 8]
+to = [14, 8]
+
+[[wire]]
+from = [14, 8]
+to = [14, 6]
+
+[[wire]]
+from = [22, 6]
+to = [22, 10]
+
+[[ground]]
+at = [0, 12]
+
+[[ground]]
+at = [12, 12]
+
+[[ground]]
+at = [22, 10]
+
+[[label]]
+name = "supply"
+at = [0, 8]
+
+[[label]]
+name = "supply"
+at = [40, 5]
+
+[[label]]
+name = "led"
+at = [14, 8]
+
+[[label]]
+name = "led"
+at = [40, 6]
+"#;
+
+fn main() {
+    let out = std::env::args().nth(1).map_or_else(
+        || Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/src/images"),
+        PathBuf::from,
+    );
+    std::fs::create_dir_all(&out).expect("the pictures' folder");
+    let work = std::env::temp_dir().join(format!("simf-guide-shots-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&work);
+    std::fs::create_dir_all(&work).expect("a work folder");
+    start_page(&out);
+    let first = work.join("first_circuit.simf");
+    std::fs::write(&first, FIRST_CIRCUIT).expect("the first circuit");
+    built(&out, &first);
+    playing(&out, &first);
+    serial_monitor(&out, &work.join("uno"));
+}
+
+fn harness(app: SimfApp) -> Harness<'static, SimfApp> {
+    sized(app, SIZE)
+}
+
+fn sized(app: SimfApp, size: Vec2) -> Harness<'static, SimfApp> {
+    let mut h = Harness::builder()
+        .with_size(size)
+        .with_pixels_per_point(1.0)
+        .wgpu()
+        .build_ui_state(|ui, app: &mut SimfApp| app.show(ui), app);
+    h.run_steps(4);
+    h
+}
+
+fn save(h: &mut Harness<'_, SimfApp>, path: &Path) {
+    h.run_steps(4);
+    let image = h.render().expect("rendered");
+    image.save(path).expect("saved");
+    println!("{}", path.display());
+}
+
+/// Draws frames until `ok` holds.
+fn until(h: &mut Harness<'_, SimfApp>, what: &str, ok: impl Fn(&SimfApp) -> bool) {
+    let start = Instant::now();
+    while !ok(h.state()) {
+        assert!(
+            start.elapsed() < Duration::from_secs(300),
+            "never: {what} ({:?}, {:?})",
+            h.state().live_status(),
+            h.state().problems()
+        );
+        std::thread::sleep(Duration::from_millis(2));
+        h.step();
+    }
+}
+
+/// Plays the schematic open in `h` on `clock` until `t`, 50 ms at a time (a run behind
+/// its clock does not race to catch up).
+fn play_to(h: &mut Harness<'_, SimfApp>, clock: &ManualClock, t: f64) {
+    if h.state().live_status().is_none() {
+        h.state_mut().play();
+    }
+    until(h, "the run starts", |app| {
+        app.live_status().is_some_and(|s| s.state == State::Running)
+    });
+    let mut now = h.state().live_status().map_or(0.0, |s| s.time);
+    while now < t {
+        now = (now + 0.05).min(t);
+        clock.set(now);
+        until(h, "the run follows its clock", |app| {
+            app.live_status().is_some_and(|s| s.time >= now)
+        });
+    }
+    h.run_steps(4);
+}
+
+/// The window as it opens with no file, before any file was opened.
+fn start_page(out: &Path) {
+    let mut app = SimfApp::new(Document::default(), Vec::new());
+    app.use_recent_list(RecentFiles::default());
+    app.show_start_page();
+    let mut h = harness(app);
+    save(&mut h, &out.join("start-page.png"));
+}
+
+/// The first circuit, built.
+fn built(out: &Path, path: &Path) {
+    let mut h = harness(SimfApp::from_path(path, Vec::new()).expect("opened"));
+    save(&mut h, &out.join("first-circuit.png"));
+}
+
+/// The first circuit playing: the LED lit, the meter reading, the scope's panel open.
+fn playing(out: &Path, path: &Path) {
+    let clock = Arc::new(ManualClock::new());
+    let mut app = SimfApp::from_path(path, Vec::new()).expect("opened");
+    app.set_live_clock(clock.clone());
+    // Taller: the sheet above, the scope's panel below.
+    let mut h = sized(app, Vec2::new(SIZE.x, 1000.0));
+    play_to(&mut h, &clock, 0.15);
+    h.state_mut().show_drawer(Drawer::Instruments);
+    h.run_steps(2);
+    // As a beginner would: AUTOSET for the scales, F to fit the sheet above the drawer.
+    h.state_mut()
+        .press_scope("Scope1", "autoset")
+        .expect("the scope");
+    h.key_press(eframe::egui::Key::F);
+    play_to(&mut h, &clock, 0.2);
+    save(&mut h, &out.join("playing.png"));
+}
+
+/// The Uno example with a sketch that prints each new code, the knob turned twice.
+fn serial_monitor(out: &Path, folder: &Path) {
+    let uno = EXAMPLES
+        .iter()
+        .find(|e| e.file() == "uno_pot_led.simf")
+        .expect("the Uno example");
+    let path = uno.copy_to(folder).expect("copied");
+    let printing = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../crates/simf-gui/tests/data/pot_led/pot_led.ino");
+    std::fs::copy(printing, folder.join("pot_led/pot_led.ino")).expect("the sketch");
+    let clock = Arc::new(ManualClock::new());
+    let mut app = SimfApp::from_path(&path, Vec::new()).expect("opened");
+    app.set_live_clock(clock.clone());
+    let mut h = harness(app);
+    play_to(&mut h, &clock, 0.1);
+    for (position, t) in [(0.25, 0.2), (0.8, 0.3)] {
+        h.state_mut()
+            .set_live_value("XPOT", "position", position)
+            .expect("the knob");
+        play_to(&mut h, &clock, t);
+    }
+    h.state_mut().show_drawer(Drawer::Serial);
+    save(&mut h, &out.join("serial-monitor.png"));
+}

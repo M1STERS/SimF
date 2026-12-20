@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use simf_core::waveform::FunctionSettings;
 use simf_core::{AcSweep, DcSweep, Transient};
 
 use crate::elaborate::Source;
@@ -760,4 +761,7 @@ pub enum WaveformSpec {
     Exponential(Vec<f64>),
     /// `PWL(t1 v1 t2 v2 ...)`
     PiecewiseLinear(Vec<(f64, f64)>),
+    /// A function generator's output, from a component's `[[generator]]` (no netlist
+    /// line writes one): every value explicit.
+    Function(FunctionSettings),
 }

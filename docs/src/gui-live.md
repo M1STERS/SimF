@@ -1,21 +1,23 @@
 # Live runs
 
-A **live run** plays the schematic's transient as it goes, at real time or slower,
-while its parts are worked with the pointer: a potentiometer turned, a button pressed,
-a switch flipped. LEDs glow with their current, the [viewer](waveforms.md) follows the
-newest points, and a serial terminal talks to the microcontrollers. It is the same
-simulation as [Run](gui-running.md): the same netlist, the same engine, the same
-models, only paced and open-ended.
+A **live run** (what **Play** starts) plays the schematic's transient as it goes, at
+real time or slower, while its parts are worked with the pointer: a potentiometer
+turned, a button pressed, a switch flipped. LEDs glow with their current, the [viewer](waveforms.md) follows the
+newest points, and the Serial monitor talks to the microcontrollers. It is the same
+simulation as a [batch run](gui-running.md) (Run for…, Advanced analysis…): the same
+netlist, the same engine, the same models, only paced and open-ended.
 
 ## Starting, pausing, stopping
 
-**Simulate → Run live** (Shift+F5, or **Live** on the toolbar) starts it. The command
-must be one `.tran` without `.step`: its stop time is the run's time scale (how much
-of the time the viewer shows), not its end; a live run goes on until it is stopped.
-Any other command is refused, with the reason in the Problems list. A netlist open as
-text runs live too (paced and streamed, with no parts to work). The status line says
-"Starting the live run…" while the netlist is read and the firmware built, then
-"Live run started" once it runs.
+**Play** (F5, the orange button on the toolbar, or **Simulate → Play**) starts it. It
+runs the schematic's `.tran`, or the default transient `.tran 0 1` when the command is
+none or another analysis ([what Play runs](gui-running.md#play-run-for-and-advanced-analysis)).
+The transient's stop time is the run's time scale (how much of the time the viewer
+shows), not its end: a live run goes on until it is stopped. An analysis among the
+directives, or a `.step`, is refused, with the reason in Messages. A netlist open as
+text plays too (paced and streamed, with no parts to work), when it has one `.tran`
+and no other analysis. The status line says "Starting the live run…" while the netlist
+is read and the firmware built, then "Live run started" once it runs.
 
 The run keeps to real time. Its simulated time does not pass the time since it
 started (less the time it was paused) by more than one time step. A circuit too heavy
@@ -25,16 +27,21 @@ shows how it goes:
 `live: 1.23 s, 0.31× real time` (measured over the last second), `1.00× real time`
 when it keeps up.
 
-**Pause** (F6) holds it; **Resume** (F6) goes on from there. **Stop** (Esc) ends it;
-its points stay in the viewer. A run that fails (a circuit that stops converging)
-ends with its points kept and its error in Problems, as a batch run's would.
+**Pause** (F6) holds it; **Resume** (F6, or F5) goes on from there. **Stop** (Esc)
+ends it; its points stay in the viewer. A run that fails (a circuit that stops
+converging) ends with its points kept and its error in Messages, as a batch run's
+would. The simulator's warnings are listed in Messages as they come: a start from
+power-on (a circuit with no operating point, such as an astable 555), or what a part
+warns of as it runs. (The netlist's own warnings, such as `ic=` without `uic`, are a
+batch run's only.)
 
 While a live run goes on, **the schematic is locked**: parts, wires and values
-cannot be placed, moved, deleted or edited, and undo is off (the toolbar and the
-properties panel say so). Selecting, panning (a middle or right drag), zooming, the
-Probe tool (Alt+click) and the viewer work as usual. Values set by the pointer during
-the run are not written to the schematic: the next run starts from the schematic's
-values again.
+cannot be placed, moved, deleted or edited, and undo is off (the tools are greyed out
+and the property pane says so). Selecting, panning (a middle or right drag), zooming, a
+quick look (Alt+click) and the viewer work as usual. Probes cannot be placed, but those
+on the sheet show the newest values, and a click on one plots it (see
+[Probes](gui-running.md#probes)). Values set by the pointer during the run are not
+written to the schematic: the next run starts from the schematic's values again.
 
 ## Working the parts
 
@@ -55,7 +62,7 @@ as `simf run --events` lists events; the window itself does not list the events 
 
 ## Glowing LEDs
 
-A part whose component file has a [`[glow]`](components.md#glow-and-serial-for-a-schematic-editor)
+A part whose component file has a [`[glow]`](components.md#glow-serial-and-instrument-for-a-schematic-editor)
 table, such as the `led`, glows with the average current into its glow pin over the
 last 20 ms of simulated time, divided by the current at which it is fully lit (the
 LED's `irated`, 20 mA): linear, from dark at 0 (or a reverse current) to full at
@@ -65,58 +72,172 @@ each frame of the window, because a frame covers only a few milliseconds of a sl
 run, and a 490 Hz PWM would flicker.
 
 The glow pin's current is recorded in every run of a schematic, batch or live, without
-a probe, so a click on the LED's pin plots it at once. As for any [probed
-pin](gui-running.md#probes), this puts a 0 V source in series with the pin, which can
-change the other results in their last digits from a `simf run` without
-`--pin-current`.
+a probe, so a probe on the LED's pin, or an Alt+click on it, plots it without another
+run. As for any [probed pin](gui-running.md#probes), this puts a 0 V source in series
+with the pin, which can change the other results in their last digits from a
+`simf run` without `--pin-current`.
 
 ## The viewer while live
 
-The viewer streams the run's points: it follows the newest stretch of time (the
-`.tran` stop time wide), and each pane's y axis follows what is visible. A zoom or pan
-stops the following; **Follow** above the panes starts it again. The legend shows each
-trace's newest value (`V(out) = 2.31 V`), and the pointer over a wire on the schematic
-its newest voltage. A pin's current can be plotted while live if the run records it
-(a glow pin, or one probed before the run started); another pin's is recorded from the
-next run on.
+When the run starts with Graphs empty (the first run, or every pane emptied), it shows
+the [probes'](gui-running.md#probes) signals. The viewer streams the run's points: it
+follows the newest stretch of time (the `.tran` stop time wide), and each pane's y axis
+follows what is visible. A zoom or pan stops the following; **Follow** above the panes
+starts it again. The legend shows each trace's newest value (`V(out) = 2.31 V`), the
+pointer over a wire on the schematic its newest voltage, and each probe's tag its
+newest value. A pin's current can be plotted while live if the run records it (a glow
+pin, or one with a probe); another pin's (by Alt+click) is recorded from the next run
+on. When the run stops, the tags go blank until the next run.
 
 To keep memory bounded, the viewer thins old points as new ones come, keeping each
 trace's shape (its extremes over each stretch); so a live run's points are not saved:
 **File → Save results as…** saves only a batch run's results.
 
-## Serial terminal
+## The oscilloscope while live
 
-The bottom pane has a **Serial** tab during and after a live run with a
-microcontroller: the bytes each chip's USART0 sent (from the run's events, as
-[Microcontrollers](microcontrollers.md#talking-to-the-chip) describes them), and a line
-to type into it. `\n` and tabs are shown as they are, `\r` is dropped (so `\r\n` is
-one line break), and any other byte that is not printable ASCII as `\xFF`. It keeps
-the newest 64 KiB of each chip's output. The output stays after the run ends, until
-the next one starts; **Clear** empties it.
+When the schematic has an [oscilloscope](gui-instruments.md#oscilloscope), the drawer
+turns to the **Instruments** tab as the first points come, and the scope sweeps the
+newest points each frame, as a bench scope sweeps a live signal. Its keys and knobs
+work during the run, and a change shows at once. They are the exception to the locked
+schematic: a scope's settings are not part of the circuit, so they are kept on the part
+(and saved with the schematic) even while it runs.
 
-**Port** chooses where the terminal reads and types:
+**RUN/STOP** on the panel and **Pause** are different. RUN/STOP freezes only the
+scope's screen: the circuit goes on, and the meters, probes and viewer follow it.
+Pause holds the whole simulation, and the scope with it. A scope that was not on the
+sheet when the run started stays dark until the next run.
 
-- **a board** whose component file has a
-  [`[serial]`](components.md#glow-and-serial-for-a-schematic-editor) table, such as
-  the `arduino_uno`: its chip's output, and its USB-serial line. A live run adds that
-  line to the netlist that runs (only there; the netlist pane shows it while the run
-  goes on): a `uart()` source with no text behind the table's resistance (the Uno's
-  1 kΩ) to its pin (the Uno's D0), as the board's USB chip drives D0;
-- **a chip without one** (a bare `atmega328p`): its output only;
-- **any `uart()` source** on the schematic: typing only.
+## The signal generator while live
 
-**Send** (or Enter) types the line, then the line ending chosen (none, `\n`, or
-`\r\n`, as in Arduino's Serial Monitor), at the run's time, after whatever the line is
-still sending. **Baud** sets the boards' USB lines' rate from the next live run on
-(9600 at first, `Serial.begin(9600)`'s). The bytes reach the chip exactly as a
-`uart()` source with that text and that `delay` would: a test types `hi` into an Uno
-echoing what it receives, and compares the events with a batch run of that source.
+A [signal generator](gui-instruments.md#signal-generator) works during the run too:
+clicking it on the sheet opens the **Instruments** tab, where its panel is. Each change
+takes effect at the run's time, as turning a real generator's knob does. A new
+frequency or shape goes on from where the cycle was (a new frequency makes no jump),
+and a new amplitude or offset changes at once. Only the value changed is sent: the
+others stay as the part gives them, to every digit. A generator with a value written as
+a formula keeps it, and its panel turns only OUTPUT during the run. **OUTPUT** opens and closes the output as a switch would.
+Each change is logged as an event of the run.
+
+The generator is not locked with the rest of the schematic, and what it was set to is
+kept: when the run stops, the values it was left at are written to the part as one step
+of Undo ("Signal generator X1: values from the run"), as a bench generator stays where
+it was set. Values that did not change are not written. A sine of a higher frequency
+needs more time points a second (64 a period at least), so the run may fall behind
+real time sooner.
+
+## Serial monitor
+
+The drawer below the sheet has a **Serial monitor** tab whenever the schematic has a
+part with a microcontroller (a board such as the `arduino_uno`, or a bare
+`atmega328p`); the number after its name counts those parts. Nothing needs to be
+placed or wired for it. A live run brings it to the front, unless the schematic has an
+oscilloscope, whose panel comes first.
+
+```text
+┌ XUNO · Arduino Uno  Baud 9600 ▾  ● RX ● TX ┐┌ XU1 · ATmega328P  Baud 9600 ▾  ● RX ● TX ┐
+│ Text  Hex  ☐ Echo  Clear  Pop out           ││ Text  Hex  ☑ Echo  Clear  Pop out          │
+│ 512                                          ││ > hello                                    │
+│ 1023                                         ││ hello                                      │
+├──────────────────────────────────────────────┤├────────────────────────────────────────────┤
+│ [Type, Enter to send ]  Ending Newline ▾ Send││ [Type, Enter to send ] Ending Newline ▾ Send│
+└──────────────────────────────────────────────┘└────────────────────────────────────────────┘
+ Show: ☑ XUNO  ☑ XU1      ☐ One log for all, with times
+```
+
+**A pane for each chip.** Each part with a microcontroller has a pane, in the order of
+the schematic, side by side: one pane fills the width, two share it, and when they do
+not fit at 360 px each the row scrolls sideways. **Show** below them chooses which are
+shown. A pane shows:
+
+- **the bytes its chip's USART0 sent**, read from the run's events (as
+  [Microcontrollers](microcontrollers.md#talking-to-the-chip) describes them), in cyan.
+  In **Text**, `\n` ends a line and tabs are shown as they are, `\r` is dropped (so
+  `\r\n` is one line break), and any other byte that is not printable ASCII is shown as
+  `\xFF`. **Hex** shows each line's bytes as two hex digits each, its `0A` included,
+  sixteen bytes a row. A line longer than a row (256 bytes in Text) goes on over the
+  next rows;
+- with **Echo** (off at first, as in Arduino's Serial Monitor), each line typed into it,
+  in orange, after `> `, at the time it was sent. A typed line ends the line the chip
+  had begun before it (a prompt such as `Name? ` with no `\n`), so that the chip's
+  answer shows below what was typed;
+- **RX** and **TX** lamps, lit for 0.1 s of the run's time after the chip received a
+  byte or sent one;
+- **Clear**, which empties the pane, and **Pop out**, which puts the pane in a window of
+  its own (**Dock**, or closing that window, brings it back).
+
+The monitor keeps the newest 64 KiB each chip sent (once it drops older bytes, its first
+line kept may begin mid-line). What it shows stays after the run ends, until the next
+one starts.
+
+**Typing.** Type a line and press **Send** (or Enter): it is sent with the ending chosen
+(none, `\n`, or `\r\n`), at the run's time, after whatever the line is still sending.
+It goes into the chip's serial line, which a live run adds to the netlist that runs
+(only there; the Netlist tab shows it while the run goes on): a `uart()` source with no
+text behind a resistance to the chip's receive pin, as the component's
+[`[serial]`](components.md#glow-serial-and-instrument-for-a-schematic-editor) table
+says:
+
+- **a board** (the `arduino_uno`): always, through 1 kΩ to D0, as the board's USB chip
+  drives D0;
+- **a bare chip** (the `atmega328p`): through 1 kΩ to PD0, as a USB-serial adapter
+  clipped onto it would, but only while nothing else is wired to PD0. When something
+  is (another chip's TX, ground), the pane only listens, and says why in the line's
+  place: `RX (pd0) is wired to XUNO's D1: this monitor only listens`. A voltmeter or an
+  oscilloscope on PD0 does not count: they only read. While the adapter is there, its
+  idle line holds PD0 high through 1 kΩ.
+
+**Baud** sets the rate of the chip's line from the next Play on (9600 at first,
+`Serial.begin(9600)`'s); each chip has its own. Changed during a run, the pane says
+that the run still types at the old one. The bytes reach the chip exactly as a
+`uart()` source with that text and that `delay` would: the tests type into an Uno and
+into a bare chip, each echoing what it receives, and compare the events with a batch
+run of that source.
+
+**One log for all, with times** shows, in place of the panes, one log of the shown
+panes' lines in time order, each after the run's time of its first byte (of the bytes
+kept) and its part:
+
+```text
+    1.442 ms  XUNO › 512
+   32.645 ms  XU1  › > hello
+   34.719 ms  XU1  › hello
+```
+
+A line still being received shows where its first byte puts it. Typing goes through each
+pane's own line, so the log has none: untick it to type.
+
+**Saved with the part.** Each pane's Text or Hex, Echo, ending, baud and whether it is
+shown are kept in its part's settings (`serial.view`, `serial.echo`, `serial.ending`,
+`serial.baud`, `serial.shown`, written only when not the defaults) and saved with the
+schematic. Changing them is no step of undo, as a scope's knobs are not. Settings that
+cannot be read keep their defaults and are listed in Messages, until the pane's
+settings are next changed: that writes the defaults in their place. A pane hidden under
+Show closes its window if it was popped out. Whether the log is shown,
+and which panes are popped out, are for the session only.
+
+| | The monitor shows |
+| --- | --- |
+| Play | what each chip sends, as it comes; typing goes in at the run's time |
+| Simulate › Run for… (or Run, with a `.tran`) | what each chip sent in the run (its first dataset); typing waits for Play |
+| `.op`, `.dc`, `.ac` | nothing: "The Serial monitor shows a run in time: Play, or Simulate › Run for…" |
+| after Stop | what was received, until the next run |
+
+**A netlist open as text** has no parts, so its tab keeps a port picker in place of the
+panes: **Port** chooses a chip that sent (its output) or a `uart()` source of the
+netlist (typing only), with the ending and Send as above.
+
+What the monitor does not do yet: USART1 and chips with several USARTs, a pane for each
+chip of a part that holds two (their bytes share the part's pane), SoftwareSerial on
+other pins, a warning when two chips' baud rates differ (the monitor reads each chip's
+USART, not the wire, so a mismatch does not show as garbage in the sender's pane: the
+receiving chip gets wrong bytes or frame errors, listed in the run's events), times in
+each pane, and logging to a file.
 
 ## Firmware
 
 A component's parameter that names a file (`file = true` in its component file: the
 `atmega328p`'s and the `arduino_uno`'s `firmware` and `eeprom`) has two buttons in the
-properties panel:
+property pane:
 
 - **Browse…** picks the file: a sketch's `.ino`, a `.cpp` or `.c`, a `.hex` or `.eep`.
   Inside the schematic's folder it is stored relative to it, with `/`
@@ -125,7 +246,7 @@ properties panel:
 - **Edit** opens it in the system's editor for that kind of file.
 
 Source code is compiled with arduino-cli, as `simf build` does it (see
-[The firmware](microcontrollers.md#the-firmware)). When it does not compile, Problems
+[The firmware](microcontrollers.md#the-firmware)). When it does not compile, Messages
 lists the compiler's message, one line a problem
 (`blink.ino:3:1: error: expected ';' before '}' token`), each about the part, which is
 drawn in red.
@@ -138,7 +259,7 @@ schematic's firmware files: the file a parameter names and, for source code, eve
   anew, as an upload resets the board (`blink.ino changed: rebuilt, run restarted`); a
   build that fails lists its errors and leaves the run stopped;
 - while nothing runs, source code is built in the background, and the status line says
-  how it went (`XUNO: built, …` with its size), or Problems lists its errors; a changed
+  how it went (`XUNO: built, …` with its size), or Messages lists its errors; a changed
   `.hex` is loaded by the next run;
 - during a batch run, the next run builds it.
 

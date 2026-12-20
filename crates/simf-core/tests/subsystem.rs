@@ -401,7 +401,7 @@ fn a_dc_solution_settles_the_subsystem() {
 }
 
 #[test]
-fn a_loop_through_the_analog_circuit_with_no_operating_point_is_an_error() {
+fn a_loop_through_the_analog_circuit_with_no_operating_point_starts_from_power_on() {
     // The follower inverts what it reads from its own output.
     let (mut sim, _) = circuit(SourceValue::dc(0.0), "out", 200e-9, true);
     let error = sim.op().unwrap_err();
@@ -411,9 +411,33 @@ fn a_loop_through_the_analog_circuit_with_no_operating_point_is_an_error() {
     );
     let message = error.to_string();
     assert!(
-        message.contains("the followers `F1` keep changing"),
+        message.contains("the followers `F1` keep changing")
+            && message.ends_with("a transient starts it from power-on"),
         "{message}"
     );
+    // A transient starts as `uic` would, and says why.
+    let spec = Transient::new(0.0, 1e-6);
+    let fallen = sim.transient(&spec).unwrap_or_else(|e| panic!("{e}"));
+    // The test follower also gives a warning at each change of its output.
+    let power_on = |sim: &Simulator| -> Vec<String> {
+        sim.warnings()
+            .iter()
+            .filter(|w| w.starts_with("the circuit has no operating point"))
+            .cloned()
+            .collect()
+    };
+    let notes = power_on(&sim);
+    assert_eq!(notes.len(), 1, "{:?}", sim.warnings());
+    assert!(
+        notes[0]
+            .starts_with("the circuit has no operating point (the followers `F1` keep changing)"),
+        "{}",
+        notes[0]
+    );
+    let (mut asked, _) = circuit(SourceValue::dc(0.0), "out", 200e-9, true);
+    let uic = Transient { uic: true, ..spec };
+    assert_eq!(fallen, asked.transient(&uic).unwrap());
+    assert!(power_on(&asked).is_empty(), "{:?}", asked.warnings());
 }
 
 #[test]

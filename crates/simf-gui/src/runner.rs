@@ -1,5 +1,6 @@
-//! The window's parts for running simulations: the command dialog, a netlist edited as
-//! text, and the problems a run reports, with what they point at.
+//! The window's parts for running simulations: Simulate › Advanced analysis… and Run
+//! for…, a netlist edited as text, and the problems a run reports, with what they point
+//! at.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -8,7 +9,8 @@ use eframe::egui::{self, Align2, RichText, TextStyle};
 use simf_netlist::{ParseError, RunError};
 use simf_schematic::{Connectivity, Generated, ItemId, LineSource, Schematic, SchematicError};
 
-use crate::run::{Analysis, Fields, Spacing, named_items, sheet::line_items};
+use crate::run::sheet::{PART_SLOT, line_items, shown_message};
+use crate::run::{Analysis, Fields, Spacing, named_items};
 
 // ---------------------------------------------------------------------------------
 // Problems
@@ -48,7 +50,7 @@ pub fn schematic_problem(problem: &simf_schematic::Problem) -> RunProblem {
     found
 }
 
-/// A problem as the Problems list shows it: a failed compile's message (its first
+/// A problem as Messages shows it: a failed compile's message (its first
 /// line, then the compiler's lines, such as `sketch.ino:5:3: error: …`) as one problem
 /// a line, each about what the whole is about (the part whose firmware it is); any
 /// other problem as it is.
@@ -114,6 +116,9 @@ pub fn parse_problem(error: ParseError, origin: Option<&Origin<'_>>) -> RunProbl
         Some(LineSource::Part(id)) => origin.schematic.part(id).map(|p| p.name.clone()),
         _ => None,
     };
+    // The part's name goes in after the run's names are shown (it is one already).
+    let shown_part = part.clone();
+    let part = part.map(|_| PART_SLOT.to_string());
     let found = line_items(source);
     let message = SchematicError::Netlist {
         error,
@@ -122,6 +127,12 @@ pub fn parse_problem(error: ParseError, origin: Option<&Origin<'_>>) -> RunProbl
         generated: Box::new(origin.generated.clone()),
     }
     .to_string();
+    let message = shown_message(
+        &message,
+        origin.schematic,
+        Some(origin.connectivity()),
+        shown_part.as_deref(),
+    );
     let mut problem = RunProblem::new(message);
     problem.items = found.items;
     problem.command = found.command;
@@ -162,14 +173,21 @@ fn about_line(mut message: String, line: Option<usize>, origin: Option<&Origin<'
         return problem;
     };
     let source = line.and_then(|l| origin.source(l));
+    // The part the line is, put in after the run's names are shown (it is one already).
+    let mut part = None;
     // "line 7: …" names a line of a netlist the user never sees: say what it is.
     if let Some(l) = line {
         let what = match source {
-            Some(LineSource::Command) => Some("the simulation command: ".to_string()),
-            Some(LineSource::Part(id)) => origin
-                .schematic
-                .part(id)
-                .map(|p| format!("part `{}`: ", p.name)),
+            Some(LineSource::Command) => origin
+                .generated
+                .text
+                .lines()
+                .nth(l - 1)
+                .map(|line| format!("{}: ", simf_schematic::analysis_named(line))),
+            Some(LineSource::Part(id)) => origin.schematic.part(id).map(|p| {
+                part = Some(p.name.clone());
+                format!("part `{PART_SLOT}`: ")
+            }),
             Some(LineSource::Directive(i)) => Some(format!("directive {}: ", i + 1)),
             _ => None,
         };
@@ -177,6 +195,13 @@ fn about_line(mut message: String, line: Option<usize>, origin: Option<&Origin<'
             message = message.replacen(&format!("line {l}: "), &what, 1);
         }
     }
+    // The run names parts by their netlist names (`XLED1`): say the names shown.
+    let message = shown_message(
+        &message,
+        origin.schematic,
+        Some(origin.connectivity()),
+        part.as_deref(),
+    );
     let found = line_items(source);
     let mut problem = RunProblem::new(message);
     problem.items = found.items;
@@ -203,7 +228,7 @@ pub fn warning(message: &str, origin: Option<&Origin<'_>>) -> RunProblem {
 }
 
 // ---------------------------------------------------------------------------------
-// The command dialog
+// Simulate › Advanced analysis…
 // ---------------------------------------------------------------------------------
 
 /// What the dialog's buttons said.
@@ -213,27 +238,43 @@ pub enum DialogAnswer {
     Open,
     /// Closed without a change.
     Cancel,
-    /// Closed with this command.
+    /// Run: save this command in the schematic and run it.
     Command(String),
+    /// Clear: the schematic has no command any more (Play's default again).
+    Clear,
 }
 
-/// The simulation command dialog.
+/// Simulate › Advanced analysis…: the schematic's simulation command (`.op`, `.dc`,
+/// `.ac`, `.tran`, or one typed as text), which Run saves and runs.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CommandDialog {
     /// The fields.
     pub fields: Fields,
     /// The command as text, when it has a form the fields do not write.
     pub text: Option<String>,
+    /// Whether the schematic has a command, which Clear removes.
+    pub has_command: bool,
 }
 
 impl CommandDialog {
-    /// A dialog showing `command`.
+    /// A dialog showing `command` (empty: none yet, the default transient's fields).
     pub fn new(command: &str) -> Self {
-        match Fields::read(command) {
-            Some(fields) => Self { fields, text: None },
+        let has_command = !command.trim().is_empty();
+        let shown = if has_command {
+            command
+        } else {
+            simf_schematic::DEFAULT_TRANSIENT
+        };
+        match Fields::read(shown) {
+            Some(fields) => Self {
+                fields,
+                text: None,
+                has_command,
+            },
             None => Self {
                 fields: Fields::default(),
                 text: Some(command.to_string()),
+                has_command,
             },
         }
     }
@@ -258,7 +299,14 @@ impl CommandDialog {
     pub fn show(&mut self, ctx: &egui::Context, sources: &[String]) -> DialogAnswer {
         let mut answer = DialogAnswer::Open;
         let modal = egui::Modal::new(egui::Id::unique("simulation command")).show(ctx, |ui| {
-            ui.heading("Simulation command");
+            ui.heading("Advanced analysis");
+            ui.label(
+                RichText::new(
+                    "Play (F5) needs none of this. Run saves the analysis with the circuit \
+                     and runs it now.",
+                )
+                .color(crate::theme::WEAK),
+            );
             ui.add_space(4.0);
             if let Some(text) = &mut self.text {
                 let label =
@@ -291,7 +339,8 @@ impl CommandDialog {
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 if ui
-                    .add_enabled(result.is_ok(), egui::Button::new("OK"))
+                    .add_enabled(result.is_ok(), egui::Button::new("Run"))
+                    .on_hover_text("Save the analysis with the circuit and run it")
                     .clicked()
                     && let Ok(command) = result
                 {
@@ -299,6 +348,17 @@ impl CommandDialog {
                 }
                 if ui.button("Cancel").clicked() {
                     answer = DialogAnswer::Cancel;
+                }
+                if self.has_command
+                    && ui
+                        .button("Clear")
+                        .on_hover_text(format!(
+                            "Remove the circuit's analysis: Play and simf run use {} again",
+                            simf_schematic::DEFAULT_TRANSIENT
+                        ))
+                        .clicked()
+                {
+                    answer = DialogAnswer::Clear;
                 }
             });
         });
@@ -380,6 +440,125 @@ impl CommandDialog {
                     ui.end_row();
                 }
             });
+    }
+}
+
+// ---------------------------------------------------------------------------------
+// Simulate › Run for…
+// ---------------------------------------------------------------------------------
+
+/// What Run for…'s buttons said.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum RunForAnswer {
+    /// Still open.
+    Open,
+    /// Closed without running.
+    Cancel,
+    /// Run for this many seconds.
+    Run(f64),
+}
+
+/// Simulate › Run for…: how long a transient to run, as fast as it can.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RunForDialog {
+    /// The time as typed, in engineering units (`500m`, `2`).
+    pub text: String,
+    /// The fastest sine the schematic's signal generators make, in hertz: a run long for
+    /// it is said before it runs.
+    pub sine: Option<f64>,
+    /// Whether the field has had the keys yet.
+    focused: bool,
+}
+
+impl RunForDialog {
+    /// A dialog showing `text`.
+    pub fn new(text: &str) -> Self {
+        Self {
+            text: text.to_string(),
+            sine: None,
+            focused: false,
+        }
+    }
+
+    /// The time Run would run, in seconds, or why it cannot.
+    pub fn seconds(&self) -> Result<f64, String> {
+        let text = self.text.trim();
+        match simf_netlist::parse_value(text) {
+            _ if text.is_empty() => Err("Give a time, such as 500m or 2".into()),
+            Some(t) if t.is_finite() && t > 0.0 => Ok(t),
+            Some(t) if !t.is_finite() => Err(format!("`{text}` is too large a time")),
+            Some(_) => Err("The time is more than 0".into()),
+            None => Err(format!("`{text}` is not a time: write 500m, 2 or 10u")),
+        }
+    }
+
+    /// Draws it. Enter runs, as Run does.
+    pub fn show(&mut self, ctx: &egui::Context) -> RunForAnswer {
+        let mut answer = RunForAnswer::Open;
+        let modal = egui::Modal::new(egui::Id::unique("run for")).show(ctx, |ui| {
+            ui.heading("Run for");
+            ui.label(
+                RichText::new(
+                    "A transient of this length, run as fast as it can; its results go \
+                     to Graphs.",
+                )
+                .color(crate::theme::WEAK),
+            );
+            ui.add_space(4.0);
+            let seconds = self.seconds();
+            let field = ui
+                .horizontal(|ui| {
+                    let label = ui.label("Time (s)");
+                    let field = ui
+                        .add(
+                            egui::TextEdit::singleline(&mut self.text)
+                                .hint_text("1")
+                                .desired_width(120.0)
+                                .id_salt("run for time"),
+                        )
+                        .labelled_by(label.id);
+                    if let Ok(t) = &seconds {
+                        ui.label(
+                            RichText::new(crate::waves::scale::engineering(*t, "s"))
+                                .color(crate::theme::WEAK),
+                        );
+                    }
+                    field
+                })
+                .inner;
+            // Until the field has the keys once (a modal's first frame only sizes it).
+            if !self.focused {
+                field.request_focus();
+                self.focused = field.has_focus();
+            }
+            if let Err(why) = &seconds {
+                ui.colored_label(ui.visuals().error_fg_color, why);
+            }
+            if let Some(note) = seconds
+                .as_ref()
+                .ok()
+                .and_then(|&t| crate::run::generator::long_run_note(self.sine, t))
+            {
+                ui.colored_label(crate::theme::WARN, note);
+            }
+            let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                let run = ui.add_enabled(seconds.is_ok(), egui::Button::new("Run"));
+                if (run.clicked() || enter)
+                    && let Ok(t) = seconds
+                {
+                    answer = RunForAnswer::Run(t);
+                }
+                if ui.button("Cancel").clicked() {
+                    answer = RunForAnswer::Cancel;
+                }
+            });
+        });
+        if answer == RunForAnswer::Open && modal.should_close() {
+            answer = RunForAnswer::Cancel;
+        }
+        answer
     }
 }
 

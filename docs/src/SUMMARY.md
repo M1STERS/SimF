@@ -7,6 +7,7 @@
   - [Waveforms](waveforms.md)
   - [Running simulations](gui-running.md)
   - [Live runs](gui-live.md)
+  - [Instruments](gui-instruments.md)
 - [Writing components](components.md)
 - [Microcontrollers](microcontrollers.md)
 - [Architecture](architecture.md)

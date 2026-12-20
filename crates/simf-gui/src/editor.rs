@@ -9,9 +9,10 @@ use std::collections::BTreeSet;
 
 use eframe::egui::{self, Key, Modifiers, PointerButton, Pos2, Response};
 use simf_schematic::{
-    Catalog, Document, ItemId, Part, PartKind, Pivot, Point, Rotation, Schematic, add_wire,
-    all_items, copy_items, delete_items, hit, is_connection_point, items_in, label_name_problem,
-    mirror_items, move_items, paste, place_part, rotate_items_about, turn_pivot,
+    Catalog, Document, ItemId, Part, PartKind, Pivot, Point, Rotation, Schematic, TagBoxes,
+    add_wire, all_items, copy_items, delete_items, hit_drawn, is_connection_point, items_in,
+    label_name_problem, mirror_items, move_items, paste, place_part, rotate_items_about,
+    turn_pivot,
 };
 
 /// How near the pointer must be to an item to click it, in pixels.
@@ -39,7 +40,7 @@ pub enum Tool {
     Ground,
     /// Places junctions.
     Junction,
-    /// Plots what is clicked: a wire's voltage, a pin's current.
+    /// Places probes: a voltage probe on a wire, a current probe on the end of a pin.
     Probe,
 }
 
@@ -72,8 +73,8 @@ impl Tool {
             Tool::Ground => "Click to place a ground",
             Tool::Junction => "Click to place a junction (it connects wires that cross)",
             Tool::Probe => {
-                "Click a wire to plot its voltage, the end of a pin to plot its current \
-                 (Alt+click does it with any tool)"
+                "Click a wire for a voltage probe, the end of a pin for a current probe; \
+                 Alt+click plots without placing one"
             }
         }
     }
@@ -141,8 +142,14 @@ pub struct Editor {
     /// Whether a text field had the keyboard at the end of the last frame (an Escape
     /// takes it away before the keys are read).
     field_had_keyboard: bool,
-    /// Where on the sheet the last probe click was, until the window takes it.
+    /// Where on the sheet the last Alt+click was, until the window plots what is there.
     probe: Option<[f32; 2]>,
+    /// Where the Probe tool last clicked, until the window places a probe there.
+    place_probe: Option<[f32; 2]>,
+    /// The probe or meter double-clicked, until the window plots what it reads.
+    plot_probe: Option<ItemId>,
+    /// Where the canvas drew probes' tags last frame, for clicks to find them by.
+    tag_boxes: TagBoxes,
     /// A message for the status line.
     pub message: Option<String>,
 }
@@ -161,7 +168,10 @@ impl Default for Editor {
             last_pointer: None,
             field_had_keyboard: false,
             probe: None,
+            place_probe: None,
+            plot_probe: None,
             message: None,
+            tag_boxes: TagBoxes::new(),
         }
     }
 }
@@ -181,6 +191,16 @@ fn corner(a: Point, b: Point, vertical_first: bool) -> Point {
 }
 
 impl Editor {
+    /// Where the canvas drew probes' tags last frame, in grid units of the sheet.
+    pub fn tag_boxes(&self) -> &TagBoxes {
+        &self.tag_boxes
+    }
+
+    /// Keeps where the canvas drew probes' tags this frame.
+    pub(crate) fn set_tag_boxes(&mut self, boxes: TagBoxes) {
+        self.tag_boxes = boxes;
+    }
+
     /// Takes up `tool`, dropping whatever the last one was doing.
     pub fn set_tool(&mut self, tool: Tool) {
         self.tool = tool;
@@ -385,9 +405,20 @@ impl Editor {
         }
     }
 
-    /// Where the last probe click was on the sheet, once: the window plots what is there.
+    /// Where the last Alt+click was on the sheet, once: the window plots what is there.
     pub fn take_probe(&mut self) -> Option<[f32; 2]> {
         self.probe.take()
+    }
+
+    /// Where the Probe tool last clicked on the sheet, once: the window places a probe
+    /// there.
+    pub fn take_place_probe(&mut self) -> Option<[f32; 2]> {
+        self.place_probe.take()
+    }
+
+    /// The probe or meter last double-clicked, once: the window plots what it reads.
+    pub fn take_plot_probe(&mut self) -> Option<ItemId> {
+        self.plot_probe.take()
     }
 
     /// Notes, once the frame is drawn, whether a text field has the keyboard.
@@ -439,22 +470,50 @@ impl Editor {
             self.wire = WireDraft::default();
         }
 
-        // A probe: the Probe tool's click, or Alt and a click with any tool.
+        // Alt and a click with any tool plots what is there, placing nothing.
         let alt = ui.input(|i| i.modifiers.alt);
-        if response.clicked() && (alt || self.tool == Tool::Probe) {
+        if response.clicked() && alt {
             self.probe = response.interact_pointer_pos().map(&to_sheet);
+            return overlay;
+        }
+        // A double click on a probe or a meter (selecting, or probing) plots what it
+        // reads.
+        if response.double_clicked()
+            && matches!(self.tool, Tool::Select | Tool::Probe)
+            && let Some(at) = response.interact_pointer_pos().map(&to_sheet)
+            && let Some(id) = hit_drawn(
+                document.schematic(),
+                catalog,
+                at,
+                tolerance,
+                &self.tag_boxes,
+            )
+            .filter(|&id| plots(document.schematic(), catalog, id))
+        {
+            self.plot_probe = Some(id);
             return overlay;
         }
 
         match self.tool.clone() {
-            Tool::Probe => {}
+            Tool::Probe => {
+                if response.clicked() {
+                    self.place_probe = response.interact_pointer_pos().map(&to_sheet);
+                }
+                overlay.spot = self.pointer;
+            }
             Tool::Select => {
                 if response.drag_started_by(PointerButton::Primary) && !space {
                     let origin = ui
                         .input(|i| i.pointer.press_origin())
                         .map(&to_sheet)
                         .unwrap_or_default();
-                    match hit(document.schematic(), catalog, origin, tolerance) {
+                    match hit_drawn(
+                        document.schematic(),
+                        catalog,
+                        origin,
+                        tolerance,
+                        &self.tag_boxes,
+                    ) {
                         Some(id) => {
                             if !document.selection().contains(&id) {
                                 if shift {
@@ -515,7 +574,15 @@ impl Editor {
                 }
                 if response.clicked() {
                     let at = response.interact_pointer_pos().map(&to_sheet);
-                    let found = at.and_then(|at| hit(document.schematic(), catalog, at, tolerance));
+                    let found = at.and_then(|at| {
+                        hit_drawn(
+                            document.schematic(),
+                            catalog,
+                            at,
+                            tolerance,
+                            &self.tag_boxes,
+                        )
+                    });
                     match (found, shift) {
                         (Some(id), true) => {
                             let mut ids = document.selection().clone();
@@ -535,25 +602,23 @@ impl Editor {
                 rotation,
                 mirror,
             } => {
-                if let Some(at) = self.pointer {
-                    let name = document
+                let new_name = |document: &Document| {
+                    document
                         .schematic()
-                        .free_name(&simf_schematic::name_prefix(&kind));
-                    overlay.ghost =
-                        Some(Part::new(name, kind.clone(), at).turned(rotation, mirror));
+                        .free_name(&simf_schematic::name_prefix(&kind, catalog), &kind)
+                };
+                if let Some(at) = self.pointer {
+                    overlay.ghost = Some(
+                        Part::new(new_name(document), kind.clone(), at).turned(rotation, mirror),
+                    );
                 }
                 if response.clicked()
                     && let Some(at) = response.interact_pointer_pos().map(&to_sheet).map(snap)
                 {
                     let mut placed = None;
-                    let label = format!(
-                        "Place {}",
-                        document
-                            .schematic()
-                            .free_name(&simf_schematic::name_prefix(&kind))
-                    );
+                    let label = format!("Place {}", new_name(document));
                     document.change(label, |s| {
-                        placed = Some(place_part(s, kind.clone(), at, rotation, mirror));
+                        placed = Some(place_part(s, catalog, kind.clone(), at, rotation, mirror));
                     });
                     if let Some(id) = placed {
                         document.select([id]);
@@ -717,5 +782,19 @@ impl Editor {
             Some(false) => self.label = None,
             None => {}
         }
+    }
+}
+
+/// Whether a double click on item `id` plots what it reads: a probe, or a meter (a
+/// component with an `[instrument]`).
+fn plots(schematic: &Schematic, catalog: &Catalog, id: ItemId) -> bool {
+    if schematic.probe(id).is_some() {
+        return true;
+    }
+    match schematic.part(id).map(|p| &p.kind) {
+        Some(PartKind::Component(name)) => catalog
+            .component(name)
+            .is_ok_and(|def| def.instrument.is_some()),
+        _ => false,
     }
 }

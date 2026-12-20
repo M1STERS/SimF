@@ -24,6 +24,9 @@ format = 1
 [component]
 name = "74hc10"
 description = "Triple 3-input NAND gates, high-speed CMOS (2 V to 6 V)"
+title = "74HC10 3-input NAND"
+category = "Logic ICs"
+prefix = "U"
 pins = ["a1", "b1", "a2", "b2", "c2", "y2", "gnd", "y3", "a3", "b3", "c3", "y1", "c1", "vcc"]
 
 [logic]

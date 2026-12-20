@@ -312,7 +312,7 @@ R2 s nq 1k
 }
 
 #[test]
-fn a_ring_of_inverters_starts_from_ic_on_one_node_or_from_uic() {
+fn a_ring_of_inverters_starts_from_ic_on_one_node_from_uic_or_from_power_on() {
     let ring = "t
 A1 n1 0 0 0 0 n2 0 0 BUF Vhigh=5 Td=10n
 A2 n2 0 0 0 0 n3 0 0 BUF Vhigh=5 Td=10n
@@ -336,6 +336,19 @@ A3 n3 0 0 0 0 n1 0 0 BUF Vhigh=5 Td=10n
             assert_eq!(at(&ds, name, time * NS), level, "{name} at {time} ns");
         }
     }
+    // With neither, the ring has no operating point, so it starts from power-on: as
+    // with uic, and saying so.
+    let simulation = simulate(&parse(&format!("{ring}.tran 0 100n 0 1n\n")).unwrap())
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(simulation.runs[0].datasets[0], ds);
+    assert_eq!(simulation.warnings.len(), 1, "{:?}", simulation.warnings);
+    assert!(
+        simulation.warnings[0].starts_with(
+            "the circuit has no operating point (the digital loop through A1, A2, A3 has no consistent state"
+        ),
+        "{}",
+        simulation.warnings[0]
+    );
 }
 
 #[test]
@@ -359,17 +372,38 @@ fn digital_circuits_that_cannot_run_are_errors_naming_their_parts() {
     let error = |netlist: &str| simulate(&parse(netlist).unwrap()).unwrap_err().to_string();
     // A free ring of three inverters, with an unrelated analog part.
     let ring = "t\nA1 n1 0 0 0 0 n2 0 0 BUF Td=1n\nA2 n2 0 0 0 0 n3 0 0 BUF Td=1n\nA3 n3 0 0 0 0 n1 0 0 BUF Td=1n\n";
-    let message = error(&format!("{ring}V1 x 0 1\nR1 x 0 1k\n.tran 0 10n\n"));
+    let oscillates = "the circuit has no operating point; a transient starts it from power-on";
+    let message = error(&format!("{ring}V1 x 0 1\nR1 x 0 1k\n.op\n"));
     assert!(
-        message.contains("the digital loop through A1, A2, A3 has no operating point"),
+        message.contains("the digital loop through A1, A2, A3 has no consistent state")
+            && message.ends_with(oscillates),
         "{message}"
     );
     // The same ring through an analog node: A3 keeps changing what it drives.
-    let message = error(&format!("{ring}R1 n1 0 1k\n.tran 0 10n\n"));
+    let through = format!("{ring}R1 n1 0 1k\n");
+    let message = error(&format!("{through}.op\n"));
     assert!(
-        message.contains("the digital parts `A3` keep changing at the operating point"),
+        message.contains("the digital parts `A3` keep changing at the operating point")
+            && message.ends_with(oscillates),
         "{message}"
     );
+    // A transient of either starts from power-on, and says why.
+    for (netlist, cause) in [
+        (
+            format!("{ring}V1 x 0 1\nR1 x 0 1k\n"),
+            "(the digital loop through A1, A2, A3 has no consistent state",
+        ),
+        (through, "(the digital parts `A3` keep changing)"),
+    ] {
+        let simulation = simulate(&parse(&format!("{netlist}.tran 0 10n\n")).unwrap())
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(simulation.warnings.len(), 1, "{:?}", simulation.warnings);
+        assert!(
+            simulation.warnings[0].contains(cause),
+            "{}",
+            simulation.warnings[0]
+        );
+    }
     // A net that only inputs connect.
     let message = error("t\nV1 a 0 1\nA1 a x 0 0 0 0 y 0 AND\nR1 y 0 1k\n.op\n");
     assert!(

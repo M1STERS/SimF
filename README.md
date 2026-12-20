@@ -56,8 +56,16 @@ follow the published equations and SPICE3 practice.
 > with the pointer, LEDs glow with their current, and a serial terminal talks to an
 > Arduino Uno. Its exit check builds an Uno, a potentiometer and an LED with the
 > pointer, runs the sketch live, and checks the LED's current against the datasheet's
-> arithmetic to 0.5 % at three positions of the knob (0.014 % in the recorded run). See
-> the [roadmap](docs/src/roadmap.md).
+> arithmetic to 0.5 % at three positions of the knob (0.014 % in the recorded run).
+> Phase 9 made the window a beginner's: a dark look from the app's icon, one **Play**
+> button that runs any schematic live, probes that show their values on the sheet,
+> voltmeters, ammeters, an oscilloscope with a lab scope's front panel, a signal
+> generator, a Serial monitor with a pane for each chip, part names such as `LED1`, and
+> a start page with the recent files and built-in examples, with a [beginner's
+> guide](docs/src/gui.md#start-here). Its exit check builds a supply, a resistor, an
+> LED, a voltmeter and the scope from the start page, presses Play, and finds the meter
+> at the LED's voltage solved by hand from its model. See the
+> [roadmap](docs/src/roadmap.md).
 
 ## What works today
 
@@ -163,8 +171,10 @@ opening the `.raw` file in LTspice:
 cargo run --release -p simf-cli -- run tests/circuits/tran_rlc_underdamped/circuit.cir --raw rlc.raw
 ```
 
-The window opens a schematic (it needs Rust 1.95; the engine alone builds on 1.88).
-With arduino-cli installed, this one runs an Arduino sketch live: press **Live** and
+The window opens a schematic, or its start page with the examples and the
+[beginner's guide](docs/src/gui.md#start-here) to go with it (it needs Rust 1.95; the
+engine alone builds on 1.88).
+With arduino-cli installed, this one runs an Arduino sketch live: press **Play** and
 turn the potentiometer with the mouse wheel:
 
 ```sh

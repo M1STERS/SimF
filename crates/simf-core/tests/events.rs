@@ -301,11 +301,10 @@ fn an_event_is_located_at_the_crossing() {
     assert_eq!(sim.stats().events, 1);
 }
 
-/// An astable multivibrator: an output of ±5 V charges C through R, and switches when
-/// V(c) reaches ±β·5 V. Its period is `2RC·ln((1+β)/(1−β))`.
-#[test]
-fn a_relaxation_oscillator_has_its_analytic_period() {
-    let (r, c, beta, vs): (f64, f64, f64, f64) = (1e3, 1e-6, 0.5, 5.0);
+/// An astable multivibrator: an output of ±`vs` charges C through R, and switches when
+/// V(c) reaches ±β·`vs`. It has no operating point: at DC the capacitor is open, so
+/// V(c) follows the output past either threshold.
+fn relaxation(r: f64, c: f64, beta: f64, vs: f64) -> Circuit {
     let mut circuit = Circuit::new();
     circuit.add_state("q", 1.0).unwrap();
     add_behavioral(&mut circuit, "BOUT", "out", "5*(2*q - 1)", &["q"]);
@@ -337,6 +336,14 @@ fn a_relaxation_oscillator_has_its_analytic_period() {
                 .with_assignment("q", to_high),
         )
         .unwrap();
+    circuit
+}
+
+/// The oscillator of [`relaxation`]: its period is `2RC·ln((1+β)/(1−β))`.
+#[test]
+fn a_relaxation_oscillator_has_its_analytic_period() {
+    let (r, c, beta, vs): (f64, f64, f64, f64) = (1e3, 1e-6, 0.5, 5.0);
+    let circuit = relaxation(r, c, beta, vs);
     let period = 2.0 * r * c * ((1.0 + beta) / (1.0 - beta)).ln();
     let options = SimOptions {
         reltol: 1e-6,
@@ -364,6 +371,151 @@ fn a_relaxation_oscillator_has_its_analytic_period() {
     for pair in sim.events().windows(2) {
         assert_ne!(pair[0].what, pair[1].what, "{:?}", sim.events());
     }
+}
+
+/// The transient of `circuit` with `spec`, and the simulator's warnings after it.
+fn tran_with_warnings(circuit: Circuit, spec: &Transient) -> (simf_core::Dataset, Vec<String>) {
+    let mut sim = Simulator::new(circuit).unwrap();
+    let dataset = sim.transient(spec).unwrap_or_else(|e| panic!("{e}"));
+    (dataset, sim.warnings().to_vec())
+}
+
+/// A circuit with no operating point starts its transient from power-on, as `uic`
+/// would, and says so; with `uic` asked for, nothing is said.
+#[test]
+fn an_oscillator_with_no_operating_point_starts_from_power_on() {
+    let spec = Transient::new(1e-5, 5e-3);
+    let uic = Transient {
+        uic: true,
+        ..spec.clone()
+    };
+    let (fallen, warnings) = tran_with_warnings(relaxation(1e3, 1e-6, 0.5, 5.0), &spec);
+    let (asked, none) = tran_with_warnings(relaxation(1e3, 1e-6, 0.5, 5.0), &uic);
+    assert_eq!(fallen, asked);
+    assert!(
+        fallen.events.iter().any(|e| e.what == "fall"),
+        "{:?}",
+        fallen.events
+    );
+    assert!(none.is_empty(), "{none:?}");
+    // A second run on the same simulator says it once.
+    let mut sim = Simulator::new(relaxation(1e3, 1e-6, 0.5, 5.0)).unwrap();
+    sim.transient(&spec).unwrap();
+    sim.transient(&spec).unwrap();
+    assert_eq!(sim.warnings().len(), 1, "{:?}", sim.warnings());
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(
+        warnings[0].starts_with("the circuit has no operating point (the rules `"),
+        "{}",
+        warnings[0]
+    );
+    assert!(warnings[0].contains("power-on"), "{}", warnings[0]);
+    // An operating point alone has nothing to start from.
+    let error = Simulator::new(relaxation(1e3, 1e-6, 0.5, 5.0))
+        .unwrap()
+        .op()
+        .unwrap_err();
+    assert!(
+        matches!(error, SimError::EventCycle { time: None, .. }),
+        "{error:?}"
+    );
+    assert!(
+        error
+            .to_string()
+            .ends_with("the circuit has no operating point; a transient starts it from power-on"),
+        "{error}"
+    );
+}
+
+/// A run in pieces falls back as a whole run does: the same points and events, and no
+/// event at time 0 from the rules that kept firing at the operating point.
+#[test]
+fn a_streamed_run_falls_back_as_a_batch_run_does() {
+    let spec = Transient::new(1e-5, 5e-3);
+    let (batch, _) = tran_with_warnings(relaxation(1e3, 1e-6, 0.5, 5.0), &spec);
+    let mut sim = Simulator::new(relaxation(1e3, 1e-6, 0.5, 5.0)).unwrap();
+    let mut run = sim.begin_transient(&spec).unwrap_or_else(|e| panic!("{e}"));
+    while !run.is_finished() {
+        sim.advance(&mut run, spec.tstop).unwrap();
+    }
+    let mut points = run.take_points();
+    let events = run.take_events();
+    assert!(events.iter().all(|e| e.time > 0.0), "{events:?}");
+    assert_eq!(events, batch.events);
+    points.events = batch.events.clone();
+    assert_eq!(points, batch);
+    assert_eq!(sim.warnings().len(), 1, "{:?}", sim.warnings());
+}
+
+/// The power-on start keeps the `.ic` voltages, the capacitors' `ic=` and `tstart`, as
+/// `uic` does.
+#[test]
+fn power_on_keeps_ic_voltages_and_tstart() {
+    let circuit = || {
+        let mut circuit = relaxation(1e3, 1e-6, 0.5, 5.0);
+        add_resistor(&mut circuit, "RK", "k", "0", 1e3);
+        // An RC that starts charged to 1.5 V.
+        add_resistor(&mut circuit, "RM", "m", "0", 1e3);
+        let m = circuit.node("m");
+        circuit
+            .add_device(
+                Capacitor::new("CM", m, GND, 1e-6)
+                    .unwrap()
+                    .with_initial_voltage(1.5)
+                    .unwrap(),
+            )
+            .unwrap();
+        circuit
+    };
+    let spec = Transient {
+        tstart: 1e-3,
+        initial_voltages: vec![("k".into(), 2.0)],
+        ..Transient::new(1e-5, 3e-3)
+    };
+    let uic = Transient {
+        uic: true,
+        ..spec.clone()
+    };
+    let (fallen, warnings) = tran_with_warnings(circuit(), &spec);
+    let (asked, _) = tran_with_warnings(circuit(), &uic);
+    assert_eq!(fallen, asked);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    // With tstart = 0, the first point holds the `.ic` voltage.
+    let spec = Transient {
+        tstart: 0.0,
+        ..spec
+    };
+    let (fallen, _) = tran_with_warnings(circuit(), &spec);
+    assert_eq!(value_at(&fallen, "V(k)", 0), 2.0);
+    let (asked, _) = tran_with_warnings(circuit(), &Transient { uic: true, ..spec });
+    assert_eq!(fallen, asked);
+    // The capacitor discharges from its `ic=`: V(m) = 1.5·exp(−t/RC) after the start.
+    let after = value_at(&fallen, "V(m)", 1);
+    assert!(after > 1.4 && after <= 1.5, "{after}");
+}
+
+/// An operating point that fails for another reason fails the transient as before.
+#[test]
+fn a_failing_operating_point_for_another_reason_still_fails() {
+    let mut circuit = Circuit::new();
+    circuit.add_state("q", 0.0).unwrap();
+    add_dc(&mut circuit, "V1", "a", 2.0);
+    add_resistor(&mut circuit, "R1", "a", "0", 1e3);
+    rule(&mut circuit, "bad", "V(a) > 1", &[("q", "1/q")], &["q"]);
+    let mut sim = Simulator::new(circuit).unwrap();
+    let error = sim.transient(&Transient::new(1e-5, 1e-3)).unwrap_err();
+    assert!(matches!(error, SimError::InvalidRule { .. }), "{error:?}");
+    assert!(sim.warnings().is_empty(), "{:?}", sim.warnings());
+    // Equations with no solution, which the solve finds: a source that must be 1 V
+    // above its own voltage, beside a circuit with no operating point.
+    let mut circuit = relaxation(1e3, 1e-6, 0.5, 5.0);
+    add_behavioral(&mut circuit, "BX", "x", "V(x) + 1", &[]);
+    let mut sim = Simulator::new(circuit).unwrap();
+    let op = sim.op().unwrap_err();
+    let error = sim.transient(&Transient::new(1e-5, 1e-3)).unwrap_err();
+    assert!(op.no_operating_point().is_none(), "{op:?}");
+    assert_eq!(error.to_string(), op.to_string());
+    assert!(sim.warnings().is_empty(), "{:?}", sim.warnings());
 }
 
 /// A rule whose trigger reads only a state fires at the same instant as the rule that

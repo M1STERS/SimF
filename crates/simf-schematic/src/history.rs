@@ -36,8 +36,14 @@ pub struct Document {
     revision: u64,
     next_revision: u64,
     saved: Option<u64>,
+    /// Whether a part's settings changed since it was saved: settings are no step of
+    /// undo, so the revision does not show it.
+    settings_unsaved: bool,
     /// The last item id any state gave: an undone state gives none of them again.
     last_id: u64,
+    /// The key of the last step, while further changes of that key merge into it
+    /// (see [`Document::change_merging`]).
+    merging: Option<String>,
 }
 
 impl Default for Document {
@@ -61,6 +67,8 @@ impl Document {
             revision: 0,
             next_revision: 1,
             saved,
+            settings_unsaved: false,
+            merging: None,
         }
     }
 
@@ -89,6 +97,7 @@ impl Document {
         self.schematic.save(path.as_ref())?;
         self.path = Some(path.as_ref().to_path_buf());
         self.saved = Some(self.revision);
+        self.settings_unsaved = false;
         Ok(())
     }
 
@@ -127,7 +136,7 @@ impl Document {
 
     /// Whether it has changed since it was read or saved.
     pub fn is_dirty(&self) -> bool {
-        self.saved != Some(self.revision)
+        self.saved != Some(self.revision) || self.settings_unsaved
     }
 
     /// Changes the schematic with `edit`, as one step that undo takes back, named
@@ -140,6 +149,7 @@ impl Document {
         if self.schematic == before {
             return false;
         }
+        self.merging = None;
         self.undo.push(Snapshot {
             label: label.into(),
             schematic: before,
@@ -152,6 +162,69 @@ impl Document {
         self.revision = self.next_revision;
         self.next_revision += 1;
         self.drop_missing_from_selection();
+        true
+    }
+
+    /// Changes the schematic with `edit`, as [`Document::change`] does, but merged into
+    /// the last step when that was a change of the same `key` (such as a part and one
+    /// of its values) and nothing else has changed the schematic since: no other
+    /// change, undo or redo. Turning a knob through many detents is then one step,
+    /// which undo takes back as a whole. The step takes the new `label`. Each merged
+    /// change is a new state (a new revision, unsaved), and one that brings the
+    /// schematic back to where the step started leaves no step at all. Whether it
+    /// changed anything.
+    pub fn change_merging(
+        &mut self,
+        label: impl Into<String>,
+        key: &str,
+        edit: impl FnOnce(&mut Schematic),
+    ) -> bool {
+        if self.merging.as_deref() != Some(key) || self.undo.is_empty() {
+            let changed = self.change(label, edit);
+            if changed {
+                self.merging = Some(key.to_string());
+            }
+            return changed;
+        }
+        let before = self.schematic.clone();
+        edit(&mut self.schematic);
+        self.last_id = self.last_id.max(self.schematic.last_id());
+        if self.schematic == before {
+            return false;
+        }
+        let step = self.undo.last_mut().expect("a step to merge into");
+        if self.schematic == step.schematic {
+            // Back where the step started: that state, and its revision, again.
+            self.revision = step.revision;
+            self.undo.pop();
+            self.merging = None;
+        } else {
+            step.label = label.into();
+            self.revision = self.next_revision;
+            self.next_revision += 1;
+        }
+        self.drop_missing_from_selection();
+        true
+    }
+
+    /// Sets the settings of part `id` (an instrument's knobs) to `settings`. This is no
+    /// step of undo, as a real instrument's knobs are not: it leaves the revision as it
+    /// is (the netlist does not hold settings), and undo and redo keep every part's
+    /// settings as they are. The schematic counts as changed until it is saved. Whether
+    /// anything changed (`false` for a part that is not there).
+    pub fn set_settings(
+        &mut self,
+        id: ItemId,
+        settings: std::collections::BTreeMap<String, String>,
+    ) -> bool {
+        let Some(part) = self.schematic.part_mut(id) else {
+            return false;
+        };
+        if part.settings == settings {
+            return false;
+        }
+        part.settings = settings;
+        self.settings_unsaved = true;
         true
     }
 
@@ -170,11 +243,13 @@ impl Document {
         let Some(previous) = self.undo.pop() else {
             return false;
         };
+        self.merging = None;
         let current = Snapshot {
             label: previous.label.clone(),
             schematic: std::mem::replace(&mut self.schematic, previous.schematic),
             revision: self.revision,
         };
+        keep_settings(&current.schematic, &mut self.schematic);
         self.revision = previous.revision;
         self.schematic.skip_ids_to(self.last_id);
         self.redo.push(current);
@@ -187,11 +262,13 @@ impl Document {
         let Some(next) = self.redo.pop() else {
             return false;
         };
+        self.merging = None;
         let current = Snapshot {
             label: next.label.clone(),
             schematic: std::mem::replace(&mut self.schematic, next.schematic),
             revision: self.revision,
         };
+        keep_settings(&current.schematic, &mut self.schematic);
         self.revision = next.revision;
         self.schematic.skip_ids_to(self.last_id);
         self.undo.push(current);
@@ -220,6 +297,16 @@ impl Document {
     fn drop_missing_from_selection(&mut self) {
         let schematic = &self.schematic;
         self.selection.retain(|&id| schematic.contains(id));
+    }
+}
+
+/// Gives the parts of `to` the settings their namesakes by id have in `from`: settings
+/// are no step of undo, so a state undo or redo returns to keeps them as they are now.
+fn keep_settings(from: &Schematic, to: &mut Schematic) {
+    for part in &mut to.parts {
+        if let Some(now) = from.part(part.id) {
+            part.settings.clone_from(&now.settings);
+        }
     }
 }
 
@@ -317,6 +404,106 @@ mod tests {
         assert_eq!(d.selection().iter().copied().collect::<Vec<_>>(), [a]);
         d.redo();
         assert_eq!(d.selection().len(), 1);
+    }
+
+    /// A knob's detent: sets the title, as a merged change of `key`.
+    fn turn(document: &mut Document, key: &str, value: &str) -> bool {
+        document.change_merging(format!("set {key}"), key, |s| s.title = value.into())
+    }
+
+    fn steps(document: &mut Document) -> usize {
+        let mut d = document.clone();
+        let mut n = 0;
+        while d.undo() {
+            n += 1;
+        }
+        n
+    }
+
+    #[test]
+    fn changes_of_one_key_in_a_row_are_one_step() {
+        let mut d = Document::default();
+        for v in ["1", "2", "3"] {
+            assert!(turn(&mut d, "X2 frequency", v));
+        }
+        assert_eq!(steps(&mut d), 1);
+        assert_eq!(d.undo_label(), Some("set X2 frequency"));
+        let revision = d.revision();
+        assert!(!turn(&mut d, "X2 frequency", "3"), "no change, no step");
+        assert_eq!(d.revision(), revision);
+        assert!(d.undo());
+        assert_eq!(d.schematic().title, "");
+        assert!(d.redo());
+        assert_eq!(d.schematic().title, "3");
+        // Each merged state is a new revision: what was drawn for the last is stale.
+        assert!(turn(&mut d, "X2 amplitude", "4"));
+        let before = d.revision();
+        assert!(turn(&mut d, "X2 amplitude", "5"));
+        assert_ne!(d.revision(), before);
+        assert_eq!(steps(&mut d), 2, "another key is another step");
+    }
+
+    #[test]
+    fn another_change_an_undo_or_a_redo_ends_the_merging() {
+        let mut d = Document::default();
+        turn(&mut d, "k", "1");
+        wire(&mut d, 1);
+        turn(&mut d, "k", "2");
+        assert_eq!(steps(&mut d), 3);
+        // Undone, then turned again: a new step from the state undo returned to.
+        d.undo();
+        turn(&mut d, "k", "3");
+        assert_eq!(steps(&mut d), 3);
+        assert_eq!(d.redo_label(), None);
+        d.undo();
+        assert_eq!(d.schematic().title, "1");
+        d.redo();
+        turn(&mut d, "k", "4");
+        assert_eq!(steps(&mut d), 4, "a redo ends it too");
+    }
+
+    #[test]
+    fn merged_changes_go_on_across_a_save_but_mark_the_document_unsaved() {
+        let dir = std::env::temp_dir().join(format!("simf-schematic-merge-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.simf");
+        let mut d = Document::default();
+        turn(&mut d, "k", "1");
+        d.save_as(&path).unwrap();
+        assert!(!d.is_dirty());
+        turn(&mut d, "k", "2");
+        assert!(d.is_dirty());
+        assert_eq!(steps(&mut d), 1);
+        d.undo();
+        assert_eq!(d.schematic().title, "");
+        assert!(d.is_dirty(), "neither the saved state");
+        d.redo();
+        assert!(d.is_dirty(), "nor this one");
+        // Back to the saved value: the saved state's revision is not this one's.
+        turn(&mut d, "k", "1");
+        assert_eq!(d.schematic().title, "1");
+        assert!(d.is_dirty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn turning_back_to_where_the_step_started_leaves_no_step() {
+        let mut d = Document::default();
+        wire(&mut d, 1);
+        let start = d.revision();
+        turn(&mut d, "k", "1");
+        turn(&mut d, "k", "2");
+        turn(&mut d, "k", "");
+        assert_eq!(steps(&mut d), 1, "only the wire");
+        assert_eq!(
+            d.revision(),
+            start,
+            "the state, and so its revision, is the one before"
+        );
+        assert_eq!(d.undo_label(), Some("wire 1"));
+        // Turning on starts a new step.
+        turn(&mut d, "k", "5");
+        assert_eq!(steps(&mut d), 2);
     }
 
     #[test]

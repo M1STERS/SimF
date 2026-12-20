@@ -19,14 +19,17 @@
 #   X1 0 trig out vcc ctrl thr dis vcc timer555
 #
 # An astable circuit has no DC operating point (its capacitor would charge and
-# discharge for ever), so start its transient from a given capacitor voltage:
-# `.ic V(c)=0`.
+# discharge for ever), so its transient starts from power-on: the capacitor at 0 V,
+# the flip-flop low. To start it from another voltage, give one: `.ic V(c)=2`.
 
 format = 1
 
 [component]
 name = "timer555"
 description = "555 timer: comparators at 1/3 and 2/3 of the supply, a flip-flop, RESET, DISCHARGE and an output stage"
+title = "555 timer"
+category = "Integrated circuits"
+prefix = "U"
 pins = ["gnd", "trig", "out", "reset", "ctrl", "thr", "dis", "vcc"]
 nodes = ["lower"]   # the lower comparator's reference, 1/3 of the supply
 
