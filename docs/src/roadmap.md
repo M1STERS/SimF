@@ -17,12 +17,25 @@ microcontrollers depend on it.
 | 8 | GUI with egui + wgpu: schematic editor, GPU waveform viewer, interactive parts | Arduino + LED + potentiometer circuit built and run in the GUI | **Done** (the `simf-gui` window, see [The window](gui.md): transients run in pieces with live inputs in the engine, the results unchanged bit for bit; `.simf` schematic files, which `simf` runs too, through the same netlist text; symbols in component files, a box symbol for the rest, and new parts: a red LED fitted to a datasheet's curve, a push button, a toggle switch and an Arduino Uno board; the editor (place, wire, label, move, rotate, mirror, copy, undo, a property pane checked as the netlist is); a waveform viewer of panes, cursors, AC and `.step` families that keeps ten 10-million-point signals under 16 ms a frame; runs from the window with progress, Stop, problems shown at their parts, `.op` values and probes; live runs paced to real time or slower, with knobs, buttons and switches worked by the pointer, glowing LEDs, a serial terminal, and firmware rebuilt when saved. The exit check: a test builds the circuit with the pointer and the keys, runs it live, and at three positions of the knob checks the ADC's code exactly, the PWM's duty to 1e-4 and the LED's current to 0.5 % against the datasheet's arithmetic (0.014 % in the recorded run), and the current to 0.2 % against the exported netlist (0.0008 % recorded)) |
 | 9 | A window for beginners: a new look from the app's icon, one Play button that runs the circuit with no simulation command, probes that show their values on the schematic, and instruments (voltmeters, ammeters, an oscilloscope, a signal generator, a Serial monitor with a pane for each chip) | A test starts from an empty window, builds a circuit, presses Play, and checks a meter's reading and the oscilloscope's measurements against hand arithmetic | **Done** (a dark look from the icon in Atkinson Hyperlegible; **Play** runs any schematic live with no simulation command, Run for… and Advanced analysis beside it, and astable circuits start on their own; probes on the sheet with their values; DC and AC voltmeters and ammeters; an oscilloscope with a lab scope's front panel; a signal generator; a Serial monitor with a pane for each chip; friendly part names (`LED1`, `Uno1`, the netlist adding SPICE's letter); one message for a part's unconnected pins, with a Show button on each message; a start page with the recent files and built-in examples; a [beginner's guide](gui.md#start-here). The exit check: from the start page, a test builds a 5 V supply, 220 Ω, a red LED, a DC voltmeter and the scope, presses Play, and finds the meter's display at the LED's voltage solved by hand from its model (`1.83013 V`, its last digit) and the scope's channels averaging 5 V and the meter's reading within 1 µV) |
 | 10 | ESP32-C3 (RISC-V) emulator | esp-hal examples run | **Done** (an RV32IMC core with the C3's CSRs, interrupts and PMP; the chip booting an ELF as the ROM and ESP-IDF's bootloader leave it, with SYSTIMER, the timer groups, the watchdogs, the interrupt matrix, its pins in the circuit, UART0/1, the USB Serial/JTAG, the LED PWM, ADC1, I2C0, SPI2 and light sleep; esp-hal programs built from a Cargo project; the DevKit board in the window with its Serial monitor tabs and lamps. The exit check: 8 of esp-hal 1.2.3's own examples, built from its tag with the published crates, work in circuits; and the start page's example plays in the window, its LED, IO4, UART0, BOOT and RST as they should be) |
-| 11 | Optional GPU compute for batched simulations | Measured speedup with automatic CPU fallback | |
+| 11 | Optional GPU compute for batched simulations | Measured speedup with automatic CPU fallback | **Dropped** (2026-12-22, after a measurement: see [GPU compute, measured and dropped](performance.md#gpu-compute-measured-and-dropped-phase-11). The GPU solved a Monte Carlo `.ac`'s complex systems 2.0 times faster than the CPU, but a GPU's start-up of about 0.3 s ate the gain at 1000 runs, and the same fixed-pivot method on the CPU was faster than the GPU at every size. That CPU method moves to the phases after the MVP) |
 
 After the MVP: classic ESP32 (Xtensa), STM32 (Cortex-M), more AVRs, Verilog-A models
-through OSDI, Fourier analysis, WASM component plugins, KiCad import, and a code editor
-in the GUI for the firmware (until then the GUI opens the sketch in the system's editor
-and rebuilds it when it is saved).
+through OSDI, Fourier analysis, WASM component plugins, KiCad import, and:
+
+- **A code editor in the window** for the firmware, with its libraries (Arduino
+  libraries for a sketch, crates for a Cargo project), for users who want to write the
+  program inside SimF. Until then the window opens the sketch in the system's editor
+  and rebuilds it when it is saved; the external editor stays an option.
+- **A web view of a simulated chip's web page.** A microcontroller with Wi-Fi or
+  Bluetooth (an ESP32) often serves a web page or talks to a phone. The user should be
+  able to work that page while the simulation runs, in a view next to the circuit.
+  This needs the radio modeled as a network SimF provides, and a web view in the
+  window.
+- **Faster `.ac` sweeps with fixed pivots on the CPU.** The Phase 11 measurement found
+  that factoring every frequency of an AC sweep with one pivot order, chosen once and
+  checked for each system (as KLU's refactorization does), is 3.4 to 4.7 times faster
+  than today's solver on a Monte Carlo `.ac`. A system whose pivots fail the check is
+  solved as today.
 
 Also after the MVP, a phase of fixing wrong behavior and bugs that the earlier phases
 found and left documented, so that they do not hold up the path to the MVP. Known so
@@ -131,9 +144,11 @@ Planned additions that do not belong to a phase yet:
 - **GUI:** native Rust with egui and wgpu.
 - **Microcontrollers:** ATmega328P first, then ESP32-C3. The C3's RISC-V core is well
   documented, unlike the classic ESP32's Xtensa core.
-- **GPU:** always used for rendering. Compute is opt-in and aimed at batched work such
-  as Monte Carlo, because circuit simulation needs f64, which many GPUs run slowly and
-  Metal does not support. The CPU path stays the reference.
+- **GPU: rendering only.** Compute on the GPU was planned as an opt-in for batched
+  work such as Monte Carlo, measured in Phase 11, and dropped: circuit simulation needs
+  f64, which consumer GPUs run at 1/16 to 1/64 of their f32 speed, the results must
+  come back across the bus, and the CPU did the same batches faster with a better
+  method.
 - **License:** GPL-3.0-or-later.
 - **Published models, no hidden defaults.** SimF follows the published
   device equations and SPICE3 practice. It reads LTspice-flavored netlist syntax, so

@@ -641,3 +641,40 @@ beforehand, so no cargo runs in them.
 The [live run](#the-esp32-c3-live-phase-10f) of a `Delay` blinky ran at 0.08 of real
 time, as here. Making a busy wait cheap (seeing the loop and jumping over it) stays on
 the [after-MVP list](roadmap.md).
+
+## GPU compute, measured and dropped (Phase 11)
+
+Phase 11 was to solve batched simulations on the GPU. Before any of it was built, a
+throwaway measurement checked whether the gain would be worth it; it was not, and the
+phase was dropped. The measurement code was not kept.
+
+**What was measured.** A Monte Carlo `.ac` of a 4th-order Sallen-Key low-pass (two
+`opamp_boyle.lib` op-amps, resistors and capacitors at 5 % with `mc()`), 1000 runs of
+`.ac dec 100 10 1Meg`: 501 frequencies, so 501,000 complex systems of 58 unknowns
+(217 matrix entries, 266 in the factors, 138 multiply-adds per factorization). The
+matrices were SimF's own, dumped from the runs. Laptop on the adaptor: Ryzen 7 250
+(8 cores, 16 threads), NVIDIA GeForce RTX 5060 Laptop GPU and AMD Radeon 780M, through
+wgpu 30 on Vulkan with `SHADER_F64`. Medians of 5.
+
+`simf run` of the circuit takes 592 ms in all, 57 ms of it outside the AC solves (the
+same netlist with one frequency).
+
+| The solves alone | 501,000 systems | 5,010,000 systems |
+| --- | ---: | ---: |
+| SimF's sparse LU, a run per thread, 16 threads | 425 ms | 3752 ms |
+| RTX 5060: one thread per system, one fixed pivot order, compute overlapped with reading back | 209 ms | 1116 ms |
+| The same fixed-pivot method on the CPU, 16 threads | 126 ms | 797 ms |
+| Radeon 780M (integrated), same kernel | 1471 ms | |
+
+- **Accuracy was not the problem.** The GPU's results matched SimF's to 1.2e-13, and
+  no system failed its pivot or residual check.
+- **Starting the GPU costs 0.27 to 0.37 s** per process (instance, adapter, device,
+  pipeline), about all that the GPU saved at 1000 runs.
+- **Reading the results back limits the GPU**: 465 MB per 1000 runs, at about
+  4.6 GB/s. With the compute alone, the GPU was 4 times faster than SimF's LU; f64 runs
+  at 1/64 of the RTX 5060's f32 speed.
+- **The CPU won with the GPU's own method.** Choosing the pivots once (Markowitz with a
+  0.1 threshold, on one system) and replaying the same elimination for every
+  frequency and run removes the work today's solver repeats per factorization. That
+  method on the CPU is 3.4 to 4.7 times faster than SimF's LU here, and faster than the
+  GPU at both sizes. It is on the [roadmap](roadmap.md) for after the MVP.

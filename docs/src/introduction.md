@@ -7,9 +7,8 @@ simulation engine rather than wrapping SPICE, and aims to:
 - run real microcontroller firmware (AVR ATmega328P first, then ESP32-C3) against the
   simulated circuit,
 - make new components easy to add: from SPICE model files, from declarative TOML
-  files with no Rust, or as native Rust code,
-- use all CPU cores, plus the GPU for rendering and for batched runs on machines that
-  have one,
+  files with no Rust, or as native Rust code, and
+- use all CPU cores, and the GPU for drawing.
 
 This book explains how to extend SimF, how it is built and how to work on it:
 

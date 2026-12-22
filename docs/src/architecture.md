@@ -10,9 +10,9 @@
              simf-netlist  →  simf-components
                             |
                         simf-core
-          /             |              \             \
-  simf-devices     simf-digital     simf-mcu      simf-gpu
-                                     /       \     (planned)
+          /             |              \
+  simf-devices     simf-digital     simf-mcu
+                                     /       \
                               simf-avr    simf-esp32c3
                                                |
                                           simf-riscv (the RISC-V core)
