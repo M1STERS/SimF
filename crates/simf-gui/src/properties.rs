@@ -7,6 +7,7 @@ use std::path::PathBuf;
 
 use eframe::egui::{self, RichText};
 use simf_components::ParameterKind;
+use simf_netlist::arduino::{CompileError, check_folder};
 use simf_netlist::{ParameterProblem, check_parameters};
 use simf_schematic::{
     Catalog, Document, Item, ItemId, Part, PartKind, Rotation, label_name_problem, name_problem,
@@ -24,7 +25,8 @@ pub struct Properties {
     selection: BTreeSet<ItemId>,
     /// The folders, after the schematic's own, where included files are looked up.
     libraries: Vec<PathBuf>,
-    /// Why Edit could not open a file parameter's file: the field's key and the reason.
+    /// Why Edit could not open a file parameter's file, or why the folder picked for it
+    /// was refused: the field's key and the reason.
     open_failed: Option<(String, String)>,
     /// The last check of a part's parameters: the document's revision, the part, the
     /// values given, and what was found (included files are not read every frame).
@@ -645,6 +647,29 @@ impl Properties {
                                     chosen = Some(file_value(&path, saved.as_deref()));
                                 }
                             }
+                            if parameter.folder
+                                && ui
+                                    .button("Folder…")
+                                    .on_hover_text(
+                                        "Pick a folder: a sketch's, or a Cargo project's",
+                                    )
+                                    .clicked()
+                            {
+                                let saved = document.path().is_some().then(|| document.folder());
+                                let mut dialog = rfd::FileDialog::new();
+                                if let Some(dir) = &saved {
+                                    dialog = dialog.set_directory(dir);
+                                }
+                                if let Some(path) = dialog.pick_folder() {
+                                    match folder_value(&path, saved.as_deref()) {
+                                        Ok(value) => {
+                                            self.open_failed = None;
+                                            chosen = Some(value);
+                                        }
+                                        Err(e) => self.open_failed = Some((key.clone(), e)),
+                                    }
+                                }
+                            }
                             let named = !current.trim().is_empty();
                             if ui
                                 .add_enabled(named, egui::Button::new("Edit"))
@@ -699,6 +724,8 @@ pub(crate) fn file_value(path: &std::path::Path, saved: Option<&std::path::Path>
                 .map(std::path::Path::to_path_buf)
         });
     match inside {
+        // The schematic's own folder.
+        Some(relative) if relative.as_os_str().is_empty() => ".".into(),
         Some(relative) => relative
             .components()
             .map(|c| c.as_os_str().to_string_lossy().into_owned())
@@ -706,6 +733,26 @@ pub(crate) fn file_value(path: &std::path::Path, saved: Option<&std::path::Path>
             .join("/"),
         None => absolute.display().to_string(),
     }
+}
+
+/// A folder picked for a parameter, as the schematic stores it ([`file_value`]), or why
+/// it is refused: it is neither a Cargo project nor a sketch.
+fn folder_value(
+    folder: &std::path::Path,
+    saved: Option<&std::path::Path>,
+) -> Result<String, String> {
+    if !folder.join("Cargo.toml").is_file()
+        && let Err(e) = check_folder(folder)
+    {
+        return Err(match e {
+            CompileError::NotSketch { main, .. } => format!(
+                "`{}` is neither a Cargo project (it has no Cargo.toml) nor a sketch (it has no {main})",
+                folder.display()
+            ),
+            e => e.to_string(),
+        });
+    }
+    Ok(file_value(folder, saved))
 }
 
 /// The program, and its arguments, that open `path` in the system's editor for it.
@@ -758,6 +805,34 @@ mod file_tests {
             file_value(&inside, None),
             std::path::absolute(&inside).unwrap().display().to_string()
         );
+    }
+
+    #[test]
+    fn a_picked_folder_is_a_project_or_a_sketch() {
+        let dir = std::env::temp_dir().join(format!("simf-props-folder-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for file in [
+            "fw/Cargo.toml",
+            "blink/blink.ino",
+            "other/blink.ino",
+            "sheet.simf",
+        ] {
+            let path = dir.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "").unwrap();
+        }
+        let picked =
+            |folder: &str, saved: &str| folder_value(&dir.join(folder), Some(&dir.join(saved)));
+        assert_eq!(picked("fw", ""), Ok("fw".into()));
+        assert_eq!(picked("blink", ""), Ok("blink".into()));
+        // The schematic's own folder: an empty value would be no firmware at all.
+        assert_eq!(picked("blink", "blink"), Ok(".".into()));
+        // Neither: refused, saying what was expected.
+        for (folder, main) in [("other", "other.ino"), ("", "simf-props-folder-")] {
+            let e = picked(folder, "").unwrap_err();
+            assert!(e.contains("Cargo.toml") && e.contains(main), "{e}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

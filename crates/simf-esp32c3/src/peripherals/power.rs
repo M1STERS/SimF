@@ -6,6 +6,10 @@
 //! The chip is held in reset while either is low; EN low for tRST resets it (the
 //! datasheet gives tRST only as a minimum, 50 µs: the shortest low every chip resets on,
 //! as the ATmega328P's tRST is taken); VDD below 2.7 V resets it only as BROWN_OUT says.
+//!
+//! With the detector on (BROWN_OUT_ENA), VDD falling below 2.7 V, or already below it
+//! when the detector is turned on or restarts at a reset, sets the brown-out interrupt's
+//! raw bit ([`Power::detect`]). An assumption: the TRM does not say what sets it.
 
 use std::collections::VecDeque;
 
@@ -118,6 +122,9 @@ impl Line {
 pub(crate) struct Power {
     en: Line,
     vdd: Line,
+    /// Whether the detector, while it is on, has seen VDD below 2.7 V by `cursor`.
+    seen_low: bool,
+    cursor: Ticks,
 }
 
 impl Default for Power {
@@ -125,6 +132,8 @@ impl Default for Power {
         Power {
             en: Line::high(),
             vdd: Line::high(),
+            seen_low: false,
+            cursor: 0,
         }
     }
 }
@@ -177,6 +186,34 @@ impl Power {
     /// The first tick at or after `from` at which VDD is below 2.7 V.
     pub(crate) fn vdd_drop(&self, from: Ticks) -> Option<Ticks> {
         self.vdd.low_from(from)
+    }
+
+    /// When the detector, on, next sees VDD cross 2.7 V.
+    pub(crate) fn next_event(&self) -> Option<Ticks> {
+        if self.vdd_low(self.cursor) != self.seen_low {
+            return Some(self.cursor);
+        }
+        self.vdd.next_change(self.cursor)
+    }
+
+    /// The detector, on, looks at VDD at `at`: whether it falls below 2.7 V there.
+    pub(crate) fn detect(&mut self, at: Ticks) -> bool {
+        let low = self.vdd_low(at);
+        let was = std::mem::replace(&mut self.seen_low, low);
+        self.settle(at);
+        low && !was
+    }
+
+    /// The detector is off, or restarts, at `now`: turned on, it sees a VDD that is
+    /// already low as a fall.
+    pub(crate) fn detector_off(&mut self, now: Ticks) {
+        self.seen_low = false;
+        self.settle(now);
+    }
+
+    /// The events up to `now` have been run.
+    pub(crate) fn settle(&mut self, now: Ticks) {
+        self.cursor = self.cursor.max(now);
     }
 
     /// Forgets what nothing reads from `cut` on.

@@ -59,7 +59,7 @@ prefix = "U"
 pins = ["pc6", "pd0", "pd1", "pd2", "pd3", "pd4", "vcc", "gnd", "pb6", "pb7", "pd5", "pd6", "pd7", "pb0", "pb1", "pb2", "pb3", "pb4", "pb5", "avcc", "aref", "gnd2", "pc0", "pc1", "pc2", "pc3", "pc4", "pc5"]
 
 [parameters]
-firmware = { type = "text", file = true, description = "The program, relative to the file of the X line: source code (a sketch folder, a .ino, .cpp or .c file), which SimF compiles with arduino-cli, or an Intel HEX file (.hex)" }
+firmware = { type = "text", file = true, folder = true, description = "The program, relative to the file of the X line: source code (a sketch folder, a .ino, .cpp or .c file), which SimF compiles with arduino-cli, or an Intel HEX file (.hex)" }
 board = { type = "text", default = "arduino:avr:uno", description = "The board a source is compiled for (its FQBN), whose F_CPU must be the chip's clock" }
 clock ={ default = "16Meg", unit = "Hz", min = 0, description = "The clock source's frequency: the crystal's or the external clock's, or 8 MHz or 128 kHz for the internal oscillators" }
 tosc = { default = "32.768k", unit = "Hz", min = 0, description = "The timer crystal's frequency, on TOSC1/TOSC2 (PB6/PB7), which clocks Timer2 asynchronously when the calibrated RC oscillator clocks the CPU" }

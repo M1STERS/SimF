@@ -684,6 +684,47 @@ fn a_uart_in_its_idle_gap_after_sending_is_not_warned_of() {
 }
 
 #[test]
+fn a_run_of_at_cmd_characters_does_not_go_on_across_a_sleep() {
+    // AT_CMD: three `+`, their gaps as long as the sleep and more allowed. Two arrive
+    // before the sleep (from about 20 000 to cycle 136, 480 000): one after the wake
+    // is not a third (SimF's ruling: the receiver starts afresh at the wake; the TRM does
+    // not say), three after it are a run of their own.
+    const PLUS: u32 = 0x2B;
+    for (after, detected) in [(1, false), (3, true)] {
+        let starts = [10_000, 11_320]
+            .into_iter()
+            .chain((0..after).map(|k| 500_000 + 1_320 * k));
+        let inputs: Vec<(usize, bool, Ticks)> = starts
+            .flat_map(|t| {
+                // Start bit, 8 data bits LSB first, stop bit: 120 ticks each.
+                (0..10).map(move |k| (20, (PLUS << 1 | 1 << 9) >> k & 1 != 0, t + 120 * k))
+            })
+            .collect();
+        let mut ops = vec![
+            Op::Write(UART_CLK_CONF, XTAL_UNDIVIDED),
+            Op::Write(UART_CLKDIV, 10),
+            Op::Write(UART0 + 0x50, 2),
+            Op::Write(UART0 + 0x54, 2),
+            Op::Write(UART0 + 0x58, 0xFFFF),
+            Op::Write(UART0 + 0x5C, 3 << 8 | PLUS),
+            Op::Nop(800),
+            Op::Read(UART_STATUS),
+        ];
+        ops.extend(timer_sleep(136));
+        ops.extend([Op::Nop(3000), Op::Read(UART_STATUS), Op::Read(UART_INT_RAW)]);
+        let p = run(&ops, &[], &inputs, 1_000_000);
+        assert_eq!(p.reads[0] & 0x3FF, 2, "received before the sleep");
+        assert_eq!(p.reads[1] & 0x3FF, 2 + after as u32, "and after it");
+        // AT_CMD_CHAR_DET, INT_RAW's bit 18.
+        assert_eq!(
+            p.reads[2] >> 18 & 1 != 0,
+            detected,
+            "{after} after the wake"
+        );
+    }
+}
+
+#[test]
 fn the_rx_timeout_holds_through_a_sleep() {
     // 0x33 received from 10 000; RX_TOUT_THRHD 200: the timeout 210 bit times from the
     // start bit, at 35 200. The chip sleeps from about 20 000 to cycle 136 (480 000),

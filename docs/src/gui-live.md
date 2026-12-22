@@ -193,6 +193,11 @@ UART1's pins as it runs: this line only listens`. The DevKit prints on UART0 (it
 connector goes to a USB-to-UART bridge); a bare chip with `usb=1` prints on its USB
 Serial/JTAG, as esp-println does when a host is plugged in.
 
+**A part of several chips.** A component of your own may hold two or more chips. Its
+pane then has a tab for each line of each chip, named by the chip's path inside the part
+as a run's events name it: `main:chip USART0`, `helper:chip USART0`. The chip that its
+`[serial]` types into comes first; the others' lines only listen.
+
 The monitor keeps the newest 64 KiB each chip sent (once it drops older bytes, its first
 line kept may begin mid-line). What it shows stays after the run ends, until the next
 one starts.
@@ -235,19 +240,23 @@ kept) and its part:
    34.719 ms  XU1  › hello
 ```
 
-An ESP32-C3's lines are named after its part (`U1 UART0 › blink 1`). A line still
+An ESP32-C3's lines are named after its part (`U1 UART0 › blink 1`), and so are those of
+a part of several chips (`X1 helper:chip USART0 › 1023`). A line still
 being received shows where its first byte puts it. Typing goes through each
 pane's own line, so the log has none: untick it to type.
 
 **Saved with the part.** Each pane's Text or Hex, Echo, ending, baud and whether it is
 shown are kept in its part's settings (`serial.view`, `serial.echo`, `serial.ending`,
 `serial.baud`, `serial.shown`, written only when not the defaults; an ESP32-C3's per
-line, `serial.uart0.view`, `serial.usb.echo`, …, with `serial.shown` for the pane) and
+line, `serial.uart0.view`, `serial.usb.echo`, …, with `serial.shown` for the pane; in a part of
+several chips, the first tab's chip has these keys and another's start with its path,
+`serial.helper:chip:usart0.view`) and
 saved with the schematic. Changing them is no step of undo, as a scope's knobs are not. Settings that
 cannot be read keep their defaults and are listed in Messages, until the pane's
 settings are next changed: that writes the defaults in their place. A key no line of
 the chip reads (`serial.baud` on an ESP32-C3, whose lines each have their own;
-`serial.uart0.view` on an ATmega328P) is listed there too. A pane hidden under
+`serial.uart0.view` on an ATmega328P; a chip's that the part does not hold) is listed
+there too. A pane hidden under
 Show closes its window if it was popped out. Whether the log is shown,
 and which panes are popped out, are for the session only.
 
@@ -260,12 +269,12 @@ and which panes are popped out, are for the session only.
 
 **A netlist open as text** has no parts, so its tab keeps a port picker in place of the
 panes: **Port** chooses a chip that sent (its output; an ESP32-C3's by its line,
-`X1 UART0`, `X1 USB Serial/JTAG`) or a `uart()` source of the netlist (typing only),
+`X1 UART0`, `X1 USB Serial/JTAG`; when several chips of one part sent, each by its path
+in it, `X1 a:chip`) or a `uart()` source of the netlist (typing only),
 with the ending and Send as above.
 
 What the monitor does not do yet: typing into an ESP32-C3's USB Serial/JTAG or UART1,
-USART1 and other chips with several USARTs, a pane for each
-chip of a part that holds two (their bytes share the part's pane), SoftwareSerial on
+USART1 and other chips with several USARTs, SoftwareSerial on
 other pins, a warning when two chips' baud rates differ (the monitor reads each chip's
 USART, not the wire, so a mismatch does not show as garbage in the sender's pane: the
 receiving chip gets wrong bytes or frame errors, listed in the run's events), times in
@@ -275,21 +284,24 @@ each pane, and logging to a file.
 
 A component's parameter that names a file (`file = true` in its component file: the
 `atmega328p`'s and the `arduino_uno`'s `firmware` and `eeprom`, the `esp32c3`'s and the
-`esp32c3_devkit`'s `firmware`) has two buttons in the property pane:
+`esp32c3_devkit`'s `firmware`) has buttons in the property pane:
 
 - **Browse…** picks the file: a sketch's `.ino`, a `.cpp` or `.c`, a `.hex` or `.eep`.
   Inside the schematic's folder it is stored relative to it, with `/`
   (`blink/blink.ino`), so that the schematic can be moved with its files; elsewhere, or
   before the schematic is saved, as an absolute path.
+- **Folder…** (beside `firmware`, whose component file says `folder = true`) picks a
+  folder, stored in the same way: a sketch's (`blink`, with its `blink.ino`) or a Cargo
+  project's. A folder that is neither is refused, with what it lacks.
 - **Edit** opens it in the system's editor for that kind of file.
 
-An ESP32-C3's `firmware` is an ELF file or a Cargo project's folder: Browse… picks only
-files, so type the folder's name in the field (`c3_blink`, relative to the schematic),
-or pick the ELF under **All files**. The window builds a Cargo project with cargo (see
+An ESP32-C3's `firmware` is an ELF file (pick it under **All files**) or a Cargo
+project's folder. The window builds a Cargo project with cargo (see
 [The ESP32-C3](microcontrollers.md#the-esp32-c3)) when the run starts; while
 it builds, the status line says `Building U1's firmware with cargo…`, adding `(the
-first build downloads its crates once: it may take minutes)` when the project has no
-`target` folder yet. cargo's errors are listed in Messages at the part, a problem per
+first build downloads its crates once: it may take minutes)` when the folder cargo
+builds the project into is not there yet: `target` in the project, or in its workspace's
+root, or what `build.target-dir` in a `.cargo/config.toml` says. cargo's errors are listed in Messages at the part, a problem per
 error or warning with the lines cargo writes under it.
 
 Source code is compiled with arduino-cli, as `simf build` does it (see
@@ -303,7 +315,13 @@ schematic's firmware files: the file a parameter names and, for source code, eve
 `.ino`, `.cpp`, `.c`, `.h`, `.hpp` and `.s` file of its folder; for a Cargo project,
 its `Cargo.toml`, `Cargo.lock`, `build.rs`, `.cargo/config.toml` (or `.cargo/config`), `rust-toolchain.toml`
 (or `rust-toolchain`), the `.x` linker scripts beside them and every `.rs` file under
-`src/`. When one changes:
+`src/`, and what cargo reads outside it: its workspace's `Cargo.toml` and `Cargo.lock`,
+the `.cargo/config.toml` and `rust-toolchain.toml` (or their old names) of the folders
+above, and what a config file includes. The files
+of other crates that it uses by path are not watched: save one of its own to build
+again. A `Cargo.lock` that changes during a build or a batch run is taken as written by it and
+starts no other build: if you ran `cargo update` meanwhile, press Play again. When one
+changes:
 
 - during a live run, the run stops and starts again from 0 s, building the firmware
   anew, as an upload resets the board (`blink.ino changed: rebuilt, run restarted`); a

@@ -16,14 +16,15 @@
 //!   falling edge to the 9th, where TWINT sets (SCL held low). A slave transmitter
 //!   puts each bit on SDA as TWINT is cleared and after each falling edge.
 //! - A START or STOP inside a byte is a bus error (0x00); a STOP or repeated START
-//!   while addressed as a slave receiver is 0xA0. An SCL period under 16 CPU cycles
-//!   seen by a slave is an error.
+//!   while addressed as a slave receiver is 0xA0, and SCL is held from its next falling
+//!   edge if TWINT is still set then. An SCL period under 16 CPU cycles seen by a slave
+//!   is an error.
 
 mod common;
 
 use common::timing::*;
 use common::*;
-use simf_avr::{Avr, AvrError, Drive, Pin};
+use simf_avr::{Avr, AvrError, Drive, Pin, PinChange};
 
 const TWBR: u16 = 0xb8;
 const TWSR: u16 = 0xb9;
@@ -406,6 +407,200 @@ fn a_slave_receiver_acks_its_address_and_data_then_sees_a_stop() {
     );
 }
 
+/// A byte from the master outside whose SCL is low: bit k's SDA from `at + 10 + 40k`,
+/// SCL rising at `at + 20 + 40k` and falling at `at + 40 + 40k` (the 9th at `at + 360`).
+fn byte_outside(avr: &mut Avr, at: u64, byte: u8) {
+    for b in 0..9u64 {
+        let bit = b == 8 || byte >> (7 - b) & 1 != 0;
+        let t = at + 40 * b;
+        drive(avr, SDA, t + 10, bit);
+        drive(avr, SCL, t + 20, true);
+        drive(avr, SCL, t + 40, false);
+    }
+}
+
+/// A slave receiver (TWAR = 0x50) that got its address and 0x3C (0x60 at 481, 0x80 at
+/// 861, cleared at 900), then a repeated START: SCL released at 940, SDA falling at 960.
+/// TWINT is cleared once more, at `clear`.
+fn repeated_start(clear: u64) -> Avr {
+    let mut avr = program(&[
+        (3, TWAR, 0xa0),
+        (6, TWCR, TWEA | TWEN),
+        (500, TWCR, TWINT | TWEA | TWEN),
+        (900, TWCR, TWINT | TWEA | TWEN),
+        (clear, TWCR, TWINT | TWEA | TWEN),
+    ]);
+    master_outside(&mut avr, 100, &[0xa0]);
+    byte_outside(&mut avr, 500, 0x3c);
+    drive(&mut avr, SCL, 940, true);
+    drive(&mut avr, SDA, 960, false);
+    avr
+}
+
+/// The changes of `pin` after cycle `from`.
+fn late_from(changes: &[PinChange], pin: Pin, from: u64) -> Vec<(u64, Drive)> {
+    of(changes, pin)
+        .into_iter()
+        .filter(|c| c.0 > from)
+        .collect()
+}
+
+/// The changes of `pin` after cycle 900.
+fn late(changes: &[PinChange], pin: Pin) -> Vec<(u64, Drive)> {
+    late_from(changes, pin, 900)
+}
+
+#[test]
+fn a_repeated_start_holds_scl_from_the_masters_next_falling_edge() {
+    // 0xA0 at 961, SCL still high: the slave leaves it alone (§22.3.5: a slave does not
+    // affect SCL's high period) until the master's falling edge at 980, seen at 981.
+    // Cleared at 1000, the next address ends at 1360: its own is 0x60 again; another
+    // device's leaves it out of the transfer.
+    for (address, own) in [(0xa0, true), (0xa2, false)] {
+        let mut avr = repeated_start(1000);
+        drive(&mut avr, SCL, 980, false);
+        byte_outside(&mut avr, 1000, address);
+        run_to(&mut avr, 1500);
+        let mut status = vec![(481, 0x60), (861, 0x80), (961, 0xa0)];
+        let mut scl = vec![(981, LOW), (1000, RELEASED)];
+        let mut sda = vec![];
+        if own {
+            status.push((1361, 0x60));
+            scl.push((1361, LOW));
+            sda = vec![(1321, LOW), (1361, RELEASED)];
+        }
+        assert_eq!(codes(&mut avr), status, "{address:#04x}");
+        let all = avr.take_changes();
+        assert_eq!(late(&all, SCL), scl, "{address:#04x}");
+        assert_eq!(late(&all, SDA), sda, "{address:#04x}");
+    }
+}
+
+#[test]
+fn twint_cleared_before_scl_falls_holds_nothing() {
+    // The program takes the repeated START's 0xA0 at 970, before the falling edge at
+    // 980: SCL is never held, and the address that follows is answered.
+    let mut avr = repeated_start(970);
+    drive(&mut avr, SCL, 980, false);
+    byte_outside(&mut avr, 980, 0xa0);
+    run_to(&mut avr, 1400);
+    assert_eq!(
+        codes(&mut avr),
+        [(481, 0x60), (861, 0x80), (961, 0xa0), (1341, 0x60)]
+    );
+    assert_eq!(late(&avr.take_changes(), SCL), [(1341, LOW)]);
+}
+
+#[test]
+fn a_start_while_a_stops_0xa0_waits_is_held_at_its_first_falling_edge() {
+    // A STOP at 960 (0xA0 at 961) not yet taken when the next START comes at 1000: SCL is
+    // held from its first falling edge (1020, seen at 1021) until TWINT is cleared at
+    // 1040, and the address is answered.
+    let mut avr = program(&[
+        (3, TWAR, 0xa0),
+        (6, TWCR, TWEA | TWEN),
+        (500, TWCR, TWINT | TWEA | TWEN),
+        (900, TWCR, TWINT | TWEA | TWEN),
+        (1040, TWCR, TWINT | TWEA | TWEN),
+    ]);
+    master_outside(&mut avr, 100, &[0xa0]);
+    byte_outside(&mut avr, 500, 0x3c);
+    drive(&mut avr, SDA, 880, false);
+    drive(&mut avr, SCL, 940, true);
+    drive(&mut avr, SDA, 960, true);
+    drive(&mut avr, SDA, 1000, false);
+    drive(&mut avr, SCL, 1020, false);
+    byte_outside(&mut avr, 1040, 0xa0);
+    run_to(&mut avr, 1500);
+    assert_eq!(
+        codes(&mut avr),
+        [(481, 0x60), (861, 0x80), (961, 0xa0), (1401, 0x60)]
+    );
+    assert_eq!(
+        late(&avr.take_changes(), SCL),
+        [(1021, LOW), (1040, RELEASED), (1401, LOW)]
+    );
+}
+
+#[test]
+fn a_start_asked_for_at_a_repeated_start_waits_for_the_stop() {
+    // 0xA0 cleared with TWSTA at 1000: SCL is released, another device's address passes,
+    // and the START follows its STOP (at 1400): SDA falls H later, SCL at 1420 with 0x08.
+    let mut avr = program(&[
+        (3, TWAR, 0xa0),
+        (6, TWCR, TWEA | TWEN),
+        (9, TWBR, 2),
+        (500, TWCR, TWINT | TWEA | TWEN),
+        (900, TWCR, TWINT | TWEA | TWEN),
+        (1000, TWCR, TWINT | TWSTA | TWEA | TWEN),
+    ]);
+    master_outside(&mut avr, 100, &[0xa0]);
+    byte_outside(&mut avr, 500, 0x3c);
+    drive(&mut avr, SCL, 940, true);
+    drive(&mut avr, SDA, 960, false);
+    drive(&mut avr, SCL, 980, false);
+    byte_outside(&mut avr, 1000, 0xa2);
+    drive(&mut avr, SDA, 1370, false);
+    drive(&mut avr, SCL, 1380, true);
+    drive(&mut avr, SDA, 1400, true);
+    run_to(&mut avr, 1500);
+    assert_eq!(
+        codes(&mut avr),
+        [(481, 0x60), (861, 0x80), (961, 0xa0), (1420, 0x08)]
+    );
+    let all = avr.take_changes();
+    assert_eq!(late(&all, SCL), [(981, LOW), (1000, RELEASED), (1420, LOW)]);
+    assert_eq!(late(&all, SDA), [(1410, LOW)]);
+}
+
+#[test]
+fn a_twint_left_set_by_twen_off_does_not_hold_the_next_transfer() {
+    // 0x60 at 481 never taken: TWEN off at 520 releases SCL, and on again at 560 it is no
+    // longer addressed. Another device's transfer from 700 goes by, TWINT still set.
+    let mut avr = program(&[
+        (3, TWAR, 0xa0),
+        (6, TWCR, TWEA | TWEN),
+        (520, TWCR, 0),
+        (560, TWCR, TWEA | TWEN),
+    ]);
+    master_outside(&mut avr, 100, &[0xa0]);
+    drive(&mut avr, SCL, 600, true);
+    master_outside(&mut avr, 700, &[0xa2]);
+    run_to(&mut avr, 1200);
+    assert_eq!(codes(&mut avr), [(481, 0x60)]);
+    assert_eq!(avr.data(TWCR) & TWINT, TWINT);
+    assert_eq!(late_from(&avr.take_changes(), SCL, 500), [(520, RELEASED)]);
+}
+
+#[test]
+fn clocks_after_a_stop_are_no_address() {
+    // A START and a STOP, then 0xA0 clocked without a START: not answered.
+    let mut avr = program(&[(3, TWAR, 0xa0), (6, TWCR, TWEA | TWEN)]);
+    drive(&mut avr, SDA, 100, false);
+    drive(&mut avr, SDA, 140, true);
+    drive(&mut avr, SCL, 200, false);
+    byte_outside(&mut avr, 200, 0xa0);
+    run_to(&mut avr, 700);
+    assert_eq!(codes(&mut avr), []);
+    assert_eq!(of(&avr.take_changes(), SDA), []);
+}
+
+#[test]
+fn a_master_waits_for_the_stop_of_a_busy_bus() {
+    // Another master's START at 100; TWSTA at 130 waits for its STOP (at 160, H counted
+    // from there): SDA falls at 170, SCL at 180 with 0x08.
+    let mut avr = program(&[(3, TWBR, 2), (6, TWCR, TWEN), (130, TWCR, TWSTA | TWEN)]);
+    drive(&mut avr, SDA, 100, false);
+    drive(&mut avr, SCL, 120, false);
+    drive(&mut avr, SCL, 140, true);
+    drive(&mut avr, SDA, 160, true);
+    run_to(&mut avr, 300);
+    assert_eq!(codes(&mut avr), [(180, 0x08)]);
+    let all = avr.take_changes();
+    assert_eq!(late_from(&all, SDA, 100), [(170, LOW)]);
+    assert_eq!(late_from(&all, SCL, 100), [(180, LOW)]);
+}
+
 #[test]
 fn a_slave_receivers_data_codes_follow_its_address_and_twea() {
     // As above: addressed by its own SLA+W (0x60) or a general call (0x70, TWGCE), then
@@ -577,9 +772,12 @@ fn a_start_inside_a_byte_is_a_bus_error() {
     drive(&mut avr, SCL, 540, false);
     drive(&mut avr, SCL, 560, true);
     drive(&mut avr, SDA, 570, false);
+    drive(&mut avr, SCL, 590, false);
     run_to(&mut avr, 700);
     assert_eq!(codes(&mut avr), [(481, 0x60), (571, 0x00)]);
     assert_eq!(avr.data(TWCR) & TWINT, TWINT);
+    // SCL's next falling edge is not held either.
+    assert_eq!(of(&avr.take_changes(), SCL), [(481, LOW), (500, RELEASED)]);
 }
 
 #[test]

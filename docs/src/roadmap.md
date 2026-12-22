@@ -18,7 +18,7 @@ microcontrollers depend on it.
 | 9 | A window for beginners: a new look from the app's icon, one Play button that runs the circuit with no simulation command, probes that show their values on the schematic, and instruments (voltmeters, ammeters, an oscilloscope, a signal generator, a Serial monitor with a pane for each chip) | A test starts from an empty window, builds a circuit, presses Play, and checks a meter's reading and the oscilloscope's measurements against hand arithmetic | **Done** (a dark look from the icon in Atkinson Hyperlegible; **Play** runs any schematic live with no simulation command, Run for… and Advanced analysis beside it, and astable circuits start on their own; probes on the sheet with their values; DC and AC voltmeters and ammeters; an oscilloscope with a lab scope's front panel; a signal generator; a Serial monitor with a pane for each chip; friendly part names (`LED1`, `Uno1`, the netlist adding SPICE's letter); one message for a part's unconnected pins, with a Show button on each message; a start page with the recent files and built-in examples; a [beginner's guide](gui.md#start-here). The exit check: from the start page, a test builds a 5 V supply, 220 Ω, a red LED, a DC voltmeter and the scope, presses Play, and finds the meter's display at the LED's voltage solved by hand from its model (`1.83013 V`, its last digit) and the scope's channels averaging 5 V and the meter's reading within 1 µV) |
 | 10 | ESP32-C3 (RISC-V) emulator | esp-hal examples run | **Done** (an RV32IMC core with the C3's CSRs, interrupts and PMP; the chip booting an ELF as the ROM and ESP-IDF's bootloader leave it, with SYSTIMER, the timer groups, the watchdogs, the interrupt matrix, its pins in the circuit, UART0/1, the USB Serial/JTAG, the LED PWM, ADC1, I2C0, SPI2 and light sleep; esp-hal programs built from a Cargo project; the DevKit board in the window with its Serial monitor tabs and lamps. The exit check: 8 of esp-hal 1.2.3's own examples, built from its tag with the published crates, work in circuits; and the start page's example plays in the window, its LED, IO4, UART0, BOOT and RST as they should be) |
 | 11 | Optional GPU compute for batched simulations | Measured speedup with automatic CPU fallback | **Dropped** (2026-12-22, after a measurement: see [GPU compute, measured and dropped](performance.md#gpu-compute-measured-and-dropped-phase-11). The GPU solved a Monte Carlo `.ac`'s complex systems 2.0 times faster than the CPU, but a GPU's start-up of about 0.3 s ate the gain at 1000 runs, and the same fixed-pivot method on the CPU was faster than the GPU at every size. That CPU method moves to the phases after the MVP) |
-| 12 | Fixes: the wrong behavior and bugs the earlier phases found and left (see [Phase 12](#phase-12-fixes)) | Each known problem has a test that failed before its fix | |
+| 12 | Fixes: the wrong behavior and bugs the earlier phases found and left (see [Phase 12](#phase-12-fixes)) | Each known problem has a test that failed before its fix | **Done** |
 | 13 | Speed: AC sweeps with fixed pivots, microcontrollers at real time in live runs | Measured against Phase 10's numbers | |
 | 14 | A code editor in the window, with libraries | A sketch and a Cargo project written, given a library and run without leaving SimF | |
 | 15 | The ESP32-C3 completed: RMT, typing into every Serial port, GDMA, an I2C slave, ADC2 | The DevKit's RGB LED lights; the three esp-hal examples that cannot run today pass | |
@@ -40,56 +40,43 @@ the ecosystem. Each phase gets its own plan before it starts.
 The wrong behavior and bugs that the earlier phases found and documented, so that they
 did not hold up the path to the MVP:
 
-- **Small things Phase 9 left in the window.** The oscilloscope's channel tag
-  "500 mV/div DC" is wider than its box. Changing a scope setting between two knob
-  turns can leave an empty step in the live history. Two chips in one part share one
-  Serial monitor pane. Show also selects a part whose name is the same as a pin label
-  in the message. Shift+F5 does nothing until the window has been clicked once. Adding
-  a saved file to the recent list has no test, because it goes through a file dialog.
-- **Two things Phase 10d1 left in the ESP32-C3.** A store to the IO MUX that turns a
-  pad's input or filter on dates the edge it makes at the start of the storing
-  instruction, about a cycle before the store's end, where every other pad change is.
-  And a microcontroller run in lockstep (`Speculation::Off`) puts a solver time point
-  at each instruction of a program that never waits, about 1300 times slower than real
-  time for the C3 (66 s for 50 ms of a blink loop); the tests compare such a program
-  with the chip run alone instead.
-- **What Phase 10d2 left in the ESP32-C3.** A supply outside the datasheet's 3.0 to
-  3.6 V is not warned of (the pins' values are the 3.3 V ones at every supply). The
-  brown-out detector's RST_WAIT is not counted (its reset acts at once), its interrupt
-  is warned of and not raised, and USB_SERIAL_JTAG_CONF0's PAD_PULL_OVERRIDE, whose
-  meaning the TRM does not give, is not modeled. A reset by EN or VDD due while the ROM's
-  `ets_delay_us` runs acts when the delay ends (SimF runs it in one step).
-- **The ATmega328P's TWI at a repeated START.** Addressed as a slave receiver, it
-  enters 0xA0 when it sees a repeated START and pulls SCL low at once, while SCL is
-  still high; the master's next clock is then one pulse off and the slave misses its
-  address. A real TWI holds SCL from the master's next falling edge. Found in 10e3
-  with the C3's I2C master; its tests send the ATmega no repeated START.
+- **Small things Phase 9 left in the window.** Done (12d): the oscilloscope's channel
+  tag fits its box; a scope setting changed between two knob turns leaves no empty step
+  to undo; each chip of a part has a tab of its own in the Serial monitor; Show does not
+  select a part named like a pin in the message; the window asks for the focus when it
+  opens, so that Shift+F5 works before the first click (Windows may refuse it); and
+  saving to the recent list has a test.
+- **Two things Phase 10d1 left in the ESP32-C3.** Done (12c): the edge a store to the IO
+  MUX makes by turning a pad's input or filter on or off is at the store's end, where
+  every other pad change is. Left to Phase 13: the speed of a microcontroller run in
+  lockstep.
+- **What Phase 10d2 left in the ESP32-C3.** Done (12c): a supply outside the datasheet's
+  3.0 to 3.6 V is warned of once; the brown-out detector's interrupt is raised; a reset
+  by EN, VDD or a watchdog during the ROM's `ets_delay_us` ends the delay there.
+  Documented limits, as the TRM does not say enough: a brown-out reset acts at once,
+  with a warning where RST_WAIT would make it wait (no clock is named for it), and
+  USB_SERIAL_JTAG_CONF0's PAD_PULL_OVERRIDE is not modeled.
+- **The ATmega328P's TWI at a repeated START.** Done (12b): addressed as a slave
+  receiver, it pulled SCL low as soon as it saw a repeated START, with SCL still high,
+  and then missed its address. It now holds SCL from the master's next falling edge,
+  and a C3 reads a register of an ATmega with esp-hal's `write_read`.
 - **What Phase 10f left in the window's ESP32-C3.** The Serial monitor does not type
   into the USB Serial/JTAG or UART1 (they only listen). The RMT is not modeled, so
   esp-hal's driver for the DevKit's RGB LED sends nothing and its lamp stays dark; the
   lamp's SK68XX timings are the SK6812MINI's, the board's SK68XXMINI-HS datasheet not
   found. A program that waits with esp-hal's busy `Delay` runs at 0.08 of real time
   (the loop is executed instruction by instruction; one waiting on embassy's timers
-  runs at real time). Browse… picks only files, so a Cargo project's folder is typed in.
-  The status line's "first build downloads its crates" is guessed from the project
-  having no `target` folder, so a project built into another target folder (or a
-  workspace member, whose `target` is at the workspace's root) is told so each time.
-  Rebuild on save watches the project's own folder only: a `.cargo/config.toml` or a
-  `Cargo.lock` in a parent folder, which cargo reads for a workspace member, is not
-  watched.
-
+  runs at real time): Phase 13. Done (12d): Folder… picks a Cargo project's folder; the
+  "first build downloads its crates" is told from the folder cargo really builds into;
+  and rebuild on save watches the workspace's manifest and lock, and the config and
+  toolchain files of the folders above.
 - **What Phase 10g left in the ESP32-C3.** Three of esp-hal's examples need what SimF
   does not model: GDMA (`embassy_spi`), an I2C slave (`peripheral/i2c`) and ADC2
-  (`qa-test`'s `embassy_adc`). Every esp-hal program with an interrupt gets the warning
-  that it read a byte from SRAM1 through the instruction bus (its interrupt priority
-  table; SimF reads it, as the chip does), which tells a beginner nothing they can act
-  on. TXFIFO_EMPTY is set below its threshold as the TRM says; no program has checked
-  that boundary, as esp-hal's showed RXFIFO_FULL's wrong. The timer group's RC_SLOW
-  calibration always counts the whole XTAL cycles passed (esp-hal counts 4705 for
-  4705.88, so a slept second lasts 1.0001875 s); a chip counts 4705 or 4706, 4706
-  most often, so its slept second is nearer 0.999975 s: whether to count the
-  fraction is open. That a wake from light sleep resets the AT_CMD detector has no
-  test (it needs a program that sleeps with AT_CMD on).
+  (`qa-test`'s `embassy_adc`): Phase 15. The rest is done (12c): no warning for a byte read
+  from SRAM1 through the instruction bus, which every esp-hal program with an interrupt
+  does; the timer group's RC_SLOW calibration counts the crystal's edges, 4705 or 4706
+  for 16 cycles, as a chip does; and tests for TXFIFO_EMPTY's threshold and for the
+  AT_CMD detector starting afresh on a wake.
 
 ### Phase 13: speed
 
@@ -102,8 +89,10 @@ did not hold up the path to the MVP:
   busy `Delay` runs at 0.08 of real time, and an Arduino sketch at about a third (see
   [Performance](performance.md#the-microcontroller-phase-7h)). A loop that only polls a
   timer can be recognized and jumped to its end.
-- **Lockstep microcontroller runs** (`Speculation::Off`), about 1300 times slower than
-  real time for the C3 (see the Phase 10d1 item above).
+- **Lockstep microcontroller runs** (`Speculation::Off`): a solver time point at each
+  instruction of a program that never waits, about 1300 times slower than real time
+  for the C3 (66 s for 50 ms of a blink loop). The tests compare such a program with
+  the chip run alone instead.
 
 ### Phase 14: a code editor in the window
 

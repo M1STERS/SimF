@@ -68,8 +68,8 @@ A "—" in the LTspice column means that this page does not describe its behavio
 | --- | --- | --- |
 | Where gmin goes | Across each junction | Across each junction, as part of the base current. SPICE3f5 added `gmin·v` inside the ideal junction currents, so the transport current carried it to the collector (3.6 % of `Ic` at 26 pA); ngspice moved it too. |
 | Thermal voltage | See [Diodes](#diodes) | |
-| Junctions below `-5·N·Vt` | Not measurable at these currents | SPICE3: the current is `-IS`, with the chord as the slope |
-| Charges in the step-size control | Unknown | Every charge, including the external base-collector charge that SPICE3 skips |
+| Junctions below `-5·N·Vt` | — | SPICE3: the current is `-IS`, with the chord as the slope |
+| Charges in the step-size control | — | Every charge, including the external base-collector charge that SPICE3 skips |
 | `Is(Q1)` | Always reported | Always reported: the charging current of `CJS` |
 | Excess phase `PTF` | Supported | Rejected when `TF` is not 0: not implemented yet |
 | Quasi-saturation and other extensions (`Rco`, `Qco`, `Vo`, `Gamma`, `BVcbo`, `Nk`, ...) | Supported | Rejected: not SPICE3 Gummel-Poon parameters |
@@ -83,10 +83,10 @@ A "—" in the LTspice column means that this page does not describe its behavio
 | Conductance from drain to source | A hidden gmin (1e-12 S) across the channel | None, as in SPICE3 |
 | Bulk junction current | `IS·(e^(V/Vt) - 1)` | The same, with gmin across each junction. SPICE3f5 used `IS·V/Vt` in reverse bias (2.7 pA too much at -6 V) and had gmin only in the Jacobian. |
 | Gate-channel capacitance with `TOX`, level 1 | Not SPICE3's Meyer model: a smaller gate capacitance in strong inversion and in depletion | SPICE3's Meyer model (Cox in total there), integrated as SPICE3 does |
-| Body-effect slope with the source junction forward biased | Unknown | The exact derivative. SPICE3's is approximate there; the solution is the same. |
+| Body-effect slope with the source junction forward biased | — | The exact derivative. SPICE3's is approximate there; the solution is the same. |
 | `LEVEL` other than 1, `VDMOS` models, `M=` | Supported | Rejected: not implemented yet |
 | `ic=` on the transistor line | Supported | Rejected: use `.ic V(node)=` |
-| Default `L` and `W` | Not measured | SPICE3's 100 µm |
+| Default `L` and `W` | — | SPICE3's 100 µm |
 
 ## Parameters and expressions
 
@@ -115,7 +115,7 @@ message, so a netlist never means one thing in SimF and another elsewhere.
 | `B` with `V=` or `I=`; `E` and `G` with `VALUE=` or `TABLE {x} = (x1,y1) ...` | Supported | Supported. `TABLE` holds its end values outside its points, as LTspice's does. |
 | `LAPLACE` and `FREQ` sources; other `B` parameters (`Rpar=`, `tripdv=`...) and the `R=` form | Supported | Rejected, naming the line: not implemented yet |
 | A condition of `?:` or `if` that depends on the circuit and is not a comparison, such as `V(a) ? 1 : 2` | True above 0.5 | Rejected: it must be a comparison, which is exactly 0 or 1 |
-| `I(R1)`, the current of a device without a branch current | Not measured | An error: only voltage sources, inductors, `E`, `H` and `B` with `V=` have one |
+| `I(R1)`, the current of a device without a branch current | — | An error: only voltage sources, inductors, `E`, `H` and `B` with `V=` have one |
 | DC sweeps and transients at the default `reltol` (1e-3) | It predicts each new point from the previous ones and accepts the first Newton iterate that is within `reltol` of the prediction. A behavioral formula then keeps its linearization from the previous point, an error that grows with the square of the step. An `.op` at the same point gives the exact value. | Each point starts from the previous solution and Newton iterates until the formula's value is met |
 
 ## Monte Carlo functions
@@ -124,16 +124,16 @@ SimF reads the random functions of two families: LTspice's and those of ngspice 
 HSPICE. They are told apart by their number of arguments. U is uniform in [−1, 1) and
 N is standard normal (mean 0, σ 1):
 
-| Function | Value | LTspice |
-| --- | --- | --- |
-| `flat(x)` | `x·U` | Yes |
-| `gauss(x)` | `x·N` | Yes |
-| `mc(x, tol)` | `x·(1 + tol·U)` | Yes |
-| `aunif(nom, avar)` | `nom + avar·U` | No: an error |
-| `unif(nom, rvar)` | `nom + nom·rvar·U` | No: an error |
-| `limit(nom, avar)` | `nom + avar` or `nom − avar`, at random | No: an error |
-| `agauss(nom, avar, sig)` | `nom + avar/sig·N` | No: an error |
-| `gauss(nom, rvar, sig)` | `nom + nom·rvar/sig·N` | No: an error |
+| Function | Value | LTspice | ngspice, HSPICE |
+| --- | --- | --- | --- |
+| `flat(x)` | `x·U` | Yes | No |
+| `gauss(x)` | `x·N` | Yes | No |
+| `mc(x, tol)` | `x·(1 + tol·U)` | Yes | No |
+| `aunif(nom, avar)` | `nom + avar·U` | No: an error | Yes |
+| `unif(nom, rvar)` | `nom + nom·rvar·U` | No: an error | Yes |
+| `limit(nom, avar)` | `nom + avar` or `nom − avar`, at random | No: an error | ngspice |
+| `agauss(nom, avar, sig)` | `nom + avar/sig·N` | No: an error | Yes |
+| `gauss(nom, rvar, sig)` | `nom + nom·rvar/sig·N` | No: an error | Yes |
 
 The definitions come from LTspice's help and the ngspice manual (sections 2.11.5 and
 18). `limit(x, lo, hi)`, with three arguments, clamps `x`, as in LTspice.
@@ -161,7 +161,7 @@ Runs use LTspice's idiom, `.step param run 1 N 1`.
 | Situation | LTspice | SimF |
 | --- | --- | --- |
 | Saved signals of a subcircuit instance | Only `Ix(x1:pin)`, the current into each pin. Nodes and devices inside are not saved by default. | Every node and device inside, as `V(x1:node)` and `I(X1:R1)`. No pin currents. |
-| Where `.include` and `.lib` files are found | Next to the netlist, and in its own installation's library folders  | Next to the file that names them, then in the folders given with `--lib`. SimF never looks in another simulator's folders. |
+| Where `.include` and `.lib` files are found | Next to the netlist, and in its own installation's library folders | Next to the file that names them, then in the folders given with `--lib`. SimF never looks in another simulator's folders. |
 | `.lib file section` and `.endl` | Supported | Rejected: not implemented yet |
 | Newer vendor models, with behavioral sources, `VSWITCH` switches and resistor models (TI's LMx58B/LM2904B) | Read | Read |
 | Resistor models: `.model name RES(R= TC1= TC2= TCE= T_ABS= T_MEASURED= T_REL_GLOBAL=)` and `Rname a b name value` | Read: `R` scales the value, and `TC1` applies from `T_ABS` to the nominal 27 °C | The value times `R` times PSpice's temperature factor, `1 + TC1·ΔT + TC2·ΔT²` or `1.01^(TCE·ΔT)`, at SimF's fixed 27 °C. `T_REL_LOCAL` (relative to an AKO model) is rejected. |
@@ -176,8 +176,8 @@ Runs use LTspice's idiom, `.step param run 1 N 1`.
 | PULSE `Trise` or `Tfall` missing or 0 | 10 % of `Ton`. Without `Tfall` the pulse never falls. | The `.tran` step, or the maximum step when the step is 0 |
 | PULSE `Ton` missing or 0 | 0 | `tstop` |
 | PULSE `Tperiod` missing or 0 | A single pulse | A single pulse within the analysis (SPICE3's period is `tstop`) |
-| Rise + width + fall longer than `Tperiod` | Not measured | Each cycle is cut off where the next starts, as in SPICE3 |
-| SIN with fewer than 3 values, EXP with fewer than 6 | Not measured | SPICE3 defaults: SIN frequency `1/tstop`; EXP `Tau1` = `Tau2` = step, `Td2` = `Td1` + step |
+| Rise + width + fall longer than `Tperiod` | — | Each cycle is cut off where the next starts, as in SPICE3 |
+| SIN with fewer than 3 values, EXP with fewer than 6 | — | SPICE3 defaults: SIN frequency `1/tstop`; EXP `Tau1` = `Tau2` = step, `Td2` = `Td1` + step |
 | `SINE(...)`, LTspice's other name for `SIN(...)` | Accepted | Not yet: an error that names it |
 | `uart("text" baud=…)`, text typed as a serial line | Not a waveform | A SimF extension, built as a PWL (see [Microcontrollers](microcontrollers.md#talking-to-the-chip)) |
 
@@ -201,10 +201,10 @@ the same name in both. The values of a step follow SimF's own sweeps:
 | --- | --- | --- |
 | A linear step whose increment does not reach the stop value, such as `.step param x 1 2 0.3` | Appends the stop value: 1, 1.3, 1.6, 1.9 and 2 | The rule of `.dc`: 1, 1.3, 1.6 and 1.9; the stop value only when it is a step |
 | A downward step, such as `.step param x 3 1 -1` | Runs the values in increasing order: 1, 2, 3 | Runs them in the order written: 3, 2, 1 |
-| A `dec` or `oct` step whose stop is not a step | Not measured | Only the steps of the ratio, as `.ac` (see [AC analysis](#ac-analysis)) |
+| A `dec` or `oct` step whose stop is not a step | — | Only the steps of the ratio, as `.ac` (see [AC analysis](#ac-analysis)) |
 | `.step temp` | Steps the temperature | An error: SimF does not model temperature yet |
-| A stepped source with a waveform, or the source a `.dc` sweeps | Not measured | An error |
-| A `.step` inside a subcircuit | Not measured | An error |
+| A stepped source with a waveform, or the source a `.dc` sweeps | — | An error |
+| A `.step` inside a subcircuit | — | An error |
 
 Both write the runs one after another into one stepped `.raw` plot, and LTspice's
 viewer opens SimF's file as it opens its own. In a stepped operating point, both put

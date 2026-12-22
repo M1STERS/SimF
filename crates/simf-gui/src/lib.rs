@@ -6,6 +6,7 @@
 
 mod app;
 mod canvas;
+mod cargo_project;
 mod editor;
 pub mod examples;
 mod icons;

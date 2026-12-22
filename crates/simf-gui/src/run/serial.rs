@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use simf_components::InstrumentKind;
+use simf_components::{ComponentDef, InstrumentKind};
 use simf_core::Event;
 use simf_schematic::{
     Catalog, Generated, ItemId, LineSource, Net, Part, PartKind, PinRef, Schematic, SymbolPin,
@@ -60,10 +60,15 @@ pub const BAUDS: [u32; 9] = [300, 1200, 2400, 4800, 9600, 19200, 38400, 57600, 1
 pub const DEFAULT_BAUD: u32 = 9600;
 
 /// What the chips of a run did over their serial lines, by part (the name before the
-/// first `:` of the event, `X1` of `X1:chip USART0 sent 0x68 'h'`) and line (`USART0`,
-/// an ESP32-C3's `UART0`, `UART1`, `USB Serial/JTAG`), in the order they first did: each
-/// byte a chip sent and when, when it last received one, and what was typed into it (for
-/// Echo). A part is kept under the name the window shows ([`Terminal::name_parts`]).
+/// first `:` of the event, `X1` of `X1:chip USART0 sent 0x68 'h'`), chip in it (the rest,
+/// `chip`) and line (`USART0`, an ESP32-C3's `UART0`, `UART1`, `USB Serial/JTAG`), in the
+/// order they first did: each byte a chip sent and when, when it last received one, and
+/// what was typed into it (for Echo). A part is kept under the name the window shows
+/// ([`Terminal::name_parts`]).
+///
+/// The methods take a line by its name alone (`USART0`: of a part of one chip, or of the
+/// first chip of several to use it), or after its chip's (`helper:chip USART0`), as
+/// [`ChipLine::tab`] has it.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Terminal {
     ports: Vec<Port>,
@@ -74,10 +79,13 @@ pub struct Terminal {
 /// The ATmega328P's serial line, as its events name it.
 pub const USART0: &str = "USART0";
 
-/// One part's serial line, as the monitor keeps it.
+/// One chip's serial line, as the monitor keeps it.
 #[derive(Debug, Clone, Default, PartialEq)]
 struct Port {
     part: String,
+    /// The chip's path inside the part; empty while it is not known (typed into before
+    /// it did anything).
+    chip: String,
     line: String,
     /// The bytes the chip sent, the newest [`TERMINAL_BYTES`].
     sent: Vec<u8>,
@@ -90,50 +98,118 @@ struct Port {
 }
 
 impl Port {
-    /// Whether it is `part`'s `line` (names in any case).
+    /// Whether it is `part`'s `line`, by its name alone or after its chip's (names in any
+    /// case).
     fn is(&self, part: &str, line: &str) -> bool {
-        self.part.eq_ignore_ascii_case(part) && self.line.eq_ignore_ascii_case(line)
+        self.part.eq_ignore_ascii_case(part)
+            && (self.line.eq_ignore_ascii_case(line)
+                || tab_of(&self.chip, &self.line).eq_ignore_ascii_case(line))
     }
 }
 
-/// A serial line of a chip, as the monitor shows it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The name of the line `line` of the chip `chip` of a part of several.
+fn tab_of(chip: &str, line: &str) -> String {
+    format!("{chip} {line}")
+}
+
+/// A serial line of a part's chip, as the monitor shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChipLine {
-    /// The part of its settings' keys: `serial.uart0.view`; empty for a chip of one line,
-    /// whose keys are `serial.view`.
-    pub key: &'static str,
-    /// Its name in the chip's events, and on its tab.
-    pub tab: &'static str,
+    /// The part of its settings' keys: `serial.uart0.view`; empty for an ATmega328P,
+    /// whose keys are `serial.view`. In a part of several chips, the first's keys are
+    /// those of a part of one, and another's start with its path:
+    /// `serial.helper:chip:usart0.view`.
+    pub key: String,
+    /// Its name on its tab: as in the chip's events (`UART0`), after the chip's path in
+    /// a part of several (`helper:chip USART0`).
+    pub tab: String,
 }
 
-const AVR_LINES: [ChipLine; 1] = [ChipLine {
-    key: "",
-    tab: USART0,
-}];
-
-const C3_LINES: [ChipLine; 3] = [
-    ChipLine {
-        key: "usb",
-        tab: simf_esp32c3::SERIAL_LINES[0],
-    },
-    ChipLine {
-        key: "uart0",
-        tab: simf_esp32c3::SERIAL_LINES[1],
-    },
-    ChipLine {
-        key: "uart1",
-        tab: simf_esp32c3::SERIAL_LINES[2],
-    },
-];
-
-/// The serial lines of the chip `model` (a component's
-/// [`mcu_model`](simf_components::ComponentDef::mcu_model)): an ESP32-C3's USB
-/// Serial/JTAG, UART0 and UART1; any other's USART0, the ATmega328P's.
-pub fn chip_lines(model: Option<&str>) -> &'static [ChipLine] {
-    match model {
-        Some(m) if m.eq_ignore_ascii_case("esp32c3") => &C3_LINES,
-        _ => &AVR_LINES,
+/// The lines of a chip of the model `model`, each with the word of its settings' keys
+/// and its name: an ESP32-C3's USB Serial/JTAG, UART0 and UART1; any other's USART0, the
+/// ATmega328P's.
+fn model_lines(model: &str) -> Vec<(&'static str, &'static str)> {
+    if model.eq_ignore_ascii_case("esp32c3") {
+        LINE_KEYS
+            .into_iter()
+            .zip(simf_esp32c3::SERIAL_LINES)
+            .collect()
+    } else {
+        vec![("", USART0)]
     }
+}
+
+/// The serial lines of the chips of the component `def`, the chip its `[serial]` types
+/// into first, then in the file's order. None if it holds no chip.
+pub fn chip_lines(def: &ComponentDef) -> Vec<ChipLine> {
+    let mut mcus = def.mcus();
+    if let Some(typed) = typed_chip(def) {
+        // Stable: the others keep their order.
+        mcus.sort_by_key(|(path, _)| *path != typed);
+    }
+    let several = mcus.len() > 1;
+    let mut lines = Vec::new();
+    for (k, (path, model)) in mcus.iter().enumerate() {
+        for (key, line) in model_lines(model) {
+            lines.push(ChipLine {
+                key: if k == 0 {
+                    key.to_string()
+                } else {
+                    let word = if key.is_empty() { "usart0" } else { key };
+                    format!("{path}:{word}")
+                },
+                tab: if several {
+                    tab_of(path, line)
+                } else {
+                    line.to_string()
+                },
+            });
+        }
+    }
+    lines
+}
+
+/// The path of the chip `def`'s `[serial]` types into: of those that have its `channel`,
+/// the one whose receive pin (an ATmega328P's PD0, an ESP32-C3's GPIO20) is on its pin;
+/// else an ESP32-C3 with any GPIO there (its lines can be on any); else the first.
+fn typed_chip(def: &ComponentDef) -> Option<String> {
+    let serial = def.serial.as_ref()?;
+    let has = |model: &str| {
+        model_lines(model)
+            .iter()
+            .any(|(_, l)| l.eq_ignore_ascii_case(&serial.channel))
+    };
+    let pins = def.mcu_pins(&serial.pin);
+    let receives = |pin: &str| {
+        ["pd0", "gpio20"]
+            .iter()
+            .any(|r| r.eq_ignore_ascii_case(pin))
+    };
+    // Not any pin: `mcu_pins` may give one that the model has not.
+    let gpio = |pin: &str| {
+        let pin = pin.to_ascii_lowercase();
+        pin.strip_prefix("gpio")
+            .is_some_and(|n| n.parse::<u8>().is_ok())
+    };
+    pins.iter()
+        .filter(|p| has(&p.model) && receives(&p.pin))
+        .chain(pins.iter().filter(|p| has(&p.model) && gpio(&p.pin)))
+        .map(|p| p.path.clone())
+        .next()
+        .or_else(|| {
+            let mcus = def.mcus();
+            mcus.into_iter().find(|(_, m)| has(m)).map(|(p, _)| p)
+        })
+}
+
+/// The line of `lines`, `def`'s, that its `[serial]` types into.
+pub fn typed_line<'a>(def: &ComponentDef, lines: &'a [ChipLine]) -> Option<&'a ChipLine> {
+    let channel = &def.serial.as_ref()?.channel;
+    // Its chip's lines are first.
+    lines.iter().find(|l| {
+        l.tab.eq_ignore_ascii_case(channel)
+            || typed_chip(def).is_some_and(|c| l.tab.eq_ignore_ascii_case(&tab_of(&c, channel)))
+    })
 }
 
 /// The most bytes the monitor keeps of one part: the newest (a sketch that prints in a
@@ -277,7 +353,24 @@ impl Terminal {
 
     /// Keeps `bytes`, typed into `part`'s `line` at the run's time `time`, for Echo.
     pub fn typed(&mut self, part: &str, line: &str, time: f64, bytes: &[u8]) {
-        let port = self.port_mut(part, line);
+        let k = match self.ports.iter().position(|p| p.is(part, line)) {
+            Some(k) => k,
+            None => {
+                // A chip's path has no space; a line's name may (`USB Serial/JTAG`).
+                let (chip, line) = line
+                    .split_once(' ')
+                    .filter(|_| !is_line(line))
+                    .unwrap_or(("", line));
+                self.ports.push(Port {
+                    part: part.to_string(),
+                    chip: chip.to_string(),
+                    line: line.to_string(),
+                    ..Port::default()
+                });
+                self.ports.len() - 1
+            }
+        };
+        let port = &mut self.ports[k];
         port.typed.push((time, bytes.to_vec()));
         let mut kept: usize = port.typed.iter().map(|(_, b)| b.len()).sum();
         let mut over = 0;
@@ -297,18 +390,27 @@ impl Terminal {
 
     /// The port of `who` (`X1:chip` or `X1`) on `line`, added if it is new.
     fn port_mut(&mut self, who: &str, line: &str) -> &mut Port {
-        let part = who.split(':').next().unwrap_or(who);
+        let (part, chip) = who.split_once(':').unwrap_or((who, ""));
         let part = self
             .names
             .iter()
             .find(|(netlist, _)| netlist.eq_ignore_ascii_case(part))
             .map_or(part, |(_, shown)| shown.as_str())
             .to_string();
-        let k = match self.ports.iter().position(|p| p.is(&part, line)) {
-            Some(k) => k,
+        let same = |p: &Port| {
+            p.part.eq_ignore_ascii_case(&part)
+                && p.line.eq_ignore_ascii_case(line)
+                && (p.chip.is_empty() || p.chip.eq_ignore_ascii_case(chip))
+        };
+        let k = match self.ports.iter().position(same) {
+            Some(k) => {
+                self.ports[k].chip = chip.to_string();
+                k
+            }
             None => {
                 self.ports.push(Port {
                     part,
+                    chip: chip.to_string(),
                     line: line.to_string(),
                     ..Port::default()
                 });
@@ -322,18 +424,27 @@ impl Terminal {
         self.ports.iter().find(|p| p.is(part, line))
     }
 
-    /// The lines that sent something, each with its part, in the order they first did.
-    pub fn ports(&self) -> impl Iterator<Item = (&str, &str)> {
+    /// The lines that sent something, each with its part and its chip's path in it, in
+    /// the order they first did.
+    pub fn ports(&self) -> impl Iterator<Item = (&str, &str, &str)> {
         self.ports
             .iter()
             .filter(|p| !p.sent.is_empty())
-            .map(|p| (p.part.as_str(), p.line.as_str()))
+            .map(|p| (p.part.as_str(), p.chip.as_str(), p.line.as_str()))
+    }
+
+    /// The first of `part`'s `lines` to have sent something.
+    pub fn first_sent<'a>(&self, part: &str, lines: &'a [ChipLine]) -> Option<&'a ChipLine> {
+        self.ports
+            .iter()
+            .filter(|p| !p.sent.is_empty())
+            .find_map(|p| lines.iter().find(|l| p.is(part, &l.tab)))
     }
 
     /// The parts that sent something, each once, in the order they first did.
     pub fn parts(&self) -> impl Iterator<Item = &str> {
         let mut seen: Vec<&str> = Vec::new();
-        for (part, _) in self.ports() {
+        for (part, ..) in self.ports() {
             if !seen.iter().any(|s| s.eq_ignore_ascii_case(part)) {
                 seen.push(part);
             }
@@ -425,8 +536,11 @@ impl Terminal {
 
     /// The combined log: the lines of text of each of `lines` (a part, its serial line
     /// and whether its Echo is on), in time order; at one time, in the order of `lines`.
-    /// Each comes with its part and serial line as kept.
-    pub fn merged<'a>(&'a self, lines: &[(&str, &str, bool)]) -> Vec<(&'a str, &'a str, Line<'a>)> {
+    /// Each comes with its part as kept, and its serial line as `lines` has it.
+    pub fn merged<'a>(
+        &'a self,
+        lines: &[(&str, &'a str, bool)],
+    ) -> Vec<(&'a str, &'a str, Line<'a>)> {
         let mut all: Vec<(&str, &str, Line<'_>)> = Vec::new();
         for &(part, line, echo) in lines {
             let Some(port) = self.port(part, line) else {
@@ -435,7 +549,7 @@ impl Terminal {
             all.extend(
                 self.lines(part, line, echo)
                     .into_iter()
-                    .map(|l| (port.part.as_str(), port.line.as_str(), l)),
+                    .map(|l| (port.part.as_str(), line, l)),
             );
         }
         all.sort_by(|a, b| a.2.time.total_cmp(&b.2.time));
@@ -519,6 +633,14 @@ impl Ending {
 /// The keys of the lines of a chip of several (an ESP32-C3's): `serial.uart0.view`.
 const LINE_KEYS: [&str; 3] = ["usb", "uart0", "uart1"];
 
+/// Whether `name` is a chip's line's name alone, with no chip before it.
+pub fn is_line(name: &str) -> bool {
+    name.eq_ignore_ascii_case(USART0)
+        || simf_esp32c3::SERIAL_LINES
+            .iter()
+            .any(|l| l.eq_ignore_ascii_case(name))
+}
+
 impl MonitorSettings {
     /// The defaults, with a line that starts at `baud` (its component's `[serial]`).
     pub fn default_at(baud: u32) -> Self {
@@ -567,8 +689,10 @@ impl MonitorSettings {
             }
             if !line.eq_ignore_ascii_case(key) {
                 // Another line's: its own reading tells of its mistakes. A key of no
-                // line is told with the part's.
-                let known = LINE_KEYS.iter().any(|k| k.eq_ignore_ascii_case(line));
+                // line is told with the part's; one of a chip (`helper:chip:usart0`) that
+                // the part has not, by [`unused_keys`].
+                let known =
+                    line.contains(':') || LINE_KEYS.iter().any(|k| k.eq_ignore_ascii_case(line));
                 if key.is_empty() && !known {
                     problems.push(format!(
                         "`{name}` is not a Serial monitor setting (view, echo, ending, baud, shown)"
@@ -673,12 +797,13 @@ impl MonitorSettings {
     }
 }
 
-/// The settings in `map` that no line of a chip with lines `lines` reads, each in
-/// words: a one-line chip's (`serial.baud`) on an ESP32-C3, whose lines each have their
-/// own, or a line's (`serial.uart0.view`) on a chip of one line. Unknown keys are
-/// [`MonitorSettings::from_map`]'s to name.
+/// The settings in `map` that none of a part's `lines` reads, each in words: a one-line
+/// chip's (`serial.baud`) on an ESP32-C3, whose lines each have their own, a line's
+/// (`serial.uart0.view`) on a chip of one line, or one of a chip the part has not.
+/// Unknown keys are [`MonitorSettings::from_map`]'s to name.
 pub fn unused_keys(map: &BTreeMap<String, String>, lines: &[ChipLine]) -> Vec<String> {
-    let many = lines.iter().any(|l| !l.key.is_empty());
+    let many = !lines.iter().any(|l| l.key.is_empty());
+    let read = |key: &str| lines.iter().any(|l| l.key.eq_ignore_ascii_case(key));
     let mut found = Vec::new();
     for name in map.keys() {
         let Some(field) = name.strip_prefix(PREFIX) else {
@@ -689,6 +814,9 @@ pub fn unused_keys(map: &BTreeMap<String, String>, lines: &[ChipLine]) -> Vec<St
                 "`{name}` is read by no line of this chip: each has its own \
                  (`serial.uart0.{field}`, `serial.usb.{field}`, …)"
             )),
+            Some((line, _)) if line.contains(':') && !read(line) => {
+                found.push(format!("`{name}` is of no line of this part's chips"));
+            }
             Some((line, field))
                 if !many && LINE_KEYS.iter().any(|k| k.eq_ignore_ascii_case(line)) =>
             {
@@ -714,10 +842,11 @@ pub fn typed_settings(part: &Part, catalog: &Catalog) -> MonitorSettings {
     let Some(serial) = def.as_ref().and_then(|d| d.serial.as_ref()) else {
         return MonitorSettings::from_map(&part.settings).0;
     };
-    let key = chip_lines(def.as_ref().and_then(|d| d.mcu_model()))
-        .iter()
-        .find(|l| l.tab.eq_ignore_ascii_case(&serial.channel))
-        .map_or("", |l| l.key);
+    let lines = def.as_ref().map(|d| chip_lines(d)).unwrap_or_default();
+    let key = def
+        .as_ref()
+        .and_then(|d| typed_line(d, &lines))
+        .map_or("", |l| l.key.as_str());
     MonitorSettings::of_line(&part.settings, key, serial.baud).0
 }
 /// A serial line a live run adds: the part, the `uart()` source that types into it, and
@@ -726,7 +855,7 @@ pub fn typed_settings(part: &Part, catalog: &Catalog) -> MonitorSettings {
 pub struct UsbLine {
     /// The part's name.
     pub part: String,
-    /// The chip's line it types into (its `[serial]`'s `channel`).
+    /// The chip's line it types into, as its tab is named ([`ChipLine::tab`]).
     pub line: String,
     /// The source's name (`VUSB_XUNO`).
     pub source: String,
@@ -876,7 +1005,8 @@ pub fn add_usb_lines(
         added.push((part.id, format!("{resistor} {node} {net} {}", serial.r)));
         lines.push(UsbLine {
             part: part.name.clone(),
-            line: serial.channel.clone(),
+            line: typed_line(&def, &chip_lines(&def))
+                .map_or_else(|| serial.channel.clone(), |l| l.tab.clone()),
             source,
             baud,
         });
@@ -981,6 +1111,12 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    /// The serial lines of the shipped component `name`.
+    fn of(name: &str) -> Vec<ChipLine> {
+        let library = simf_components::Library::new(Vec::new());
+        chip_lines(&library.load(name).unwrap().unwrap())
     }
 
     fn texts(lines: &[Line<'_>]) -> Vec<(f64, String, bool)> {
@@ -1386,9 +1522,9 @@ mod tests {
         assert_eq!(
             terminal.ports().collect::<Vec<_>>(),
             [
-                ("DevKit1", "UART0"),
-                ("DevKit1", "USB Serial/JTAG"),
-                ("X2", "USART0")
+                ("DevKit1", "c3:chip", "UART0"),
+                ("DevKit1", "c3:chip", "USB Serial/JTAG"),
+                ("X2", "chip", "USART0")
             ]
         );
         assert_eq!(terminal.parts().collect::<Vec<_>>(), ["DevKit1", "X2"]);
@@ -1407,16 +1543,135 @@ mod tests {
     }
 
     #[test]
+    fn two_chips_of_a_part_are_kept_apart() {
+        let mut terminal = Terminal::default();
+        terminal.feed(&[
+            at(1.0, "X1:a:chip USART0 sent 0x68 'h'"),
+            at(2.0, "X1:b:chip USART0 sent 0x69 'i'"),
+            at(3.0, "X1:B:chip USART0 received 0x41 'A'"),
+        ]);
+        assert_eq!(terminal.text("X1", "a:chip USART0"), "h");
+        assert_eq!(terminal.text("x1", "B:chip usart0"), "i");
+        assert_eq!(terminal.last_received("X1", "a:chip USART0"), None);
+        assert_eq!(terminal.last_received("X1", "b:chip USART0"), Some(3.0));
+        assert_eq!(terminal.text("X1", "c:chip USART0"), "");
+        // Typed before the chip sent anything: the same line once it does.
+        for (part, line) in [("X2", USART0), ("X3", "a:chip USART0")] {
+            terminal.typed(part, line, 1.0, b"t\n");
+            terminal.feed(&[at(2.0, &format!("{part}:a:chip USART0 sent 0x79 'y'"))]);
+            let lines = texts(&terminal.lines(part, line, true));
+            assert_eq!(
+                lines,
+                [(1.0, "t".into(), true), (2.0, "y".into(), false)],
+                "{part}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_setting_of_a_chip_the_part_has_not_is_named() {
+        let map: BTreeMap<String, String> = [
+            ("serial.view", "hex"),
+            ("serial.b:chip:usart0.view", "hex"),
+            ("serial.gone:chip:usart0.view", "hex"),
+        ]
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        assert_eq!(MonitorSettings::from_map(&map).1, Vec::<String>::new());
+        let line = |key: &str| ChipLine {
+            key: key.into(),
+            tab: String::new(),
+        };
+        assert_eq!(
+            unused_keys(&map, &[line(""), line("b:chip:usart0")]),
+            ["`serial.gone:chip:usart0.view` is of no line of this part's chips"]
+        );
+    }
+
+    #[test]
+    fn a_serial_table_types_into_the_chip_on_its_pin() {
+        let first = |channel: &str, chips: &[(&str, &str, &str)]| -> (String, Option<String>) {
+            let mut text = format!(
+                "format = 1\n[component]\nname = \"t\"\npins = [\"a\", \"b\"]\n\
+                 [serial]\npin = \"a\"\nr = \"1k\"\nchannel = \"{channel}\"\n"
+            );
+            for (name, model, connect) in chips {
+                text.push_str(&format!(
+                    "[[mcu]]\nname = \"{name}\"\nmodel = \"{model}\"\nconnect = {{ {connect} }}\n"
+                ));
+            }
+            let def = ComponentDef::parse(&text, "t.toml").unwrap();
+            let lines = chip_lines(&def);
+            let typed = typed_line(&def, &lines).map(|l| l.tab.clone());
+            (lines[0].tab.clone(), typed)
+        };
+        let is = |tab: &str| (tab.to_string(), Some(tab.to_string()));
+        // On the pin, both: the one that receives there, not the other's TXD.
+        assert_eq!(
+            first(
+                "USART0",
+                &[
+                    ("one", "atmega328p", "pd1 = \"a\""),
+                    ("two", "atmega328p", "pd0 = \"a\""),
+                ]
+            ),
+            is("two USART0")
+        );
+        // One without the channel's line cannot be it.
+        assert_eq!(
+            first(
+                "UART0",
+                &[
+                    ("avr", "atmega328p", "pd0 = \"a\""),
+                    ("c3", "esp32c3", "gpio4 = \"a\""),
+                ]
+            )
+            .1
+            .as_deref(),
+            Some("c3 UART0")
+        );
+        // A chip with nothing on the pin is not taken for one that has.
+        assert_eq!(
+            first(
+                "UART0",
+                &[
+                    ("one", "esp32c3", "gpio4 = \"b\""),
+                    ("two", "esp32c3", "gpio4 = \"a\""),
+                ]
+            )
+            .1
+            .as_deref(),
+            Some("two UART0")
+        );
+        // None on the pin (one behind another part): the first with the line.
+        assert_eq!(
+            first(
+                "USART0",
+                &[
+                    ("one", "atmega328p", "pd0 = \"b\""),
+                    ("two", "atmega328p", "pd0 = \"b\""),
+                ]
+            ),
+            is("one USART0")
+        );
+    }
+
+    #[test]
     fn a_chip_has_its_own_serial_lines() {
-        let tabs = |model| -> Vec<&str> { chip_lines(model).iter().map(|l| l.tab).collect() };
-        assert_eq!(tabs(Some("esp32c3")), ["USB Serial/JTAG", "UART0", "UART1"]);
-        assert_eq!(tabs(Some("atmega328p")), ["USART0"]);
-        assert_eq!(tabs(None), ["USART0"]);
+        let tabs = |name| -> Vec<String> { of(name).into_iter().map(|l| l.tab).collect() };
+        for c3 in ["esp32c3", "esp32c3_devkit"] {
+            assert_eq!(tabs(c3), ["USB Serial/JTAG", "UART0", "UART1"]);
+        }
+        for avr in ["atmega328p", "arduino_uno"] {
+            assert_eq!(tabs(avr), ["USART0"]);
+        }
+        assert!(tabs("led").is_empty());
         // The ATmega328P's line keeps the keys it always had (`serial.view`); the C3's
         // have their own (`serial.uart0.view`).
-        let keys: Vec<&str> = chip_lines(Some("esp32c3")).iter().map(|l| l.key).collect();
+        let keys: Vec<String> = of("esp32c3").into_iter().map(|l| l.key).collect();
         assert_eq!(keys, ["usb", "uart0", "uart1"]);
-        assert_eq!(chip_lines(None)[0].key, "");
+        assert_eq!(of("atmega328p")[0].key, "");
     }
 
     #[test]
@@ -1433,7 +1688,7 @@ mod tests {
         .collect();
         // An ESP32-C3 reads its lines' keys; `serial.baud` is of no line of it.
         assert_eq!(
-            unused_keys(&map, chip_lines(Some("esp32c3"))),
+            unused_keys(&map, &of("esp32c3")),
             [
                 "`serial.baud` is read by no line of this chip: each has its own \
               (`serial.uart0.baud`, `serial.usb.baud`, …)"
@@ -1441,7 +1696,7 @@ mod tests {
         );
         // An ATmega328P has one line: the lines' keys are an ESP32-C3's.
         assert_eq!(
-            unused_keys(&map, chip_lines(None)),
+            unused_keys(&map, &of("atmega328p")),
             [
                 "`serial.uart0.view` is an ESP32-C3's line's setting: this chip has one \
                  line, set as `serial.view`",

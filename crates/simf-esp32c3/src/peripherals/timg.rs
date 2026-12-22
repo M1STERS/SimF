@@ -11,13 +11,18 @@
 //! counted while the selected slow clock counts RTC_CALI_MAX cycles. SimF's slow clocks
 //! are their nominal frequencies (§6.2.3): RC_SLOW_CLK 136 kHz, RC_FAST_DIV_CLK 17.5 MHz
 //! / 256; XTAL32K_CLK never counts, as on a board without a 32 kHz crystal (a DevKit's),
-//! nor does CLK_SEL 3. A measurement started (START set, or START_CYCLING set: periodic,
-//! as at reset) ends after its cycles: RDY (one-shot) or CYCLING_DATA_VLD (periodic) is
-//! set and RTC_CALI_VALUE holds the whole XTAL_CLK cycles counted; it stays until the
-//! next ends. RDY clears with START. TIMEOUT is set while the measurement running has
-//! taken more than TIMEOUT_THRES XTAL_CLK cycles (an assumption: the TRM does not say
-//! what the timeout counts; esp-hal sets the threshold to 1 to end a periodic
-//! measurement this way). TIMEOUT_RST_CNT is stored only.
+//! nor does CLK_SEL 3. A clock's k-th edge is at ⌈k / frequency⌉ ticks from power-on, as
+//! the RTC watchdog's, and XTAL_CLK's every 12 ticks. A measurement started (START set,
+//! or START_CYCLING set: periodic, as at reset) runs from the slow clock's first edge
+//! after its start (an assumption: the TRM does not say where it begins) to the edge
+//! RTC_CALI_MAX cycles later; there RDY (one-shot) or CYCLING_DATA_VLD (periodic) is set
+//! and RTC_CALI_VALUE holds XTAL_CLK's edges between the two, which stays until the next
+//! ends: 16 cycles of RC_SLOW_CLK, 4705.88 of XTAL_CLK, count 4705 or 4706 by where they
+//! start. A periodic one starts again at the edge the last ended at. RDY clears with
+//! START. TIMEOUT is set while the measurement running has taken more than
+//! TIMEOUT_THRES XTAL_CLK cycles, the first one's from its start on (an assumption: the
+//! TRM does not say what the timeout counts; esp-hal sets the threshold to 1 to end a
+//! periodic measurement this way). TIMEOUT_RST_CNT is stored only.
 //!
 //! **Watchdog** ([`super::timg_wdt`]): WDTCONFIG0–5 and WDTFEED take a write only while
 //! WDTWPROTECT holds the key 0x50D83AA1, its reset (unprotected); otherwise the write is
@@ -86,8 +91,7 @@ const CFG2_RESET: u32 = 0x1ff_ffff << 7 | 3 << 3;
 const VLD: u32 = 1;
 const TIMEOUT: u32 = 1;
 
-/// XTAL_CLK, and its ticks of 480 MHz.
-const XTAL_HZ: u128 = 40_000_000;
+/// XTAL_CLK's cycle in ticks of 480 MHz.
 const XTAL_TICKS: Ticks = 12;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -101,7 +105,7 @@ enum Mode {
 struct Calibration {
     cfg: u32,
     cfg2: u32,
-    /// When the measurement running started.
+    /// When the measurement, or the first of the periodic ones, was started.
     started: Ticks,
     /// RTC_CALI_VALUE.
     value: u32,
@@ -118,8 +122,8 @@ impl Calibration {
         }
     }
 
-    fn max(&self) -> u128 {
-        u128::from(self.cfg >> 16 & 0x7fff)
+    fn max(&self) -> u64 {
+        u64::from(self.cfg >> 16 & 0x7fff)
     }
 
     /// The selected clock's frequency as a fraction (Hz = num / den); None if it does
@@ -132,41 +136,51 @@ impl Calibration {
         }
     }
 
-    /// A measurement's length in ticks, rounded up; None if it never ends.
-    fn length(&self) -> Option<Ticks> {
+    /// The selected clock's edge the last measurement ended at by `now` (the first one's
+    /// begin, if none has), and how many have ended; None if the clock does not
+    /// count or nothing measures.
+    fn edges(&self, now: Ticks) -> Option<(u64, u64)> {
         let (num, den) = self.clock()?;
-        Some((self.max() * u128::from(TICK_HZ) * den).div_ceil(num) as Ticks)
+        let passed = |t: Ticks| (u128::from(t) * num / (u128::from(TICK_HZ) * den)) as u64;
+        // The first edge after the start.
+        let first = passed(self.started) + 1;
+        let ended = match (self.mode(), passed(now).checked_sub(first)) {
+            (Mode::Idle, _) => return None,
+            (_, None) => 0,
+            (Mode::OneShot, Some(since)) => u64::from(since >= self.max()),
+            // No cycles to count: each ends where it begins.
+            (Mode::Periodic, Some(since)) => since.checked_div(self.max()).unwrap_or(1),
+        };
+        Some((first + ended * self.max(), ended))
     }
 
-    /// The whole XTAL_CLK cycles a measurement counts.
-    fn counted(&self) -> u32 {
+    /// The tick of the selected clock's edge `k`; 0 if it does not count.
+    fn edge(&self, k: u64) -> Ticks {
         let (num, den) = self.clock().unwrap_or((1, 0));
-        (self.max() * XTAL_HZ * den / num) as u32
+        (u128::from(k) * u128::from(TICK_HZ) * den).div_ceil(num) as Ticks
     }
 
+    /// Whether a measurement has ended by `now`.
     fn done(&self, now: Ticks) -> bool {
-        self.mode() != Mode::Idle
-            && self
-                .length()
-                .is_some_and(|l| now >= self.started.saturating_add(l))
+        self.edges(now).is_some_and(|(_, ended)| ended > 0)
     }
 
-    /// Records the value of a measurement that has ended.
+    /// Records the value of the last measurement that has ended: XTAL_CLK's edges between
+    /// the two that bound it.
     fn settle(&mut self, now: Ticks) {
-        if self.done(now) {
-            self.value = self.counted();
+        if let Some((end, 1..)) = self.edges(now) {
+            let crystal = |k: u64| self.edge(k) / XTAL_TICKS;
+            self.value = (crystal(end) - crystal(end - self.max())) as u32;
         }
     }
 
     fn timed_out(&self, now: Ticks) -> bool {
-        let elapsed = now - self.started;
-        let elapsed = match (self.mode(), self.length()) {
-            (Mode::Idle, _) => return false,
-            (Mode::OneShot, Some(_)) if self.done(now) => return false,
-            (Mode::Periodic, Some(l)) if l > 0 => elapsed % l,
-            _ => elapsed,
+        let since = match (self.mode(), self.edges(now)) {
+            (Mode::Idle, _) | (Mode::OneShot, Some((_, 1..))) => return false,
+            (Mode::Periodic, Some((begin, 1..))) if self.max() > 0 => self.edge(begin),
+            _ => self.started,
         };
-        elapsed / XTAL_TICKS > u64::from(self.cfg2 >> 7)
+        (now - since) / XTAL_TICKS > u64::from(self.cfg2 >> 7)
     }
 
     fn write_cfg(&mut self, now: Ticks, value: u32) {

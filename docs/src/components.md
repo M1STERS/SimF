@@ -163,6 +163,7 @@ r = { default = "10k", unit = "ohm", min = 0, max = 1e6, description = "Load" }
 | `live` | no | `true` for a number that may change while the circuit runs, such as a potentiometer's position or a button being pressed (see below). |
 | `control` | no | For a live parameter: how the window's [live runs](gui-live.md#working-the-parts) work it. `"knob"` (the default: any value from `min` to `max`, which it needs), `"press"` (1 while held, 0 otherwise) or `"toggle"` (a click flips 0 and 1); `min` and `max` of the last two must allow 0 and 1. |
 | `file` | no | For a text parameter: `true` if it names a file, so that the window offers Browse… and Edit for it and rebuilds when the file is saved (`firmware`, `eeprom`). |
+| `folder` | no | With `file`: `true` if a folder will do too, so that the window also offers Folder… for it: a sketch's or a Cargo project's (`firmware`). |
 
 Defaults are evaluated in file order and may use each other, in any order: a
 parameter defined in terms of itself is an error. A default may use the Monte Carlo
@@ -523,7 +524,7 @@ A bare chip's table adds `only_if_free = true` (the `atmega328p`'s: `pin = "pd0"
 | `[serial]` | `pin` | The pin the part's serial line drives: the chip's receive pin. |
 | | `r` | The resistance between the line and the pin, a plain value above 0, such as `"1k"`. |
 | | `only_if_free` | Optional, `false` at first. `true`: the line is there only while nothing else is wired to `pin` (a USB-serial adapter clipped onto a bare chip); `false`: always (a board's USB chip, soldered to its pin). |
-| | `channel` | Optional, `"USART0"` at first: the chip's serial line that `pin` receives on, as the chip's events name it (`"UART0"` for the ESP32-C3, whose pane has a tab per line). |
+| | `channel` | Optional, `"USART0"` at first: the chip's serial line that `pin` receives on, as the chip's events name it (`"UART0"` for the ESP32-C3, whose pane has a tab per line). Of several chips, the one whose receive pin (PD0, GPIO20) is on `pin`. |
 | | `baud` | Optional, 9600 at first: the Serial monitor's baud for that line until the user picks another (115200 for the ESP32-C3 and its DevKit, esp-println's and the ROM's). A whole number above 0. |
 
 A part with `[glow]` glows with the average current into its pin (see

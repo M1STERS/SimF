@@ -755,9 +755,31 @@ impl SimfApp {
                 dialog = dialog.set_file_name(name.to_string_lossy());
             }
         }
-        let Some(mut path) = dialog.save_file() else {
-            return false;
-        };
+        dialog.save_file().is_some_and(|path| self.save_to(&path))
+    }
+
+    /// Saves the schematic, or the netlist open as text, to `path`, which becomes its
+    /// file and goes first on the recent list (File → Save as… without its dialog). A
+    /// name with no extension gets `.simf`, or `.cir`. Whether it was saved; the status
+    /// line says where, or why not.
+    pub fn save_to(&mut self, path: &Path) -> bool {
+        let mut path = path.to_path_buf();
+        if let Some(text) = &mut self.text {
+            if path.extension().is_none() {
+                path.set_extension("cir");
+            }
+            return match text.save_as(&path) {
+                Ok(()) => {
+                    self.status = Some(format!("Saved {}", path.display()));
+                    self.recent.add(&path);
+                    true
+                }
+                Err(e) => {
+                    self.status = Some(format!("Cannot save {}: {e}", path.display()));
+                    false
+                }
+            };
+        }
         if path.extension().is_none() {
             path.set_extension(simf_schematic::EXTENSION);
         }
@@ -780,7 +802,7 @@ impl SimfApp {
 
     /// Save as, for a netlist open as text.
     fn save_netlist_as(&mut self) -> bool {
-        let Some(text) = &mut self.text else {
+        let Some(text) = &self.text else {
             return false;
         };
         let mut dialog = rfd::FileDialog::new()
@@ -794,20 +816,7 @@ impl SimfApp {
                 dialog = dialog.set_file_name(name.to_string_lossy());
             }
         }
-        let Some(path) = dialog.save_file() else {
-            return false;
-        };
-        match text.save_as(&path) {
-            Ok(()) => {
-                self.status = Some(format!("Saved {}", path.display()));
-                self.recent.add(&path);
-                true
-            }
-            Err(e) => {
-                self.status = Some(format!("Cannot save {}: {e}", path.display()));
-                false
-            }
-        }
+        dialog.save_file().is_some_and(|path| self.save_to(&path))
     }
 
     fn export_netlist(&mut self) {
@@ -962,6 +971,7 @@ impl SimfApp {
     /// is its analysis line in place of the schematic's, for this run only. A schematic
     /// with mistakes gives none: its mistakes are listed.
     fn schematic_request(&mut self, command: Option<&str>) -> Option<(Request, Ran)> {
+        self.watch.build_starts();
         let revision = self.document.revision();
         let settings = self.settings();
         self.refresh_netlist();
@@ -2371,6 +2381,10 @@ impl SimfApp {
         if !self.themed {
             crate::theme::apply(&ctx);
             self.themed = true;
+            // Windows gives a window no keys before it has the focus: Shift+F5 would do
+            // nothing until the first click. It may refuse, while another program is in
+            // use.
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
         // Not while the question waits: Ctrl+Z would change what it asks about.
         if self.leaving.is_none() {

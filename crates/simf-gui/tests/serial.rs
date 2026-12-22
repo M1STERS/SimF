@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use eframe::egui::Vec2;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use simf_gui::run::{ManualClock, State};
+use simf_gui::run::{ManualClock, MonitorSettings, State, View, typed_settings};
 use simf_gui::{Drawer, SimfApp};
 use simf_schematic::Document;
 
@@ -323,12 +323,20 @@ fn label(name: &str, at: [i32; 2]) -> String {
 /// The serial lines a live run of `path` adds, with XU2 at 115200 baud and the others
 /// at 9600, and the netlist with them.
 fn usb_lines(path: &Path) -> (simf_gui::run::UsbLines, String, String) {
+    usb_lines_at(path, |p, _| if p.name == "XU2" { 115_200 } else { 9600 })
+}
+
+/// [`usb_lines`], each part's at `baud`.
+fn usb_lines_at(
+    path: &Path,
+    baud: impl Fn(&simf_schematic::Part, &simf_schematic::Catalog) -> u32,
+) -> (simf_gui::run::UsbLines, String, String) {
     let document = Document::open(path).unwrap();
     let catalog = simf_schematic::Catalog::for_folder(&document.folder(), &[]);
     let mut generated = simf_schematic::generate(document.schematic(), &catalog, "sheet").unwrap();
     let before = generated.text.clone();
     let lines = simf_gui::run::add_usb_lines(document.schematic(), &catalog, &mut generated, |p| {
-        if p.name == "XU2" { 115_200 } else { 9600 }
+        baud(p, &catalog)
     });
     (lines, before, generated.text)
 }
@@ -412,4 +420,149 @@ fn a_bare_chip_whose_rxd_is_wired_only_listens_and_says_to_what() {
         usb.listening[1].reason(),
         "RX (pd0) is wired to ground: this monitor only listens"
     );
+}
+
+/// A part of two ATmega328Ps with `settings`: `helper`, declared first, prints four
+/// readings of its supply (the analog sketch), and `main`, which the part's `[serial]`
+/// types into, sends back what it receives (the echo sketch).
+fn twin_sheet(test: &str, settings: &str) -> PathBuf {
+    let echo = echo_board("40m");
+    let echo = echo.split("firmware = \"").nth(1).unwrap();
+    let echo = echo.split('"').next().unwrap();
+    let analog = echo.replace("echo", "analog");
+    let path = sheet(
+        test,
+        &format!(
+            "format = 1\n\n[simulation]\ncommand = \".tran 0 40m\"\n\n\
+             [[part]]\nname = \"XTWIN\"\ncomponent = \"twin\"\nat = [0, 0]\n\
+             parameters = {{ echo = \"{echo}\", analog = \"{analog}\" }}\n\
+             settings = {{ {settings} }}\n\n[[ground]]\nat = [10, 13]\n"
+        ),
+    );
+    // A chip's pins, each on a node of its own but those named here.
+    let chip = |name: &str, firmware: &str, named: &[(&str, &str)]| {
+        let mut nodes = Vec::new();
+        let mut connect = Vec::new();
+        for port in ["pb", "pc", "pd"] {
+            for k in 0..if port == "pc" { 7 } else { 8 } {
+                let pin = format!("{port}{k}");
+                let node = named.iter().find(|(p, _)| *p == pin).map_or_else(
+                    || {
+                        nodes.push(format!("\"{name}_{pin}\""));
+                        format!("{name}_{pin}")
+                    },
+                    |(_, n)| n.to_string(),
+                );
+                connect.push(format!("{pin} = \"{node}\""));
+            }
+        }
+        nodes.push(format!("\"{name}_aref\""));
+        let part = format!(
+            "[[subcomponent]]\nname = \"{name}\"\ncomponent = \"atmega328p\"\n\
+             connect = {{ {}, aref = \"{name}_aref\", vcc = \"vcc\", avcc = \"vcc\", \
+             gnd = \"0\", gnd2 = \"0\" }}\n\
+             parameters = {{ firmware = \"{firmware}\", lfuse = \"lfuse\" }}\n\n",
+            connect.join(", ")
+        );
+        (nodes, part)
+    };
+    let supply = ["pc0", "pc1", "pc2", "pc3"].map(|p| (p, "vcc"));
+    let (mut nodes, helper) = chip("helper", "analog", &supply);
+    let (more, main) = chip("main", "echo", &[("pd0", "d0")]);
+    nodes.extend(more);
+    std::fs::write(
+        path.with_file_name("twin.toml"),
+        format!(
+            "format = 1\n\n[component]\nname = \"twin\"\n\
+             description = \"Two ATmega328Ps\"\npins = [\"d0\"]\n\
+             nodes = [\"vcc\", {}]\n\n[parameters]\n\
+             echo = {{ type = \"text\", file = true }}\n\
+             analog = {{ type = \"text\", file = true }}\n\
+             lfuse = {{ type = \"text\", default = \"0xDF\" }}\n\n\
+             [serial]\npin = \"d0\"\nr = \"1k\"\n\n\
+             [[voltage_source]]\nname = \"supply\"\nbetween = [\"vcc\", \"0\"]\nvalue = 5\n\n\
+             {helper}{main}",
+            nodes.join(", ")
+        ),
+    )
+    .unwrap();
+    path
+}
+
+/// The tabs of the twin part's pane.
+const TWIN: [&str; 2] = ["main:chip USART0", "helper:chip USART0"];
+
+#[test]
+fn two_chips_of_one_part_each_have_a_tab_and_their_own_bytes() {
+    let path = twin_sheet("twin", "");
+    let (mut h, clock) = window(&path);
+    assert_eq!(h.state().serial_lines("XTWIN"), TWIN);
+    h.state_mut().play();
+    h.step();
+    until(&mut h, "the run starts", |app| {
+        app.live_status().is_some_and(|s| s.state == State::Running)
+    });
+    // The sketch's Serial.begin comes first: before it the chip misses bytes.
+    to(&mut h, &clock, 5e-3);
+    // Typing goes to the chip on the `[serial]`'s pin, though it is declared second; the
+    // other's tab only listens.
+    assert!(h.state_mut().select_serial_line("XTWIN", TWIN[1]));
+    let e = h.state_mut().send_serial("XTWIN", "no").unwrap_err();
+    assert!(e.contains("helper"), "{e}");
+    assert!(h.state_mut().select_serial_line("XTWIN", TWIN[0]));
+    h.state_mut().send_serial("XTWIN", "ab").unwrap();
+    to(&mut h, &clock, 35e-3);
+    assert_eq!(h.state().serial_output_on("XTWIN", TWIN[0]), "ab\n");
+    let helper = h.state().serial_output_on("XTWIN", TWIN[1]);
+    assert_eq!(helper, "1023\n1023\n1023\n1023\n");
+    // The combined log names both.
+    let log = h.state().serial_log();
+    for (name, text) in [(TWIN[0], "ab"), (TWIN[1], "1023")] {
+        assert!(
+            log.lines()
+                .any(|l| l.contains(&format!("XTWIN {name}")) && l.ends_with(&format!("› {text}"))),
+            "{log}"
+        );
+    }
+    h.state_mut().stop();
+    h.state_mut().wait_for_live();
+}
+
+#[test]
+fn settings_saved_for_a_part_of_two_chips_stay_the_typed_chip_s() {
+    let path = twin_sheet(
+        "twin-settings",
+        "\"serial.view\" = \"hex\", \"serial.baud\" = \"19200\"",
+    );
+    let (mut h, _) = window(&path);
+    let shown = |h: &Harness<'_, SimfApp>| h.state().serial_monitors()[0].settings;
+    assert_eq!(h.state().monitor_warnings(), Vec::<String>::new());
+    assert_eq!((shown(&h).view, shown(&h).baud), (View::Hex, 19200));
+    // The baud is that of the line that is typed into.
+    let (lines, _, netlist) = usb_lines_at(&path, |p, c| typed_settings(p, c).baud);
+    assert_eq!(
+        (lines.lines[0].baud, &*lines.lines[0].line),
+        (19200, TWIN[0])
+    );
+    assert!(netlist.contains("uart(\"\" baud=19200)"), "{netlist}");
+    // The other chip has its own, under keys with its name.
+    assert!(h.state_mut().select_serial_line("XTWIN", TWIN[1]));
+    assert_eq!((shown(&h).view, shown(&h).baud), (View::Text, 9600));
+    let echo = MonitorSettings {
+        echo: true,
+        ..shown(&h)
+    };
+    assert!(h.state_mut().set_serial_settings("XTWIN", echo));
+    let saved = &h.state().document().schematic().parts[0].settings;
+    let saved: Vec<(&str, &str)> = saved.iter().map(|(k, v)| (&**k, &**v)).collect();
+    assert_eq!(
+        saved,
+        [
+            ("serial.baud", "19200"),
+            ("serial.helper:chip:usart0.echo", "true"),
+            ("serial.view", "hex"),
+        ]
+    );
+    assert_eq!(h.state().monitor_warnings(), Vec::<String>::new());
+    assert!(shown(&h).echo);
 }

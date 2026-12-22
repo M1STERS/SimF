@@ -10,7 +10,8 @@
 //!   STORE5 holds APB_CLK's frequency.
 //! - The RTC interrupts (Registers 9.14–9.17, 9.57, 9.58): INT_ENA_RTC (with its W1TS and
 //!   W1TC aliases) is kept; INT_RAW_RTC's bit 3 is the RTC watchdog's, set by an
-//!   interrupt stage and cleared by INT_CLR_RTC; INT_ST_RTC is RAW masked by ENA, and
+//!   interrupt stage, and its bit 9 the brown-out's (see BROWN_OUT below); INT_CLR_RTC
+//!   clears them; INT_ST_RTC is RAW masked by ENA, and
 //!   drives source 27 (RTC_CORE) while it is not 0.
 //! - **The RTC watchdog**, RWDT (Registers 9.31–9.37, §12.2): WDTCONFIG0–4 and WDTFEED
 //!   take a write only while WDTWPROTECT holds 0x50D83AA1; at reset it holds 0, so they
@@ -35,8 +36,11 @@
 //!   is below 2.7 V (§9.3.4.3); CNT_CLR is write-only and reads 0; bits 3:0, reserved,
 //!   read 0; PD_RF_ENA and CLOSE_FLASH_ENA are kept, with no effect. The bootloader sets ANA_RST_EN (ESP-IDF v5.5.1's bootloader on revision 2
 //!   and later, brownout_ll_ana_reset_enable). What the detector resets is
-//!   [`RtcCntl::brown_out_reset`]'s; the waits are not counted (a reset is at once), and
-//!   the brown-out interrupt (INT_ENA bit 9) is not raised: its enable is warned of.
+//!   [`RtcCntl::brown_out_reset`]'s. Its interrupt (INT_RAW bit 9) is set, whatever
+//!   INT_ENA says, where VDD falls below 2.7 V with ENA set, or where ENA is set with VDD
+//!   already below: an assumption, the TRM does not say what sets it. INT_CLR clears it
+//!   until the next fall. The waits are not counted, as the TRM gives them no clock: the
+//!   interrupt and the reset come at once, and a reset RST_WAIT would delay is warned of.
 //!
 //! - **The RTC main timer** (§9.3.3, Registers 9.2–9.6): a 48-bit count of RTC_SLOW_CLK's
 //!   cycles (RC_SLOW_CLK's nominal 136 kHz, as the watchdog's) from the last power-up:
@@ -190,8 +194,9 @@ pub(crate) enum Notice {
     Reset(Reset),
     /// The super watchdog left to count: AUTO_FEED_EN cleared, DISABLE not set.
     SuperWatchdog,
-    /// The brown-out interrupt enabled.
-    BrownOutInterrupt,
+    /// BROWN_OUT written: `waits`, the cycles RST_WAIT would hold back the reset it
+    /// enables, 0 if it enables none that waits.
+    BrownOut { waits: u32 },
     /// SLEEP_EN set: the chip goes into light sleep, or is refused it.
     Sleep,
 }
@@ -294,15 +299,16 @@ impl RtcCntl {
     }
 
     /// The reset a brown-out gives, as BROWN_OUT says: with detection on (ENA), a chip
-    /// reset with ANA_RST_EN, else with RST_ENA a chip reset if RST_SEL is 1 and a
-    /// system reset if 0 (Register 9.48; §9.3.4.3 gives the opposite, R13: the register
-    /// is followed); none otherwise.
+    /// reset with ANA_RST_EN, else with RST_ENA a chip reset if RST_SEL is 0 and a
+    /// system reset if 1; none otherwise. The TRM contradicts itself on RST_SEL: §9.3.4.3
+    /// says this, Register 9.48 the opposite; ESP-IDF v5.5.1 has it as here
+    /// (`psdet_types.h`: BROWNOUT_RESET_LEVEL_CHIP 0, BROWNOUT_RESET_LEVEL_SYSTEM 1).
     pub(crate) fn brown_out_reset(&self) -> Option<Reset> {
         let on = |bit: u32| self.brown_out & bit != 0;
         if !on(BROWN_OUT_ENA) {
             return None;
         }
-        if on(BROWN_OUT_ANA_RST_EN) || on(BROWN_OUT_RST_ENA) && on(BROWN_OUT_RST_SEL) {
+        if on(BROWN_OUT_ANA_RST_EN) || on(BROWN_OUT_RST_ENA) && !on(BROWN_OUT_RST_SEL) {
             Some(Reset::CHIP)
         } else if on(BROWN_OUT_RST_ENA) {
             debug_assert_eq!(Reset::BROWN_OUT_SYSTEM.level(), Level::System);
@@ -310,6 +316,25 @@ impl RtcCntl {
         } else {
             None
         }
+    }
+
+    /// Whether the brown-out detector is on.
+    pub(crate) fn brown_out_enabled(&self) -> bool {
+        self.brown_out & BROWN_OUT_ENA != 0
+    }
+
+    /// The detector, on, saw VDD fall below its level.
+    pub(crate) fn brown_out(&mut self) {
+        self.int_raw |= BROWN_OUT_INT;
+    }
+
+    /// The RST_WAIT cycles the brown-out's reset would wait (ANA_RST_EN's does not).
+    fn reset_wait(&self) -> u32 {
+        let config = self.brown_out;
+        if self.brown_out_reset().is_none() || config & BROWN_OUT_ANA_RST_EN != 0 {
+            return 0;
+        }
+        config >> 16 & 0x3FF
     }
 
     /// A power-up at `now` (a chip reset): the RTC timer counts from 0 there.
@@ -510,15 +535,11 @@ impl RtcCntl {
                 }
             }
             INT_ENA | INT_ENA_W1TS => {
-                let before = self.int_ena;
                 self.int_ena = if offset == INT_ENA {
                     value
                 } else {
-                    before | value
+                    self.int_ena | value
                 };
-                if self.int_ena & !before & BROWN_OUT_INT != 0 {
-                    return Some(Notice::BrownOutInterrupt);
-                }
             }
             INT_ENA_W1TC => self.int_ena &= !value,
             SLP_TIMER0 => {
@@ -567,7 +588,12 @@ impl RtcCntl {
                 }
             }
             SWD_WPROTECT => self.swd_key = value,
-            BROWN_OUT => self.brown_out = value & BROWN_OUT_BITS,
+            BROWN_OUT => {
+                self.brown_out = value & BROWN_OUT_BITS;
+                return Some(Notice::BrownOut {
+                    waits: self.reset_wait(),
+                });
+            }
             _ => {}
         }
         None

@@ -256,6 +256,39 @@ fn opened_files_are_listed_and_a_click_opens_one() {
 }
 
 #[test]
+fn a_saved_file_goes_first_on_the_recent_list() {
+    let dir = folder("saved");
+    let list = dir.join("recent.toml");
+    let recent = || RecentFiles::load(&list).files();
+    let schematic = Schematic::parse("format = 1\n\n[[wire]]\nfrom = [0, 0]\nto = [5, 0]\n");
+    let mut app = SimfApp::new(Document::new(schematic.unwrap()), Vec::new());
+    app.use_recent_list(RecentFiles::load(&list));
+    // With no extension it gets the schematics' own.
+    assert!(app.save_to(&dir.join("one")));
+    assert_eq!(recent(), [dir.join("one.simf")]);
+    assert!(app.save_to(&dir.join("two.simf")));
+    assert_eq!(recent(), [dir.join("two.simf"), dir.join("one.simf")]);
+    // A save that fails adds nothing and says why.
+    assert!(!app.save_to(&dir.join("missing/three.simf")));
+    assert_eq!(recent().len(), 2);
+    let said = app.status().unwrap_or_default().to_string();
+    assert!(
+        said.starts_with("Cannot save ") && said.contains("three.simf"),
+        "{said}"
+    );
+    // A netlist, open as text.
+    std::fs::write(dir.join("a.cir"), "* a\nR1 a 0 1k\n.op\n.end\n").unwrap();
+    app.open(&dir.join("a.cir"));
+    assert!(app.save_to(&dir.join("b.cir")));
+    assert_eq!(recent()[..2], [dir.join("b.cir"), dir.join("a.cir")]);
+    assert!(app.save_to(&dir.join("c")));
+    assert_eq!(recent()[0], dir.join("c.cir"));
+    assert!(!app.save_to(&dir.join("missing/d.cir")));
+    assert_eq!(recent()[0], dir.join("c.cir"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn file_start_page_shows_it_and_back_returns_to_the_circuit() {
     let path = repository().join("examples/schematics/rc_filter.simf");
     let mut h = harness(SimfApp::from_path(&path, Vec::new()).unwrap());

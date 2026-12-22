@@ -482,6 +482,31 @@ fn the_tx_fifo_counts_its_bytes_and_tx_done_comes_at_the_last_stop_bits_end() {
 }
 
 #[test]
+fn txfifo_empty_is_set_below_its_threshold_and_not_at_it() {
+    // "less than TXFIFO_EMPTY_THRHD" (Registers 26.2 and 26.10): threshold 3, four bytes
+    // written, the first sent at once: with 3 waiting it is clear, and set once the
+    // second leaves the FIFO, at the first frame's end.
+    let mut ops = fast(UART0).to_vec();
+    ops.push(Op::Write(r(UART0, CONF1), 3 << 9 | 0x60));
+    ops.extend((1..=4).map(|b| Op::Write(r(UART0, FIFO), b)));
+    ops.extend([
+        Op::Write(r(UART0, INT_CLR), TXFIFO_EMPTY),
+        Op::Read(r(UART0, INT_RAW)),
+        Op::Read(r(UART0, STATUS)),
+        Op::Nop(60),
+        Op::Read(r(UART0, INT_RAW)),
+        Op::Read(r(UART0, STATUS)),
+    ]);
+    let p = run_program(&ops, &[], End::Spin, 0);
+    let seen: Vec<(u32, bool)> = p
+        .reads
+        .chunks(2)
+        .map(|r| (r[1].1 >> 16 & 0x3FF, r[0].1 & TXFIFO_EMPTY != 0))
+        .collect();
+    assert_eq!(seen, [(3, false), (2, true)], "bytes waiting, TXFIFO_EMPTY");
+}
+
+#[test]
 fn a_break_and_the_idle_interval_follow_the_last_frame() {
     // TXD_BRK: after the FIFO empties, TX_BRK_NUM (4) bits of 0, TX_BRK_DONE; then
     // TX_IDLE_NUM (2) bits idle, TX_BRK_IDLE_DONE. A byte written meanwhile waits.

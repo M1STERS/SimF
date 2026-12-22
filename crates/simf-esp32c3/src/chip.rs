@@ -338,6 +338,25 @@ impl Esp32c3 {
         }
     }
 
+    /// Of a wait of `cycles` from now, those up to the first reset that comes inside it, by
+    /// EN, VDD or a watchdog: the chip then stops at the end of the cycle the reset falls
+    /// in, as it does after an instruction. The events before it are run.
+    pub(crate) fn wait_to_a_reset(&mut self, cycles: u64) -> u64 {
+        let end = self.now.saturating_add(cycles.saturating_mul(self.cycle));
+        let mut until = end;
+        if let Some((t, _, _)) = self.power_reset(self.checked) {
+            until = until.min(t);
+        }
+        self.advance(until.saturating_sub(1));
+        if let Some((t, _)) = self.soc.peripherals.reset {
+            until = until.min(t);
+        }
+        if until == end {
+            return cycles;
+        }
+        (until - self.now).div_ceil(self.cycle).max(1)
+    }
+
     /// Restarts the chip after `reset`, at the time now: the peripherals as its level
     /// says, the core at the program's entry from its reset state, the program's
     /// segments loaded again into the memory, which keeps the rest; after
@@ -423,6 +442,7 @@ impl Esp32c3 {
         {
             return false;
         }
+        self.soc.peripherals.instruction_ended(self.now);
         self.update_drives();
         true
     }
@@ -498,6 +518,9 @@ impl Esp32c3 {
         // The events inside the instruction, at their ticks; then what a store or a CSR
         // write changes, at the instruction's end.
         self.advance(self.now.saturating_sub(1));
+        if self.soc.peripherals.pins_dirty {
+            self.soc.peripherals.instruction_ended(self.now);
+        }
         self.update_drives();
         // A write to SYSTEM's clock registers changes the rate from the next step on.
         if let Some(cycle) = self.soc.peripherals.new_cycle.take() {
@@ -570,7 +593,7 @@ impl Esp32c3 {
     /// Held, when EN and VDD let the chip go; running, when one of them resets it.
     fn power_event(&self) -> Option<Ticks> {
         match self.held {
-            Some(_) => self.soc.peripherals.power.release(self.now),
+            Some(_) => self.soc.peripherals.power().release(self.now),
             None => self.power_reset(self.checked).map(|(t, _, _)| t),
         }
     }
@@ -579,7 +602,7 @@ impl Esp32c3 {
     /// its event's name. EN low for tRST is a chip reset; VDD below 2.7 V resets as
     /// BROWN_OUT says now, if it does.
     fn power_reset(&self, from: Ticks) -> Option<(Ticks, Reset, &'static str)> {
-        let power = &self.soc.peripherals.power;
+        let power = self.soc.peripherals.power();
         let en = power
             .en_reset(from)
             .map(|t| (t, Reset::CHIP, "chip reset, EN low"));
@@ -603,11 +626,11 @@ impl Esp32c3 {
     /// instruction at the release (10d plan, D10).
     fn powered(&mut self) -> bool {
         if let Some(reset) = self.held {
-            let power = &self.soc.peripherals.power;
+            let power = self.soc.peripherals.power();
             if !power.up(self.now) {
                 self.soc.peripherals.settle_inputs(self.now);
                 // Held, EN's reset is looked for from `checked` at the release.
-                self.soc.peripherals.power.prune(self.checked.min(self.now));
+                self.soc.peripherals.prune_power(self.checked.min(self.now));
                 return false;
             }
             // EN low long enough while held makes any reset a chip reset.
@@ -634,7 +657,7 @@ impl Esp32c3 {
             && self
                 .soc
                 .peripherals
-                .power
+                .power()
                 .vdd_drop(self.checked)
                 .is_some_and(|t| t <= self.now)
         {
@@ -646,7 +669,7 @@ impl Esp32c3 {
             );
         }
         self.checked = self.now + 1;
-        self.soc.peripherals.power.prune(self.now);
+        self.soc.peripherals.prune_power(self.now);
         true
     }
 
@@ -731,12 +754,17 @@ impl Mcu for Esp32c3 {
         self.now
     }
 
+    /// Held by EN or VDD; the chip's other resets do not hold it.
+    fn in_reset(&self) -> bool {
+        self.held.is_some()
+    }
+
     /// While it waits in WFI: when an interrupt becomes due (which wakes it), if one will;
     /// in a download mode, never; either way, or held in reset, when EN or VDD resets or
     /// releases it.
     fn next_step(&self) -> Option<Ticks> {
         if self.held.is_some() {
-            let release = self.soc.peripherals.power.release(self.now)?;
+            let release = self.soc.peripherals.power().release(self.now)?;
             // A board that latches a download mode there waits for EN's next reset.
             let latches = self.held == Some(Reset::CHIP) || self.mode.is_none();
             let level = |n| self.soc.peripherals.pad_level(n, release);
@@ -766,12 +794,12 @@ impl Mcu for Esp32c3 {
         while self.now < until {
             if self.held.is_some() {
                 // To the release exactly, if it comes by `until`.
-                match self.soc.peripherals.power.release(self.now) {
+                match self.soc.peripherals.power().release(self.now) {
                     Some(t) if t < until => self.now = t,
                     _ => {
                         self.now = until;
                         self.soc.peripherals.settle_inputs(until);
-                        self.soc.peripherals.power.prune(self.checked.min(until));
+                        self.soc.peripherals.prune_power(self.checked.min(until));
                         return Ok(());
                     }
                 }
@@ -814,7 +842,7 @@ impl Mcu for Esp32c3 {
         match input {
             EN | VDD_INPUT => {
                 let vdd = input == VDD_INPUT;
-                self.soc.peripherals.power.set_initial(vdd, high);
+                self.soc.peripherals.set_initial_power(vdd, high);
             }
             _ => self.soc.peripherals.set_initial_input(input, high),
         }
@@ -822,7 +850,7 @@ impl Mcu for Esp32c3 {
 
     fn set_input(&mut self, input: usize, high: bool, at: Ticks) {
         match input {
-            EN | VDD_INPUT => self.soc.peripherals.power.set(input == VDD_INPUT, high, at),
+            EN | VDD_INPUT => self.soc.peripherals.set_power(input == VDD_INPUT, high, at),
             _ => self.soc.peripherals.set_input(input, high, at),
         }
     }

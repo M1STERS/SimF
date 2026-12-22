@@ -38,7 +38,8 @@
 # - EN and VDD: the chip starts once EN is up (rising through 0.75 VDD; it falls at
 #   0.25 VDD) and VDD above 2.7 V, the brown-out detector's level; EN low for 50 µs
 #   resets it; a drop of VDD below 2.7 V resets it as RTC_CNTL_BROWN_OUT_REG says
-#   (after the bootloader, a chip reset).
+#   (after the bootloader, a chip reset) and raises the brown-out interrupt; a running
+#   chip whose VDD is outside the datasheet's 3.0-3.6 V is warned of once.
 #
 # The pins' values are the datasheet's at 3.3 V, the same at every supply: thresholds at
 # 0.5 VDD (the datasheet gives only VIH ≥ 0.75 VDD and VIL ≤ 0.25 VDD), outputs of 16.5 Ω
@@ -71,7 +72,7 @@ prefix = "U"
 pins = ["gpio0", "gpio1", "gpio2", "gpio3", "gpio4", "gpio5", "gpio6", "gpio7", "gpio8", "gpio9", "gpio10", "gpio11", "gpio12", "gpio13", "gpio14", "gpio15", "gpio16", "gpio17", "gpio18", "gpio19", "gpio20", "gpio21", "en", "vdd", "gnd"]
 
 [parameters]
-firmware = { type = "text", file = true, description = "The program, relative to the file of the X line: an ELF file, or a Cargo project's folder, which SimF builds with cargo" }
+firmware = { type = "text", file = true, folder = true, description = "The program, relative to the file of the X line: an ELF file, or a Cargo project's folder, which SimF builds with cargo" }
 bin = { type = "text", default = "", description = "The Cargo project's program (its bin target) to run; may be left out when it has one" }
 usb = { default = "1", description = "1: a USB host is connected to the USB-Serial-JTAG (a DevKit plugged into a PC); 0: none" }
 mac = { type = "text", default = "02:00:00:00:00:01", description = "The MAC address in eFuse, six bytes in hexadecimal" }

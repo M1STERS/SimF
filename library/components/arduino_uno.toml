@@ -32,7 +32,7 @@ pins = ["d0", "d1", "d2", "d3", "d4", "d5", "d6", "d7", "d8", "d9", "d10", "d11"
 nodes = ["xtal1", "xtal2"]
 
 [parameters]
-firmware = { type = "text", file = true, description = "The program, relative to the file of the X line: source code (a sketch folder, a .ino, .cpp or .c file), which SimF compiles with arduino-cli, or an Intel HEX file (.hex)" }
+firmware = { type = "text", file = true, folder = true, description = "The program, relative to the file of the X line: source code (a sketch folder, a .ino, .cpp or .c file), which SimF compiles with arduino-cli, or an Intel HEX file (.hex)" }
 board = { type = "text", default = "arduino:avr:uno", description = "The board a source is compiled for (its FQBN)" }
 eeprom = { type = "text", default = "", file = true, description = "The EEPROM's contents, relative to the file of the X line: an Intel HEX file (.eep), or empty for an erased EEPROM" }
 lfuse = { type = "text", default = "0xFF", description = "The low fuse byte, as the chip's (an Uno's: a crystal and the slowest start-up; 0xDF starts the program about 1 ms after power-up)" }

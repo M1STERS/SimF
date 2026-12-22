@@ -13,7 +13,7 @@
 //! | UART0's tab | `Hello from the ESP32-C3`, then `blink n` at each change | exact |
 //! | BOOT clicked on the board | `button` | exact |
 //! | RST clicked | the program starts again: the greeting and `blink 1` once more | exact |
-//! | Messages | the grouped line of registers SimF does not model, and the instruction bus's byte read | nothing else |
+//! | Messages | the grouped line of registers SimF does not model | nothing else |
 //! | the exported netlist run as `simf run` runs it (`.tran 0 2`) | UART0's text so far; IO4's changes | exact; within 1 µs |
 //!
 //! The test skips, saying so, when the Rust target is not installed.
@@ -271,7 +271,7 @@ fn the_start_pages_c3_example_runs_from_a_copy_as_a_user_runs_it() {
     }
 
     // UART0's tab, then BOOT and RST on the board.
-    assert_eq!(h.state().serial_line("XDevKit1"), Some("UART0"));
+    assert_eq!(h.state().serial_line("XDevKit1").as_deref(), Some("UART0"));
     let so_far = "Hello from the ESP32-C3\nblink 1\nblink 2\nblink 3\nblink 4\nblink 5\n";
     assert_eq!(h.state().serial_output("XDevKit1"), so_far);
     assert!(
@@ -292,27 +292,16 @@ fn the_start_pages_c3_example_runs_from_a_copy_as_a_user_runs_it() {
         format!("{with_button}Hello from the ESP32-C3\nblink 1\n")
     );
 
-    // Messages: the grouped line of registers SimF does not model, and the one warning
-    // of a byte read from SRAM1 through the instruction bus (esp-hal's interrupt
-    // priority table, read at the first interrupt, at 0.5 s: SimF reads it, as the chip
-    // does, and says so once), nothing else. The plan said the first line alone, from
-    // Phase 10f's test, which ran past it but looked only for the unmodeled registers'
-    // line; changed after the first run.
+    // Messages: the grouped line of registers SimF does not model, nothing else.
     let problems: Vec<&str> = h
         .state()
         .problems()
         .iter()
         .map(|p| p.message.as_str())
         .collect();
-    assert_eq!(problems.len(), 2, "{problems:#?}");
+    assert_eq!(problems.len(), 1, "{problems:#?}");
     assert!(
         problems[0].starts_with("XDevKit1:c3:chip: the program used "),
-        "{problems:#?}"
-    );
-    assert!(
-        problems[1].starts_with("XDevKit1:c3:chip: at t = ")
-            && problems[1]
-                .contains("loaded less than a word from SRAM1 through the instruction bus"),
         "{problems:#?}"
     );
     eprintln!("UART0: {:?}", h.state().serial_output("XDevKit1"));

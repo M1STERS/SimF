@@ -244,6 +244,30 @@ impl Layout {
     }
 }
 
+/// A channel's box under the screen is at least this wide: four, 4 apart, are as wide as
+/// the screen.
+const TAG: f32 = 92.0;
+
+/// The channel boxes' widths and their text's size, in the panel's units, for `texts`
+/// side by side under the screen, `measure` giving a text's width at a size: the text's
+/// width and a margin, at least [`TAG`]; where they would pass the screen's side, just
+/// the text's, in smaller letters if need be.
+fn tags(texts: &[String], measure: impl Fn(&str, f32) -> f32) -> (Vec<f32>, f32) {
+    const SIZE: f32 = 11.0;
+    const MARGIN: f32 = 8.0;
+    let room = DIVISION * 10.0 - 4.0 * texts.len().saturating_sub(1) as f32;
+    let wide =
+        |size: f32| -> Vec<f32> { texts.iter().map(|t| measure(t, size) + MARGIN).collect() };
+    let natural = wide(SIZE);
+    let boxes: Vec<f32> = natural.iter().map(|w| w.max(TAG)).collect();
+    if boxes.iter().sum::<f32>() <= room {
+        return (boxes, SIZE);
+    }
+    let margins = MARGIN * texts.len() as f32;
+    let size = SIZE * ((room - margins) / (natural.iter().sum::<f32>() - margins)).min(1.0);
+    (wide(size), size)
+}
+
 /// A channel's box under the screen: `A 1 V DC`, `B off`.
 fn channel_text(s: &Settings, k: usize) -> String {
     let c = &s.channels[k];
@@ -257,7 +281,7 @@ fn channel_text(s: &Settings, k: usize) -> String {
     };
     let invert = if c.invert { " inv" } else { "" };
     format!(
-        "{} {}/div {coupling}{invert}",
+        "{} {} {coupling}{invert}",
         letter(k),
         engineering(c.scale, "V")
     )
@@ -503,14 +527,20 @@ impl SimfApp {
         }
         // Each channel's box, then the measurements.
         let mut x = 8.0;
-        for c in 0..n {
-            let text = channel_text(&s, c);
+        let texts: Vec<String> = (0..n).map(|c| channel_text(&s, c)).collect();
+        let (widths, size) = tags(&texts, |text, size| {
+            let galley = ui
+                .painter()
+                .layout_no_wrap(text.into(), l.mono(size), theme::TEXT);
+            galley.size().x / k
+        });
+        for (c, text) in texts.into_iter().enumerate() {
             let (fill, color) = if s.channels[c].on {
                 (channel_color(c).gamma_multiply(0.15), channel_color(c))
             } else {
                 (theme::SHEET, theme::WEAK)
             };
-            let r = l.at(x, 360.0, 92.0, 20.0);
+            let r = l.at(x, 360.0, widths[c], 20.0);
             ui.painter().rect(
                 r,
                 3.0 * k,
@@ -519,8 +549,8 @@ impl SimfApp {
                 StrokeKind::Inside,
             );
             ui.painter()
-                .text(r.center(), Align2::CENTER_CENTER, text, l.mono(11.0), color);
-            x += 96.0;
+                .text(r.center(), Align2::CENTER_CENTER, text, l.mono(size), color);
+            x += widths[c] + 4.0;
         }
         let measures: Vec<String> = s
             .measures
@@ -1245,13 +1275,63 @@ mod tests {
             "Vpp(D) 5.000 V"
         );
         let mut s = Settings::new(2);
-        assert_eq!(channel_text(&s, 0), "A 1 V/div DC");
+        assert_eq!(channel_text(&s, 0), "A 1 V DC");
         assert_eq!(channel_text(&s, 1), "B off");
         s.channels[1].on = true;
         s.channels[1].scale = 0.5;
         s.channels[1].coupling = Coupling::Ac;
         s.channels[1].invert = true;
-        assert_eq!(channel_text(&s, 1), "B 500 mV/div AC inv");
+        assert_eq!(channel_text(&s, 1), "B 500 mV AC inv");
+    }
+
+    #[test]
+    fn every_channel_boxes_text_fits_it_and_the_boxes_fit_the_screen() {
+        let mut texts = Vec::new();
+        let mut s = Settings::new(4);
+        for scale in crate::run::scope::volt_steps() {
+            for coupling in [Coupling::Dc, Coupling::Ac, Coupling::Gnd] {
+                for invert in [false, true] {
+                    for c in &mut s.channels {
+                        (c.on, c.scale, c.coupling, c.invert) = (true, scale, coupling, invert);
+                    }
+                    texts.push((0..4).map(|k| channel_text(&s, k)).collect::<Vec<_>>());
+                }
+            }
+        }
+        // One long among three that are off, too.
+        let off = |k: usize| channel_text(&Settings::new(4), k);
+        s.channels[1].scale = 0.5;
+        texts.push(vec![off(1), channel_text(&s, 1), off(2), off(3)]);
+        let checked = std::rc::Rc::new(std::cell::Cell::new(0));
+        let count = checked.clone();
+        let mut h = egui_kittest::Harness::new_ui(move |ui| {
+            let measure = |text: &str, size: f32| {
+                let font = FontId::monospace(size);
+                let galley = ui.painter().layout_no_wrap(text.into(), font, theme::TEXT);
+                galley.size().x
+            };
+            for row in &texts {
+                let (widths, size) = tags(row, measure);
+                for (text, width) in row.iter().zip(&widths) {
+                    let text_width = measure(text, size);
+                    assert!(
+                        text_width + 4.0 <= *width,
+                        "{text}: {text_width} in {width}"
+                    );
+                }
+                let whole = widths.iter().sum::<f32>() + 4.0 * 3.0;
+                assert!(whole <= DIVISION * 10.0 + 0.5, "{row:?}: {whole}");
+                assert!(size >= 8.0, "{row:?}: letters of {size}");
+            }
+            // The usual ones as they were.
+            let usual = ["A 1 V DC".to_string(), "B off".to_string()];
+            assert_eq!(tags(&usual, measure), (vec![TAG, TAG], 11.0));
+            count.set(count.get() + 1);
+        });
+        theme::apply(&h.ctx);
+        let before = checked.get();
+        h.run();
+        assert!(checked.get() > before, "measured in the window's fonts");
     }
 
     #[test]

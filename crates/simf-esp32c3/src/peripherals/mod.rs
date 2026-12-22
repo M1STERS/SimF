@@ -39,7 +39,7 @@
 //! Modeled in 10d2:
 //!
 //! - **EN and VDD** ([`power`]), and RTC_CNTL's BROWN_OUT ([`rtc`]): for the chip to hold
-//!   and reset itself.
+//!   and reset itself, and for the brown-out interrupt (source 27).
 //!
 //! Modeled in 10e:
 //!
@@ -172,8 +172,6 @@ pub(crate) struct Peripherals {
     pub(crate) reset: Option<(Ticks, Reset)>,
     /// A register a pad's drive depends on was written: for the chip to look again.
     pub(crate) pins_dirty: bool,
-    /// EN and VDD, which lie outside the chip: kept at every reset.
-    pub(crate) power: power::Power,
 }
 
 /// Bits of `width` at the byte offset `shift` of a word.
@@ -198,7 +196,8 @@ fn merge(word: u32, address: u32, width: Width, value: u32) -> u32 {
 }
 
 /// What raises events in time: SYSTIMER, the timer groups, RTC_CNTL, the pads' inputs
-/// (GPIO), the UARTs, the LEDC and the ADC.
+/// (GPIO), the UARTs, the LEDC, the ADC, the I2C and SPI2 masters, and VDD through the
+/// brown-out detector.
 #[derive(Debug, Clone)]
 struct Timers {
     systimer: systimer::Systimer,
@@ -210,6 +209,8 @@ struct Timers {
     i2c: i2c::I2c,
     spi2: spi2::Spi2,
     adc: adc::Adc,
+    /// EN and VDD, which lie outside the chip: kept at every reset.
+    power: power::Power,
     /// A peripheral's output signal changed in the last [`Timers::fire`].
     outputs_changed: bool,
     /// The UARTs' bytes sent and not yet taken, and the events their bytes make.
@@ -259,6 +260,9 @@ impl Timers {
             self.adc.next_event(),
             self.i2c.next_event(&self.gpio.signal_line(i2c::SCL, true)),
             self.spi2.next_event(),
+            self.power
+                .next_event()
+                .filter(|_| self.rtc.brown_out_enabled()),
         ]
         .into_iter()
         .flatten()
@@ -298,6 +302,9 @@ impl Timers {
         let fired = self.spi2.fire(at, &miso);
         self.outputs_changed |= fired.output;
         self.log.extend(fired.log.into_iter().map(|e| (at, e)));
+        if self.rtc.brown_out_enabled() && self.power.detect(at) {
+            self.rtc.brown_out();
+        }
         let resets = [
             self.timg[0].fire(at),
             self.timg[1].fire(at),
@@ -492,6 +499,7 @@ impl Peripherals {
                 i2c: i2c::I2c::reset(),
                 spi2: spi2::Spi2::reset(),
                 adc: adc::Adc::reset(apb, adc::Inputs::Zero),
+                power: power::Power::default(),
                 outputs_changed: false,
                 serial: Default::default(),
                 log: Vec::new(),
@@ -506,7 +514,6 @@ impl Peripherals {
             next_event: None,
             reset: None,
             pins_dirty: false,
-            power: power::Power::default(),
         }
     }
 
@@ -562,7 +569,11 @@ impl Peripherals {
                 fresh.analog = std::mem::take(&mut self.analog);
                 fresh.rng = self.rng;
                 fresh.timers.gpio.keep_from(&mut self.timers.gpio);
-                fresh.power = std::mem::take(&mut self.power);
+                fresh.timers.power = std::mem::take(&mut self.timers.power);
+                if matches!(level, Level::System | Level::Chip) {
+                    // The detector is RTC_CNTL's, reset with it.
+                    fresh.timers.power.detector_off(now);
+                }
                 fresh.pins_dirty = true;
                 if level == Level::Core {
                     // RTC_CNTL's registers SimF does not model keep what they held.
@@ -657,7 +668,7 @@ impl Peripherals {
             timg::TIMG0 => self.timers.timg[0].read(now, offset),
             timg::TIMG1 => self.timers.timg[1].read(now, offset),
             rtc::BASE => {
-                let det = offset == rtc::BROWN_OUT && self.power.vdd_low(now);
+                let det = offset == rtc::BROWN_OUT && self.timers.power.vdd_low(now);
                 let det = if det { rtc::BROWN_OUT_DET } else { 0 };
                 self.timers.rtc.read(offset).map(|v| v | det)
             }
@@ -731,7 +742,7 @@ impl Peripherals {
                 self.pins_dirty = true;
             }
             io_mux::BASE => {
-                for warning in self.timers.gpio.write_mux(now, offset, value) {
+                for warning in self.timers.gpio.write_mux(offset, value) {
                     self.tell(now, warning);
                 }
                 self.pins_dirty = true;
@@ -765,13 +776,21 @@ impl Peripherals {
                         self.tell(now, warning);
                     }
                 }
-                Some(rtc::Notice::BrownOutInterrupt) => self.tell(
-                    now,
-                    "the program enabled the brown-out interrupt (RTC_CNTL INT_ENA bit 9), \
-                     which SimF does not raise: a brown-out resets the chip as \
-                     RTC_CNTL_BROWN_OUT_REG says, or only sets BROWN_OUT_DET"
-                        .to_string(),
-                ),
+                Some(rtc::Notice::BrownOut { waits }) => {
+                    if !self.timers.rtc.brown_out_enabled() {
+                        self.timers.power.detector_off(now);
+                    }
+                    if waits != 0 {
+                        self.tell(
+                            now,
+                            // Without the number, so that it is told once.
+                            "the program set the brown-out detector to reset the chip \
+                             after RST_WAIT cycles, of a clock the TRM does not name: SimF \
+                             resets it at once"
+                                .into(),
+                        );
+                    }
+                }
                 None => {}
             },
             intmtx::BASE => {
@@ -824,11 +843,20 @@ impl Peripherals {
         }
         if self.reset.is_none() {
             self.timers.gpio.settle(now);
+            self.timers.power.settle(now);
             for uart in &mut self.timers.uart {
                 uart.settle(now);
             }
         }
         None
+    }
+
+    /// The instruction ends at `end`, the events before it run: what it wrote to the IO MUX
+    /// changes what the pads read there.
+    pub(crate) fn instruction_ended(&mut self, end: Ticks) {
+        if self.timers.gpio.apply_mux(end) {
+            self.refresh(end);
+        }
     }
 
     /// Where the ADC's conversions read their voltages from.
@@ -930,6 +958,28 @@ impl Peripherals {
     /// The reset a brown-out gives now, as RTC_CNTL_BROWN_OUT_REG says, if any.
     pub(crate) fn brown_out_reset(&self) -> Option<Reset> {
         self.timers.rtc.brown_out_reset()
+    }
+
+    /// EN and VDD.
+    pub(crate) fn power(&self) -> &power::Power {
+        &self.timers.power
+    }
+
+    /// EN's level (`vdd` false) or VDD's against 2.7 V, from before the start.
+    pub(crate) fn set_initial_power(&mut self, vdd: bool, high: bool) {
+        self.timers.power.set_initial(vdd, high);
+        self.next_event = self.timers.next_event();
+    }
+
+    /// EN's level or VDD's from `at` on.
+    pub(crate) fn set_power(&mut self, vdd: bool, high: bool, at: Ticks) {
+        self.timers.power.set(vdd, high, at);
+        self.next_event = self.timers.next_event();
+    }
+
+    /// Forgets EN's and VDD's changes that nothing reads from `cut` on.
+    pub(crate) fn prune_power(&mut self, cut: Ticks) {
+        self.timers.power.prune(cut);
     }
 
     /// Pad `n`'s level in the circuit from before the start.

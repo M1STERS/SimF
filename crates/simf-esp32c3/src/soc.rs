@@ -55,20 +55,6 @@ impl Soc {
         }))
     }
 
-    /// A load narrower than a word from SRAM1 through the instruction bus. The TRM says the
-    /// bus takes data "only in 4-byte aligned manner" (§3.3.1), but esp-hal reads its
-    /// interrupt tables, which it puts in `.rwtext`, a byte at a time on every interrupt,
-    /// and its hardware tests run that on the chip: SimF reads the bytes, and warns once.
-    fn narrow_ibus_load(&mut self) {
-        self.peripherals.tell(
-            self.now,
-            "the program loaded less than a word from SRAM1 through the instruction bus, \
-             which the TRM says takes only aligned words (§3.3.1): SimF reads it, as the \
-             chip does for esp-hal's interrupt tables"
-                .into(),
-        );
-    }
-
     fn rom_data(&self, address: u32) -> Fault<Esp32c3Error> {
         Fault::Stop(Esp32c3Error::RomData {
             pc: self.pc,
@@ -163,9 +149,9 @@ impl Bus for Soc {
             return Ok(self.sram.load(o, width));
         }
         if let Some(o) = map::SRAM1_IBUS.offset(address) {
-            if width != Width::Word {
-                self.narrow_ibus_load();
-            }
+            // The TRM says the bus takes data "only in 4-byte aligned manner" (§3.3.1), and
+            // not what a narrower load gives; esp-hal reads its interrupt tables, in
+            // `.rwtext`, a byte at a time on every interrupt, on the chip.
             return Ok(self.sram.load(o, width));
         }
         if let Some(o) = map::RTC_FAST.offset(address) {

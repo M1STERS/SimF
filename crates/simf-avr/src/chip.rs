@@ -261,11 +261,13 @@ impl Atmega328p {
                 device: format!("{name} VCC pins"),
                 supply: nodes.vcc,
                 electrical: io.clone(),
+                range: None,
             },
             Domain {
                 device: format!("{name} AVCC pins"),
                 supply: nodes.avcc,
                 electrical: io,
+                range: None,
             },
         ];
         if self.setup.reset_pin {
@@ -273,6 +275,7 @@ impl Atmega328p {
                 device: format!("{name} RESET pin"),
                 supply: nodes.vcc,
                 electrical: Arc::new(electrical::reset_pin),
+                range: None,
             });
         }
         let taken = self.setup.source.pins();

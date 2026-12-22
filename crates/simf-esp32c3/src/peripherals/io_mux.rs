@@ -134,8 +134,18 @@ impl IoMux {
         }
     }
 
-    pub(crate) fn input_enabled(&self, n: usize) -> bool {
-        self.gpio[n] & FUN_IE != 0
+    /// The pads with FUN_IE set.
+    pub(crate) fn inputs(&self) -> u32 {
+        self.pads_with(FUN_IE)
+    }
+
+    /// The pads with FILTER_EN set.
+    pub(crate) fn filters(&self) -> u32 {
+        self.pads_with(FILTER_EN)
+    }
+
+    fn pads_with(&self, bit: u32) -> u32 {
+        (0..GPIOS).fold(0, |pads, n| pads | u32::from(self.gpio[n] & bit != 0) << n)
     }
 
     pub(crate) fn pull_up(&self, n: usize) -> bool {
@@ -144,10 +154,6 @@ impl IoMux {
 
     pub(crate) fn pull_down(&self, n: usize) -> bool {
         self.gpio[n] & FUN_WPD != 0
-    }
-
-    pub(crate) fn filter(&self, n: usize) -> bool {
-        self.gpio[n] & FILTER_EN != 0
     }
 
     /// MCU_SEL: the pad's function.

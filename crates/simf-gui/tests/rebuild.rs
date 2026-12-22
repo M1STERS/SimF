@@ -128,6 +128,130 @@ fn a_saved_firmware_restarts_a_live_run_from_the_start() {
     assert!(problems[0].message.contains("fw.hex"), "{problems:?}");
 }
 
+/// A DevKit on `sheet.simf` whose firmware is the member `fw` of a workspace of its own
+/// beside it, for this machine (no crates to download), its lock out of date: the build
+/// writes it again.
+fn member(test: &str) -> PathBuf {
+    let dir = folder(test, "unused.hex");
+    let text = std::fs::read_to_string(dir.join("sheet.simf"))
+        .unwrap()
+        .replace("\"arduino_uno\"", "\"esp32c3_devkit\"")
+        .replace("\"unused.hex\", lfuse = \"0xDF\"", "\"ws/fw\"");
+    std::fs::write(dir.join("sheet.simf"), text).unwrap();
+    std::fs::create_dir_all(dir.join("ws/fw/src")).unwrap();
+    for (file, text) in [
+        (
+            "Cargo.toml",
+            "[workspace]\nmembers = [\"fw\"]\nresolver = \"2\"\n",
+        ),
+        (
+            "Cargo.lock",
+            "version = 4\n\n[[package]]\nname = \"simf-member\"\nversion = \"0.1.0\"\n",
+        ),
+        (
+            "fw/Cargo.toml",
+            "[package]\nname = \"simf-member\"\nversion = \"0.2.0\"\nedition = \"2021\"\n",
+        ),
+        ("fw/src/main.rs", "fn main() {}\n"),
+    ] {
+        std::fs::write(dir.join("ws").join(file), text).unwrap();
+    }
+    dir
+}
+
+#[test]
+fn a_build_that_writes_the_workspaces_lock_does_not_start_another() {
+    let dir = member("lock");
+    let (mut h, _) = window(&dir);
+    save(&dir.join("ws/fw/src/main.rs"), b"fn main() { }\n");
+    h.state_mut().check_firmware();
+    assert!(h.state().is_building(), "{:?}", h.state().status());
+    until(&mut h, "the build ends", |app| {
+        let status = app.status().unwrap_or_default().to_string();
+        assert!(!status.contains("Cargo.lock"), "{status}");
+        !app.is_building()
+    });
+    let lock = std::fs::read_to_string(dir.join("ws/Cargo.lock")).unwrap();
+    assert!(
+        lock.contains("0.2.0"),
+        "{lock} {:?} {:?}",
+        h.state().status(),
+        h.state().problems()
+    );
+    for _ in 0..3 {
+        h.state_mut().check_firmware();
+        assert!(!h.state().is_building(), "one save, one build");
+    }
+    // A lock saved by the user (`cargo update`) is a change.
+    save(&dir.join("ws/Cargo.lock"), lock.as_bytes());
+    h.state_mut().check_firmware();
+    assert!(h.state().is_building());
+    assert!(
+        h.state()
+            .status()
+            .unwrap()
+            .starts_with("Cargo.lock changed"),
+        "{:?}",
+        h.state().status()
+    );
+    until(&mut h, "the build ends", |app| !app.is_building());
+}
+
+#[test]
+fn a_lock_written_while_a_run_builds_starts_nothing() {
+    for live in [true, false] {
+        let dir = member(if live { "lock-play" } else { "lock-run" });
+        let (mut h, _) = window(&dir);
+        let touch = |later: u64| {
+            let lock = std::fs::File::options()
+                .write(true)
+                .open(dir.join("ws/Cargo.lock"))
+                .unwrap();
+            lock.set_modified(SystemTime::now() + Duration::from_secs(10 * later))
+                .unwrap();
+        };
+        let app = h.state_mut();
+        let start = |app: &mut SimfApp| if live { app.play() } else { app.run() };
+        // Twice: the first look knows that a build started, the next that it goes on.
+        start(app);
+        let said = app.status().unwrap_or_default().to_string();
+        for later in 1..3 {
+            touch(later);
+            app.check_firmware();
+            assert!(app.is_live() == live && app.is_running() != live, "{live}");
+            assert_eq!(app.status().unwrap_or_default(), said, "{live}");
+        }
+        app.wait_for_live();
+        app.wait_for_run();
+        app.check_firmware();
+        assert!(!app.is_building(), "{live}: {:?}", app.status());
+        // A run that was over before any look.
+        start(app);
+        touch(4);
+        app.wait_for_live();
+        app.wait_for_run();
+        app.check_firmware();
+        assert!(!app.is_building(), "{live}: {:?}", app.status());
+    }
+}
+
+#[test]
+fn a_first_build_is_told_from_the_projects_own_target_folder() {
+    let dir = member("first");
+    let (mut h, _) = window(&dir);
+    let said = |h: &mut Harness<'_, SimfApp>| {
+        h.state_mut().play();
+        let said = h.state().status().unwrap().to_string();
+        assert!(said.starts_with("Building XUNO's firmware"), "{said}");
+        until(h, "the run ends", |app| !app.is_live());
+        said.contains("first build")
+    };
+    assert!(said(&mut h), "never built");
+    // Built: the folder is at the workspace's root.
+    assert!(dir.join("ws/target").is_dir() && !dir.join("ws/fw/target").exists());
+    assert!(!said(&mut h), "built");
+}
+
 #[test]
 fn a_saved_hex_while_idle_is_for_the_next_run() {
     let dir = folder("idle-hex", "fw.hex");

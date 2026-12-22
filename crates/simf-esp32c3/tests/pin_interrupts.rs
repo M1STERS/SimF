@@ -307,3 +307,82 @@ fn turning_fun_ie_on_while_the_pad_is_high_is_an_edge() {
     ];
     assert_eq!(reads(&ops, &[(0, true)], &[]), [0, 1]);
 }
+
+/// The first interrupt's start on a bare chip with source 16 enabled and pad `p` at `initial`
+/// before the start, then at `inputs`, running `ops` and no-ops; `None` if none comes.
+fn interrupted_at(ops: &[Op], p: usize, initial: bool, inputs: &[(bool, Ticks)]) -> Option<Ticks> {
+    let mut all = vec![
+        Op::Write(map(GPIO_SOURCE), 1),
+        Op::Write(pri(1), 1),
+        Op::Write(CPU_INT_ENABLE, 1 << 1),
+    ];
+    all.extend_from_slice(ops);
+    all.push(Op::Nop(100));
+    let (code, _, _) = ops_code(&all, End::Spin);
+    let mut chip = chip(&code, Boot::Bare);
+    chip.hart_mut().set_csr(csr::MSTATUS, 1 << 3);
+    chip.set_initial_input(p, initial);
+    for &(high, at) in inputs {
+        chip.set_input(p, high, at);
+    }
+    while chip.now() < 3_000 {
+        let at = chip.now();
+        if let StepKind::Interrupt(1) = step(&mut chip).kind {
+            return Some(at);
+        }
+    }
+    None
+}
+
+#[test]
+fn an_edge_an_io_mux_store_makes_is_at_the_stores_end() {
+    // As every pad change (D4). GPIO0, high all along: its signal rises where the store
+    // that sets FUN_IE ends, the fifth write's end, and falls where the sixth clears it.
+    const IE: u32 = 1 << 12 | 2 << 10 | 1 << 9;
+    const OFF: u32 = 1 << 12 | 2 << 10;
+    const FILTER: u32 = 1 << 15;
+    let on = [
+        Op::Write(pin(0), int_type(RISING) | INT_CPU),
+        Op::Write(mux(0), IE),
+    ];
+    assert_eq!(
+        interrupted_at(&on, 0, true, &[]),
+        Some(5 * WRITE + 4 * CYCLE)
+    );
+    let off = [
+        Op::Write(mux(0), IE),
+        Op::Write(pin(0), int_type(FALLING) | INT_CPU),
+        Op::Write(mux(0), OFF),
+    ];
+    assert_eq!(
+        interrupted_at(&off, 0, true, &[]),
+        Some(6 * WRITE + 4 * CYCLE)
+    );
+    // GPIO5 rises at 690: the filter holds it back to 738 (2 APB_CLK cycles). Turned
+    // off by the store that ends at 720, it lets the level through there.
+    let filter = [
+        Op::Write(mux(5), IE | FILTER),
+        Op::Write(pin(5), int_type(RISING) | INT_CPU),
+        Op::Write(mux(5), IE),
+    ];
+    assert_eq!(
+        interrupted_at(&filter, 5, false, &[(true, 690)]),
+        Some(6 * WRITE + 4 * CYCLE)
+    );
+}
+
+#[test]
+fn an_edge_during_an_io_mux_store_is_seen_with_the_input_as_it_was() {
+    // GPIO5 rises at 588, inside the store (576 to 600) that clears FUN_IE: seen there.
+    let ops = [
+        Op::Write(pin(5), int_type(RISING) | INT_CPU),
+        Op::Write(mux(5), 1 << 12 | 2 << 10),
+    ];
+    // The first instruction that starts 4 cycles after 588.
+    assert_eq!(
+        interrupted_at(&ops, 5, false, &[(true, 588)]),
+        Some(5 * WRITE + 4 * CYCLE)
+    );
+    // Nothing after its end.
+    assert_eq!(interrupted_at(&ops, 5, false, &[(true, 600)]), None);
+}

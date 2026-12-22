@@ -65,9 +65,10 @@ fn the_data_bus_cannot_fetch() {
 }
 
 #[test]
-fn the_instruction_bus_reads_bytes_of_sram1_and_warns_once() {
+fn the_instruction_bus_reads_bytes_of_sram1_and_says_nothing() {
     // TRM §3.3.1 says the instruction bus takes data "only in 4-byte aligned manner", but
-    // esp-hal reads its interrupt tables in `.rwtext` a byte at a time, on the chip.
+    // esp-hal reads its interrupt tables in `.rwtext` a byte at a time, on the chip: a
+    // warning would come with every program that takes an interrupt.
     let mut code = li(5, DATA).to_vec();
     code.extend(li(6, 0x8877_6655));
     code.push(sw(6, 5, 0));
@@ -78,13 +79,7 @@ fn the_instruction_bus_reads_bytes_of_sram1_and_warns_once() {
     assert_eq!(chip.hart().x(7), 0x66);
     assert_eq!(chip.hart().x(8), 0x8877);
     assert_eq!(chip.hart().x(9), 0xFFFF_FF88);
-    let w = warnings(&mut chip);
-    assert_eq!(w.len(), 1, "{w:?}");
-    assert!(
-        w[0].contains("§3.3.1") && w[0].contains("reads it"),
-        "{}",
-        w[0]
-    );
+    assert_eq!(warnings(&mut chip), [""; 0]);
 }
 
 #[test]

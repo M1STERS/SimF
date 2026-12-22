@@ -58,6 +58,24 @@ fn mistakes_replace_the_netlist() {
 }
 
 #[test]
+fn the_window_asks_for_the_focus_on_its_first_frame_only() {
+    use eframe::egui::{Context, RawInput, ViewportCommand, ViewportId};
+    // Windows sends no keys to a window without it: Shift+F5 before the first click.
+    let mut app = SimfApp::new(Document::default(), Vec::new());
+    let ctx = Context::default();
+    let mut asked = || {
+        let mut out = ctx.run_ui(RawInput::default(), |ui| app.show(ui));
+        out.textures_delta.clear();
+        out.viewport_output[&ViewportId::ROOT]
+            .commands
+            .iter()
+            .filter(|c| **c == ViewportCommand::Focus)
+            .count()
+    };
+    assert_eq!([asked(), asked(), asked()], [1, 0, 0]);
+}
+
+#[test]
 fn unsaved_changes_are_asked_about() {
     use eframe::egui::{Key, Modifiers};
     let mut document = Document::open(examples().join("rc_filter.simf")).unwrap();

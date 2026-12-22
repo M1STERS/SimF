@@ -67,6 +67,20 @@ fn parameters_that_name_a_file_can_be_browsed_for_and_opened() {
     // `firmware` and `eeprom` name files; `board`, the fuses and the clock do not.
     assert_eq!(count(&h, "Browse…"), 2);
     assert_eq!(count(&h, "Edit") - edits_before, 2);
+    // A sketch may be a folder; an EEPROM's contents may not.
+    assert_eq!(count(&h, "Folder…"), 1);
+}
+
+#[test]
+fn a_c3s_firmware_can_be_a_folder() {
+    let text = uno("fw").replace("arduino_uno", "esp32c3_devkit");
+    let path = sheet("c3-buttons", &text.replace(", lfuse = \"0xDF\"", ""), &[]);
+    let mut h = window(&path);
+    let id = h.state().document().schematic().parts[0].id;
+    h.state_mut().document_mut().select([id]);
+    h.run();
+    assert_eq!(count(&h, "Browse…"), 1);
+    assert_eq!(count(&h, "Folder…"), 1);
 }
 
 #[test]

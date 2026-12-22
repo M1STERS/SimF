@@ -418,6 +418,7 @@ fn simfs_esp32c3_firmware_builds() {
             "embassy",
             "hello",
             "i2c",
+            "i2c_restart",
             "interrupts",
             "pins",
             "pwm",

@@ -171,8 +171,8 @@ impl Document {
     /// change, undo or redo. Turning a knob through many detents is then one step,
     /// which undo takes back as a whole. The step takes the new `label`. Each merged
     /// change is a new state (a new revision, unsaved), and one that brings the
-    /// schematic back to where the step started leaves no step at all. Whether it
-    /// changed anything.
+    /// schematic back to where the step started, settings aside, leaves no step at all.
+    /// Whether it changed anything.
     pub fn change_merging(
         &mut self,
         label: impl Into<String>,
@@ -193,6 +193,8 @@ impl Document {
             return false;
         }
         let step = self.undo.last_mut().expect("a step to merge into");
+        // Settings are no step of undo: one changed since does not count.
+        keep_settings(&self.schematic, &mut step.schematic);
         if self.schematic == step.schematic {
             // Back where the step started: that state, and its revision, again.
             self.revision = step.revision;
@@ -504,6 +506,26 @@ mod tests {
         // Turning on starts a new step.
         turn(&mut d, "k", "5");
         assert_eq!(steps(&mut d), 2);
+    }
+
+    #[test]
+    fn a_setting_changed_in_between_is_kept_and_leaves_no_step() {
+        let part = Schematic::parse(
+            "format = 1\n\n[[part]]\nname = \"X1\"\ncomponent = \"scope\"\nat = [0, 0]\n",
+        )
+        .unwrap();
+        let mut d = Document::new(part);
+        let id = d.schematic().part_named("X1").unwrap().id;
+        let start = d.revision();
+        turn(&mut d, "k", "1");
+        let settings: std::collections::BTreeMap<_, _> =
+            [("time".to_string(), "2m".to_string())].into();
+        assert!(d.set_settings(id, settings.clone()));
+        turn(&mut d, "k", "");
+        assert_eq!(d.undo_label(), None, "nothing to take back");
+        assert_eq!(d.revision(), start);
+        assert_eq!(d.schematic().part(id).unwrap().settings, settings);
+        assert!(d.is_dirty(), "the setting is not saved");
     }
 
     #[test]

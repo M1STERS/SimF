@@ -58,7 +58,7 @@
 //!   (the TRM does not take them out); a frame with a parity or frame error, and a break,
 //!   count as other characters, and a start-bit glitch as none; the idle line since the
 //!   receiver started (reset, or the end of a light sleep) counts as idle before the
-//!   first character.
+//!   first character. A light sleep ends a run: the receiver starts afresh at the wake.
 
 use std::collections::VecDeque;
 

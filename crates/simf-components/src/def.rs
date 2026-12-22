@@ -59,29 +59,70 @@ pub struct ComponentDef {
 }
 
 impl ComponentDef {
-    /// Whether it holds a microcontroller: an `[[mcu]]` of its own, or one in a
-    /// subcomponent (a board's chip), as far as a [`Library`](crate::Library) has found
-    /// the subcomponents.
-    pub fn has_mcu(&self) -> bool {
-        self.parts.iter().any(|p| match &p.kind {
-            PartKind::Mcu { .. } => true,
-            PartKind::Subcomponent { definition, .. } => {
-                definition.as_ref().is_some_and(|d| d.has_mcu())
-            }
-            _ => false,
-        })
+    /// The microcontrollers it holds, itself and in its subcomponents, in file order:
+    /// each one's path inside it (`chip`, `mcu:chip`, as a run's events name it after
+    /// the instance's name) and its model. A subcomponent holds none until a
+    /// [`Library`](crate::Library) has found it.
+    pub fn mcus(&self) -> Vec<(String, &str)> {
+        self.parts
+            .iter()
+            .flat_map(|p| match &p.kind {
+                PartKind::Mcu { model, .. } => vec![(p.name.clone(), model.as_str())],
+                PartKind::Subcomponent {
+                    definition: Some(inner),
+                    ..
+                } => inner
+                    .mcus()
+                    .into_iter()
+                    .map(|(path, model)| (format!("{}:{path}", p.name), model))
+                    .collect(),
+                _ => Vec::new(),
+            })
+            .collect()
     }
 
-    /// The model of the microcontroller it holds (`atmega328p`, `esp32c3`), itself or in
-    /// a subcomponent: the first found.
-    pub fn mcu_model(&self) -> Option<&str> {
-        self.parts.iter().find_map(|p| match &p.kind {
-            PartKind::Mcu { model, .. } => Some(model.as_str()),
-            PartKind::Subcomponent { definition, .. } => {
-                definition.as_ref().and_then(|d| d.mcu_model())
+    /// The pins of its microcontrollers on its pin or node `node` (in any case),
+    /// directly or through subcomponents' pins. A chip that does not name in `connect` a
+    /// pin of `node`'s own name is given as having it there, whether its model has such
+    /// a pin or not (the models are not known here).
+    pub fn mcu_pins(&self, node: &str) -> Vec<McuPin> {
+        let on = |connect: &[(String, String)]| -> Vec<String> {
+            connect
+                .iter()
+                .filter(|(_, n)| n.eq_ignore_ascii_case(node))
+                .map(|(pin, _)| pin.clone())
+                .collect()
+        };
+        let mut found = Vec::new();
+        for part in &self.parts {
+            match &part.kind {
+                PartKind::Mcu { model, connect, .. } => {
+                    let mut pins = on(connect);
+                    if !connect.iter().any(|(p, _)| p.eq_ignore_ascii_case(node)) {
+                        pins.push(node.to_ascii_lowercase());
+                    }
+                    found.extend(pins.into_iter().map(|pin| McuPin {
+                        path: part.name.clone(),
+                        model: model.clone(),
+                        pin,
+                    }));
+                }
+                PartKind::Subcomponent {
+                    connect,
+                    definition: Some(inner),
+                    ..
+                } => {
+                    for pin in on(connect) {
+                        found.extend(inner.mcu_pins(&pin).into_iter().map(|p| McuPin {
+                            path: format!("{}:{}", part.name, p.path),
+                            ..p
+                        }));
+                    }
+                }
+                _ => {}
             }
-            _ => None,
-        })
+        }
+        found
     }
 
     /// The parameter `name` (in any case), if there is one.
@@ -169,6 +210,9 @@ pub struct Parameter {
     /// Whether the text is the path of a file (`file = true`), which a schematic
     /// editor lets one pick and open: a microcontroller's firmware.
     pub file: bool,
+    /// Whether that path may be a folder's too (`folder = true`): a sketch's, a Cargo
+    /// project's.
+    pub folder: bool,
 }
 
 /// How a live parameter is worked while the circuit runs (its `control` key).
@@ -479,6 +523,17 @@ impl BoolExpr {
             BoolExpr::Or(a, b) => a.value(row) || b.value(row),
         }
     }
+}
+
+/// A pin of a microcontroller of a component (see [`ComponentDef::mcu_pins`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McuPin {
+    /// The microcontroller's path inside the component (`mcu:chip`).
+    pub path: String,
+    /// Its model.
+    pub model: String,
+    /// The model's pin.
+    pub pin: String,
 }
 
 /// A part of the component.

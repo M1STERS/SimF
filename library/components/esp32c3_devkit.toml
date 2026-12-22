@@ -58,7 +58,7 @@ pins = ["v3v3", "io2", "io3", "rst", "io0", "io1", "io10", "v5", "gnd", "tx", "r
 nodes = ["io11", "io12", "io13", "io14", "io15", "io16", "io17"]
 
 [parameters]
-firmware = { type = "text", file = true, description = "The program, relative to the file of the X line: an ELF file, or a Cargo project's folder, which SimF builds with cargo" }
+firmware = { type = "text", file = true, folder = true, description = "The program, relative to the file of the X line: an ELF file, or a Cargo project's folder, which SimF builds with cargo" }
 bin = { type = "text", default = "", description = "The Cargo project's program (its bin target) to run; may be left out when it has one" }
 mac = { type = "text", default = "02:00:00:00:00:01", description = "The MAC address in eFuse, six bytes in hexadecimal" }
 supply = { default = 5, unit = "V", min = 0, description = "The voltage on 5V, from USB (the power LED's; the chip's 3.3 V stays: the regulator is ideal)" }

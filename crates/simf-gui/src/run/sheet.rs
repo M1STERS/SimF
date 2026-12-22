@@ -123,16 +123,36 @@ fn shown_message_in(
         .replace(PART_SLOT, part.unwrap_or_default())
 }
 
+/// The names `message` quotes that are not a pin's: a pin's is right after the word
+/// "pin", in a list after "pins" or "pins are", or right before "is not a pin".
+fn quoted_but_pins(message: &str) -> Vec<&str> {
+    let pieces: Vec<&str> = message.split('`').collect();
+    let mut names = Vec::new();
+    let mut listing = false;
+    // As in `quoted`: each quote, with the words before it.
+    for k in (1..pieces.len().saturating_sub(1)).step_by(2) {
+        let words: Vec<&str> = pieces[k - 1].split_whitespace().collect();
+        let goes_on = matches!(words[..], [","] | ["and"] | ["or"] | [",", "and" | "or"]);
+        listing = listing && goes_on || matches!(words[..], [.., "pins"] | [.., "pins", "are"]);
+        let said_not = pieces[k + 1].starts_with(" is not a pin");
+        if !listing && !said_not && words.last() != Some(&"pin") && !pieces[k].is_empty() {
+            names.push(pieces[k]);
+        }
+    }
+    names
+}
+
 /// The items the names in an error `message` are: a part (named as itself, or as a
 /// device inside it, `X1:D1`), or a net other than ground (its wires; its parts' pins
-/// when it has no wire). Names that are neither are left out.
+/// when it has no wire). Names that are neither are left out, and so are the names of
+/// pins, which a part may have too.
 pub fn named_items(
     message: &str,
     schematic: &Schematic,
     connectivity: Option<&Connectivity>,
 ) -> BTreeSet<ItemId> {
     let mut items = BTreeSet::new();
-    for name in quoted(message) {
+    for name in quoted_but_pins(message) {
         let name = unwrapped(name);
         let part_name = name.split(':').next().unwrap_or(name);
         if let Some(part) = schematic.part_named(part_name).or_else(|| {
@@ -379,6 +399,37 @@ mod tests {
         assert_eq!(items.into_iter().collect::<Vec<_>>(), [x1]);
         let items = named_items("`I(R1)` and `X9:a`", &schematic, None);
         assert_eq!(items.into_iter().collect::<Vec<_>>(), [r1]);
+    }
+
+    #[test]
+    fn a_pin_in_a_message_is_not_the_part_of_its_name() {
+        let schematic = Schematic::parse(
+            "format = 1\n\n[[part]]\nname = \"XU1\"\ncomponent = \"potentiometer\"\nat = [0, 0]\n\n\
+             [[part]]\nname = \"D1\"\nelement = \"D\"\nat = [4, 0]\nvalue = \"DX\"\n\n\
+             [[part]]\nname = \"D2\"\nelement = \"D\"\nat = [8, 0]\nvalue = \"DX\"\n",
+        )
+        .unwrap();
+        let id = |name: &str| schematic.part_named(name).unwrap().id;
+        let named = |message: &str| {
+            named_items(message, &schematic, None)
+                .into_iter()
+                .collect::<Vec<_>>()
+        };
+        for message in [
+            "`XU1`: `XU1` has no pin `d1`; its pins are d1, d2",
+            "`XU1`: the pin `d1` is connected twice",
+            "`XU1` has pins `d1`, `d2` and `d3`",
+            "`XU1`: `d1` is not a pin of `potentiometer`",
+            "`XU1` has no pin `x`; its pins are `d1`, `d2`",
+        ] {
+            assert_eq!(named(message), [id("XU1")], "{message}");
+        }
+        // The part itself, also after a pin of another.
+        assert_eq!(named("`D1`: its value is negative"), [id("D1")]);
+        assert_eq!(named("the pin `a` of `D1` is not connected"), [id("D1")]);
+        assert_eq!(named("its pins are `d1`, `d2`; `D2` has none"), [id("D2")]);
+        // `pin` inside a word is no pin.
+        assert_eq!(named("the spin `D1`"), [id("D1")]);
     }
 
     /// LED1 (XLED1 in the netlist), Load (RLoad), Amp (QAmp), XUNO (an old name), a net n1.

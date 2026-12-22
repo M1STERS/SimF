@@ -442,6 +442,7 @@ pub fn add_toy_sampling(
             device: format!("{name} pins"),
             supply: vcc,
             electrical: Arc::new(|_| PINS),
+            range: None,
         }],
         pins,
         inputs,

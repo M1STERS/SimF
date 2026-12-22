@@ -153,6 +153,7 @@ struct RawParameterTable {
     live: Option<bool>,
     control: Option<Spanned<String>>,
     file: Option<bool>,
+    folder: Option<bool>,
 }
 
 impl<'de> Deserialize<'de> for RawParameter {
@@ -163,7 +164,7 @@ impl<'de> Deserialize<'de> for RawParameter {
 
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 f.write_str(
-                    "a default value, or a table with `default`, `type`, `unit`, `min`, `max`, `description`, `live`, `control` and `file`",
+                    "a default value, or a table with `default`, `type`, `unit`, `min`, `max`, `description`, `live`, `control`, `file` and `folder`",
                 )
             }
 
@@ -1009,6 +1010,7 @@ impl Reader<'_> {
                     live: false,
                     control: None,
                     file: false,
+                    folder: false,
                 },
                 RawParameter::Full(table) => {
                     let kind = match &table.kind {
@@ -1055,6 +1057,15 @@ impl Reader<'_> {
                             ),
                         ));
                     }
+                    let folder = table.folder.unwrap_or(false);
+                    if folder && !file {
+                        return Err(self.at(
+                            name,
+                            format!(
+                                "the parameter `{n}` cannot have `folder` without `file`: it says that the file may be a folder"
+                            ),
+                        ));
+                    }
                     if let (Some(min), Some(max)) = (table.min, table.max)
                         && min > max
                     {
@@ -1098,6 +1109,7 @@ impl Reader<'_> {
                         live,
                         control,
                         file,
+                        folder,
                     }
                 }
             };

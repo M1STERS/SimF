@@ -14,6 +14,8 @@ use simf_netlist::cargo;
 use simf_schematic::{Catalog, ItemId, PartKind, Schematic};
 
 use super::SimfApp;
+use crate::cargo_project;
+use crate::run::State;
 use crate::runner::{RunProblem, listed};
 
 /// How often the files are looked at.
@@ -138,8 +140,9 @@ pub fn is_cargo(path: &Path) -> bool {
 }
 
 /// The files of the Cargo project `folder` whose changes change its build: those of
-/// [`CARGO_FILES`] it has, its linker scripts (`*.x`) at its top, and every `.rs` file
-/// under `src/`, sorted.
+/// [`CARGO_FILES`] it has, its linker scripts (`*.x`) at its top, every `.rs` file under
+/// `src/`, and those of its workspace and of the folders above
+/// ([`cargo_project::files_above`]), sorted.
 fn cargo_files(folder: &Path) -> Vec<PathBuf> {
     let mut files: Vec<PathBuf> = CARGO_FILES
         .iter()
@@ -172,6 +175,7 @@ fn cargo_files(folder: &Path) -> Vec<PathBuf> {
             }
         }
     }
+    files.extend(cargo_project::files_above(folder));
     files.sort();
     files
 }
@@ -199,21 +203,34 @@ pub(super) struct Watch {
     pub(super) last: Option<Instant>,
     /// A background build going on: its report.
     build: Option<Receiver<Report>>,
+    /// A build has started, or was going on, since the files were last looked at: a
+    /// `Cargo.lock` that changed is the one it wrote.
+    built: bool,
 }
 
 impl Watch {
+    /// A build starts: cargo may write a `Cargo.lock` that is out of date.
+    pub(super) fn build_starts(&mut self) {
+        self.built = true;
+    }
+
     /// The files of `files` whose modification time changed since they were last
     /// looked at (a file seen for the first time has not changed; one that appears or
-    /// disappears has).
+    /// disappears has). A `Cargo.lock` is left out if a build goes on (`building`), or
+    /// did since then: what a build writes must not start the next one.
     pub(super) fn changed<'a>(
         &mut self,
         files: impl IntoIterator<Item = &'a Path>,
+        building: bool,
     ) -> Vec<PathBuf> {
+        let built = std::mem::replace(&mut self.built, building) || building;
         let mut changed = Vec::new();
         for file in files {
             let stamp = std::fs::metadata(file).and_then(|m| m.modified()).ok();
             match self.stamps.insert(file.to_path_buf(), stamp) {
-                Some(before) if before != stamp => changed.push(file.to_path_buf()),
+                Some(before) if before != stamp && !(built && file.ends_with("Cargo.lock")) => {
+                    changed.push(file.to_path_buf());
+                }
                 _ => {}
             }
         }
@@ -239,10 +256,16 @@ impl SimfApp {
         }
         let folder = self.document.folder();
         let firmware = firmware_files(self.document.schematic(), &self.catalog, &folder);
+        let building = self.watch.build.is_some()
+            || self.running.is_some()
+            || self
+                .live_status()
+                .is_some_and(|s| s.state == State::Starting);
         let changed = self.watch.changed(
             firmware
                 .iter()
                 .flat_map(|f| f.files.iter().map(PathBuf::as_path)),
+            building,
         );
         let Some(first) = changed.first() else {
             return;
@@ -334,6 +357,7 @@ impl SimfApp {
             }
         });
         self.watch.build = Some(receive);
+        self.watch.build_starts();
         // The last build's errors go: this build lists its own.
         self.problems.clear();
         self.problems_revision = None;
@@ -354,7 +378,11 @@ impl SimfApp {
             return None;
         }
         let mut status = format!("Building {}'s firmware with cargo…", names(&projects));
-        if projects.iter().any(|f| !f.path.join("target").is_dir()) {
+        let home = cargo_project::home();
+        // A project whose folder cannot be told (`None`) is not said to be new.
+        if projects.iter().any(|f| {
+            cargo_project::target_folder(&f.path, home.as_deref()).is_some_and(|t| !t.is_dir())
+        }) {
             status.push_str(" (the first build downloads its crates once: it may take minutes)");
         }
         Some(status)
@@ -408,8 +436,14 @@ mod tests {
         let file = dir.join("a.hex");
         std::fs::write(&file, "1").unwrap();
         let mut watch = Watch::default();
-        assert!(watch.changed([file.as_path()]).is_empty(), "first look");
-        assert!(watch.changed([file.as_path()]).is_empty(), "unchanged");
+        assert!(
+            watch.changed([file.as_path()], false).is_empty(),
+            "first look"
+        );
+        assert!(
+            watch.changed([file.as_path()], false).is_empty(),
+            "unchanged"
+        );
         let later = SystemTime::now() + Duration::from_secs(10);
         std::fs::File::options()
             .write(true)
@@ -417,11 +451,14 @@ mod tests {
             .unwrap()
             .set_modified(later)
             .unwrap();
-        assert_eq!(watch.changed([file.as_path()]), std::slice::from_ref(&file));
-        assert!(watch.changed([file.as_path()]).is_empty());
+        assert_eq!(
+            watch.changed([file.as_path()], false),
+            std::slice::from_ref(&file)
+        );
+        assert!(watch.changed([file.as_path()], false).is_empty());
         std::fs::remove_file(&file).unwrap();
         assert_eq!(
-            watch.changed([file.as_path()]),
+            watch.changed([file.as_path()], false),
             std::slice::from_ref(&file),
             "gone"
         );
@@ -444,6 +481,153 @@ mod tests {
         assert_eq!(watched(&sketch), expected);
         assert_eq!(watched(&sketch.join("blink.ino")), expected);
         assert_eq!(watched(&dir.join("fw.hex")), [dir.join("fw.hex")]);
+    }
+
+    /// A folder `test` of its own with these files (path, text).
+    fn tree(test: &str, files: &[(&str, &str)]) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("simf-{test}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for (file, text) in files {
+            let path = dir.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        dir
+    }
+
+    /// The files under `dir` that `project` watches, relative to `dir`, with `/`.
+    fn watched_in(dir: &Path, project: &Path) -> Vec<String> {
+        let mut files: Vec<String> = watched(project)
+            .iter()
+            .filter_map(|f| f.strip_prefix(dir).ok())
+            .map(|f| f.display().to_string().replace('\\', "/"))
+            .collect();
+        files.sort();
+        files
+    }
+
+    const PACKAGE: &str = "[package]\nname = \"fw\"\nversion = \"0.1.0\"\n";
+
+    #[test]
+    fn a_lock_is_a_change_only_when_no_build_wrote_it() {
+        let dir = tree("lock", &[("Cargo.lock", "0"), ("main.rs", "0")]);
+        let (lock, main) = (dir.join("Cargo.lock"), dir.join("main.rs"));
+        let mut time = SystemTime::now();
+        let mut save = |file: &Path| {
+            time += std::time::Duration::from_secs(5);
+            let file = std::fs::File::options().write(true).open(file).unwrap();
+            file.set_modified(time).unwrap();
+        };
+        let mut watch = Watch::default();
+        let look = |watch: &mut Watch, building: bool| {
+            watch.changed([lock.as_path(), main.as_path()], building)
+        };
+        assert!(look(&mut watch, false).is_empty());
+        save(&lock);
+        assert_eq!(look(&mut watch, false), std::slice::from_ref(&lock));
+        // During a build, only the source is a change.
+        watch.build_starts();
+        save(&lock);
+        save(&main);
+        assert_eq!(look(&mut watch, true), std::slice::from_ref(&main));
+        // Written after that look, by a build that has ended since.
+        save(&lock);
+        assert!(look(&mut watch, false).is_empty());
+        // A build shorter than the time between two looks.
+        watch.build_starts();
+        save(&lock);
+        assert!(look(&mut watch, false).is_empty());
+        save(&lock);
+        assert_eq!(look(&mut watch, false), std::slice::from_ref(&lock));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_workspace_member_is_watched_with_its_roots_files() {
+        let dir = tree(
+            "watched-member",
+            &[
+                ("ws/Cargo.toml", "[workspace]\nmembers = [\"boards/*\"]\n"),
+                ("ws/Cargo.lock", ""),
+                ("ws/README.md", ""),
+                ("ws/src/lib.rs", ""),
+                ("ws/.cargo/config.toml", ""),
+                (".cargo/config", ""),
+                ("ws/rust-toolchain.toml", ""),
+                ("ws/boards/fw/Cargo.toml", PACKAGE),
+                ("ws/boards/fw/src/main.rs", ""),
+                ("Cargo.toml", PACKAGE),
+            ],
+        );
+        let member = dir.join("ws/boards/fw");
+        let expected = [
+            ".cargo/config",
+            "ws/.cargo/config.toml",
+            "ws/Cargo.lock",
+            "ws/Cargo.toml",
+            "ws/boards/fw/Cargo.toml",
+            "ws/boards/fw/src/main.rs",
+            "ws/rust-toolchain.toml",
+        ];
+        assert_eq!(watched_in(&dir, &member), expected);
+        // Named through `..`, as a schematic beside it may.
+        assert_eq!(
+            watched(&dir.join("ws/x/../boards/fw"))
+                .iter()
+                .filter(|f| f.ends_with("Cargo.lock"))
+                .count(),
+            1
+        );
+        // The root itself has each of its files once.
+        std::fs::write(
+            dir.join("ws/boards/fw/Cargo.toml"),
+            format!("{PACKAGE}[workspace]\n"),
+        )
+        .unwrap();
+        assert_eq!(
+            watched_in(&dir, &member),
+            [
+                ".cargo/config",
+                "ws/.cargo/config.toml",
+                "ws/boards/fw/Cargo.toml",
+                "ws/boards/fw/src/main.rs",
+                "ws/rust-toolchain.toml",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_folder_above_that_is_no_workspace_of_the_project_gives_only_its_settings() {
+        let dir = tree(
+            "watched-above",
+            &[
+                // Excluded from the first workspace, a member of the one above by name.
+                ("a/Cargo.toml", "[workspace]\nexclude = [\"fw\"]\n"),
+                ("a/Cargo.lock", ""),
+                ("a/.cargo/config.toml", ""),
+                ("a/fw/Cargo.toml", PACKAGE),
+                // A package above, no workspace.
+                ("b/Cargo.toml", PACKAGE),
+                ("b/Cargo.lock", ""),
+                ("b/fw/Cargo.toml", PACKAGE),
+                // Its workspace named by the package.
+                ("c/root/Cargo.toml", "[workspace]\n"),
+                ("c/root/Cargo.lock", ""),
+                (
+                    "c/fw/Cargo.toml",
+                    "[package]\nname = \"fw\"\nversion = \"0.1.0\"\nworkspace = \"../root\"\n",
+                ),
+            ],
+        );
+        assert_eq!(
+            watched_in(&dir, &dir.join("a/fw")),
+            ["a/.cargo/config.toml", "a/fw/Cargo.toml"]
+        );
+        assert_eq!(watched_in(&dir, &dir.join("b/fw")), ["b/fw/Cargo.toml"]);
+        assert_eq!(
+            watched_in(&dir, &dir.join("c/fw")),
+            ["c/fw/Cargo.toml", "c/root/Cargo.lock", "c/root/Cargo.toml"]
+        );
     }
 
     #[test]
@@ -485,7 +669,11 @@ mod tests {
         .map(|f| dir.join(f))
         .collect();
         expected.sort();
-        assert_eq!(watched(&dir), expected);
+        // Those under it: a config in a folder above the test's counts too.
+        let own = |files: Vec<PathBuf>| -> Vec<PathBuf> {
+            files.into_iter().filter(|f| f.starts_with(&dir)).collect()
+        };
+        assert_eq!(own(watched(&dir)), expected);
         // The old name of the toolchain file counts too.
         std::fs::write(dir.join("rust-toolchain"), "").unwrap();
         assert!(watched(&dir).contains(&dir.join("rust-toolchain")));

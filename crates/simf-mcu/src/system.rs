@@ -10,7 +10,7 @@ use simf_core::{
     Watch,
 };
 
-use crate::wiring::{Delay, ElectricalAt, Input, Probe};
+use crate::wiring::{Delay, ElectricalAt, Input, Probe, SupplyRange};
 use crate::{Change, Drive, Electrical, Mcu, Ticks, Wiring};
 
 /// The conductance of a pin that drives nothing: 1 TΩ, as the digital parts' floating
@@ -25,6 +25,10 @@ pub const COMPARE_BAND: f64 = 1e-6;
 /// How much a sampled conductance must change, relatively, to count as a change: at a DC
 /// solution the circuit is then solved again.
 const RESAMPLE_TOLERANCE: f64 = 1e-9;
+
+/// How far outside its range ([`SupplyRange`]) a supply is before it is warned of, in
+/// volts: past the solver's rounding of a supply at the range's end.
+const RANGE_SLACK: f64 = 1e-3;
 
 /// A time within this fraction of a tick of it (relatively, past one tick) is that tick:
 /// the rounding of the time points, which is about 1e-16 of the time.
@@ -118,6 +122,9 @@ struct DomainState {
     now: Electrical,
     /// Its supply's voltage at the last sample.
     volts: f64,
+    /// Its supply's range, if checked, and whether this run has warned of it.
+    range: Option<SupplyRange>,
+    warned: bool,
 }
 
 impl std::fmt::Debug for DomainState {
@@ -267,6 +274,8 @@ impl<M: Mcu> McuSystem<M> {
                     electrical: Arc::clone(&d.electrical),
                     now: (d.electrical)(0.0),
                     volts: 0.0,
+                    range: d.range,
+                    warned: false,
                 }
             })
             .collect();
@@ -559,6 +568,9 @@ impl<M: Mcu> McuSystem<M> {
         self.failed = None;
         self.pending_warnings.clear();
         self.warnings.clear();
+        for domain in &mut self.domains {
+            domain.warned = false;
+        }
         self.delivered = None;
         self.pending_events.clear();
         self.events.clear();
@@ -825,6 +837,36 @@ impl<M: Mcu> McuSystem<M> {
         made
     }
 
+    /// Warns of a supply outside its range at the time point `time`, once a run, unless
+    /// the processor is held in reset (where it has run to, which may be ahead: a supply
+    /// that leaves its range just before a reset already foreseen is not warned of).
+    fn check_supplies(&mut self, time: f64) {
+        if self.mcu.in_reset() {
+            return;
+        }
+        for domain in &mut self.domains {
+            let Some(range) = domain.range.filter(|_| !domain.warned) else {
+                continue;
+            };
+            let volts = domain.volts;
+            if (range.low - RANGE_SLACK..=range.high + RANGE_SLACK).contains(&volts) {
+                continue;
+            }
+            domain.warned = true;
+            // To the millivolt; a voltage just outside still reads as outside.
+            let shown = (volts * 1e3).round() / 1e3;
+            self.warnings.push(format!(
+                "{}: at t = {:e} s, its supply is at {shown} V, outside the {} to {} V it \
+                 works at ({}): SimF runs it on as inside them",
+                self.name,
+                readable(time),
+                range.low,
+                range.high,
+                range.source
+            ));
+        }
+    }
+
     /// The error found at or before `until`, as the simulation's.
     fn error_by(&self, until: Ticks) -> Result<(), SimError> {
         match &self.failed {
@@ -1052,6 +1094,7 @@ impl<M: Mcu> Subsystem for McuSystem<M> {
             }
         }
         self.error_by(until)?;
+        self.check_supplies(time);
         self.committed = until;
         self.delivered = Some(until);
         if self.horizon_stop.is_some() && until >= self.mcu.now() {

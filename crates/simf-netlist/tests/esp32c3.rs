@@ -399,13 +399,16 @@ fn two_c3s_one_released_later_by_en() {
         .find(|&&(_, up)| !up)
         .expect("X2 drives GPIO4 low")
         .0;
-    // At X2's release (EN through 0.75·VDD, 0.75 ns into its rise) plus `button`'s own
-    // start to GPIO4 low, run alone.
+    // `button`'s own start to GPIO4 low, run alone from X2's release: EN through
+    // 0.75·VDD, 0.75 ns into its rise, tick 480 000.36. From that very tick, as the start
+    // waits for RC_SLOW_CLK's edges (esp-hal's calibration).
     let program = elf("button").unwrap();
     let alone_firmware = simf_esp32c3::Firmware::read(&program).unwrap();
     let mut alone =
         simf_esp32c3::Esp32c3::new(&alone_firmware, simf_esp32c3::Boot::Bootloader).unwrap();
     use simf_mcu::Mcu;
+    alone.set_initial_input(simf_esp32c3::EN, false);
+    alone.set_input(simf_esp32c3::EN, true, 480_001);
     let until = 50 * simf_esp32c3::TICK_HZ / 1000;
     let mut low = None;
     while alone.now() < until && low.is_none() {
@@ -423,8 +426,7 @@ fn two_c3s_one_released_later_by_en() {
                 )
         });
     }
-    let path = low.expect("button drives GPIO4 low").ticks as f64 / simf_esp32c3::TICK_HZ as f64;
-    let want = 1e-3 + 0.75e-9 + path;
+    let want = low.expect("button drives GPIO4 low").ticks as f64 / simf_esp32c3::TICK_HZ as f64;
     assert!((fall - want).abs() < 20e-9, "{fall:e} s, want {want:e} s");
     let up = out
         .iter()
@@ -465,11 +467,13 @@ fn dc_and_ac_hold_it_in_its_reset_state() {
 #[test]
 fn from_uic_it_powers_up_at_2_7_v() {
     let Some(blinky) = elf("blinky") else { return };
-    // blinky's start alone: GPIO4 driven high a fixed time after VDD's level rises.
+    // From 0 V, VDD ramps to 3.3 V in 1 µs: through 2.7 V at 0.818 µs, tick 392.7.
+    // blinky's start alone from that tick (it waits for RC_SLOW_CLK's edges, in esp-hal's
+    // calibration), to GPIO4 driven high.
     let firmware = simf_esp32c3::Firmware::read(&blinky).unwrap();
     let mut alone = simf_esp32c3::Esp32c3::new(&firmware, simf_esp32c3::Boot::Bootloader).unwrap();
     use simf_mcu::Mcu;
-    let at = 1_000_000;
+    let at = 393;
     alone.set_initial_input(simf_esp32c3::VDD_INPUT, false);
     alone.set_input(simf_esp32c3::VDD_INPUT, true, at);
     let until = 50 * simf_esp32c3::TICK_HZ / 1000;
@@ -478,8 +482,6 @@ fn from_uic_it_powers_up_at_2_7_v() {
         alone.run(until).unwrap();
         alone.take_changes(&mut changes);
     }
-    let path = changes[0].ticks - at;
-    // From 0 V, VDD ramps to 3.3 V in 1 µs: through 2.7 V at 0.818 µs.
     let project = project().display().to_string();
     let main = format!(
         "* uic\nV1 vdd 0 PWL(0 0 1u 3.3)\nR4 c_gpio4 0 1k\n{}.tran 0 2.6m uic\n.end\n",
@@ -494,13 +496,81 @@ fn from_uic_it_powers_up_at_2_7_v() {
     let ds = dataset(&netlist);
     let rise = crossings(&ds, "V(c_gpio4)", 1.65);
     assert_eq!(rise.len(), 1, "{rise:?}");
-    let release = 1e-6 * 2.7 / 3.3;
-    let want = release + path as f64 / simf_esp32c3::TICK_HZ as f64;
+    let want = changes[0].ticks as f64 / simf_esp32c3::TICK_HZ as f64;
     assert!(
         (rise[0].0 - want).abs() < 20e-9,
         "rose at {:e} s, want {want:e} s",
         rise[0].0
     );
+}
+
+/// The warnings about the supply of a chip on `vdd` driven by `supply`, its EN on
+/// `enable`'s source, over 200 µs.
+fn supply_warnings(test: &str, supply: &str, enable: &str) -> Vec<String> {
+    let project = project().display().to_string();
+    let main = format!(
+        "* supply\nV1 vdd 0 {supply}\nVEN en 0 {enable}\nR4 c_gpio4 0 1k\n{}\
+         .tran 0 200u\n.end\n",
+        c3_line(
+            "X1",
+            "c_",
+            &[("en", "en")],
+            &format!("firmware=\"{project}\" bin=blinky")
+        )
+    );
+    let netlist = parse_in(test, &[], &main).unwrap_or_else(|e| panic!("{e}"));
+    let sim = simulate(&netlist).unwrap_or_else(|e| panic!("{e}"));
+    sim.warnings
+        .into_iter()
+        .filter(|w| w.contains("supply"))
+        .collect()
+}
+
+#[test]
+fn a_supply_outside_the_datasheets_range_is_warned_of_once() {
+    if built().is_none() {
+        return;
+    }
+    // Datasheet v2.5, Table 5-2: VDD 3.0 to 3.6 V.
+    for (k, volts) in ["2.9", "3.7"].iter().enumerate() {
+        let w = supply_warnings(&format!("supply_out{k}"), volts, volts);
+        assert_eq!(w.len(), 1, "{volts} V: {w:?}");
+        for part in ["X1:chip", "at t = ", &format!("{volts} V"), "3 to 3.6 V"] {
+            assert!(w[0].contains(part), "no `{part}`: {}", w[0]);
+        }
+    }
+    // Within a millivolt of an end, as a regulator's rounding may leave it, too.
+    for (k, volts) in ["3.0", "3.3", "3.6", "2.9995", "3.6005"].iter().enumerate() {
+        let w = supply_warnings(&format!("supply_in{k}"), volts, volts);
+        assert_eq!(w, [""; 0], "{volts} V");
+    }
+    // Each run of a .step has its own.
+    let w = supply_warnings("supply_step", "{v}\n.step param v list 2.9 3.3 3.7", "3.3");
+    assert_eq!(w.len(), 2, "{w:?}");
+    assert!(w[0].contains("2.9 V") && w[1].contains("3.7 V"), "{w:?}");
+}
+
+#[test]
+fn a_supply_is_checked_from_where_the_chip_leaves_its_reset() {
+    if built().is_none() {
+        return;
+    }
+    // VDD rises over 100 µs; EN goes up at 150 µs: nothing ran below 3.0 V.
+    let ramp = "PWL(0 0 100u 3.3)";
+    let w = supply_warnings("supply_held", ramp, "PWL(0 0 150u 0 151u 3.3)");
+    assert_eq!(w, [""; 0]);
+    // VDD sags to 2.8 V at 100 µs, the chip running: said once, at that time, though it
+    // comes back and sags again.
+    let sag = "PWL(0 3.3 100u 3.3 101u 2.8 120u 2.8 121u 3.3 140u 3.3 141u 2.8)";
+    let w = supply_warnings("supply_sag", sag, "3.3");
+    assert_eq!(w.len(), 1, "{w:?}");
+    let at: f64 = w[0]
+        .split("at t = ")
+        .nth(1)
+        .and_then(|s| s.split(' ').next())
+        .and_then(|s| s.parse().ok())
+        .expect("a time");
+    assert!((100.5e-6..102e-6).contains(&at), "{}", w[0]);
 }
 
 // The UARTs (10e1).
@@ -821,8 +891,6 @@ fn a_c3s_i2c_master_writes_and_reads_an_atmega328p_slave_and_gets_a_nack_from_no
     }
     // The ATmega (`twislave.S`) at 0x42 stores what it is written and gives back each
     // byte plus 1, holding SCL about 25 µs before taking each data byte. 4.7 kΩ pull-ups.
-    // (No repeated START: SimF's ATmega pulls SCL low when it sees one while addressed,
-    // with SCL still high, an open item; the C3's is checked in its own tests.)
     let project = project().display().to_string();
     let (avr, program) = atmega_3v3(&[("pc4", "sda"), ("pc5", "scl")], "twislave.hex");
     let main = format!(
@@ -869,6 +937,41 @@ fn a_c3s_i2c_master_writes_and_reads_an_atmega328p_slave_and_gets_a_nack_from_no
     // After the first data byte's ACK the ATmega holds SCL about 25 µs.
     let longest = rises.windows(2).map(|p| p[1] - p[0]).fold(0.0, f64::max);
     assert!(longest > 30e-6, "no stretched clock: {longest:e}");
+}
+
+#[test]
+fn a_c3_reads_a_register_of_an_atmega328p_with_a_repeated_start() {
+    if built().is_none() {
+        return;
+    }
+    // The same circuit: 1, 2, 3 written, then 7 written and two bytes read in one
+    // transfer. The ATmega gives back its buffer's 7 and 2, each plus 1; then a plain
+    // write still works.
+    let project = project().display().to_string();
+    let (avr, program) = atmega_3v3(&[("pc4", "sda"), ("pc5", "scl")], "twislave.hex");
+    let main = format!(
+        "* i2c\nV1 vdd 0 3.3\nRSDA sda vdd 4.7k\nRSCL scl vdd 4.7k\n{avr}{}.tran 0 7m\n.end\n",
+        c3_line(
+            "X2",
+            "c_",
+            &[("gpio4", "sda"), ("gpio5", "scl")],
+            &format!("firmware=\"{project}\" bin=i2c_restart")
+        ),
+    );
+    let netlist = parse_in("i2c_restart", &[("twislave.hex", &program)], &main)
+        .unwrap_or_else(|e| panic!("{e}"));
+    let ds = dataset(&netlist);
+    assert_eq!(printed(&ds), "Init!\nwrite ok\nread 08 03\nwrite ok\n");
+    // On the wires: a START or STOP is SDA falling or rising with SCL high. Three
+    // transfers, the second with one START inside it.
+    let scl = crossings(&ds, "V(scl)", 1.65);
+    let marks: String = crossings(&ds, "V(sda)", 1.65)
+        .into_iter()
+        .filter(|&(t, _)| scl.iter().rfind(|e| e.0 < t).is_none_or(|e| e.1))
+        .map(|(_, rising)| if rising { 'P' } else { 'S' })
+        .collect();
+    assert_eq!(marks, "SPSSPSP");
+    assert_eq!(events_with(&ds, "TWI 0xa0").len(), 3);
 }
 
 #[test]
@@ -1075,7 +1178,14 @@ fn devkit_run(test: &str, parameters: &str, tstop: &str) -> simf_core::Dataset {
         devkit(&format!("firmware=\"{example}\" {parameters}")),
     );
     let netlist = parse_in(test, &[], &main).unwrap_or_else(|e| panic!("{e}"));
-    dataset(&netlist)
+    let sim = simulate(&netlist).unwrap_or_else(|e| panic!("{e}"));
+    // The board's regulator keeps the chip in its supply range.
+    assert!(
+        !sim.warnings.iter().any(|w| w.contains("supply")),
+        "{:?}",
+        sim.warnings
+    );
+    sim.runs[0].datasets[0].clone()
 }
 
 #[test]

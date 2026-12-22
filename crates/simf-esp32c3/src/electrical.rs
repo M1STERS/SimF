@@ -15,14 +15,15 @@
 //! - **VDD**: the brown-out detector's 2.7 V (TRM §9.3.4.3, its default and the only
 //!   level the documents give).
 //!
-//! The datasheet gives its values at 3.3 V only (VDD 3.0–3.6 V): they are the same at
+//! The datasheet gives its values at 3.3 V only: outside VDD's 3.0–3.6 V
+//! ([`SUPPLY_RANGE`]) a running chip is warned of. They are the same at
 //! every supply, the thresholds as fractions of it. The input capacitance (CIN, 2 pF) is
 //! not modeled, as the ATmega328P's is not.
 
 use std::sync::Arc;
 
 use simf_core::NodeId;
-use simf_mcu::{Domain, Electrical, Input, Wiring};
+use simf_mcu::{Domain, Electrical, Input, SupplyRange, Wiring};
 
 use crate::chip::{EN, GPIOS};
 
@@ -41,6 +42,14 @@ pub const USB_PULL_UP: [f64; 2] = [2.2e3, 1.1e3];
 
 /// VDD's level for the brown-out detector, which holds the chip in reset below it.
 pub const BROWN_OUT_LEVEL: f64 = 2.7;
+
+/// VDD's range: the recommended operating conditions (datasheet v2.5, Table 5-2); its
+/// upper end is also the absolute maximum (Table 5-1).
+pub const SUPPLY_RANGE: SupplyRange = SupplyRange {
+    low: 3.0,
+    high: 3.6,
+    source: "datasheet v2.5, Table 5-2",
+};
 
 /// tRST, EN's shortest low that resets the chip, in seconds (the datasheet's minimum).
 pub const T_RST: f64 = 50e-6;
@@ -107,11 +116,14 @@ pub fn wiring(name: &str, nodes: &Nodes) -> Wiring {
                 device: format!("{name} GPIO pins"),
                 supply: nodes.vdd,
                 electrical: Arc::new(pads),
+                range: Some(SUPPLY_RANGE),
             },
             Domain {
                 device: format!("{name} EN pin"),
                 supply: nodes.vdd,
                 electrical: Arc::new(en),
+                // The same supply: said once, by the GPIOs' domain.
+                range: None,
             },
         ],
         pins,

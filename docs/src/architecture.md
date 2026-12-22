@@ -547,18 +547,20 @@ simf-core is unchanged by it.
   read from the run's events with `simf_avr::usart_sent` (and the RX lamp's times with
   `usart_received`), and an ESP32-C3's with `simf_esp32c3::serial_event` (who, which
   line, sent or received, the byte), the readers of the very texts the chips write
-  (kept beside the code that writes them). `Terminal` keeps, by part and line (an
-  ATmega's one `USART0`; a C3's `USB Serial/JTAG`, `UART0`, `UART1`, as `chip_lines`
-  lists them for the component's `mcu_model`), each byte sent and its time, the last
+  (kept beside the code that writes them). `Terminal` keeps, by part, chip in it and line
+  (an ATmega's one `USART0`; a C3's `USB Serial/JTAG`, `UART0`, `UART1`, as `chip_lines`
+  lists them for each of the component's `mcus`), each byte sent and its time, the last
   byte received, and what was typed (for Echo); `lines` splits a part's bytes after
   each `\n` (with Echo, also at the first byte after a typed line, so that an answer
   shows below what was typed), a line timed by its first byte, and `merged` sorts the
   shown parts' lines by that time (stably: at one time, in the order of the parts).
-  The panes are the parts whose component `has_mcu` (an `[[mcu]]`, or one in a subcomponent); their
+  The panes are the parts whose component has `mcus` (an `[[mcu]]`, or one in a subcomponent); their
   settings (`MonitorSettings`, keys `serial.*`; a C3's per line, `serial.uart0.*`, with
-  `serial.shown` for the pane) are `Part::settings`, as a scope's are. A C3's pane
+  `serial.shown` for the pane; a second chip's, `serial.<path>:usart0.*`) are `Part::settings`, as a scope's are. A C3's pane
   shows the tab chosen, else the first line that sent, else its `[serial]`'s `channel`;
-  only that channel is typed into, at its `baud` until the pane's is set.
+  only that channel is typed into, at its `baud` until the pane's is set. Of several
+  chips, that is the one whose receive pin is on the `[serial]`'s pin (`mcu_pins`); its
+  lines come first and keep the keys of a part of one chip.
   A part whose component has `[serial]` gets, in the live netlist only, a
   `uart("" baud=…)` source at its own baud behind the table's resistance to its pin
   (`add_usb_lines`, its lines mapped back to the part for errors), unless the table says
@@ -570,8 +572,13 @@ simf-core is unchanged by it.
 - **Rebuild on save** (`app/rebuild.rs`): the window compares the modification times
   of the schematic's `file = true` parameters' files (and of the sketch files beside
   source code; for a Cargo project's folder, `cargo_files`: its manifests, toolchain
-  and config files, its top `*.x` and every `.rs` under `src/`) once a second; no
-  file-watching crate. A change restarts a live run, or builds the firmware on a
+  and config files, its top `*.x` and every `.rs` under `src/`, and those outside
+  it) once a second; no file-watching crate. `cargo_project.rs` finds a project's
+  workspace, the config files above it and its target folder (missing: "the first build
+  downloads its crates") by reading the files as cargo does, and a test compares it with
+  `cargo metadata`; it does not run cargo, which through rustup could download a
+  toolchain on the window's thread. A `Cargo.lock` that changes while a build goes on is
+  taken as the build's own. A change restarts a live run, or builds the firmware on a
   thread of its own: source code with the CLI's `Compiler` (made only when a sketch is
   built), a Cargo project with `simf_mcu::cargo`.
 - **What Play runs** (`app/live_mode.rs`, `play`): the schematic's netlist as it is
@@ -2144,7 +2151,7 @@ EN, the supply and the brown-out detector, and it is placed in netlists (10d2).
   RTC memory and IROM. The instruction bus takes data only "in 4-byte aligned manner"
   (§3.3.1): a store, or a load from the flash image, narrower or misaligned through it
   stops the run with an error, as the TRM does not say what the chip then does. A
-  narrower load from SRAM1 through it is read, and warned of once (Phase 10c2): esp-hal
+  narrower load from SRAM1 through it is read, with no warning: esp-hal
   reads its interrupt tables in `.rwtext` a byte at a time, and its hardware tests run
   that on the chip. Reading the ROM's data stops
   the run too (SimF has none of the ROM). Any other address is an access fault.
@@ -2270,8 +2277,12 @@ EN, the supply and the brown-out detector, and it is placed in netlists (10d2).
     TARGETx_WORK_EN set, or a change of mode or unit; a period of 0 never fires). Each
     sets its raw bit, held until INT_CLR.
   - **TIMG0/1**: the RTC calibration unit (§11.2.5, RTCCALICFG): one-shot and periodic
-    measurements of RC_SLOW (136 kHz) or RC_FAST / 256 against XTAL, ready after the
-    nominal time of the cycles asked for, with the timeout; a 32 kHz crystal is never
+    measurements of RC_SLOW (136 kHz) or RC_FAST / 256 against XTAL, from the slow
+    clock's first edge after the start (an assumption) to the edge the cycles asked for
+    later, counting XTAL's edges between the two: 16 cycles of RC_SLOW, 4705.88 of XTAL,
+    give 4706 from 15 starting edges of 17 and 4705 from the other two, so an
+    esp-hal program's start takes up to a few RC_SLOW cycles (7.35 µs) more or less by
+    when the chip is released; with the timeout; a 32 kHz crystal is never
     present, so a measurement of it only times out. **T0** (§11.2), sources 32 and
     34: 54 bits up or down at XTAL or APB / DIVIDER (0 as 65536, 1 as 2), latched by
     T0UPDATE, reloaded by T0LOAD; the alarm fires when the count reaches it or at once
@@ -2325,9 +2336,12 @@ EN, the supply and the brown-out detector, and it is placed in netlists (10d2).
   applied again (the RWDT armed for 9 s again), taking no time. The cause goes
   into RESET_STATE and `rtc_get_reset_reason`, and each reset is an event ("reset: MWDT0
   CPU reset (cause 0x0b)"). Of watchdog resets on one tick, the strongest is carried
-  out. A reset, as an interrupt, is taken between instructions: a ROM function (one
-  step, such as a long `ets_delay_us`) runs to its end first. Running ahead (`next_wake`)
-  stops at a reset, so a chip run ahead gives what a chip run in step gives.
+  out. A reset, as an interrupt, is taken between instructions; a ROM function is one
+  step, but its wait ends at a reset inside it (`wait_to_a_reset`, below). Running ahead
+  (`next_wake`) stops at a reset, so a chip run ahead gives what a chip run in step
+  gives, but for one case: in lockstep (`Speculation::Off`, which only tests use) the
+  whole step of a ROM function runs before the solver gets there, so a change of EN or
+  VDD inside it is read at its end, and a pulse shorter than the step is not seen.
 - **An interrupt before the program's trap vector** (10c2 review R1, the user's
   answer (b)): after `Boot::Bootloader`, an interrupt the core takes while mtvec still
   holds its reset value (base 0, MODE 1) stops the run with
@@ -2391,17 +2405,20 @@ EN, the supply and the brown-out detector, and it is placed in netlists (10d2).
   (none at tick 0, so a chip powered from the start keeps its loaded state). EN low
   for tRST (24,000 ticks, 50 µs; `Line::low_for`, a low from before every change
   counting from 0) and VDD falling while RTC_CNTL_BROWN_OUT_REG enables a reset
-  (`RtcCntl::brown_out_reset`: ENA with ANA_RST_EN, or RST_ENA with RST_SEL, a chip
-  reset 0x01; RST_ENA alone, the system reset 0x0F) hold it again (`hold`): the event,
+  (`RtcCntl::brown_out_reset`: ENA with ANA_RST_EN, or with RST_ENA alone, a chip
+  reset 0x01; RST_ENA with RST_SEL, the system reset 0x0F) hold it again (`hold`): the event,
   the pads at their reset drives. `checked` is the end of the window already looked
   at, so a pulse inside a long step is found; a reset due inside a step acts at its
-  end, so up to a ROM delay late (`ets_delay_us` is one step). A chip reset (`Level::Chip`, above
+  end, and the ROM functions' waits (`ets_delay_us`, `uart_tx_flush`, and
+  `uart_tx_one_char`'s for room in the FIFO, one step each) end at the first reset inside them (`wait_to_a_reset`), a watchdog's too. A chip reset (`Level::Chip`, above
   System) reloads SRAM and RTC memory from the firmware and latches the straps again.
   `next_step` while held is the release, or the next reset by EN or VDD when the chip
   would latch a download mode there; while it waits in a download mode, the next power event. A
-  low VDD with no reset set reads in BROWN_OUT_DET and gives one warning.
+  low VDD with no reset set reads in BROWN_OUT_DET and gives one warning. `Power` is
+  among the `Timers`, so that a fall of VDD is an event: with the detector on it sets
+  INT_RAW's bit 9 (`Power::detect`), which wakes a core in WFI through source 27.
 - **Electrical values** (`electrical.rs`): `pads(vdd)`, `en(vdd)` and
-  `wiring(name, &Nodes)` (domain 0 the GPIOs, domain 1 EN; the inputs `Pin(0..=22)`
+  `wiring(name, &Nodes)` (domain 0 the GPIOs, with VDD's `SUPPLY_RANGE`, domain 1 EN; the inputs `Pin(0..=22)`
   and `Level` on VDD), from the datasheet v2.5 (see the
   [component's sources](microcontrollers.md#the-esp32-c3)). The USB pads'
   pull-up is a strong pull-up (`Drive::Pad::strong_pull_up`, PULLUP_VALUE choosing

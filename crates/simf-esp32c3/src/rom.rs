@@ -14,7 +14,9 @@
 //! 64-bit division. `ets_delay_us` is the exception: it lasts n times the ticks per
 //! microsecond the program last gave `ets_update_cpu_frequency` CPU cycles (as the ROM's
 //! loop counts them), with no call cost: n µs while that rate is the CPU's clock. A
-//! delay of 0 still takes a cycle.
+//! delay of 0 still takes a cycle. A reset (EN's, VDD's or a watchdog's) ends the
+//! functions' waits where it comes: `ets_delay_us`, `uart_tx_flush`, and
+//! `uart_tx_one_char` while UART0's FIFO is full.
 
 use simf_riscv::{Bus, Class, Fault, Hart, Step, StepKind, Width};
 
@@ -171,6 +173,11 @@ pub(crate) fn call(chip: &mut Esp32c3, pc: u32) -> Result<(Step, u64), Esp32c3Er
         let room = chip.hart_and_soc().1.peripherals.uart_room(0, start);
         if room > start {
             wait = (room - start).div_ceil(cycle);
+            let until = chip.wait_to_a_reset(wait);
+            if until < wait {
+                // The reset comes first: the byte is never written.
+                return Ok(retired(until));
+            }
             chip.advance(start + wait * cycle);
         }
     }
@@ -333,12 +340,22 @@ pub(crate) fn call(chip: &mut Esp32c3, pc: u32) -> Result<(Step, u64), Esp32c3Er
     if let Some(t) = set_ticks {
         chip.rom_ticks_per_us = t;
     }
+    let cycles = if matches!(pc, ETS_DELAY_US | UART_TX_FLUSH) {
+        chip.wait_to_a_reset(cycles)
+    } else {
+        cycles
+    };
+    Ok(retired(cycles))
+}
+
+/// A step of `cycles`, and them whole.
+fn retired(cycles: u64) -> (Step, u64) {
     let step = Step {
         cycles: u32::try_from(cycles).unwrap_or(u32::MAX),
         kind: StepKind::Retired,
         class: Class::default(),
     };
-    Ok((step, cycles))
+    (step, cycles)
 }
 
 /// A 64-bit result in (a0, a1).

@@ -34,4 +34,4 @@ mod wiring;
 
 pub use mcu::{Change, Drive, Mcu, Ticks};
 pub use system::{Activity, COMPARE_BAND, FLOATING, McuSystem, Speculation};
-pub use wiring::{Delay, Domain, Electrical, ElectricalAt, Input, Probe, Wiring};
+pub use wiring::{Delay, Domain, Electrical, ElectricalAt, Input, Probe, SupplyRange, Wiring};

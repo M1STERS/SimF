@@ -367,11 +367,14 @@ fn a_bare_c3_has_a_tab_for_each_line_and_says_why_two_only_listen() {
         ["USB Serial/JTAG", "UART0", "UART1"]
     );
     // Before a run, the pane shows the line its [serial] types into.
-    assert_eq!(h.state().serial_line("U1"), Some("UART0"));
+    assert_eq!(h.state().serial_line("U1").as_deref(), Some("UART0"));
     start(&mut h);
     to(&mut h, &clock, 30e-3);
     // The pane opens on the first line that sent.
-    assert_eq!(h.state().serial_line("U1"), Some("USB Serial/JTAG"));
+    assert_eq!(
+        h.state().serial_line("U1").as_deref(),
+        Some("USB Serial/JTAG")
+    );
     assert_eq!(h.state().serial_output("U1"), "Init!\nReady\n");
     assert_eq!(h.state().serial_output_on("U1", "UART1"), "HI\n");
     assert_eq!(h.state().serial_output_on("U1", "UART0"), "");
@@ -420,7 +423,7 @@ fn typing_into_the_devkits_uart0_reaches_its_program() {
     let (mut h, clock) = window(&sheet("typing", &text));
     start(&mut h);
     to(&mut h, &clock, 30e-3);
-    assert_eq!(h.state().serial_line("XDevKit1"), Some("UART0"));
+    assert_eq!(h.state().serial_line("XDevKit1").as_deref(), Some("UART0"));
     assert_eq!(h.state().serial_output("XDevKit1"), "Ready\n");
     let mut echo = h.state().serial_monitors()[0].settings;
     assert_eq!(echo.baud, 115_200, "the board's [serial] baud");
@@ -484,7 +487,7 @@ fn a_cargo_projects_errors_are_listed_at_its_part_after_a_save() {
     assert!(problems.len() >= 2, "cargo's own lines: {problems:#?}");
     assert!(problems.iter().all(|p| p.items.contains(&id)));
     // Play builds it again first: the status line says so, and that the first build
-    // takes long.
+    // takes long (nothing was built yet).
     h.state_mut().play();
     let status = h.state().status().unwrap().to_string();
     assert!(
@@ -540,8 +543,6 @@ fn restart_project(dir: &Path) -> PathBuf {
         project.join("src/bin/restart.rs"),
     )
     .unwrap();
-    // Built before, as far as the status line can tell.
-    std::fs::create_dir_all(project.join("target")).unwrap();
     project
 }
 
@@ -563,7 +564,7 @@ fn a_saved_rust_file_restarts_the_live_run_built_anew() {
     assert_eq!(
         h.state().status(),
         Some("Building XDevKit1's firmware with cargo…"),
-        "built before: no word of a first build"
+        "built before, into its config's target-dir: no word of a first build"
     );
     h.step();
     until(&mut h, "the run starts", |app| {
@@ -630,7 +631,7 @@ fn the_start_pages_c3_example_blinks_counts_and_hears_boot() {
     let dark = h.state().live_brightness("XLED").unwrap();
     assert!(dark < 1e-3, "{dark}");
     // The board has no USB host: esp-println prints on UART0, the pane's line.
-    assert_eq!(h.state().serial_line("XDevKit1"), Some("UART0"));
+    assert_eq!(h.state().serial_line("XDevKit1").as_deref(), Some("UART0"));
     assert_eq!(
         h.state().serial_output("XDevKit1"),
         "Hello from the ESP32-C3\nblink 1\nblink 2\n"

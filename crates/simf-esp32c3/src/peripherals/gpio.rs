@@ -27,7 +27,9 @@
 //! edge (falling for 1, rising for 2 and 3). The TRM draws the filter and the stages on
 //! the path into the matrix (Figure 5.3-2) and places GPIO_IN nowhere; SimF reads
 //! GPIO_IN, the matrix's inputs and the interrupts from the same signal. APB_CLK's edges
-//! are counted from its last change of rate (rising ones there). A peripheral's input
+//! are counted from its last change of rate (rising ones there). FUN_IE and FILTER_EN
+//! change what a pad reads at the end of the instruction that wrote them, as a pad's
+//! drive changes. A peripheral's input
 //! signal ([`Gpio::rx_line`]) comes through the matrix as IN_SEL says, or, with
 //! IN_SEL's bit 6 clear, from the IO MUX: U0RXD from GPIO20 while its function is 0; a
 //! signal with no pad there reads high (an idle line, as STATUS's reset shows).
@@ -337,6 +339,10 @@ pub(crate) struct Gpio {
     /// Ticks an APB_CLK cycle, and when its rate last changed.
     apb: Ticks,
     apb_origin: Ticks,
+    /// The pads whose FUN_IE, and whose FILTER_EN, are in effect: the IO MUX's, from the
+    /// end of the instruction that wrote them ([`Gpio::apply_mux`]).
+    input_on: u32,
+    filter_on: u32,
     /// The levels the pads with an interrupt type have been seen at, by `cursor`.
     seen: u32,
     cursor: Ticks,
@@ -345,8 +351,11 @@ pub(crate) struct Gpio {
 impl Gpio {
     /// After reset at `now`, with APB_CLK cycles of `apb` ticks.
     pub(crate) fn reset(apb: Ticks, now: Ticks) -> Self {
+        let mux = IoMux::default();
         Gpio {
-            mux: IoMux::default(),
+            input_on: mux.inputs(),
+            filter_on: mux.filters(),
+            mux,
             bt_select: 0,
             out: 0,
             enable: 0,
@@ -503,8 +512,9 @@ impl Gpio {
         warnings
     }
 
-    /// A store to the IO MUX at `now`: the warnings it gives.
-    pub(crate) fn write_mux(&mut self, now: Ticks, offset: u32, value: u32) -> Vec<String> {
+    /// A store to the IO MUX: the warnings it gives. What the pads read changes with it
+    /// at the instruction's end ([`Gpio::apply_mux`]).
+    pub(crate) fn write_mux(&mut self, offset: u32, value: u32) -> Vec<String> {
         let Some(n) = self.mux.write(offset, value) else {
             return Vec::new();
         };
@@ -522,10 +532,24 @@ impl Gpio {
                 ),
             });
         }
-        // Its input may have changed (FUN_IE, the filter): the edge, if any, is now.
-        let _ = now;
-        self.hold_levels();
         warnings
+    }
+
+    /// The instruction ends at `end`, everything before it fired: the FUN_IE and FILTER_EN
+    /// it wrote take effect, and an edge that makes on a pad's signal is there. Whether
+    /// any changed.
+    pub(crate) fn apply_mux(&mut self, end: Ticks) -> bool {
+        let new = (self.mux.inputs(), self.mux.filters());
+        if new == (self.input_on, self.filter_on) {
+            return false;
+        }
+        (self.input_on, self.filter_on) = new;
+        self.cursor = self.cursor.max(end);
+        true
+    }
+
+    fn filtered(&self, n: usize) -> bool {
+        self.filter_on >> n & 1 != 0
     }
 
     /// What GPIO_IN reads at `now`.
@@ -536,7 +560,7 @@ impl Gpio {
     /// The level pad `n`'s input signal has at `t`: through FUN_IE, the filter and the
     /// SYNC stages.
     fn seen_at(&self, n: usize, t: Ticks) -> bool {
-        if !self.mux.input_enabled(n) {
+        if self.input_on >> n & 1 == 0 {
             return false;
         }
         let (sync1, sync2) = (self.pin[n] >> 3 & 3, self.pin[n] & 3);
@@ -547,7 +571,7 @@ impl Gpio {
         if sync1 != 0 {
             at = self.latch(sync1, at);
         }
-        if self.mux.filter(n) {
+        if self.filtered(n) {
             self.inputs[n].filtered(at, self.filter_width())
         } else {
             self.inputs[n].at(at)
@@ -591,7 +615,7 @@ impl Gpio {
     fn seen_from(&self, n: usize, c: Ticks) -> Ticks {
         let (sync1, sync2) = (self.pin[n] >> 3 & 3, self.pin[n] & 3);
         let mut u = c;
-        if self.mux.filter(n) {
+        if self.filtered(n) {
             u = u.saturating_add(self.filter_width());
         }
         if sync1 != 0 {

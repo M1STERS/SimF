@@ -31,6 +31,17 @@ pub struct Electrical {
 /// A domain's electrical values as a function of its supply's voltage.
 pub type ElectricalAt = Arc<dyn Fn(f64) -> Electrical + Send + Sync>;
 
+/// The supply voltages a microcontroller's maker says it works at.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SupplyRange {
+    /// The lowest (volts).
+    pub low: f64,
+    /// The highest (volts).
+    pub high: f64,
+    /// Where the maker says so, for the message.
+    pub source: &'static str,
+}
+
 /// Pins supplied alike: their outputs switch to `supply`, their inputs' thresholds are
 /// fractions of it, and their electrical values follow its voltage (against the
 /// microcontroller's ground).
@@ -43,6 +54,10 @@ pub struct Domain {
     pub supply: NodeId,
     /// Its electrical values at a supply voltage.
     pub electrical: ElectricalAt,
+    /// The supply's range: the first time point outside it while the microcontroller
+    /// is not held in reset ([`Mcu::in_reset`](crate::Mcu::in_reset)) is warned of, once a run.
+    /// `None` for no check.
+    pub range: Option<SupplyRange>,
 }
 
 impl fmt::Debug for Domain {
@@ -50,6 +65,7 @@ impl fmt::Debug for Domain {
         f.debug_struct("Domain")
             .field("device", &self.device)
             .field("supply", &self.supply)
+            .field("range", &self.range)
             .finish_non_exhaustive()
     }
 }

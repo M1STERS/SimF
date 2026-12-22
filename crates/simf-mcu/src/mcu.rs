@@ -119,6 +119,12 @@ pub trait Mcu: Clone + fmt::Debug + Send + Sync + 'static {
     /// [`earliest_input`](Self::earliest_input).
     fn set_input(&mut self, input: usize, high: bool, at: Ticks);
 
+    /// Whether it is held in reset at [`now`](Self::now): its supply is then not checked
+    /// against its range ([`SupplyRange`](crate::SupplyRange)). Never by default.
+    fn in_reset(&self) -> bool {
+        false
+    }
+
     /// Pushes its pins' changes of drive since the last call, in time order.
     fn take_changes(&mut self, out: &mut Vec<Change>);
 

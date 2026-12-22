@@ -568,7 +568,7 @@ STOP SDA rising, and the bus is busy from a START to a STOP.
 | --- | --- |
 | A master's SCL | Each half lasts half of 16 + 2·TWBR·4^TWPS cycles, counted from the cycle whose latch sees the SCL edge: on an ideal bus the period is the datasheet's, and a slow rise, a slave holding SCL low, or another master lengthens it (the wired-AND clock, §22.4). SDA changes in the middle of a low half and is read, with the arbitration check, in the middle of a high half. |
 | START, repeated START, STOP | A START on a free bus: SDA falls at the end of the TWCR write, SCL half a period later with TWINT and 0x08; on a busy bus it waits for the STOP and half a period more. A repeated START releases SDA in the middle of the low half and pulls it low in the middle of the high half (0x10). A STOP pulls SDA low in the middle of the low half and releases it in the middle of the high half; TWSTO then clears and TWINT stays 0. |
-| TWINT | Sets at the 9th SCL falling edge of a byte; while it is set and the bus is busy, the chip holds SCL low. |
+| TWINT | Sets at the 9th SCL falling edge of a byte; while it is set, the chip holds SCL low. A slave's 0xA0 comes with SCL high, which a slave leaves alone (§22.3.5): SCL is held from its next falling edge seen, if TWINT is still set then. So a master can send a repeated START. (The datasheet says both "held low", §22.5.5, and that the "low period is stretched", §22.9.2.) After a bus error (0x00) SCL is not held. |
 | A slave | The address matches TWAR's under TWAMR's mask; a general call (with TWGCE) is not masked. SDA is read at each SCL rising edge seen; the ACK is decided (TWEA read) and driven at the 8th falling edge seen and released at the 9th, where TWINT sets. A slave transmitter puts each bit on SDA as TWINT is cleared and after each falling edge seen. An SCL period under 16 CPU cycles seen by a slave is an error (Table 29-14: fCK > 16·fSCL). |
 | Arbitration lost | The master releases both lines and follows the rest of the byte as a slave: 0x38 at its 9th falling edge, or 0x68, 0x78 or 0xB0 if the address it received is its own or a general call, which it acknowledges. |
 | TWCR | TWEA and TWIE act at once; TWSTA and TWSTO when TWINT is cleared, or at once when the TWI is idle with no TWINT pending. TWEN = 0 stops everything and releases the pins. After 0x48 or 0x58 with neither TWSTA nor TWSTO (Table 22-3 has no row), the bus is released. |
@@ -1123,16 +1123,27 @@ tag with the published crates, work in circuits. What works:
   low for 50 µs (tRST) resets it: a chip reset (cause 0x01), which loses RAM and latches
   the strapping pins again, so it also leaves a download mode; a shorter pulse does
   nothing. Each reset is an event ("reset: chip reset, EN low (cause 0x01)"). A reset
-  due while the ROM's `ets_delay_us` runs acts when the delay ends, since SimF runs
-  the ROM function in one step.
+  due while the ROM's `ets_delay_us` runs, by EN, VDD or a watchdog, ends the delay
+  there.
+- **The supply's range.** The datasheet gives 3.0 to 3.6 V (v2.5, Table 5-2). While the
+  chip runs, a VDD outside them is warned of once a run, with the time and the voltage;
+  the simulation goes on, with the pins' values of 3.3 V. Held in reset by EN, the chip
+  is not checked, so a supply that rises before EN does gives no warning. With EN tied to
+  VDD the chip starts at 2.7 V, so on a slow supply ramp it does run below 3.0 V for a
+  while, and is warned of: an RC on EN, as on Espressif's boards, avoids it. So is a
+  supply that falls away with the chip running, on its way from 3.0 to 2.7 V.
 - **The brown-out detector.** VDD falling below 2.7 V resets the chip as
   RTC_CNTL_BROWN_OUT_REG says: the bootloader sets it for a chip reset, so a program
   that leaves it resets as with EN; with the reset turned off, the register's
   BROWN_OUT_DET reads the low supply, the run warns, and the chip runs on as above
-  2.7 V. A brown-out reset acts at once (RST_WAIT is not counted). The TRM contradicts
-  itself on RST_SEL: SimF follows its Register 9.48, 1 for a chip reset (cause 0x01)
-  and 0 for a system reset (cause 0x0F, RAM kept). The brown-out interrupt is not
-  raised: a program that enables it is warned.
+  2.7 V. A brown-out reset acts at once: the TRM names no clock for RST_WAIT, so SimF
+  does not count it, and warns a program whose reset would wait (RST_ENA set,
+  ANA_RST_EN clear). The TRM contradicts itself on RST_SEL: SimF follows §9.3.4.3 and
+  ESP-IDF, 0 for a chip reset (cause 0x01) and 1 for a system reset (cause 0x0F, RAM
+  kept), against Register 9.48. The brown-out interrupt (source 27) comes where VDD
+  falls below 2.7 V with the detector on, or where it is turned on with VDD already
+  below, and once cleared not again until the next fall: an assumption, as the TRM does
+  not say what sets it.
 - Every other register reads back what was written, with one warning naming the
   register and its peripheral (the window's Messages gathers a chip's into one line:
   `X1:chip: the program used N registers SimF does not model, the first at t = …`, then

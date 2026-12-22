@@ -122,6 +122,36 @@ fn a_text_parameter_may_name_a_file() {
 }
 
 #[test]
+fn a_file_parameter_may_name_a_folder_instead() {
+    let def = parse(&with(
+        "firmware = { type = \"text\", file = true, folder = true }\nnote = { type = \"text\", file = true }",
+        "",
+    ));
+    assert!(def.parameter("firmware").unwrap().folder);
+    assert!(!def.parameter("note").unwrap().folder);
+    fails(
+        &with("note = { type = \"text\", folder = true }", ""),
+        7,
+        "cannot have `folder` without `file`",
+    );
+}
+
+#[test]
+fn the_shipped_chips_take_a_folder_for_their_firmware_only() {
+    let library = Library::new(Vec::new());
+    for chip in ["atmega328p", "arduino_uno", "esp32c3", "esp32c3_devkit"] {
+        let def = library.load(chip).unwrap().unwrap();
+        let folders: Vec<&str> = def
+            .parameters
+            .iter()
+            .filter(|p| p.folder)
+            .map(|p| p.name.as_str())
+            .collect();
+        assert_eq!(folders, ["firmware"], "{chip}");
+    }
+}
+
+#[test]
 fn a_component_may_glow() {
     let def = parse(&with(
         "irated = { default = \"20m\", unit = \"A\", min = 0 }",
@@ -272,31 +302,48 @@ fn the_shipped_parts_say_how_they_are_worked() {
 fn a_chip_or_a_board_holding_one_has_a_microcontroller() {
     let library = Library::new(Vec::new());
     let load = |name: &str| library.load(name).unwrap().unwrap();
-    for (part, mcu) in [
-        ("atmega328p", true),
-        ("arduino_uno", true),
-        ("led", false),
-        ("oscilloscope", false),
-        ("timer555", false),
-    ] {
-        assert_eq!(load(part).has_mcu(), mcu, "{part}");
-    }
-    // Which chip, through a board's subcomponents.
+    // Which chip, through a board's subcomponents too.
     for (part, model) in [
         ("atmega328p", Some("atmega328p")),
         ("arduino_uno", Some("atmega328p")),
         ("esp32c3", Some("esp32c3")),
         ("esp32c3_devkit", Some("esp32c3")),
         ("led", None),
+        ("oscilloscope", None),
+        ("timer555", None),
     ] {
-        assert_eq!(load(part).mcu_model(), model, "{part}");
+        let def = load(part);
+        let models: Vec<&str> = def.mcus().into_iter().map(|(_, m)| m).collect();
+        assert_eq!(models, Vec::from_iter(model), "{part}");
     }
+    // Every chip, by its path, and which of its pins are on a node.
+    let uno = load("arduino_uno");
+    let d0 = uno.mcu_pins("D0");
+    assert_eq!(d0.len(), 1);
+    assert_eq!((&*d0[0].path, &*d0[0].model), ("mcu:chip", "atmega328p"));
+    assert_eq!(d0[0].pin, "pd0");
+    assert!(load("led").mcu_pins("a").is_empty());
+    let two = parse(&with(
+        "x = 1",
+        "\n[[mcu]]\nname = \"one\"\nmodel = \"m1\"\nconnect = { rx = \"a\" }\n\
+         [[mcu]]\nname = \"two\"\nmodel = \"m2\"\nconnect = { a = \"b\", tx = \"A\" }\n",
+    ));
+    let mcus: Vec<(String, &str)> = two.mcus();
+    assert_eq!(mcus, [("one".to_string(), "m1"), ("two".to_string(), "m2")]);
+    // By `connect`, or by its name when `connect` does not name it.
+    let on = |node: &str| -> Vec<String> {
+        two.mcu_pins(node)
+            .iter()
+            .map(|p| format!("{} {}", p.path, p.pin))
+            .collect()
+    };
+    assert_eq!(on("a"), ["one rx", "one a", "two tx"]);
     // A subcomponent not found (read alone, with no library) holds none that is known.
     let board = parse(&with(
         "x = 1",
         "\n[[subcomponent]]\nname = \"u\"\ncomponent = \"atmega328p\"\nconnect = { pd0 = \"a\" }\n",
     ));
-    assert!(!board.has_mcu());
+    assert!(board.mcus().is_empty());
 }
 
 #[test]

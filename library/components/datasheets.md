@@ -278,6 +278,7 @@ characteristics and its power-up and reset timing, in
 | RPU = RPD = 45 kΩ | Datasheet, DC characteristics | The pads' pull-up and pull-down |
 | USB pull-up 2.2 kΩ, 1.1 kΩ with PULLUP_VALUE | Manual, Register 30.2 (USB_SERIAL_JTAG_CONF0) | GPIO19's (D+) pull-up while DP_PULLUP is set |
 | VIH_nRST 0.75·VDD, VIL_nRST 0.25·VDD; tRST ≥ 50 µs | Datasheet, CHIP_EN, power-up and reset timing | EN releases the chip rising through 0.75·VDD, holds it falling through 0.25·VDD; low for 50 µs resets it |
+| VDD 3.0 to 3.6 V | Datasheet, Table 5-2 (recommended operating conditions) | Outside them a running chip is warned of, once a run |
 | Brown-out detector at 2.7 V | Manual, §9.3.4.3 | The chip starts with VDD above 2.7 V; a drop below resets it as RTC_CNTL_BROWN_OUT_REG says |
 
 The values are given at 3.3 V only (VDD 3.0–3.6 V): SimF uses them at every supply, the

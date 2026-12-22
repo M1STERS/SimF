@@ -36,6 +36,10 @@
 //! - A START or STOP inside a byte the chip takes part in is a bus error: 0x00 at once,
 //!   the lines released. A STOP or repeated START between bytes while addressed as a
 //!   slave receiver is 0xA0.
+//! - That 0xA0 comes with SCL high, and a slave does not affect SCL's high period
+//!   (§22.3.5): SCL is held from its next falling edge seen, if TWINT is still set then.
+//!   (The datasheet says both that SCL "is held low", §22.5.5, and that its "low period
+//!   is stretched", §22.9.2; held at once, the master would lose a clock pulse.)
 
 use crate::port::{Override, Pin};
 use crate::serial::{Inputs, SerialReport, TWI, Watch};
@@ -556,6 +560,10 @@ impl Twi {
             }
             return;
         }
+        // 0xA0 came with SCL high and still waits for the program.
+        if self.twint && self.status == 0xa0 {
+            self.set_scl(true, e, out);
+        }
         if self.follow.kind != Kind::Ignore && self.follow.rises > self.follow.falls {
             self.follow.falls += 1;
         }
@@ -817,12 +825,14 @@ impl Twi {
         }
     }
 
-    /// The TWI enters `status` at edge `e`: TWINT sets (SCL held low while the bus is
-    /// busy), and the event is given.
+    /// The TWI enters `status` at edge `e`: TWINT sets, SCL is held low (from its next
+    /// falling edge if it is high now: see [`Self::scl_fell`]), and the event is given.
+    /// A master's SCL is already low here; a bus error always comes with SCL high, and
+    /// is not held.
     fn enter(&mut self, status: u8, detail: String, e: u64, out: &mut SerialReport) {
         self.status = status;
         self.twint = true;
-        if self.busy && status != 0 {
+        if !self.scl.level {
             self.set_scl(true, e, out);
         }
         out.events

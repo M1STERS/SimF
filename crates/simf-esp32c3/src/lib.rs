@@ -11,8 +11,8 @@
 //!   memory, the flash windows IROM and DROM holding the program's image, the ROM, the
 //!   peripherals, and the reserved rest (an access fault). The instruction bus takes
 //!   stores, and loads from the flash image, only as aligned words (TRM §3.3.1); anything
-//!   narrower stops the run. Narrower loads from SRAM1 are read, and warned of once:
-//!   esp-hal reads its interrupt tables in `.rwtext` that way, on the chip.
+//!   narrower stops the run. Narrower loads from SRAM1 are read: esp-hal reads its interrupt
+//!   tables in `.rwtext` that way, on the chip.
 //! - **Programs** ([`Firmware`]): an ELF's segments where the bootloader puts them, its
 //!   app descriptor, and the names of the ROM's functions from its symbols.
 //! - **The start** ([`Boot`]): as the bootloader leaves the chip (the PMP's 16 locked
