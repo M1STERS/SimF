@@ -18,28 +18,27 @@ microcontrollers depend on it.
 | 9 | A window for beginners: a new look from the app's icon, one Play button that runs the circuit with no simulation command, probes that show their values on the schematic, and instruments (voltmeters, ammeters, an oscilloscope, a signal generator, a Serial monitor with a pane for each chip) | A test starts from an empty window, builds a circuit, presses Play, and checks a meter's reading and the oscilloscope's measurements against hand arithmetic | **Done** (a dark look from the icon in Atkinson Hyperlegible; **Play** runs any schematic live with no simulation command, Run for… and Advanced analysis beside it, and astable circuits start on their own; probes on the sheet with their values; DC and AC voltmeters and ammeters; an oscilloscope with a lab scope's front panel; a signal generator; a Serial monitor with a pane for each chip; friendly part names (`LED1`, `Uno1`, the netlist adding SPICE's letter); one message for a part's unconnected pins, with a Show button on each message; a start page with the recent files and built-in examples; a [beginner's guide](gui.md#start-here). The exit check: from the start page, a test builds a 5 V supply, 220 Ω, a red LED, a DC voltmeter and the scope, presses Play, and finds the meter's display at the LED's voltage solved by hand from its model (`1.83013 V`, its last digit) and the scope's channels averaging 5 V and the meter's reading within 1 µV) |
 | 10 | ESP32-C3 (RISC-V) emulator | esp-hal examples run | **Done** (an RV32IMC core with the C3's CSRs, interrupts and PMP; the chip booting an ELF as the ROM and ESP-IDF's bootloader leave it, with SYSTIMER, the timer groups, the watchdogs, the interrupt matrix, its pins in the circuit, UART0/1, the USB Serial/JTAG, the LED PWM, ADC1, I2C0, SPI2 and light sleep; esp-hal programs built from a Cargo project; the DevKit board in the window with its Serial monitor tabs and lamps. The exit check: 8 of esp-hal 1.2.3's own examples, built from its tag with the published crates, work in circuits; and the start page's example plays in the window, its LED, IO4, UART0, BOOT and RST as they should be) |
 | 11 | Optional GPU compute for batched simulations | Measured speedup with automatic CPU fallback | **Dropped** (2026-12-22, after a measurement: see [GPU compute, measured and dropped](performance.md#gpu-compute-measured-and-dropped-phase-11). The GPU solved a Monte Carlo `.ac`'s complex systems 2.0 times faster than the CPU, but a GPU's start-up of about 0.3 s ate the gain at 1000 runs, and the same fixed-pivot method on the CPU was faster than the GPU at every size. That CPU method moves to the phases after the MVP) |
+| 12 | Fixes: the wrong behavior and bugs the earlier phases found and left (see [Phase 12](#phase-12-fixes)) | Each known problem has a test that failed before its fix | |
+| 13 | Speed: AC sweeps with fixed pivots, microcontrollers at real time in live runs | Measured against Phase 10's numbers | |
+| 14 | A code editor in the window, with libraries | A sketch and a Cargo project written, given a library and run without leaving SimF | |
+| 15 | The ESP32-C3 completed: RMT, typing into every Serial port, GDMA, an I2C slave, ADC2 | The DevKit's RGB LED lights; the three esp-hal examples that cannot run today pass | |
+| 16 | Wi-Fi and Bluetooth, with a web view of the chip's page (starts with a measurement, as Phase 11 did) | A simulated chip serves a web page that the user works while the circuit runs | |
+| 17 | The engine completed: `.save`, pin currents, `.lib` sections, a DC fallback, `.noise`, `.tf`, `.ac list`, `.four`, its own results format | Each against a closed form | |
+| 18 | The window polished: a light theme, the model downloader | | |
+| 19 | More microcontrollers: more AVRs, then STM32 (Cortex-M), then the classic ESP32 (Xtensa) | Each against its datasheet | |
+| 20 | The ecosystem: KiCad import, Verilog-A through OSDI, WASM component plugins, devices evaluated in parallel | | |
 
-After the MVP: classic ESP32 (Xtensa), STM32 (Cortex-M), more AVRs, Verilog-A models
-through OSDI, Fourier analysis, WASM component plugins, KiCad import, and:
+## After the MVP
 
-- **A code editor in the window** for the firmware, with its libraries (Arduino
-  libraries for a sketch, crates for a Cargo project), for users who want to write the
-  program inside SimF. Until then the window opens the sketch in the system's editor
-  and rebuilds it when it is saved; the external editor stays an option.
-- **A web view of a simulated chip's web page.** A microcontroller with Wi-Fi or
-  Bluetooth (an ESP32) often serves a web page or talks to a phone. The user should be
-  able to work that page while the simulation runs, in a view next to the circuit.
-  This needs the radio modeled as a network SimF provides, and a web view in the
-  window.
-- **Faster `.ac` sweeps with fixed pivots on the CPU.** The Phase 11 measurement found
-  that factoring every frequency of an AC sweep with one pivot order, chosen once and
-  checked for each system (as KLU's refactorization does), is 3.4 to 4.7 times faster
-  than today's solver on a Monte Carlo `.ac`. A system whose pivots fail the check is
-  solved as today.
+The MVP is version 0.1.0, Phases 0 to 10. The phases after it are ordered from the
+highest priority to the lowest: first what gives wrong results, then what every user
+meets in their first minutes, then the new features, then completeness, new chips and
+the ecosystem. Each phase gets its own plan before it starts.
 
-Also after the MVP, a phase of fixing wrong behavior and bugs that the earlier phases
-found and left documented, so that they do not hold up the path to the MVP. Known so
-far:
+### Phase 12: fixes
+
+The wrong behavior and bugs that the earlier phases found and documented, so that they
+did not hold up the path to the MVP:
 
 - **Small things Phase 9 left in the window.** The oscilloscope's channel tag
   "500 mV/div DC" is wider than its box. Changing a scope setting between two knob
@@ -92,9 +91,56 @@ far:
   fraction is open. That a wake from light sleep resets the AT_CMD detector has no
   test (it needs a program that sleeps with AT_CMD on).
 
-Planned additions that do not belong to a phase yet:
+### Phase 13: speed
 
-- **A light theme** for the window. Phase 9's theme is dark, taken from the app's icon.
+- **Faster `.ac` sweeps with fixed pivots on the CPU.** The Phase 11 measurement found
+  that factoring every frequency of an AC sweep with one pivot order, chosen once and
+  checked for each system (as KLU's refactorization does), is 3.4 to 4.7 times faster
+  than today's solver on a Monte Carlo `.ac`. A system whose pivots fail the check is
+  solved as today.
+- **Microcontrollers at real time in live runs.** A program that waits with esp-hal's
+  busy `Delay` runs at 0.08 of real time, and an Arduino sketch at about a third (see
+  [Performance](performance.md#the-microcontroller-phase-7h)). A loop that only polls a
+  timer can be recognized and jumped to its end.
+- **Lockstep microcontroller runs** (`Speculation::Off`), about 1300 times slower than
+  real time for the C3 (see the Phase 10d1 item above).
+
+### Phase 14: a code editor in the window
+
+- **A code editor in the window** for the firmware, with its libraries (Arduino
+  libraries for a sketch, crates for a Cargo project), for users who want to write the
+  program inside SimF. Until then the window opens the sketch in the system's editor
+  and rebuilds it when it is saved; the external editor stays an option.
+- **Libraries:** for a sketch, Arduino's library index through arduino-cli (search,
+  install, update, remove, and `#include` the installed ones); for a Cargo project,
+  crates added to its `Cargo.toml`; from a panel in the window. Completion and hover
+  (clangd, rust-analyzer) come after, as their own step.
+
+### Phase 15: the ESP32-C3 completed
+
+- **The RMT**, so esp-hal's driver lights the DevKit's RGB LED.
+- **The Serial monitor typing into the USB Serial/JTAG and UART1.**
+- **GDMA, an I2C slave and ADC2**, which three of esp-hal's examples need
+  (`embassy_spi`, `peripheral/i2c`, `embassy_adc`).
+
+### Phase 16: Wi-Fi and Bluetooth, with a web view
+
+- **A web view of a simulated chip's web page.** A microcontroller with Wi-Fi or
+  Bluetooth (an ESP32) often serves a web page or talks to a phone. The user should be
+  able to work that page while the simulation runs, in a view next to the circuit.
+  This needs the radio modeled as a network SimF provides, and a web view in the
+  window.
+- **The radio is the hard part.** esp-hal's Wi-Fi and BLE (`esp-radio`) run
+  Espressif's closed binary blobs on radio hardware it does not document. The phase starts with a measurement
+  of two ways in: SimF provides the network at the radio driver's boundary, as it
+  provides the ROM's functions, with the firmware's own TCP/IP stack running unchanged
+  above it; or SimF models enough of the radio's registers to run the blobs. The choice
+  is made after it.
+- **The view.** egui has no web view of its own; wry (WebView2, WKWebView, WebKitGTK)
+  can be placed over a panel of the window as a child window, except on Wayland. SimF
+  also serves the chip's port on `localhost`, so any browser can open the page.
+
+### Phase 17: the engine completed
 
 - **A stricter time-step control option.** By default SimF sizes transient steps with
   SPICE3's truncation-error rule. Where a current rises steeply (a rectifier diode
@@ -114,9 +160,29 @@ Planned additions that do not belong to a phase yet:
   DC small-signal transfer functions, and AC sweeps over a list of frequencies. All
   three build on the linearization at the operating point that `.ac` already does. Today each is rejected
   with a message that it is not supported yet.
+- **Fourier analysis** (`.four`).
+- **SimF's own results format.** Its own file extension, carrying what a `.raw` file
+  cannot: the step values of each run of a `.step`, the simulation's log and
+  warnings. The LTspice-format `.raw` stays as an export for other viewers, without
+  the `.log` that LTspice's viewer needs to offer step selection.
+
+### Phase 18: the window polished
+
+- **A light theme** for the window. Phase 9's theme is dark, taken from the app's icon.
 - **A model downloader.** A command that fetches a third-party model from its vendor
   for the user, respecting each vendor's licence and download limits. Until then
   `library/third-party/README.md` says where to get each file.
+
+### Phase 19: more microcontrollers
+
+More AVRs first (the ATmega328P's core and peripherals reused), then STM32 (Cortex-M),
+then the classic ESP32 (Xtensa), whose core is poorly documented.
+
+### Phase 20: the ecosystem
+
+- **KiCad import.**
+- **Verilog-A models** through OSDI.
+- **WASM component plugins.**
 - **Evaluating devices in parallel.** Phase 4e evaluated the nonlinear devices on
   several threads in each Newton iteration and wrote the matrix on one. The
   1,000-stage inverter chain became only 1.03 to 1.11 times faster on 8 threads (see
@@ -131,10 +197,6 @@ Planned additions that do not belong to a phase yet:
 
   Factoring is still about 40 % to 50 % of the nonlinear transients. A faster or parallel
   factorization would gain more than any of these.
-- **SimF's own results format.** Its own file extension, carrying what a `.raw` file
-  cannot: the step values of each run of a `.step`, the simulation's log and
-  warnings. The LTspice-format `.raw` stays as an export for other viewers, without
-  the `.log` that LTspice's viewer needs to offer step selection.
 
 ## Decisions so far
 
