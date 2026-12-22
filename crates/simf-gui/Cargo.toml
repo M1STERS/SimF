@@ -21,6 +21,7 @@ serde.workspace = true
 simf-avr.workspace = true
 simf-components.workspace = true
 simf-core.workspace = true
+simf-esp32c3.workspace = true
 simf-io.workspace = true
 simf-netlist.workspace = true
 simf-schematic.workspace = true

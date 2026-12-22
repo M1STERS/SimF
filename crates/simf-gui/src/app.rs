@@ -21,7 +21,7 @@ use crate::properties::Properties;
 use crate::run::{Job, OpLabel, Outcome, Request, op_labels};
 use crate::runner::{
     CommandDialog, DialogAnswer, Origin, RunForAnswer, RunForDialog, RunProblem, TextNetlist,
-    parse_problem, run_problem, warning,
+    parse_problem, run_problem,
 };
 use crate::theme;
 use crate::waves::{PlotKind, Viewer, Waves};
@@ -29,6 +29,7 @@ use crate::waves::{PlotKind, Viewer, Waves};
 mod drawer;
 mod generator;
 mod generator_panel;
+mod lamps;
 mod live_mode;
 mod meters;
 mod parts_pane;
@@ -1143,12 +1144,11 @@ impl SimfApp {
         let pending = self.probe_pending.take();
         let error = match outcome {
             Outcome::Finished(finished) => {
-                self.problems = finished
-                    .simulation
-                    .warnings
-                    .iter()
-                    .map(|w| warning(w, origin.as_ref()))
-                    .collect();
+                self.problems.clear();
+                let mut list = crate::runner::Warnings::default();
+                for w in &finished.simulation.warnings {
+                    list.add(&mut self.problems, w, origin.as_ref());
+                }
                 self.problems_revision = Some(revision);
                 let names = origin
                     .as_ref()
@@ -2489,6 +2489,11 @@ impl SimfApp {
                 let meters = self.meter_faces();
                 let scopes = self.scope_faces();
                 let generators = self.generator_faces();
+                let lamps = self
+                    .live
+                    .as_ref()
+                    .map(|l| lamps::lit(&l.lamps))
+                    .unwrap_or_default();
                 let connectivity = netlist.result.as_ref().ok().map(|g| &g.connectivity);
                 let values = match &self.results {
                     Some(r) if self.show_values => r.values.as_slice(),
@@ -2504,6 +2509,7 @@ impl SimfApp {
                     meters: &meters,
                     scopes: &scopes,
                     generators: &generators,
+                    lamps: &lamps,
                 };
                 let live_scene = self.live_scene();
                 let live = match (&live_scene, &mut self.live) {

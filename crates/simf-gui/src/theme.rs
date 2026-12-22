@@ -3,7 +3,10 @@
 //!
 //! One rule runs through it, taken from the icon (an orange chip whose screen shows a
 //! cyan signal): **orange is what you touch** (buttons you press, the selection, a knob)
-//! and **cyan is what the circuit tells you** (measured values, traces). The sheet is
+//! and **cyan is what the circuit tells you** (measured values, traces). One exception,
+//! chosen for the look (10f): a board's own buttons on its symbol (the ESP32-C3
+//! DevKit's RST and BOOT) are outlined in cyan during a live run, as part of the board
+//! rather than of the window. The sheet is
 //! the icon's navy screen. No other module writes a colour of its own (a glowing
 //! part's light is its component file's).
 

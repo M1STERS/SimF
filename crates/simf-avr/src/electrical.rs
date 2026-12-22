@@ -135,6 +135,10 @@ pub fn io_pins(supply: f64) -> Electrical {
         rhigh,
         rlow,
         pull_up: interpolate(&PULL_UP, supply, |p| p),
+        // No pull-down, and one output stage: a pad's values are never used.
+        pull_down: f64::INFINITY,
+        strengths: [(rhigh, rlow); 4],
+        strong_pull_ups: [f64::INFINITY; 2],
         rising: interpolate(&THRESHOLDS, v, |(s, h, _)| (s, h)) / v,
         falling: interpolate(&THRESHOLDS, v, |(s, _, l)| (s, l)) / v,
     }
@@ -149,6 +153,10 @@ pub fn reset_pin(vcc: f64) -> Electrical {
         rhigh,
         rlow,
         pull_up: interpolate(&RESET_PULL_UP, vcc, |p| p),
+        // No pull-down, and one output stage: a pad's values are never used.
+        pull_down: f64::INFINITY,
+        strengths: [(rhigh, rlow); 4],
+        strong_pull_ups: [f64::INFINITY; 2],
         rising: interpolate(&RESET_THRESHOLDS, v, |(s, l, h)| (s, l + h)) / v,
         falling: interpolate(&RESET_THRESHOLDS, v, |(s, l, _)| (s, l)) / v,
     }

@@ -59,6 +59,9 @@ pub fn listed(problem: RunProblem) -> Vec<RunProblem> {
     let Some(first) = lines.next() else {
         return vec![problem];
     };
+    if first.contains("cargo could not build") {
+        return cargo_listed(&problem);
+    }
     if !first.contains("could not compile") {
         return vec![problem];
     }
@@ -68,6 +71,34 @@ pub fn listed(problem: RunProblem) -> Vec<RunProblem> {
             message: line.trim_end().to_string(),
             // The compiler's warnings stay warnings.
             warning: problem.warning || line.contains(": warning: "),
+            ..problem.clone()
+        })
+        .collect()
+}
+
+/// A failed cargo build as Messages lists it: its first line, then each of cargo's
+/// diagnostics (a line that starts `error` or `warning`, with the lines under it that
+/// show where), one problem each, about what the whole is about; a warning stays one.
+fn cargo_listed(problem: &RunProblem) -> Vec<RunProblem> {
+    let mut lines = problem.message.lines();
+    let mut blocks: Vec<String> = vec![lines.next().unwrap_or("").trim_end().to_string()];
+    for line in lines {
+        let starts = line.starts_with("error") || line.starts_with("warning");
+        if starts || blocks.len() == 1 {
+            if !line.trim().is_empty() {
+                blocks.push(line.trim_end().to_string());
+            }
+        } else if let Some(block) = blocks.last_mut() {
+            block.push('\n');
+            block.push_str(line.trim_end());
+        }
+    }
+    blocks
+        .into_iter()
+        .map(|b| b.trim_end().to_string())
+        .map(|message| RunProblem {
+            warning: problem.warning || message.starts_with("warning"),
+            message,
             ..problem.clone()
         })
         .collect()
@@ -225,6 +256,107 @@ pub fn warning(message: &str, origin: Option<&Origin<'_>>) -> RunProblem {
     let mut problem = about_line(message.to_string(), line, origin);
     problem.warning = true;
     problem
+}
+
+/// The warnings of a run as Messages lists them: each as it is, but a microcontroller's
+/// reads and writes of registers SimF does not model (an ESP32-C3's `esp_hal::init`
+/// touches some 35) one line for the chip, which counts them by peripheral.
+#[derive(Debug, Default)]
+pub struct Warnings {
+    groups: Vec<Unmodeled>,
+}
+
+/// One chip's registers SimF does not model, and where its line is.
+#[derive(Debug)]
+struct Unmodeled {
+    chip: String,
+    /// The first's own message, its time, and the line's place in the list.
+    first: String,
+    time: String,
+    at: usize,
+    /// What the line says now, to know it is still there.
+    shown: String,
+    /// Each peripheral (in the order first used) with how many.
+    blocks: Vec<(String, usize)>,
+}
+
+impl Unmodeled {
+    fn message(&self) -> String {
+        let count: usize = self.blocks.iter().map(|(_, n)| n).sum();
+        if count == 1 {
+            return self.first.clone();
+        }
+        let blocks: Vec<String> = self
+            .blocks
+            .iter()
+            .map(|(name, n)| format!("{name} {n}"))
+            .collect();
+        format!(
+            "{}: the program used {count} registers SimF does not model, the first at \
+             t = {} s: {}. Each reads what was last written (0 at first); `simf run` \
+             lists each one",
+            self.chip,
+            self.time,
+            blocks.join(", ")
+        )
+    }
+}
+
+/// The chip, time and peripheral of a warning about a register SimF does not model.
+fn unmodeled(message: &str) -> Option<(&str, &str, &str)> {
+    let (chip, rest) = message.split_once(": at t = ")?;
+    let (time, rest) = rest.split_once(" s, the program ")?;
+    let what = match rest.strip_prefix("read ") {
+        Some(what) => what,
+        None => rest.strip_prefix("wrote ")?.split_once(" to ")?.1,
+    };
+    if what.starts_with("the reserved peripheral address 0x") {
+        return Some((chip, time, "reserved addresses"));
+    }
+    let (block, tail) = what.split_once(" at 0x")?;
+    tail.contains(", which SimF does not model")
+        .then_some((chip, time, block))
+}
+
+impl Warnings {
+    /// Adds warning `message` of the run to `problems`, the list Messages shows.
+    pub fn add(
+        &mut self,
+        problems: &mut Vec<RunProblem>,
+        message: &str,
+        origin: Option<&Origin<'_>>,
+    ) {
+        let Some((chip, time, block)) = unmodeled(message) else {
+            problems.push(warning(message, origin));
+            return;
+        };
+        // Its chip's line, if the list still has it where it was put.
+        let group = self.groups.iter_mut().find(|g| g.chip == chip);
+        let group = match group {
+            Some(g) if problems.get(g.at).is_some_and(|p| p.message == g.shown) => g,
+            _ => {
+                self.groups.retain(|g| g.chip != chip);
+                let line = warning(message, origin);
+                let shown = line.message.clone();
+                problems.push(line);
+                self.groups.push(Unmodeled {
+                    shown,
+                    chip: chip.to_string(),
+                    first: message.to_string(),
+                    time: time.to_string(),
+                    at: problems.len() - 1,
+                    blocks: vec![(block.to_string(), 1)],
+                });
+                return;
+            }
+        };
+        match group.blocks.iter_mut().find(|(name, _)| name == block) {
+            Some((_, n)) => *n += 1,
+            None => group.blocks.push((block.to_string(), 1)),
+        }
+        problems[group.at] = warning(&group.message(), origin);
+        group.shown = problems[group.at].message.clone();
+    }
 }
 
 // ---------------------------------------------------------------------------------
@@ -718,6 +850,134 @@ mod tests {
         // Any other problem, of one line or more, stays whole.
         let other = RunProblem::new("line one\nline two".into());
         assert_eq!(listed_one(other.clone()), other);
+    }
+
+    #[test]
+    fn a_failed_cargo_build_is_listed_a_diagnostic_a_problem() {
+        let mut problem = RunProblem::new(
+            "part `XDevKit1`: cargo could not build `C:/p/blink`:\n\
+             warning: unused variable: `x`\n --> src/main.rs:5:9\n  |\n5 |     let x = 1;\n\n\
+             error[E0425]: cannot find value `y` in this scope\n --> src/main.rs:7:5\n\n\
+             error: could not compile `blink` (bin \"blink\") due to 1 previous error\n"
+                .into(),
+        );
+        problem.items.insert(ItemId(7));
+        let listed = listed(problem);
+        let messages: Vec<&str> = listed.iter().map(|p| p.message.as_str()).collect();
+        assert_eq!(
+            messages,
+            [
+                "part `XDevKit1`: cargo could not build `C:/p/blink`:",
+                "warning: unused variable: `x`\n --> src/main.rs:5:9\n  |\n5 |     let x = 1;",
+                "error[E0425]: cannot find value `y` in this scope\n --> src/main.rs:7:5",
+                "error: could not compile `blink` (bin \"blink\") due to 1 previous error",
+            ]
+        );
+        assert_eq!(
+            listed.iter().map(|p| p.warning).collect::<Vec<_>>(),
+            [false, true, false, false]
+        );
+        assert!(listed.iter().all(|p| p.items.contains(&ItemId(7))));
+    }
+
+    /// The messages listed after `warnings`, added one at a time.
+    fn grouped(warnings: &[&str]) -> Vec<String> {
+        let mut list = Warnings::default();
+        let mut problems = Vec::new();
+        for w in warnings {
+            list.add(&mut problems, w, None);
+        }
+        assert!(problems.iter().all(|p| p.warning));
+        problems.into_iter().map(|p| p.message).collect()
+    }
+
+    #[test]
+    fn a_chips_unmodeled_registers_are_one_line_for_the_chip() {
+        let read = |chip: &str, t: &str, what: &str| {
+            format!(
+                "{chip}: at t = {t} s, the program read {what} (it reads what was last \
+                 written, 0 at first)"
+            )
+        };
+        let rtc = "Low-Power Management (RTC_CNTL) at 0x60008858, which SimF does not model";
+        let rtc2 = "Low-Power Management (RTC_CNTL) at 0x60008850, which SimF does not model";
+        let system = "System Registers at 0x600c0014, which SimF does not model";
+        let reserved = "the reserved peripheral address 0x600c40ac";
+        let wrote = "X1:chip: at t = 3e-5 s, the program wrote 0x5 to SPI0 at 0x600030dc, \
+                     which SimF does not model";
+        let one = read("X1:chip", "2.91e-5", rtc);
+        // One alone stays as it is.
+        assert_eq!(grouped(&[&one]), std::slice::from_ref(&one));
+        let other = "X1:chip: at t = 1e-3 s, the program set the CPU clock to 7 MHz";
+        let messages = grouped(&[
+            &one,
+            &read("X1:chip", "2.9125e-5", rtc2),
+            other,
+            &read("X2:chip", "1e-5", system),
+            &read("X1:chip", "4.185e-5", system),
+            &read("X1:chip", "5.5e-5", reserved),
+            wrote,
+        ]);
+        assert_eq!(
+            messages,
+            [
+                "X1:chip: the program used 5 registers SimF does not model, the first at \
+                 t = 2.91e-5 s: Low-Power Management (RTC_CNTL) 2, System Registers 1, \
+                 reserved addresses 1, SPI0 1. Each reads what was last written (0 at \
+                 first); `simf run` lists each one",
+                other,
+                &read("X2:chip", "1e-5", system),
+            ]
+        );
+        // Messages emptied since (a rebuild's problems put in its place): the chip's
+        // next warning starts its line again, not counted into one no longer shown.
+        let mut list = Warnings::default();
+        let mut problems = Vec::new();
+        list.add(&mut problems, &one, None);
+        list.add(&mut problems, &read("X1:chip", "2.9125e-5", rtc2), None);
+        problems.clear();
+        list.add(&mut problems, &read("X1:chip", "4.185e-5", system), None);
+        assert_eq!(
+            problems
+                .iter()
+                .map(|p| p.message.as_str())
+                .collect::<Vec<_>>(),
+            [read("X1:chip", "4.185e-5", system)]
+        );
+        // Or the line replaced by another: the same.
+        problems[0] = RunProblem::new("something else".into());
+        list.add(&mut problems, &read("X1:chip", "5.5e-5", rtc), None);
+        assert_eq!(problems.len(), 2);
+        assert_eq!(problems[0].message, "something else");
+        assert_eq!(problems[1].message, read("X1:chip", "5.5e-5", rtc));
+    }
+
+    #[test]
+    fn a_cargo_warning_after_an_error_is_a_problem_of_its_own() {
+        let problem = RunProblem::new(
+            "part `U1`: cargo could not build `C:/p/blink`:\n\
+             error[E0425]: cannot find value `y` in this scope\n --> src/main.rs:7:5\n\
+             warning: unused import: `Level`\n --> src/main.rs:2:5\n"
+                .into(),
+        );
+        let listed = listed(problem);
+        assert_eq!(
+            listed
+                .iter()
+                .map(|p| (p.message.as_str(), p.warning))
+                .collect::<Vec<_>>(),
+            [
+                ("part `U1`: cargo could not build `C:/p/blink`:", false),
+                (
+                    "error[E0425]: cannot find value `y` in this scope\n --> src/main.rs:7:5",
+                    false
+                ),
+                (
+                    "warning: unused import: `Level`\n --> src/main.rs:2:5",
+                    true
+                ),
+            ]
+        );
     }
 
     fn listed_one(problem: RunProblem) -> RunProblem {

@@ -1,0 +1,26 @@
+# The ESP32-C3 example's program (SimF's start page copies it beside the schematic):
+# esp-hal on embassy. SimF builds it with cargo when the run starts, for the target
+# rust-toolchain.toml names; the first build downloads the crates. Cargo.lock pins
+# every crate.
+[package]
+name = "c3_blink"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "GPL-3.0-or-later"
+
+[workspace]
+
+[dependencies]
+embassy-executor = "=0.10.0"
+embassy-time = "=0.5.0"
+esp-backtrace = { version = "=0.20.0", features = ["esp32c3", "panic-handler", "println"] }
+esp-bootloader-esp-idf = { version = "=0.6.0", features = ["esp32c3"] }
+esp-hal = { version = "=1.2.3", features = ["esp32c3", "unstable"] }
+esp-println = { version = "=0.18.0", features = ["esp32c3"] }
+esp-rtos = { version = "=0.4.0", features = ["esp32c3", "embassy"] }
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+opt-level = "s"

@@ -1,0 +1,29 @@
+# SimF's ESP32-C3 test firmware: small esp-hal programs the ESP32-C3 emulator runs
+# (crates/simf-esp32c3/tests). Its own workspace, built for the chip with the toolchain
+# rust-toolchain.toml names; Cargo.lock pins every crate to a release at least two weeks
+# old. The ELFs are built by the tests (or `cargo build --release` here) and never
+# committed.
+[package]
+name = "simf-c3-firmware"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "GPL-3.0-or-later"
+
+[workspace]
+
+[dependencies]
+critical-section = "=1.2.0"
+embassy-executor = "=0.10.0"
+embassy-time = "=0.5.0"
+esp-backtrace = { version = "=0.20.0", features = ["esp32c3", "panic-handler", "println"] }
+esp-bootloader-esp-idf = { version = "=0.6.0", features = ["esp32c3"] }
+esp-hal = { version = "=1.2.3", features = ["esp32c3", "unstable"] }
+esp-println = { version = "=0.18.0", features = ["esp32c3"] }
+esp-rtos = { version = "=0.4.0", features = ["esp32c3", "embassy"] }
+
+[profile.release]
+debug = true
+lto = "fat"
+codegen-units = 1
+opt-level = "s"

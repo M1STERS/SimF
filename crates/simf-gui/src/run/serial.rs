@@ -1,5 +1,5 @@
-//! The Serial monitor's pure parts: what each chip sent over USART0 and when (read from
-//! a run's events), its lines and the combined log, the views, the lamps, a micro
+//! The Serial monitor's pure parts: what each chip sent on each of its serial lines and
+//! when (read from a run's events), its lines and the combined log, the views, the lamps, a micro
 //! part's monitor settings, and the serial lines a live run adds to the netlist (a
 //! board's USB chip's, a bare chip's adapter on a free receive pin).
 
@@ -59,10 +59,11 @@ pub const BAUDS: [u32; 9] = [300, 1200, 2400, 4800, 9600, 19200, 38400, 57600, 1
 /// The baud rate a serial line starts at, `Serial.begin(9600)`'s.
 pub const DEFAULT_BAUD: u32 = 9600;
 
-/// What the chips of a run did over USART0, by part (the name before the first `:` of
-/// the event, `X1` of `X1:chip USART0 sent 0x68 'h'`), in the order they first did:
-/// each byte a chip sent and when, when it last received one, and what was typed into
-/// it (for Echo). A part is kept under the name the window shows ([`Terminal::name_parts`]).
+/// What the chips of a run did over their serial lines, by part (the name before the
+/// first `:` of the event, `X1` of `X1:chip USART0 sent 0x68 'h'`) and line (`USART0`,
+/// an ESP32-C3's `UART0`, `UART1`, `USB Serial/JTAG`), in the order they first did: each
+/// byte a chip sent and when, when it last received one, and what was typed into it (for
+/// Echo). A part is kept under the name the window shows ([`Terminal::name_parts`]).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Terminal {
     ports: Vec<Port>,
@@ -70,10 +71,14 @@ pub struct Terminal {
     names: Vec<(String, String)>,
 }
 
-/// One part's USART0, as the monitor keeps it.
+/// The ATmega328P's serial line, as its events name it.
+pub const USART0: &str = "USART0";
+
+/// One part's serial line, as the monitor keeps it.
 #[derive(Debug, Clone, Default, PartialEq)]
 struct Port {
     part: String,
+    line: String,
     /// The bytes the chip sent, the newest [`TERMINAL_BYTES`].
     sent: Vec<u8>,
     /// When each of `sent` was sent (the run's time, in seconds).
@@ -82,6 +87,53 @@ struct Port {
     received: Option<f64>,
     /// The lines typed into it, each with the run's time it was sent at.
     typed: Vec<(f64, Vec<u8>)>,
+}
+
+impl Port {
+    /// Whether it is `part`'s `line` (names in any case).
+    fn is(&self, part: &str, line: &str) -> bool {
+        self.part.eq_ignore_ascii_case(part) && self.line.eq_ignore_ascii_case(line)
+    }
+}
+
+/// A serial line of a chip, as the monitor shows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChipLine {
+    /// The part of its settings' keys: `serial.uart0.view`; empty for a chip of one line,
+    /// whose keys are `serial.view`.
+    pub key: &'static str,
+    /// Its name in the chip's events, and on its tab.
+    pub tab: &'static str,
+}
+
+const AVR_LINES: [ChipLine; 1] = [ChipLine {
+    key: "",
+    tab: USART0,
+}];
+
+const C3_LINES: [ChipLine; 3] = [
+    ChipLine {
+        key: "usb",
+        tab: simf_esp32c3::SERIAL_LINES[0],
+    },
+    ChipLine {
+        key: "uart0",
+        tab: simf_esp32c3::SERIAL_LINES[1],
+    },
+    ChipLine {
+        key: "uart1",
+        tab: simf_esp32c3::SERIAL_LINES[2],
+    },
+];
+
+/// The serial lines of the chip `model` (a component's
+/// [`mcu_model`](simf_components::ComponentDef::mcu_model)): an ESP32-C3's USB
+/// Serial/JTAG, UART0 and UART1; any other's USART0, the ATmega328P's.
+pub fn chip_lines(model: Option<&str>) -> &'static [ChipLine] {
+    match model {
+        Some(m) if m.eq_ignore_ascii_case("esp32c3") => &C3_LINES,
+        _ => &AVR_LINES,
+    }
 }
 
 /// The most bytes the monitor keeps of one part: the newest (a sketch that prints in a
@@ -193,16 +245,25 @@ pub fn lamp(last: Option<f64>, now: f64) -> bool {
 }
 
 impl Terminal {
-    /// Takes the bytes sent, and the times of those received, in `events`.
+    /// Takes the bytes sent, and the times of those received, in `events`: an
+    /// ATmega328P's USART0, an ESP32-C3's UART0, UART1 and USB Serial/JTAG.
     pub fn feed(&mut self, events: &[Event]) {
         for event in events {
             if let Some((who, data)) = simf_avr::usart_sent(&event.what) {
-                let port = self.port_mut(who);
+                let port = self.port_mut(who, USART0);
                 // A 9-bit frame's ninth bit is not a byte's: the monitor shows the low eight.
                 port.sent.push((data & 0xff) as u8);
                 port.times.push(event.time);
             } else if let Some((who, _)) = simf_avr::usart_received(&event.what) {
-                self.port_mut(who).received = Some(event.time);
+                self.port_mut(who, USART0).received = Some(event.time);
+            } else if let Some(e) = simf_esp32c3::serial_event(&event.what) {
+                let port = self.port_mut(e.who, e.line);
+                if e.sent {
+                    port.sent.push(e.byte);
+                    port.times.push(event.time);
+                } else {
+                    port.received = Some(event.time);
+                }
             }
         }
         for port in &mut self.ports {
@@ -214,9 +275,9 @@ impl Terminal {
         }
     }
 
-    /// Keeps `bytes`, typed into `part` at the run's time `time`, for Echo.
-    pub fn typed(&mut self, part: &str, time: f64, bytes: &[u8]) {
-        let port = self.port_mut(part);
+    /// Keeps `bytes`, typed into `part`'s `line` at the run's time `time`, for Echo.
+    pub fn typed(&mut self, part: &str, line: &str, time: f64, bytes: &[u8]) {
+        let port = self.port_mut(part, line);
         port.typed.push((time, bytes.to_vec()));
         let mut kept: usize = port.typed.iter().map(|(_, b)| b.len()).sum();
         let mut over = 0;
@@ -234,8 +295,8 @@ impl Terminal {
         self.names = names;
     }
 
-    /// The port of `who` (`X1:chip` or `X1`), added if it is new.
-    fn port_mut(&mut self, who: &str) -> &mut Port {
+    /// The port of `who` (`X1:chip` or `X1`) on `line`, added if it is new.
+    fn port_mut(&mut self, who: &str, line: &str) -> &mut Port {
         let part = who.split(':').next().unwrap_or(who);
         let part = self
             .names
@@ -243,16 +304,12 @@ impl Terminal {
             .find(|(netlist, _)| netlist.eq_ignore_ascii_case(part))
             .map_or(part, |(_, shown)| shown.as_str())
             .to_string();
-        let part = part.as_str();
-        let k = match self
-            .ports
-            .iter()
-            .position(|p| p.part.eq_ignore_ascii_case(part))
-        {
+        let k = match self.ports.iter().position(|p| p.is(&part, line)) {
             Some(k) => k,
             None => {
                 self.ports.push(Port {
-                    part: part.to_string(),
+                    part,
+                    line: line.to_string(),
                     ..Port::default()
                 });
                 self.ports.len() - 1
@@ -261,48 +318,58 @@ impl Terminal {
         &mut self.ports[k]
     }
 
-    fn port(&self, part: &str) -> Option<&Port> {
-        self.ports
-            .iter()
-            .find(|p| p.part.eq_ignore_ascii_case(part))
+    fn port(&self, part: &str, line: &str) -> Option<&Port> {
+        self.ports.iter().find(|p| p.is(part, line))
     }
 
-    /// The parts that sent something, in the order they first did.
-    pub fn parts(&self) -> impl Iterator<Item = &str> {
+    /// The lines that sent something, each with its part, in the order they first did.
+    pub fn ports(&self) -> impl Iterator<Item = (&str, &str)> {
         self.ports
             .iter()
             .filter(|p| !p.sent.is_empty())
-            .map(|p| p.part.as_str())
+            .map(|p| (p.part.as_str(), p.line.as_str()))
     }
 
-    /// The bytes `part` sent (none if it sent none).
-    pub fn bytes(&self, part: &str) -> &[u8] {
-        self.port(part).map_or(&[], |p| p.sent.as_slice())
+    /// The parts that sent something, each once, in the order they first did.
+    pub fn parts(&self) -> impl Iterator<Item = &str> {
+        let mut seen: Vec<&str> = Vec::new();
+        for (part, _) in self.ports() {
+            if !seen.iter().any(|s| s.eq_ignore_ascii_case(part)) {
+                seen.push(part);
+            }
+        }
+        seen.into_iter()
     }
 
-    /// What `part` sent, as the monitor's text shows it: see [`shown`].
-    pub fn text(&self, part: &str) -> String {
-        shown(self.bytes(part))
+    /// The bytes `part` sent on `line` (none if it sent none).
+    pub fn bytes(&self, part: &str, line: &str) -> &[u8] {
+        self.port(part, line).map_or(&[], |p| p.sent.as_slice())
     }
 
-    /// The run's time of the last byte `part` sent: its TX lamp.
-    pub fn last_sent(&self, part: &str) -> Option<f64> {
-        self.port(part).and_then(|p| p.times.last().copied())
+    /// What `part` sent on `line`, as the monitor's text shows it: see [`shown`].
+    pub fn text(&self, part: &str, line: &str) -> String {
+        shown(self.bytes(part, line))
     }
 
-    /// The run's time of the last byte `part` received, from whatever drives its RX
-    /// pin: its RX lamp.
-    pub fn last_received(&self, part: &str) -> Option<f64> {
-        self.port(part).and_then(|p| p.received)
+    /// The run's time of the last byte `part` sent on `line`: its TX lamp.
+    pub fn last_sent(&self, part: &str, line: &str) -> Option<f64> {
+        self.port(part, line).and_then(|p| p.times.last().copied())
     }
 
-    /// `part`'s lines in time order: what it sent, split after each `\n`, and with
-    /// `echo` what was typed into it, a line for each send. A line's time is its first
-    /// byte's (of the bytes kept); the line still being received is the last of those it
-    /// sent. With `echo`, a typed line also ends the line the chip had begun before it
-    /// (a prompt with no `\n`), so that what the chip sends after it shows below it.
-    pub fn lines(&self, part: &str, echo: bool) -> Vec<Line<'_>> {
-        let Some(port) = self.port(part) else {
+    /// The run's time of the last byte `part` received on `line`, from whatever drives
+    /// its RX: its RX lamp.
+    pub fn last_received(&self, part: &str, line: &str) -> Option<f64> {
+        self.port(part, line).and_then(|p| p.received)
+    }
+
+    /// `part`'s lines of text on `line` in time order: what it sent, split after each
+    /// `\n`, and with `echo` what was typed into it, a line for each send. A line's time
+    /// is its first byte's (of the bytes kept); the line still being received is the
+    /// last of those it sent. With `echo`, a typed line also ends the line the chip had
+    /// begun before it (a prompt with no `\n`), so that what the chip sends after it
+    /// shows below it.
+    pub fn lines(&self, part: &str, line: &str, echo: bool) -> Vec<Line<'_>> {
+        let Some(port) = self.port(part, line) else {
             return Vec::new();
         };
         let typed: Vec<f64> = if echo {
@@ -356,31 +423,28 @@ impl Terminal {
         lines
     }
 
-    /// The combined log: the lines of each of `parts` (a part and whether its Echo is
-    /// on), in time order; at one time, in the order of `parts`.
-    pub fn merged<'a>(&'a self, parts: &[(&str, bool)]) -> Vec<(&'a str, Line<'a>)> {
-        let mut all: Vec<(&str, Line<'_>)> = Vec::new();
-        for &(part, echo) in parts {
-            let Some(port) = self.port(part) else {
+    /// The combined log: the lines of text of each of `lines` (a part, its serial line
+    /// and whether its Echo is on), in time order; at one time, in the order of `lines`.
+    /// Each comes with its part and serial line as kept.
+    pub fn merged<'a>(&'a self, lines: &[(&str, &str, bool)]) -> Vec<(&'a str, &'a str, Line<'a>)> {
+        let mut all: Vec<(&str, &str, Line<'_>)> = Vec::new();
+        for &(part, line, echo) in lines {
+            let Some(port) = self.port(part, line) else {
                 continue;
             };
             all.extend(
-                self.lines(part, echo)
+                self.lines(part, line, echo)
                     .into_iter()
-                    .map(|line| (port.part.as_str(), line)),
+                    .map(|l| (port.part.as_str(), port.line.as_str(), l)),
             );
         }
-        all.sort_by(|a, b| a.1.time.total_cmp(&b.1.time));
+        all.sort_by(|a, b| a.2.time.total_cmp(&b.2.time));
         all
     }
 
-    /// Forgets what `part` sent and what was typed into it (its Clear key).
-    pub fn clear_part(&mut self, part: &str) {
-        if let Some(port) = self
-            .ports
-            .iter_mut()
-            .find(|p| p.part.eq_ignore_ascii_case(part))
-        {
+    /// Forgets what `part` sent on `line` and what was typed into it (its Clear key).
+    pub fn clear_part(&mut self, part: &str, line: &str) {
+        if let Some(port) = self.ports.iter_mut().find(|p| p.is(part, line)) {
             port.sent.clear();
             port.times.clear();
             port.typed.clear();
@@ -452,23 +516,66 @@ impl Ending {
     }
 }
 
+/// The keys of the lines of a chip of several (an ESP32-C3's): `serial.uart0.view`.
+const LINE_KEYS: [&str; 3] = ["usb", "uart0", "uart1"];
+
 impl MonitorSettings {
-    /// The settings in `map`, and what of them could not be read (each such setting
-    /// keeps its default). Keys that do not start `serial.` are another tool's, and
-    /// left alone.
+    /// The defaults, with a line that starts at `baud` (its component's `[serial]`).
+    pub fn default_at(baud: u32) -> Self {
+        MonitorSettings {
+            baud,
+            ..MonitorSettings::default()
+        }
+    }
+
+    /// The settings in `map` of a chip of one line (`serial.view` …), and what of them
+    /// could not be read (each such setting keeps its default). Keys that do not start
+    /// `serial.` are another tool's, and left alone; those of a chip's lines
+    /// (`serial.uart0.view`) are read by [`MonitorSettings::of_line`].
     pub fn from_map(map: &BTreeMap<String, String>) -> (Self, Vec<String>) {
-        let mut s = MonitorSettings::default();
+        Self::of_line(map, "", DEFAULT_BAUD)
+    }
+
+    /// The settings in `map` of the line whose keys are `serial.<key>.…` (`key` empty:
+    /// `serial.…`, a chip of one line), its baud `baud` unless set, and what of them
+    /// could not be read. Whether the pane is shown (`serial.shown`) is the part's, for
+    /// every line.
+    pub fn of_line(map: &BTreeMap<String, String>, key: &str, baud: u32) -> (Self, Vec<String>) {
+        let mut s = MonitorSettings::default_at(baud);
         let mut problems = Vec::new();
-        for (key, value) in map {
-            let Some(field) = key.strip_prefix(PREFIX) else {
+        for (name, value) in map {
+            let Some(field) = name.strip_prefix(PREFIX) else {
                 continue;
             };
+            let (line, field) = field.split_once('.').unwrap_or(("", field));
             let v = value.trim();
             let flag = match v {
                 "true" => Some(true),
                 "false" => Some(false),
                 _ => None,
             };
+            if line.is_empty() && field == "shown" {
+                match flag {
+                    Some(f) => s.shown = f,
+                    // The part's: told once, with the part's own settings.
+                    None if key.is_empty() => {
+                        problems.push(format!("`{name}` is `{v}`: it is `true` or `false`"));
+                    }
+                    None => {}
+                }
+                continue;
+            }
+            if !line.eq_ignore_ascii_case(key) {
+                // Another line's: its own reading tells of its mistakes. A key of no
+                // line is told with the part's.
+                let known = LINE_KEYS.iter().any(|k| k.eq_ignore_ascii_case(line));
+                if key.is_empty() && !known {
+                    problems.push(format!(
+                        "`{name}` is not a Serial monitor setting (view, echo, ending, baud, shown)"
+                    ));
+                }
+                continue;
+            }
             let read = match field {
                 "view" => View::ALL
                     .into_iter()
@@ -476,7 +583,6 @@ impl MonitorSettings {
                     .map(|w| s.view = w)
                     .ok_or("`text` or `hex`".to_string()),
                 "echo" => flag.map(|f| s.echo = f).ok_or("`true` or `false`".into()),
-                "shown" => flag.map(|f| s.shown = f).ok_or("`true` or `false`".into()),
                 "ending" => Ending::ALL
                     .into_iter()
                     .find(|e| e.word() == v)
@@ -492,29 +598,61 @@ impl MonitorSettings {
                         format!("one of {}", bauds.join(", "))
                     }),
                 _ => {
+                    let fields = if key.is_empty() {
+                        "view, echo, ending, baud, shown"
+                    } else {
+                        "view, echo, ending, baud"
+                    };
                     problems.push(format!(
-                        "`{key}` is not a Serial monitor setting (view, echo, ending, baud, shown)"
+                        "`{name}` is not a Serial monitor setting ({fields})"
                     ));
                     continue;
                 }
             };
             if let Err(expected) = read {
-                problems.push(format!("`{key}` is `{v}`: it is {expected}"));
+                problems.push(format!("`{name}` is `{v}`: it is {expected}"));
             }
         }
         (s, problems)
     }
 
-    /// `map` with these settings in place of its `serial.` keys (the others kept).
+    /// `map` with these settings in place of its `serial.` keys of a chip of one line
+    /// (the others kept).
     pub fn written(&self, map: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+        self.written_line(map, "", DEFAULT_BAUD)
+    }
+
+    /// `map` with these settings in place of the keys of the line `key` (see
+    /// [`MonitorSettings::of_line`]) and of `serial.shown`, only those that differ from
+    /// the defaults (`baud` the line's own); the others kept.
+    pub fn written_line(
+        &self,
+        map: &BTreeMap<String, String>,
+        key: &str,
+        baud: u32,
+    ) -> BTreeMap<String, String> {
+        let own = |name: &str| -> bool {
+            let Some(field) = name.strip_prefix(PREFIX) else {
+                return false;
+            };
+            match field.split_once('.') {
+                Some((line, _)) => !key.is_empty() && line.eq_ignore_ascii_case(key),
+                None => key.is_empty() || field == "shown",
+            }
+        };
         let mut map: BTreeMap<String, String> = map
             .iter()
-            .filter(|(k, _)| !k.starts_with(PREFIX))
+            .filter(|(k, _)| !own(k))
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
-        let base = MonitorSettings::default();
+        let base = MonitorSettings::default_at(baud);
+        let prefix = if key.is_empty() {
+            PREFIX.to_string()
+        } else {
+            format!("{PREFIX}{key}.")
+        };
         let mut put = |field: &str, value: String| {
-            map.insert(format!("{PREFIX}{field}"), value);
+            map.insert(format!("{prefix}{field}"), value);
         };
         if self.view != base.view {
             put("view", self.view.label().to_ascii_lowercase());
@@ -529,18 +667,67 @@ impl MonitorSettings {
             put("baud", self.baud.to_string());
         }
         if self.shown != base.shown {
-            put("shown", self.shown.to_string());
+            map.insert(format!("{PREFIX}shown"), self.shown.to_string());
         }
         map
     }
 }
 
+/// The settings in `map` that no line of a chip with lines `lines` reads, each in
+/// words: a one-line chip's (`serial.baud`) on an ESP32-C3, whose lines each have their
+/// own, or a line's (`serial.uart0.view`) on a chip of one line. Unknown keys are
+/// [`MonitorSettings::from_map`]'s to name.
+pub fn unused_keys(map: &BTreeMap<String, String>, lines: &[ChipLine]) -> Vec<String> {
+    let many = lines.iter().any(|l| !l.key.is_empty());
+    let mut found = Vec::new();
+    for name in map.keys() {
+        let Some(field) = name.strip_prefix(PREFIX) else {
+            continue;
+        };
+        match field.split_once('.') {
+            None if many && field != "shown" => found.push(format!(
+                "`{name}` is read by no line of this chip: each has its own \
+                 (`serial.uart0.{field}`, `serial.usb.{field}`, …)"
+            )),
+            Some((line, field))
+                if !many && LINE_KEYS.iter().any(|k| k.eq_ignore_ascii_case(line)) =>
+            {
+                found.push(format!(
+                    "`{name}` is an ESP32-C3's line's setting: this chip has one line, set \
+                     as `serial.{field}`"
+                ));
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
+/// The monitor settings of the line part `part`'s `[serial]` types into (its baud
+/// first): an ATmega328P's `serial.…`, an ESP32-C3's `serial.uart0.…`, starting at the
+/// component's `baud`.
+pub fn typed_settings(part: &Part, catalog: &Catalog) -> MonitorSettings {
+    let def = match &part.kind {
+        PartKind::Component(name) => catalog.component(name).ok(),
+        _ => None,
+    };
+    let Some(serial) = def.as_ref().and_then(|d| d.serial.as_ref()) else {
+        return MonitorSettings::from_map(&part.settings).0;
+    };
+    let key = chip_lines(def.as_ref().and_then(|d| d.mcu_model()))
+        .iter()
+        .find(|l| l.tab.eq_ignore_ascii_case(&serial.channel))
+        .map_or("", |l| l.key);
+    MonitorSettings::of_line(&part.settings, key, serial.baud).0
+}
 /// A serial line a live run adds: the part, the `uart()` source that types into it, and
 /// its baud.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UsbLine {
     /// The part's name.
     pub part: String,
+    /// The chip's line it types into (its `[serial]`'s `channel`).
+    pub line: String,
     /// The source's name (`VUSB_XUNO`).
     pub source: String,
     /// Its baud.
@@ -689,6 +876,7 @@ pub fn add_usb_lines(
         added.push((part.id, format!("{resistor} {node} {net} {}", serial.r)));
         lines.push(UsbLine {
             part: part.name.clone(),
+            line: serial.channel.clone(),
             source,
             baud,
         });
@@ -808,9 +996,9 @@ mod tests {
         terminal.name_parts(vec![("XUno1".into(), "Uno1".into())]);
         terminal.feed(&sending("XUNO1", 1.0, 0.5, b"hi\n"));
         terminal.feed(&sending("XU2", 1.0, 0.5, b"yo\n"));
-        assert_eq!(terminal.text("Uno1"), "hi\n");
+        assert_eq!(terminal.text("Uno1", USART0), "hi\n");
         assert_eq!(
-            terminal.text("XU2"),
+            terminal.text("XU2", USART0),
             "yo\n",
             "a name not in the table is kept"
         );
@@ -818,14 +1006,14 @@ mod tests {
         // Clearing forgets the bytes, not the names.
         terminal.clear();
         terminal.feed(&sending("XUno1", 2.0, 0.5, b"a"));
-        assert_eq!(terminal.text("uno1"), "a");
+        assert_eq!(terminal.text("uno1", USART0), "a");
     }
 
     #[test]
     fn a_line_is_timed_by_its_first_byte_and_the_last_may_be_unfinished() {
         let mut terminal = Terminal::default();
         terminal.feed(&sending("X1", 1.0, 0.5, b"ab\r\n\ncd"));
-        let lines = terminal.lines("x1", false);
+        let lines = terminal.lines("x1", USART0, false);
         assert_eq!(
             texts(&lines),
             [
@@ -839,21 +1027,21 @@ mod tests {
         assert!(!lines[2].bytes.ends_with(b"\n"));
         // The line goes on where it stopped.
         terminal.feed(&sending("X1", 4.5, 0.5, b"e\n"));
-        let lines = terminal.lines("X1", false);
+        let lines = terminal.lines("X1", USART0, false);
         assert_eq!(lines.len(), 3);
         assert_eq!((lines[2].time, lines[2].bytes), (3.5, &b"cde\n"[..]));
-        assert!(terminal.lines("X9", true).is_empty());
-        assert!(Terminal::default().lines("X1", true).is_empty());
+        assert!(terminal.lines("X9", USART0, true).is_empty());
+        assert!(Terminal::default().lines("X1", USART0, true).is_empty());
     }
 
     #[test]
     fn echo_puts_each_typed_line_at_its_time() {
         let mut terminal = Terminal::default();
         terminal.feed(&sending("X1", 1.0, 1.0, b"a\nb\n"));
-        terminal.typed("X1", 2.5, b"hi\n");
-        terminal.typed("X1", 3.0, b"yo");
+        terminal.typed("X1", USART0, 2.5, b"hi\n");
+        terminal.typed("X1", USART0, 3.0, b"yo");
         assert_eq!(
-            texts(&terminal.lines("X1", true)),
+            texts(&terminal.lines("X1", USART0, true)),
             [
                 (1.0, "a".to_string(), false),
                 (2.5, "hi".to_string(), true),
@@ -863,12 +1051,12 @@ mod tests {
                 (4.0, String::new(), false),
             ]
         );
-        assert_eq!(texts(&terminal.lines("X1", false)).len(), 2);
+        assert_eq!(texts(&terminal.lines("X1", USART0, false)).len(), 2);
         // A part typed into that sent nothing still has its echo, and is not a part
         // that sent.
-        terminal.typed("X2", 0.5, b"x\n");
+        terminal.typed("X2", USART0, 0.5, b"x\n");
         assert_eq!(
-            texts(&terminal.lines("X2", true)),
+            texts(&terminal.lines("X2", USART0, true)),
             [(0.5, "x".to_string(), true)]
         );
         assert_eq!(terminal.parts().collect::<Vec<_>>(), ["X1"]);
@@ -879,10 +1067,10 @@ mod tests {
         // The sketch asks "Name? " with no newline; "bob" is typed; it answers.
         let mut terminal = Terminal::default();
         terminal.feed(&sending("X1", 1.0, 0.1, b"Name? "));
-        terminal.typed("X1", 5.0, b"bob\n");
+        terminal.typed("X1", USART0, 5.0, b"bob\n");
         terminal.feed(&sending("X1", 6.0, 0.1, b"Hi bob\n"));
         assert_eq!(
-            texts(&terminal.lines("X1", true)),
+            texts(&terminal.lines("X1", USART0, true)),
             [
                 (1.0, "Name? ".to_string(), false),
                 (5.0, "bob".to_string(), true),
@@ -891,17 +1079,17 @@ mod tests {
         );
         // Without Echo, nothing typed shows: the chip's text is one line.
         assert_eq!(
-            texts(&terminal.lines("X1", false)),
+            texts(&terminal.lines("X1", USART0, false)),
             [(1.0, "Name? Hi bob".to_string(), false)]
         );
         // A line typed between two lines the chip ended ends nothing; two typed lines
         // before one byte end its line once.
         let mut terminal = Terminal::default();
         terminal.feed(&sending("X1", 1.0, 1.0, b"a\n"));
-        terminal.typed("X1", 2.5, b"x\n");
-        terminal.typed("X1", 2.6, b"y\n");
+        terminal.typed("X1", USART0, 2.5, b"x\n");
+        terminal.typed("X1", USART0, 2.6, b"y\n");
         terminal.feed(&sending("X1", 3.0, 1.0, b"b\n"));
-        let lines = terminal.lines("X1", true);
+        let lines = terminal.lines("X1", USART0, true);
         let sent: Vec<&[u8]> = lines.iter().filter(|l| !l.typed).map(|l| l.bytes).collect();
         assert_eq!(sent, [&b"a\n"[..], &b"b\n"[..]]);
         assert_eq!(lines.len(), 4);
@@ -913,11 +1101,15 @@ mod tests {
         terminal.feed(&sending("X1", 1.0, 1.0, b"a\nb\n"));
         terminal.feed(&sending("X2", 1.5, 1.0, b"c\nd"));
         terminal.feed(&sending("X3", 0.0, 1.0, b"z\n"));
-        terminal.typed("X2", 1.0, b"t\n");
+        terminal.typed("X2", USART0, 1.0, b"t\n");
         let merged: Vec<(&str, f64, String, bool)> = terminal
-            .merged(&[("x2", true), ("X1", false), ("X9", true)])
+            .merged(&[
+                ("x2", USART0, true),
+                ("X1", USART0, false),
+                ("X9", USART0, true),
+            ])
             .into_iter()
-            .map(|(p, l)| (p, l.time, View::Text.render(l.bytes), l.typed))
+            .map(|(p, _, l)| (p, l.time, View::Text.render(l.bytes), l.typed))
             .collect();
         assert_eq!(
             merged,
@@ -968,7 +1160,7 @@ mod tests {
     #[test]
     fn the_lamps_light_for_a_tenth_of_a_second_after_a_byte() {
         let mut terminal = Terminal::default();
-        assert_eq!(terminal.last_sent("X1"), None);
+        assert_eq!(terminal.last_sent("X1", USART0), None);
         assert!(!lamp(None, 1.0));
         terminal.feed(&[
             at(1.0, "X1:chip USART0 sent 0x41 'A'"),
@@ -976,10 +1168,10 @@ mod tests {
             at(1.3, "X1:chip USART0 received 0x43 'C'"),
             at(1.4, "X1:chip SPI master sent 0x12, received 0x34"),
         ]);
-        assert_eq!(terminal.last_sent("x1"), Some(1.0));
-        assert_eq!(terminal.last_received("X1"), Some(1.3));
-        assert_eq!(terminal.bytes("X1"), b"A");
-        let tx = terminal.last_sent("X1");
+        assert_eq!(terminal.last_sent("x1", USART0), Some(1.0));
+        assert_eq!(terminal.last_received("X1", USART0), Some(1.3));
+        assert_eq!(terminal.bytes("X1", USART0), b"A");
+        let tx = terminal.last_sent("X1", USART0);
         assert!(lamp(tx, 1.0));
         assert!(lamp(tx, 1.0 + LAMP_SECONDS * 0.99));
         assert!(!lamp(tx, 1.0 + LAMP_SECONDS));
@@ -990,7 +1182,7 @@ mod tests {
         // Receiving only does not make a part one that sent.
         terminal.feed(&[at(2.0, "X2:chip USART0 received 0x41 'A'")]);
         assert_eq!(terminal.parts().collect::<Vec<_>>(), ["X1"]);
-        assert_eq!(terminal.last_received("X2"), Some(2.0));
+        assert_eq!(terminal.last_received("X2", USART0), Some(2.0));
     }
 
     #[test]
@@ -998,10 +1190,10 @@ mod tests {
         let mut terminal = Terminal::default();
         terminal.feed(&sending("X1", 0.0, 1.0, b"a\n"));
         terminal.feed(&sending("X2", 0.0, 1.0, b"b\n"));
-        terminal.typed("X1", 0.5, b"t\n");
-        terminal.clear_part("x1");
-        assert!(terminal.lines("X1", true).is_empty());
-        assert_eq!(terminal.lines("X2", false).len(), 1);
+        terminal.typed("X1", USART0, 0.5, b"t\n");
+        terminal.clear_part("x1", USART0);
+        assert!(terminal.lines("X1", USART0, true).is_empty());
+        assert_eq!(terminal.lines("X2", USART0, false).len(), 1);
         // The newest bytes are kept with their own times.
         let mut terminal = Terminal::default();
         let first: Vec<Event> = (0..TERMINAL_BYTES)
@@ -1009,23 +1201,23 @@ mod tests {
             .collect();
         terminal.feed(&first);
         terminal.feed(&sending("X1", 1e6, 1.0, b"\nb"));
-        let lines = terminal.lines("X1", false);
+        let lines = terminal.lines("X1", USART0, false);
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[0].time, 2.0);
         assert_eq!(lines[1].time, 1e6 + 1.0);
         // So is what was typed, a whole line at a time, the newest always.
-        terminal.typed("X1", 0.0, &vec![b'x'; TERMINAL_BYTES]);
-        terminal.typed("X1", 1.0, b"y");
+        terminal.typed("X1", USART0, 0.0, &vec![b'x'; TERMINAL_BYTES]);
+        terminal.typed("X1", USART0, 1.0, b"y");
         let typed: Vec<f64> = terminal
-            .lines("X1", true)
+            .lines("X1", USART0, true)
             .iter()
             .filter(|l| l.typed)
             .map(|l| l.time)
             .collect();
         assert_eq!(typed, [1.0]);
-        terminal.typed("X1", 2.0, &vec![b'z'; TERMINAL_BYTES + 1]);
+        terminal.typed("X1", USART0, 2.0, &vec![b'z'; TERMINAL_BYTES + 1]);
         let typed = terminal
-            .lines("X1", true)
+            .lines("X1", USART0, true)
             .into_iter()
             .filter(|l| l.typed)
             .count();
@@ -1148,11 +1340,11 @@ mod tests {
             event("X3:chip USART0 sent 0x141"),
         ]);
         assert_eq!(terminal.parts().collect::<Vec<_>>(), ["X1", "X2", "X3"]);
-        assert_eq!(terminal.bytes("x1"), b"h\r\n\xff");
-        assert_eq!(terminal.text("X1"), "h\n\\xFF");
-        assert_eq!(terminal.text("X2"), "A");
-        assert_eq!(terminal.bytes("X3"), [0x41]);
-        assert_eq!(terminal.text("X9"), "");
+        assert_eq!(terminal.bytes("x1", USART0), b"h\r\n\xff");
+        assert_eq!(terminal.text("X1", USART0), "h\n\\xFF");
+        assert_eq!(terminal.text("X2", USART0), "A");
+        assert_eq!(terminal.bytes("X3", USART0), [0x41]);
+        assert_eq!(terminal.text("X9", USART0), "");
         terminal.clear();
         assert_eq!(terminal.parts().count(), 0);
     }
@@ -1164,12 +1356,160 @@ mod tests {
         let first: Vec<Event> = (0..TERMINAL_BYTES).map(|_| sent(b'a')).collect();
         terminal.feed(&first);
         terminal.feed(&[event("X2:chip USART0 sent 0x41 'A'")]);
-        assert_eq!(terminal.bytes("X1").len(), TERMINAL_BYTES);
+        assert_eq!(terminal.bytes("X1", USART0).len(), TERMINAL_BYTES);
         terminal.feed(&[sent(b'b'), sent(b'c')]);
-        let kept = terminal.bytes("X1");
+        let kept = terminal.bytes("X1", USART0);
         assert_eq!(kept.len(), TERMINAL_BYTES);
         assert_eq!(&kept[kept.len() - 3..], b"abc");
-        assert_eq!(terminal.bytes("X2"), b"A");
+        assert_eq!(terminal.bytes("X2", USART0), b"A");
+    }
+
+    #[test]
+    fn an_esp32c3_s_lines_are_kept_apart() {
+        let mut terminal = Terminal::default();
+        terminal.name_parts(vec![("XDevKit1".into(), "DevKit1".into())]);
+        terminal.feed(&[
+            at(1.0, "XDevKit1:c3:chip UART0 sent 0x68 'h'"),
+            at(2.0, "XDevKit1:c3:chip USB Serial/JTAG sent 0x69 'i'"),
+            at(3.0, "XDevKit1:c3:chip UART1 received 0x41 'A'"),
+            at(4.0, "X2:chip USART0 sent 0x41 'A'"),
+            at(5.0, "XDevKit1:c3:chip UART0 received 0x42 'B'"),
+            at(6.0, "XDevKit1:c3:chip SPI2 sent 0x12"),
+        ]);
+        assert_eq!(terminal.text("DevKit1", "UART0"), "h");
+        assert_eq!(terminal.text("devkit1", "usb serial/jtag"), "i");
+        assert_eq!(terminal.text("DevKit1", "UART1"), "");
+        assert_eq!(terminal.last_received("DevKit1", "UART1"), Some(3.0));
+        assert_eq!(terminal.last_received("DevKit1", "UART0"), Some(5.0));
+        assert_eq!(terminal.last_sent("DevKit1", "USB Serial/JTAG"), Some(2.0));
+        assert_eq!(terminal.text("X2", USART0), "A");
+        assert_eq!(
+            terminal.ports().collect::<Vec<_>>(),
+            [
+                ("DevKit1", "UART0"),
+                ("DevKit1", "USB Serial/JTAG"),
+                ("X2", "USART0")
+            ]
+        );
+        assert_eq!(terminal.parts().collect::<Vec<_>>(), ["DevKit1", "X2"]);
+        // Clear forgets one line of a part.
+        terminal.clear_part("DevKit1", "UART0");
+        assert_eq!(terminal.text("DevKit1", "UART0"), "");
+        assert_eq!(terminal.text("DevKit1", "USB Serial/JTAG"), "i");
+        // The combined log names a line when its part has more than one.
+        terminal.feed(&[at(7.0, "XDevKit1:c3:chip UART0 sent 0x0a '\\n'")]);
+        let merged: Vec<(&str, &str, f64)> = terminal
+            .merged(&[("DevKit1", "UART0", false), ("X2", USART0, false)])
+            .into_iter()
+            .map(|(p, l, line)| (p, l, line.time))
+            .collect();
+        assert_eq!(merged, [("X2", "USART0", 4.0), ("DevKit1", "UART0", 7.0)]);
+    }
+
+    #[test]
+    fn a_chip_has_its_own_serial_lines() {
+        let tabs = |model| -> Vec<&str> { chip_lines(model).iter().map(|l| l.tab).collect() };
+        assert_eq!(tabs(Some("esp32c3")), ["USB Serial/JTAG", "UART0", "UART1"]);
+        assert_eq!(tabs(Some("atmega328p")), ["USART0"]);
+        assert_eq!(tabs(None), ["USART0"]);
+        // The ATmega328P's line keeps the keys it always had (`serial.view`); the C3's
+        // have their own (`serial.uart0.view`).
+        let keys: Vec<&str> = chip_lines(Some("esp32c3")).iter().map(|l| l.key).collect();
+        assert_eq!(keys, ["usb", "uart0", "uart1"]);
+        assert_eq!(chip_lines(None)[0].key, "");
+    }
+
+    #[test]
+    fn a_setting_for_lines_the_chip_has_not_is_named() {
+        let map: BTreeMap<String, String> = [
+            ("serial.baud", "9600"),
+            ("serial.shown", "false"),
+            ("serial.uart0.view", "hex"),
+            ("serial.usb.echo", "true"),
+            ("other.key", "1"),
+        ]
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        // An ESP32-C3 reads its lines' keys; `serial.baud` is of no line of it.
+        assert_eq!(
+            unused_keys(&map, chip_lines(Some("esp32c3"))),
+            [
+                "`serial.baud` is read by no line of this chip: each has its own \
+              (`serial.uart0.baud`, `serial.usb.baud`, …)"
+            ]
+        );
+        // An ATmega328P has one line: the lines' keys are an ESP32-C3's.
+        assert_eq!(
+            unused_keys(&map, chip_lines(None)),
+            [
+                "`serial.uart0.view` is an ESP32-C3's line's setting: this chip has one \
+                 line, set as `serial.view`",
+                "`serial.usb.echo` is an ESP32-C3's line's setting: this chip has one line, \
+                 set as `serial.echo`",
+            ]
+        );
+    }
+
+    #[test]
+    fn each_line_of_a_chip_has_its_own_settings() {
+        let map = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
+            pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect()
+        };
+        // UART0 at its component's 115200 by default: written only when it differs.
+        let base = MonitorSettings::default_at(115_200);
+        assert_eq!(base.baud, 115_200);
+        let uart0 = MonitorSettings {
+            view: View::Hex,
+            baud: 9600,
+            ..base
+        };
+        let written = uart0.written_line(&map(&[("a", "1")]), "uart0", 115_200);
+        assert_eq!(
+            written,
+            map(&[
+                ("a", "1"),
+                ("serial.uart0.baud", "9600"),
+                ("serial.uart0.view", "hex")
+            ])
+        );
+        assert_eq!(
+            MonitorSettings::of_line(&written, "uart0", 115_200),
+            (uart0, vec![])
+        );
+        // Another line keeps its own; the part's pane setting (`shown`) is the part's.
+        let usb = MonitorSettings {
+            echo: true,
+            shown: false,
+            ..base
+        };
+        let both = usb.written_line(&written, "usb", 115_200);
+        assert_eq!(both["serial.usb.echo"], "true");
+        assert_eq!(both["serial.shown"], "false");
+        assert!(!both.contains_key("serial.usb.shown"));
+        assert_eq!(
+            MonitorSettings::of_line(&both, "uart0", 115_200).0.view,
+            View::Hex
+        );
+        assert!(!MonitorSettings::of_line(&both, "uart0", 115_200).0.shown);
+        assert!(MonitorSettings::of_line(&both, "usb", 115_200).0.echo);
+        // Back to the defaults: that line's keys go.
+        let back = base.written_line(&both, "uart0", 115_200);
+        assert!(
+            !back.keys().any(|k| k.starts_with("serial.uart0.")),
+            "{back:?}"
+        );
+        // The lines' keys are not the part-level reader's mistakes; unknown ones are.
+        assert_eq!(MonitorSettings::from_map(&both).1, Vec::<String>::new());
+        let wrong = map(&[("serial.uart9.view", "hex"), ("serial.uart0.size", "3")]);
+        assert_eq!(MonitorSettings::from_map(&wrong).1.len(), 1);
+        assert_eq!(
+            MonitorSettings::of_line(&wrong, "uart0", 115_200).1.len(),
+            1
+        );
     }
 
     #[test]

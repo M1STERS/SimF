@@ -1,0 +1,38 @@
+format = 1
+title = 'ESP32-C3 DevKit: an LED on IO4 blinks, Serial counts, BOOT prints "button"'
+
+[simulation]
+command = ".tran 0 2"
+
+[[part]]
+name = "XDevKit1"
+component = "esp32c3_devkit"
+at = [0, 0]
+parameters = { firmware = "c3_blink" }
+
+[[part]]
+name = "R1"
+element = "R"
+at = [16, 7]
+rotation = 270
+value = "330"
+
+[[part]]
+name = "XLED"
+component = "led"
+at = [20, 7]
+rotation = 270
+
+[[wire]]
+from = [12, 7]
+to = [16, 7]
+
+[[label]]
+name = "io4"
+at = [14, 7]
+
+[[ground]]
+at = [24, 7]
+
+[[ground]]
+at = [0, 8]

@@ -12,8 +12,10 @@
                         simf-core
           /             |              \             \
   simf-devices     simf-digital     simf-mcu      simf-gpu
-                                        |         (planned)
-                                    simf-avr
+                                     /       \     (planned)
+                              simf-avr    simf-esp32c3
+                                               |
+                                          simf-riscv (the RISC-V core)
 
   simf-expr (expressions)   simf-io (.raw, CSV)
 ```
@@ -37,6 +39,13 @@
   program in its flash an instruction at a time, each with its cycles, and the chip
   behind `simf-mcu`'s trait: its pins' electrical values, its fuses, its reset logic
   and its clock (see [Microcontrollers](#microcontrollers)).
+- **simf-riscv**: a RISC-V core, RV32IMC with Zicsr and Zifencei, machine and user
+  modes, PMP and traps, behind a memory-bus trait, with no chip in it; and an ELF32
+  reader (see [The RISC-V core](#the-risc-v-core)).
+- **simf-esp32c3**: the ESP32-C3: the RISC-V core configured as the C3's, its memory
+  map and flash image, the ROM functions programs call, run in Rust, the chip's own
+  CSRs, the peripherals esp-hal's start and printing need, and the chip behind
+  `simf-mcu`'s trait (see [The ESP32-C3](#the-esp32-c3)).
 - **simf-netlist**: turns SPICE text into a `Circuit`, runs its analyses and writes
   their results as `.raw` plots (see
   [From netlist to circuit](#from-netlist-to-circuit)).
@@ -421,7 +430,11 @@ of the engine is written for the window:
   (`` `R2` ``, `` `X1:D1` ``, a node) is looked up on the sheet, as a part (or the part
   before the `:`) or a net other than ground, whose wires are drawn in red. A quoted
   name that is not a node but matches a net (a parameter named `vcc`) marks that net
-  too. In a netlist edited as text the line itself is marked.
+  too. In a netlist edited as text the line itself is marked. `Warnings` gathers a
+  chip's warnings of registers SimF does not model (`<chip>: at t = … s, the program
+  read|wrote …`) into one line per chip, counted by peripheral, in a batch run's
+  results and as a live run's come; a failed cargo build (`cargo_listed`) is its first
+  line and one problem per diagnostic cargo writes, its warnings staying warnings.
 - **Pin currents** (`elaborate.rs`): a subcircuit or component instance has no current
   of its own, so a current into one of its pins is recorded only when asked
   (`ParseOptions::pin_currents`, `simf run --pin-current`, the GUI's probes). While
@@ -479,8 +492,17 @@ simf-core is unchanged by it.
   while its scale is the one it set; a zoom or pan changes the scale, which ends it.
 - **Parts** (`app/live_mode.rs`, `canvas.rs`): the component files' `control` and
   `[glow]` say which parts are worked and which glow; the canvas turns the pointer into
-  `LiveAction`s, the window into `LiveJob::set`. A glow (`run/glow.rs`) is a meter's
+  `LiveAction`s, the window into `LiveJob::set`. A symbol with `controls` areas (the
+  DevKit's RST and BOOT) is worked only on them: `Symbol::control_at` finds the area
+  under the pointer from the part's placement, and the canvas outlines each in
+  `theme::CYAN` in place of the part's outline. A glow (`run/glow.rs`) is a meter's
   `Window` (below) over the last 20 ms of the glow pin's current: its mean.
+- **Lamps** (`run/lamp.rs`, `app/lamps.rs`): a component's `[[lamp]]` reads
+  V(a) − V(b) of its two pins' nets (from the run's connectivity, a lone pin's own net
+  too; ground, or a net not recorded, is 0 V) point by point as a live run's pieces
+  come: lit above its level, or (`Sk68`) the colour decoded from the edges where the
+  voltage crosses the level, the high times read as bits and a long low as the frame's
+  end. The canvas draws them on the symbol; nothing is added to the netlist.
 - **Meters** (`run/meter.rs`, `app/meters.rs`): a component with `[instrument]` is a
   meter. A voltmeter's signal is V(+net) − V(−net), ground being 0, taken point by
   point (both are in the same dataset, on the same times); an ammeter's is its `sense`
@@ -523,14 +545,20 @@ simf-core is unchanged by it.
   the test harness, has no viewports).
 - **The Serial monitor** (`run/serial.rs`, `app/serial_pane.rs`): the chips' output is
   read from the run's events with `simf_avr::usart_sent` (and the RX lamp's times with
-  `usart_received`), the readers of the very texts the USART writes (kept beside the
-  code that writes them). `Terminal` keeps, by part, each byte sent and its time, the
-  last byte received, and what was typed (for Echo); `lines` splits a part's bytes after
+  `usart_received`), and an ESP32-C3's with `simf_esp32c3::serial_event` (who, which
+  line, sent or received, the byte), the readers of the very texts the chips write
+  (kept beside the code that writes them). `Terminal` keeps, by part and line (an
+  ATmega's one `USART0`; a C3's `USB Serial/JTAG`, `UART0`, `UART1`, as `chip_lines`
+  lists them for the component's `mcu_model`), each byte sent and its time, the last
+  byte received, and what was typed (for Echo); `lines` splits a part's bytes after
   each `\n` (with Echo, also at the first byte after a typed line, so that an answer
   shows below what was typed), a line timed by its first byte, and `merged` sorts the
   shown parts' lines by that time (stably: at one time, in the order of the parts).
   The panes are the parts whose component `has_mcu` (an `[[mcu]]`, or one in a subcomponent); their
-  settings (`MonitorSettings`, keys `serial.*`) are `Part::settings`, as a scope's are.
+  settings (`MonitorSettings`, keys `serial.*`; a C3's per line, `serial.uart0.*`, with
+  `serial.shown` for the pane) are `Part::settings`, as a scope's are. A C3's pane
+  shows the tab chosen, else the first line that sent, else its `[serial]`'s `channel`;
+  only that channel is typed into, at its `baud` until the pane's is set.
   A part whose component has `[serial]` gets, in the live netlist only, a
   `uart("" baud=…)` source at its own baud behind the table's resistance to its pin
   (`add_usb_lines`, its lines mapped back to the part for errors), unless the table says
@@ -541,8 +569,11 @@ simf-core is unchanged by it.
   monitor at its end.
 - **Rebuild on save** (`app/rebuild.rs`): the window compares the modification times
   of the schematic's `file = true` parameters' files (and of the sketch files beside
-  source code) once a second; no file-watching crate. A change restarts a live run, or
-  compiles the source on a thread of its own with the CLI's `Compiler`.
+  source code; for a Cargo project's folder, `cargo_files`: its manifests, toolchain
+  and config files, its top `*.x` and every `.rs` under `src/`) once a second; no
+  file-watching crate. A change restarts a live run, or builds the firmware on a
+  thread of its own: source code with the CLI's `Compiler` (made only when a sketch is
+  built), a Cargo project with `simf_mcu::cargo`.
 - **What Play runs** (`app/live_mode.rs`, `play`): the schematic's netlist as it is
   when its command is a `.tran`; otherwise `generate_with_command` writes
   `DEFAULT_TRANSIENT` (`simf-schematic`) in place of the command line, for that run
@@ -550,7 +581,8 @@ simf-core is unchanged by it.
   for… is the same with `.tran 0 <time>`, as a batch.
 - **The start page** (`app/start_page.rs`, `examples.rs`, `recent.rs`): shown in place
   of the sheet when the window opens with no file. The examples are compiled in
-  (`include_str!` of `examples/schematics`, with the sketch), written to a folder the
+  (`include_str!` of `examples/schematics`, with the sketch or the Cargo project, its
+  `target` folder left out), written to a folder the
   user picks (a changed file of the same name is never written over) and opened from
   there; their pictures are the canvas's own drawing (`draw_picture`) without texts.
   The recent files (8) are a TOML list in the user's settings folder, written at
@@ -1754,7 +1786,15 @@ ATmega328P ([The chip](#the-chip)).
   ground, the pull-up through its resistor to the supply, an input through 1 TΩ. The
   resistances, and the inputs' thresholds, are a function of the domain's supply
   (`Electrical`), sampled at every solution as for the 74HC parts; a pin's change takes
-  the values in effect when it is made.
+  the values in effect when it is made. A pad with an output stage of four strengths
+  and both pulls (`Drive::Pad`, the ESP32-C3's, Phase 10d1) is one Thevenin source of
+  whatever is on: the output through its strength's resistance (`Electrical::strengths`)
+  and each pull through its resistor (`pull_up`, `pull_down`), so a pull left on while
+  the pin drives loads it as on the chip. A pad may add a strong pull-up
+  (`Drive::Pad::strong_pull_up`, one of `Electrical::strong_pull_ups`: the C3's USB
+  pull-up, Phase 10d2), a third resistor in the same source. The ATmega328P keeps its
+  `Low`, `High` and `Input` drives, and fills the new fields with its one output
+  resistance (and infinite strong pull-ups).
 - **Inputs** are watches, whose crossings are located to a quarter of the clock
   period. A crossing at time t is the input's change from the first tick at or after
   t (a time within 1e-12 of a tick, relatively, is that tick). A comparison
@@ -1843,8 +1883,9 @@ ATmega328P ([The chip](#the-chip)).
 A netlist places a microcontroller through a component file, whose `[[mcu]]` part names
 a model (`PartKind::Mcu`): the shipped `library/components/atmega328p.toml` has one,
 with its pins in DIP order and its parameters (users' guide:
-[Microcontrollers](microcontrollers.md)). `simf-netlist` knows the models
-(`crates/simf-netlist/src/mcu.rs`; `atmega328p` is the only one).
+[Microcontrollers](microcontrollers.md)), as has `esp32c3.toml`. `simf-netlist` knows
+the models (`crates/simf-netlist/src/mcu.rs`: `atmega328p` and `esp32c3`; the C3's
+differences are in [The ESP32-C3 in a netlist](#the-esp32-c3-in-a-netlist)).
 
 - **Expansion.** The model's pins are the ATmega328P's I/O pins by port name (`pc6` …
   `pc5`, in `PINOUT`'s order) and `vcc`, `avcc` and `gnd`; each connects to the node
@@ -1896,8 +1937,9 @@ with its pins in DIP order and its parameters (users' guide:
 ### Compiling the firmware
 
 `simf_mcu::arduino` compiles source code with arduino-cli, which the user installs with
-the core of the board (SimF ships no compiler); nothing in it is AVR's, so the ESP32-C3
-will use it too.
+the core of the board (SimF ships no compiler); nothing in it is AVR's. Rust firmware,
+the ESP32-C3's, is built with cargo instead (see
+[Building Rust firmware](#building-rust-firmware)).
 
 - **Finding arduino-cli** (`Lookup`): the path given (`--arduino-cli`), then the
   variable `SIMF_ARDUINO_CLI`, then the folders of `PATH`, then the copy inside the
@@ -1948,6 +1990,488 @@ will use it too.
   that gives them. The tests named `arduino` compile with arduino-cli itself, and say they
   were skipped without it; `cargo xtask test-arduino` runs them in that image, where
   they must not be skipped.
+
+### Building Rust firmware
+
+`simf_mcu::cargo` builds a Rust project's firmware with the user's cargo (Phase 10c1b,
+for the ESP32-C3's esp-hal programs; in netlists and `simf build` since 10d2). It
+uses the same `Runner` seam as arduino-cli, with `run_in`, which runs a
+program in a folder without some variables.
+
+- **Finding cargo** (`find`): the path given (`--cargo`), then `SIMF_CARGO`, then the
+  folders of `PATH`, then `bin` in cargo's home (`CARGO_HOME`, else `~/.cargo`). A path
+  given that does not exist is an error, as is finding nothing. `CARGO` is not read:
+  a cargo running SimF sets it to its own toolchain's cargo, which would not read the
+  project's `rust-toolchain.toml`.
+- **The command**: `cargo build --release --message-format=json-render-diagnostics` in
+  the project's folder (rustup chooses the toolchain by the folder), without the
+  variables by which a cargo running SimF would choose the toolchain, compiler, flags,
+  target or target folder (`UNSET`: `cargo +1.88 test` sets `RUSTUP_TOOLCHAIN`, for
+  one). The programs are the `bin` targets of cargo's `compiler-artifact` messages,
+  with their ELF files. A failed build gives cargo's rendered errors as they are; one
+  whose stderr says "the `<target>` target may not be installed" is
+  `BuildError::MissingTarget`, whose message gives the `rustup target add` command.
+- **Tests** (`crates/simf-mcu/tests/cargo.rs`): finding, each error, the artifact
+  messages through a fake runner, and one real build of `tests/firmware/esp32c3/`,
+  skipped with a message when its target is not installed.
+
+### The RISC-V core
+
+`simf-riscv` is a RISC-V core with no chip in it (Phase 10a). The ESP32-C3 (Phase 10)
+gives it memory, its own CSRs and its interrupt controller through the `Bus` trait, and
+chooses the core's variable parts with a `Config`.
+
+- **Instructions**: RV32I, M, C, Zicsr and Zifencei from the RISC-V Unprivileged ISA,
+  and `mret` and `wfi` from the Privileged Architecture. A 16-bit instruction expands
+  to the operation of its 32-bit form; its HINTs run as the instruction they are
+  encoded as, which changes nothing. Anything else is an illegal instruction whose
+  mtval holds its bits (16 for a compressed one): the reserved encodings (all zeros,
+  `c.addi4spn` with 0, `c.lui` with 0, RV32's shift amounts of 32 and more), and the F,
+  D, A and RV64 encodings. FENCE and FENCE.I do nothing; FENCE.I is reported in the
+  step's class, so a chip that caches decoded instructions can drop them.
+- **Fetch**: 16 bits at a time at even addresses (bit 0 of the program counter is
+  dropped, as the ESP32-C3's fetch does: TRM v1.4 §1.4.2, mcause); a 32-bit
+  instruction takes a second fetch, which may fault on its own, with mtval the
+  address of the half that faulted.
+- **Traps**: exceptions and interrupts enter machine mode: mepc the instruction that
+  did not complete, mcause, mtval, MPIE from MIE, MIE cleared, MPP the mode it came
+  from. mtvec is direct or vectored (interrupt n to base + 4n, exceptions to the
+  base), or vectored only with a 256-byte-aligned base as the ESP32-C3's (Register
+  1.7). Where the C3's TRM calls mtval "not valid" (a breakpoint, an ecall, an
+  interrupt), SimF writes 0. `mret` returns to MPP's mode with MIE from MPIE, sets
+  MPIE and leaves MPP at user mode (machine mode when there is no user mode), as the
+  Privileged Architecture says. The C3's TRM says MRET "subsequently clears MPIE"
+  (§1.5.2); SimF keeps the standard behaviour.
+- **Interrupts** are the chip's: the bus presents one, with its cause number, after its
+  own enables, priorities and threshold. The core takes it when mstatus.MIE is set, or
+  always in user mode, and any pending interrupt ends a WFI, whether or not it is
+  taken.
+- **Modes**: machine, and user mode when configured: `ecall` from either, user mode
+  cannot reach machine CSRs or run `mret`, and mstatus.TW makes its `wfi` illegal.
+- **CSRs**: the ESP32-C3's set (TRM v1.4 §1.4): mvendorid, marchid, mimpid, mhartid,
+  mstatus (MIE, MPIE, MPP and TW only, MPP's high bit following its low bit so that it
+  holds user or machine), misa (I, M, C and U; writes ignored), mtvec, mscratch, mepc
+  (bit 0 zero), mcause (bit 31 and a 5-bit code), mtval, and the PMP's. There are no
+  mie, mip, counters or supervisor CSRs: the C3 has none, and reaching one is an
+  illegal instruction. A chip adds its own CSRs through the bus, which may refuse a
+  write; writing a CSR whose address marks it read-only is refused by the core, and
+  CSRRS and CSRRC with x0 do not write, so they may read one.
+- **The standard machine state** (`MachineCsrs::Standard`, Phase 10b): what the
+  Privileged Architecture requires of a machine-mode hart and the C3 lacks. mie and mip
+  (every bit reads zero: no standard interrupt is wired); mcycle and minstret with their
+  high halves, counting each step's cycles and each retired instruction (a trap counts
+  its cycles, not an instruction; a write to a counter is what the next instruction
+  sees, the writing one is not counted); mcountinhibit (CY and IR); the performance
+  counters 3–31 and their events, read-only zero; mcounteren (with user mode, read-only
+  zero: there are no unprivileged counters); and, with user mode, `mstatus.MPRV`, which
+  makes machine-mode loads and stores be checked as the mode in MPP, cleared by an
+  `mret` to user mode. As mie reads zero, a core so configured takes none of the bus's
+  interrupts, and they do not end a WFI. The C3's configuration leaves them out (`MachineCsrs::Esp32c3`, the default).
+- **PMP**: up to 16 entries (the C3 has 16) of 4-byte granularity, with TOR, NA4 and
+  NAPOT regions and the lock bit (a locked entry ignores writes until reset, and a
+  locked TOR entry locks the address below it too). The lowest-numbered entry that
+  matches any byte of an access decides it, and it must match every byte (each part of
+  a split misaligned access is an access of its own: see below); an empty TOR region
+  matches nothing. Machine mode is checked only against locked entries; user
+  mode with no match is denied when the core has PMP entries (with none, it is allowed
+  everything). A configuration written with the reserved R=0, W=1 is stored with R, W
+  and X cleared (the three are one WARL field, and this is a legal value; the C3's TRM is
+  silent).
+  The C3's TRM says its PMP has no priority and grants an access that "matches at
+  least one of enabled PMP entries" (§1.8), and calls overlapping regions "not
+  supported": the two agree whenever regions do not overlap.
+- **Misaligned loads and stores** raise address-misaligned exceptions, or, configured
+  so (`Misaligned::Split`), are made byte by byte, each byte checked by the PMP on its
+  own, which with 4-byte PMP granules is the same as checking each word-sized part
+  (Phase 10c1, open item O7 closed). The Privileged Architecture (§3.7.1) lets a
+  misaligned access be split and checked part by part, and the C3's errata
+  CPU-863 describes two transactions, each checked. A byte the PMP or the bus refuses is
+  an access fault with that byte's address in mtval, and the bytes of a store before it
+  stay written. The C3 does them in hardware: CPU-863 says a misaligned load across a
+  word "is split internally into two transactions", and its TRM's list of exception
+  causes has neither 4 nor 6. Its configuration uses `Misaligned::Split`. A misaligned access to a device reaches it as single bytes, where the
+  chip makes two word transactions (which matters for peripheral registers).
+- **Triggers** (`Config::triggers`; the C3 has 8, TRM v1.4 §1.7, read with the RISC-V
+  Debug Specification 0.13.2 where the TRM is unclear): tselect (a larger index is
+  clipped to the largest, as the TRM says), tdata1 as an mcontrol (type 2; match 0, the
+  exact byte address, or 1, a NAPOT region of 2^(t+1) bytes where t is the number of
+  trailing ones of tdata2, at most 2^31 (maskmax reads 31, Table 1.7-1); m, u, execute, store, load and hit; action 0 only), tdata2,
+  and tcontrol (MTE, MPTE). A trigger fires before the instruction or access it matches
+  as a breakpoint exception (cause 3), mepc the instruction and mtval 0 (the TRM: "not
+  valid"), and sets hit; an execute trigger looks at each 16-bit half of an instruction,
+  and a load or store trigger at every byte of the access, before any other check of
+  it. In machine mode a trigger fires only while tcontrol.MTE is set (the TRM: "disabled
+  globally" otherwise); in user mode its u bit is enough. A trap moves MTE to MPTE and
+  clears MTE; MRET moves MPTE back to MTE and leaves MPTE, as the Debug Specification
+  says (the TRM's "so this becomes 0" can be read either way: open item O8).
+- **Cycles**: each step reports its cycles from a `Timing` table: one per instruction,
+  plus penalties for taken branches, jumps, an instruction that reads the register the
+  instruction before it loaded, multiplications and divisions; a trap takes its own
+  cycles in place of the instruction's (1 by default). The C3's TRM gives no
+  instruction timing (only a 4-stage in-order pipeline, §1.1), so every penalty is 0 by
+  default. What firmware measures time with on the C3
+  (SYSTIMER, the timers) counts its own clock, not instructions. A step also reports
+  the instruction's class (load, store, branch, taken, jump, compressed), which the
+  C3's performance counters count.
+- **Programs**: `Elf` reads 32-bit little-endian RISC-V executables: the entry point,
+  the loadable segments (where the program sees them and where they are stored) and
+  the symbol table, whose absolute symbols are how a linker script names fixed
+  addresses such as the C3's ROM functions. It refuses a 64-bit, big-endian, non-RISC-V
+  or unlinked file, one built for floating point or RV32E, segments with more bytes in
+  the file than in memory, segments that overlap or run past the address space, and
+  tables that lie outside the file or are malformed, each with the reason; read from a
+  file, the error names it.
+- **Snapshots**: a copy of a `Hart` is a snapshot (its registers, CSRs, PMP and
+  triggers, under 500 bytes); memory is the chip's.
+
+### The ESP32-C3
+
+`simf-esp32c3` is the ESP32-C3 (Phases 10c1 and 10c2): the `simf-riscv` core configured
+as the C3's (`core_config`), the chip's memory map, the ROM functions programs call, the
+chip's own CSRs, the peripherals esp-hal's start and printing need, the interrupts, the
+timers, the watchdogs and the resets. esp-hal 1.2's programs
+boot on it and print. It is an `Mcu`, as
+the ATmega328P is; its pins are modeled (Phase 10d1), with their electrical values,
+EN, the supply and the brown-out detector, and it is placed in netlists (10d2).
+
+- **Memory** (TRM v1.4 §3.3, Tables 3.3-1 to 3.3-3): SRAM1's 384 KB at `0x3FC8_0000`
+  on the data bus and `0x4038_0000` on the instruction bus (the same memory, "in the
+  same order"); RTC FAST memory's 8 KB at `0x5000_0000` on both; the program's flash
+  image, read through DROM (`0x3C00_0000`, data) and IROM (`0x4200_0000`, code) at the
+  addresses the ELF gives it (the MMU's tables, which the TRM does not describe, are not
+  modelled); and the peripherals at `0x6000_0000`–`0x600D_0FFF`. SRAM0 is the
+  instruction cache, which the CPU cannot use. Code runs from SRAM1's instruction bus,
+  RTC memory and IROM. The instruction bus takes data only "in 4-byte aligned manner"
+  (§3.3.1): a store, or a load from the flash image, narrower or misaligned through it
+  stops the run with an error, as the TRM does not say what the chip then does. A
+  narrower load from SRAM1 through it is read, and warned of once (Phase 10c2): esp-hal
+  reads its interrupt tables in `.rwtext` a byte at a time, and its hardware tests run
+  that on the chip. Reading the ROM's data stops
+  the run too (SimF has none of the ROM). Any other address is an access fault.
+  Memory is held in 4 KB pages shared between copies, so a copy of the chip is a cheap
+  snapshot.
+- **Loading**: `Firmware` reads an ELF: each segment's bytes go to SRAM1, RTC memory or
+  the flash image; a segment in SRAM0, outside the memories or past a memory's end is
+  refused, as is an entry point outside the memory code runs from. The ELF's absolute
+  symbols at ROM addresses (esp-hal's linker scripts give about 1500) name the ROM's
+  functions; the app descriptor (magic `0xABCD5432`) is the first word of the lowest
+  DROM segment.
+- **Starting**: `Boot::Bootloader` starts as ESP-IDF's second-stage bootloader leaves
+  the chip for a program: at the entry, with the 16 PMP entries ESP-IDF v5.5.1 sets and
+  locks (`cpu_region_protect.c`): TOR regions giving the debug region RWX, DROM R, DRAM
+  RW, the ROM RX, IRAM RWX, IROM RX, RTC memory RWX and the peripherals RW, nothing
+  elsewhere. The rest is as the ROM and ESP-IDF's bootloader leave it: mstatus.MIE set,
+  the ROM's print flags `g_usb_print` and `g_uart_print` (`0x3FCD_FFD0`, `0x3FCD_FFD1`)
+  set, the CPU at 80 MHz from the PLL (SYSTEM_SYSCLK_CONF `0x000A_8401`), and
+  RTC_CNTL_STORE5, where esp-hal reads the APB clock, `0x4C4B_4C4B`. The watchdogs are
+  as ESP-IDF's bootloader code leaves them (`bootloader_config_wdt`,
+  `bootloader_super_wdt_auto_feed`): FLASHBOOT_MOD_EN cleared in the RTC watchdog and
+  TIMG0's, both locked again, the
+  super watchdog feeding itself. Its default configuration also arms the RTC watchdog
+  (Phase 10c2, Q1): WDTCONFIG0 `0xC007_EA00` (enabled, stage 0
+  a system reset, the others off) and stage 0's hold of 9 s of RC_SLOW (1 224 000
+  cycles, `612_000` shifted by eFuse's WDT_DELAY_SEL + 1), locked; a program that
+  neither feeds nor disables it is reset after 9.000 s, cause `0x10`.
+  SYSTEM_CPU_PER_CONF keeps its reset value. It needs the app descriptor, which the bootloader
+  checks. `Boot::Bare`
+  starts from reset with the program in memory, the CPU at 20 MHz ("the CPU clock is
+  sourced from XTAL_CLK with a divider of 2", §6.2.4.1) and no PMP entry.
+- **Time**: ticks of 480 MHz, a period of the PLL, so that 160, 80, 40 and 20 MHz are
+  whole numbers of ticks (3, 6, 12, 24). Each step advances time by its cycles at the
+  CPU's clock; a wait in WFI runs to the time asked for, rounded up to a cycle, or
+  until an interrupt the timers raise becomes due, or a reset. The scheduler's step
+  (`Mcu::cycle`) is a cycle at 160 MHz.
+- **ROM functions** (Phase 10, Q1): SimF ships nothing of Espressif's ROM. At the
+  address of one of the functions SimF has (`memset`, `memcpy`, `memmove`, `memcmp`,
+  `__divdi3`, `__moddi3`, `__muldi3`, `__udivdi3`, `__umoddi3`, `ets_delay_us`,
+  `ets_get_cpu_frequency`, `ets_update_cpu_frequency`, and for esp-hal's start and
+  esp-println `rtc_get_reset_reason` (the last reset's cause, TRM Table 6.1-1: 1,
+  power-on, at first), `software_reset` and `software_reset_cpu` (a software system or
+  CPU reset, through RTC_CNTL's OPTIONS0),
+  `uart_tx_one_char` (a byte to UART0's FIFO), `uart_tx_flush`,
+  `ets_get_printf_channel` (0), `rom_i2c_readReg` and `rom_i2c_writeReg` (the analog
+  blocks' internal I2C registers, stored by block, host and register, read back as
+  written, 0 at first, and with no effect: the TRM does not document them), at the
+  addresses of esp-rom-sys
+  0.1.5's linker scripts, which a test compares) the chip runs it in Rust in one step
+  and returns to `ra`. Its loads and stores are checked by the PMP in the caller's
+  mode; a fault stops the run naming the function and the address. They reach SRAM1
+  and the flash image through the instruction bus too (an assumption: the ROM's code
+  would use word accesses there). As no ROM code runs, the triggers do not see a ROM
+  function's accesses (a stack-guard watchpoint misses an overflow by `memset`), and
+  the PMP's execute permission for the ROM is not checked. A jump to any other
+  ROM address stops the run naming the function the ELF's symbols give it. The times
+  are assumptions (the TRM gives no timing): 8 cycles for the call, plus 2 a word
+  copied or compared, 1 a word set, 12 for `__muldi3` and 72 for a division.
+  `ets_delay_us(n)` takes n times the rate `ets_update_cpu_frequency` last set (80
+  after the bootloader, 20 from reset) CPU cycles, as the ROM's loop counts them: n µs
+  while the rate is the CPU's clock, and at least one cycle. A 64-bit division by zero or that overflows gives RV32M's results extended
+  to 64 bits (C leaves them undefined). `memcpy` reads all of its source before it
+  writes, so an overlap copies as `memmove` does.
+- **The chip's CSRs** (TRM v1.4 §1.4, Registers 1.12–1.17), added through the bus.
+  The performance counter: mpcer (0x7E0) selects events, mpcmr (0x7E1) enables it
+  (COUNT_EN) and chooses whether it halts or wraps at its maximum (COUNT_SAT), mpccr
+  (0x7E2) is the count; mpcmr resets to 3, the others to 0. It adds at most 1 a cycle,
+  however many of the selected events happen in it: CYCLE (not while waiting in WFI)
+  and IDLE (only then) count every cycle; INST, LOAD, STORE, JMP_UNCOND, BRANCH,
+  BRANCH_TAKEN and INST_COMP count an instruction once; a trap counts only as cycles.
+  The hazard events never count: the C3's timing has no hazard penalties. A ROM
+  function counts as one instruction with its cycles. The instruction that writes one of
+  the three does not count, so the next one sees what it wrote (the TRM is silent). The
+  CPU GPIO registers: cpu_gpio_oen (0x803) and cpu_gpio_out (0x805) keep their 8 bits,
+  cpu_gpio_in (0x804) reads the GPIO matrix's input signals 28–35 (10d1), and writing
+  it is an illegal
+  instruction, as the TRM's note on read-only CSRs says.
+- **Peripherals** (`src/peripherals/`, Phase 10c1b): what esp-hal's `init` and
+  esp-println need, each register's reset value and fields from TRM v1.4. A load reads
+  a register without side effects except RNG_DATA's; a store merges its bytes into the
+  word and the peripheral acts on the result. `Options` gives what a board would:
+  whether a USB host is connected (`usb`, true by default), the MAC address in eFuse,
+  the random generator's seed.
+  - **UART0 and UART1** (`uart.rs`, `0x6000_0000` and `0x6001_0000`, ch. 26, 10e1):
+    the 128-byte FIFOs, the transmitter and the receiver as event-driven state
+    machines on the chip's ticks. A bit is CLKDIV + FRAG/16 cycles of SCLK, SCLK the
+    source (APB, RC_FAST, XTAL) divided by SCLK_DIV_NUM + 1 + A/B; both fractions are
+    spread evenly over the frame (half-bit h starts at ⌊h·D/32⌋ SCLK cycles, D =
+    16·CLKDIV + FRAG), and each frame keeps the settings it started with. A byte
+    written to an idle transmitter starts its frame at the store's tick; frames follow
+    back to back; after the last come TX_DONE, the break (TXD_BRK) and the TX_IDLE_NUM
+    gap. The receiver follows its input line (the `Line` trait: the GPIO matrix's
+    IN_SEL, or GPIO20 through the IO MUX for UART0): a falling edge starts a frame,
+    each bit is read at its middle, and the stop bit's sample stores the byte or
+    raises the errors; the timeout comes RX_TOUT_THRHD bits after the stop bit. Each
+    byte sent is an event at its start bit and goes to `take_serial(Serial::Uart0|1)`;
+    each byte received is an event at its stop bit's sample. STATUS, FSM_STATUS and
+    the FIFO counts are computed. `Timers::advance` stops at each UART event that
+    changes a pad; the chip pushes the change at that tick (`Esp32c3::advance`), or at
+    the end of an instruction that also wrote a pin register. `uart_tx_one_char` waits
+    for room in the FIFO, `uart_tx_flush` until all is sent. The `Bootloader` start
+    leaves UART0 at 115 200 baud from the 80 MHz APB, as ESP-IDF's bootloader does.
+  - **USB-Serial-JTAG** (`0x6004_3000`, ch. 30): EP1's 64-byte buffer is sent when
+    WR_DONE is written or at its 64th byte, when a host is connected: each byte an
+    event ("USB Serial/JTAG sent …") and in `take_serial(Serial::UsbSerialJtag)`; the
+    buffer is free again at once (the host reads at once). INT_RAW's SOF bit is set
+    while connected and sets again a USB frame (1 ms, USB 2.0 full speed: the TRM
+    gives no rate) after INT_CLR clears it; esp-println picks this port when it sees
+    SOF, and UART0 otherwise.
+  - **Clocks** (SYSTEM, ch. 6): SYSCLK_CONF and CPU_PER_CONF choose the CPU's clock
+    (Table 6.2-2): XTAL / (PRE_DIV + 1), the PLL's 480 MHz / 6 or / 3, RC_FAST /
+    (PRE_DIV + 1). A write takes effect after the instruction. RC_FAST's 17.5 MHz is not
+    a whole number of ticks: the nearest is used, with a warning; a reserved choice
+    keeps the clock and warns.
+  - **SYSTIMER** (ch. 10): two 52-bit counters at 16 MHz, counting XTAL / 3 then / 2 in
+    turn (the TRM does not say which comes first: 3); UNIT_OP's UPDATE latches the
+    value and sets VALUE_VALID at once (UPDATE is bit 30 and VALID bit 29, as the
+    esp32c3 PAC's SVD gives them: the TRM's register figure reads either way); LOAD
+    sets a counter; CONF's work-enable bits stop and start them; a core or system reset
+    starts them from 0. The three alarms (§10.4.2–10.4.4), sources 37–39: target mode
+    fires when the count reaches the target, or at once if the target is behind it by
+    less than 2⁵¹ − 1; period mode fires every period from its start (COMPx_LOAD,
+    TARGETx_WORK_EN set, or a change of mode or unit; a period of 0 never fires). Each
+    sets its raw bit, held until INT_CLR.
+  - **TIMG0/1**: the RTC calibration unit (§11.2.5, RTCCALICFG): one-shot and periodic
+    measurements of RC_SLOW (136 kHz) or RC_FAST / 256 against XTAL, ready after the
+    nominal time of the cycles asked for, with the timeout; a 32 kHz crystal is never
+    present, so a measurement of it only times out. **T0** (§11.2), sources 32 and
+    34: 54 bits up or down at XTAL or APB / DIVIDER (0 as 65536, 1 as 2), latched by
+    T0UPDATE, reloaded by T0LOAD; the alarm fires when the count reaches it or at once
+    if it is already passed (Tables 11.2-1/2), only while EN is set, then clears
+    ALARM_EN and, with AUTORELOAD, reloads. **The MWDT** (below).
+  - **RTC_CNTL**: OPTIONS0's software resets (SW_SYS_RST, cause `0x03`, a core reset;
+    SW_PROCPU_RST, `0x0C`, a CPU reset), RESET_STATE (the last reset's cause), the RTC
+    interrupts (bit 3 is the RTC watchdog's, source 27), the STORE registers, the RTC
+    watchdog's and the super watchdog's registers, each with its write key (the super
+    watchdog's key guarding SWD_CONF is an assumption: the TRM speaks only of
+    feeding).
+  - **Watchdogs** (ch. 12): four stages each, counted in the watchdog's clock after
+    its prescaler; a stage ends when its count reaches its hold and takes its action
+    (an off stage too ends, with no effect); after stage 3 comes stage 0; a feed, or
+    EN set, starts stage 0 from 0. Every register, the feed too, takes a write only
+    with the key `0x50D8_3AA1`. **TIMG0/1's MWDT**: APB or XTAL (gated by REGCLK's
+    WDT_CLK_IS_ACTIVE) / PRESCALE (0 as 65536); EN at once, the rest when a write sets
+    CONF_UPDATE_EN; actions 1 interrupt (sources 33, 35), 2 CPU reset (`0x0B`,
+    `0x11`), 3 core reset (`0x07`, `0x08`). **The RWDT**: RC_SLOW at its nominal
+    136 kHz; writes take effect at once; stage 0's hold shifted by WDT_DELAY_SEL + 1;
+    actions 1 interrupt (source 27), 2 CPU reset (`0x0D`), 3 core reset (`0x09`), 4
+    system reset (`0x10`); its feed is bit 31. **The super watchdog** is not run (the
+    TRM gives no exact timeout): a program that clears its auto feed without disabling
+    it is warned. Assumptions where the TRM is silent: a hold of 0 counts as 1, a hold
+    set at or below the count made is not reached until a feed, the prescaler keeps
+    its count across stages and feeds; the reset signal's length is not modeled.
+  - **eFuse** (ch. 4): the read registers, read only: blank except the MAC (`Options`)
+    and the wafer version, v0.4.
+  - **The interrupt matrix** (ch. 8): each of the 62 sources is routed by its map
+    register to one of CPU interrupts 1–31 (0 disconnects it), several sharing one by
+    OR; INTR_STATUS shows the sources' levels. SimF drives RTC_CNTL (27), the timer
+    groups (32–35), SYSTIMER (37–39) and SYSTEM's FROM_CPU_INTR0–3 (50–53, held by the
+    program). **The CPU's interrupt controller** (§1.5): enable, level or edge (an edge
+    latched until CLEAR), priority 1–15 and the threshold; the core takes the
+    deliverable interrupt of highest priority, then lowest number, 4 CPU cycles after it
+    became deliverable (Q3; §1.5.3.1's "up to 5 instructions"), through mtvec's vector.
+    **SYSCON's RNG_DATA**: a seeded, deterministic sequence
+    (splitmix64), part of a snapshot. **ASSIST_DEBUG**'s DEBUG_MODE reads 0 (no
+    debugger).
+  - **Every other register** is stored and reads back what was written, with one
+    warning per register naming its module ("the program read Low-Power Management
+    (RTC_CNTL) at 0x60008858, which SimF does not model (it reads what was last
+    written, 0 at first)"). esp-hal's `init` leaves about 40 of these (power and clock
+    gating, the flash's SPI, cache): they change nothing a program can see in SimF.
+- **Resets** (§6.1, Phase 10c2 Q2): a watchdog's action or the program's software
+  reset restarts the chip at its level. A **CPU reset** keeps the peripherals as they
+  are; a **core reset** rebuilds every digital peripheral but RTC_CNTL (its watchdog
+  and stores go on); a **system reset** rebuilds RTC_CNTL too. At every level the RAM
+  keeps what it held, the core starts at the entry, the program's segments are loaded
+  again and, after `Boot::Bootloader`, the state the ROM and the bootloader leave is
+  applied again (the RWDT armed for 9 s again), taking no time. The cause goes
+  into RESET_STATE and `rtc_get_reset_reason`, and each reset is an event ("reset: MWDT0
+  CPU reset (cause 0x0b)"). Of watchdog resets on one tick, the strongest is carried
+  out. A reset, as an interrupt, is taken between instructions: a ROM function (one
+  step, such as a long `ets_delay_us`) runs to its end first. Running ahead (`next_wake`)
+  stops at a reset, so a chip run ahead gives what a chip run in step gives.
+- **An interrupt before the program's trap vector** (10c2 review R1, the user's
+  answer (b)): after `Boot::Bootloader`, an interrupt the core takes while mtvec still
+  holds its reset value (base 0, MODE 1) stops the run with
+  `Esp32c3Error::InterruptWithoutVector`, naming the CPU interrupt, the instruction it
+  came at and its sources (those routed to it that are high, else all routed to it).
+  On a board the ROM's and the bootloader's trap vector would take it until the
+  program sets its own; SimF runs neither, and the core would go to address 4·n, fault
+  there and then at address 0 again and again. It comes after a CPU reset, which keeps the
+  interrupt matrix and SYSTEM's FROM_CPU registers: the restart sets mstatus.MIE as
+  the bootloader leaves it, and a source enabled before the reset interrupts before
+  the program's first instruction. The rule holds at the first start too (a program
+  that enables a source before it sets mtvec), for the same reason. `Boot::Bare` has
+  no ROM to stand in for: there mstatus.MIE is 0 after every reset, and an interrupt
+  with mtvec at its reset value goes to address 4·n, as the core's reset state says.
+- **Pins** (`peripherals/gpio.rs`, `io_mux.rs`, Phase 10d1; TRM v1.4 chapter 5): the
+  GPIO registers, the IO MUX and the GPIO matrix. Each pad resets as Table 5.12-1 says,
+  whose per-pin values contradict the IO MUX registers' uniform reset value 0x0B00
+  (the table wins); a core or system reset rebuilds them, a CPU reset keeps them.
+  - *What a pad drives* (`Gpio::drive`): with IO MUX function 1 (or a function 0 the
+    table names GPIOn), the matrix's FUNCn_OUT_SEL: 128 gives OUT and ENABLE, 28–35
+    the CPU's dedicated GPIO CSRs, with both inversions; PAD_DRIVER makes it open
+    drain. Function 0 on GPIO21 is U0TXD, idle high. GPIO18/19 are USB pads while
+    USB_SERIAL_JTAG_CONF0's USB_PAD_ENABLE is set, and CONF0's pull bits pull them
+    either way (Table 5.12-1's note). Other functions
+    and peripheral signals drive nothing yet, with a warning naming them. FUN_DRV's
+    codes give the strength index by pin: on GPIO2–5, 18 and 19 codes 1 and 2 are
+    20 and 10 mA, elsewhere 10 and 20 mA (Table 5.12-1's note).
+  - *When*: a store changes a pad at its end (an assumption; the TRM gives no figure),
+    and `Mcu::run` stops there. GPIO_IN reads at the load's start; with SYNC1/SYNC2
+    set, the level latched a tick before the last one or two APB_CLK edges they name;
+    with FILTER_EN, only levels held more than 2 APB_CLK cycles (the TRM does not name
+    the clock). A pad reads only with FUN_IE set.
+  - *Interrupts*: an edge type sets STATUS when the input GPIO_IN sees changes; a level
+    type sets it while its level holds, so W1TC does not clear it then (an assumption:
+    the TRM is silent). PCPU_INT (STATUS with INT_ENA's bit 13) drives the matrix's
+    source 16. The edges are timer events, so a pin wakes the core from WFI 4 cycles
+    after its edge, and `next_step` names that time from the inputs given ahead.
+  - *Strapping* (§7.1, Table 7.2-1): the first step after a chip reset (the first of
+    all, and each after EN's or a chip-level brown-out's) latches
+    GPIO2, GPIO8 and GPIO9 into GPIO_STRAPPING (bits 0, 2 and 3; the register lists
+    none for GPIO3, which the boot mode reads too) and keeps them across core and
+    system resets. After `Boot::Bootloader`, GPIO9 low selects a download mode (joint
+    with GPIO8 high; SPI download with GPIO8 and GPIO3 low and GPIO2 high) or the
+    invalid combination, or the one pattern the table does not list (0011): the
+    chip then waits, with an event and a warning, since SimF does not model the ROM's
+    loaders, until EN or a brown-out resets it (`next_step` is that reset, or `None`
+    when none is given ahead). `Boot::Bare`,
+    which has no ROM before the program, latches the pins and runs.
+  - *Inputs*: the 22 pads, in order. A pad the circuit gives no level reads what it
+    drives itself after the reset (`set_reset_levels`): its output, else high with
+    only a pull-up on (its own, or GPIO19's USB pull-up), else low; so a chip alone, or a GPIO9 no part pulls down, boots
+    the program.
+- **Power** (`peripherals/power.rs`, `chip.rs`, Phase 10d2): two more inputs, EN
+  (pin 22, `EN`, thresholds 0.75 and 0.25 of the supply, no pull) and VDD
+  (`VDD_INPUT`, a level input at 2.7 V); `Mcu::pins` is 23 and `inputs` 24. `Power`
+  keeps each as a `Line` of timed changes, pruned at each step's start while running
+  and, while held, no later than `checked`, from which EN's reset is looked for at
+  the release. The
+  chip starts held (`held: Some(Reset::CHIP)`), and while held `step` does nothing:
+  it is released at the first tick both are high, where `restart` runs the reset
+  (none at tick 0, so a chip powered from the start keeps its loaded state). EN low
+  for tRST (24,000 ticks, 50 µs; `Line::low_for`, a low from before every change
+  counting from 0) and VDD falling while RTC_CNTL_BROWN_OUT_REG enables a reset
+  (`RtcCntl::brown_out_reset`: ENA with ANA_RST_EN, or RST_ENA with RST_SEL, a chip
+  reset 0x01; RST_ENA alone, the system reset 0x0F) hold it again (`hold`): the event,
+  the pads at their reset drives. `checked` is the end of the window already looked
+  at, so a pulse inside a long step is found; a reset due inside a step acts at its
+  end, so up to a ROM delay late (`ets_delay_us` is one step). A chip reset (`Level::Chip`, above
+  System) reloads SRAM and RTC memory from the firmware and latches the straps again.
+  `next_step` while held is the release, or the next reset by EN or VDD when the chip
+  would latch a download mode there; while it waits in a download mode, the next power event. A
+  low VDD with no reset set reads in BROWN_OUT_DET and gives one warning.
+- **Electrical values** (`electrical.rs`): `pads(vdd)`, `en(vdd)` and
+  `wiring(name, &Nodes)` (domain 0 the GPIOs, domain 1 EN; the inputs `Pin(0..=22)`
+  and `Level` on VDD), from the datasheet v2.5 (see the
+  [component's sources](microcontrollers.md#the-esp32-c3)). The USB pads'
+  pull-up is a strong pull-up (`Drive::Pad::strong_pull_up`, PULLUP_VALUE choosing
+  2.2 or 1.1 kΩ) while DP_PULLUP or DM_PULLUP is set, whatever USB_PAD_ENABLE says.
+- **LEDC** (`ledc.rs`, `0x6001_9000`, ch. 32, 10e2): each timer is a `Run` (its
+  start tick, first count, divider, resolution, clock and overflows so far), whose
+  counts come from the start by arithmetic: count k at ⌊k·(256A+B)/256⌋ clock cycles.
+  A timer that does not count has no `Run`. A channel plans its next edge (rise at
+  HPOINT, fall at HPOINT + the duty, with the dither's extra count) from its timer's
+  `Run` at each overflow, so a PWM costs three events a period (the overflow and its
+  two edges), not one a count; the overflow is where PARA_UP latches, a fade steps,
+  the overflow counter counts and the interrupt is raised. An output change is pushed
+  at its tick (`show_at`), as with the UARTs.
+- **The ADC** (`adc.rs`, `0x6004_0000`, ch. 34, 10e2): a one-shot conversion is one
+  event at its end, 25 SAR clock cycles on. Its input is the pad's voltage there
+  (`Inputs`): 0 V or a closure standalone (`Esp32c3::set_analog_source`), or the
+  circuit's (`sample_from_circuit`, as netlists do). In a circuit the chip asks for
+  the sample: `Mcu::sample_needed` gives the done tick, `run` and `next_step` stop
+  there, and the system answers with `set_sample`, the five pads' voltages against
+  GND (`wiring`'s `analog` nodes), before the DONE event can fire. The calibration
+  switches come from the analog register the ROM's `rom_i2c_writeReg` stored.
+- **The I2C master** (`i2c.rs`, `0x6001_3000`, ch. 28, 10e3): a state machine of
+  steps at ticks (`Step`: START, a bit's SDA, SCL's release, the look at SCL, the
+  sample, the fall, STOP), each planned from the last in I2C_SCLK cycles. Where it
+  must know the bus, it reads its input lines (`Gpio::signal_line`, signals 53 and 54)
+  at the step's tick: SCL after a release (still low: `WaitHigh`, whose next event is
+  the line's next change or a timeout), SDA at a sample. In a circuit the chip runs
+  ahead of the inputs and is sent back to a snapshot when one comes earlier
+  (`earliest_input`), as for the UART's receiver. Its outputs are levels, released as
+  1; the pads' PAD_DRIVER makes them open drain.
+- **SPI2** (`spi2.rs`, `0x6002_4000`, ch. 27, 10e3): SPI_USR plans the whole transfer
+  at once from the registers then, as a queue of ticks and actions (CS, a clock edge,
+  a MOSI bit, a MISO sample, the end); `fire` runs those due and reads MISO
+  (`signal_line(64)`) at each sample. A store to MISC that changes CS or the idle
+  clock plans a refresh at its own tick.
+- **Light sleep** (10e4): STATE0's SLEEP_EN is a `Notice::Sleep` from `rtc.rs`;
+  `Timers::start_sleep` rejects it (a source of SLEEP_REJECT_ENA asserted) or stops
+  the crystal's and the PLL's clocks: `Systimer::stop_clock`, `Timg::stop` (T0 and the
+  watchdog as with REGCLK's clocks off) and `Ledc::stop` hold the counts, and each
+  UART's receiver counts its line's rising edges instead (`Uart::sleep`). While
+  `Timers::asleep`, `Esp32c3::step` runs nothing and `Peripherals::next_wake` is the
+  next event, since no interrupt wakes the core. After each event `Timers::fire`
+  looks at the wake-up sources (`asserted`: the alarm's MAIN_TIMER bit,
+  `Gpio::wake_pads`, `Uart::wakes`); `wake` starts the clocks again from that tick,
+  losing the cycles in between. The RTC timer is `slow_edges(now)` less the cycles
+  at the last chip reset (`RtcCntl::power_up`; `keep_timer` carries it across a system
+  reset).
+
+### The ESP32-C3 in a netlist
+
+The shipped `esp32c3.toml` has an `[[mcu]]` of the model `esp32c3` (`Model::Esp32c3`):
+pins `gpio0` … `gpio21`, `en`, `vdd`, `gnd`; parameters `firmware` and `bin` (text),
+`usb` (a number, 1 or 0, else an error at the instance) and `mac` (text, parsed into
+`Options`).
+
+- **The firmware** is an ELF file (`Firmware::read`, with the app descriptor checked),
+  or a folder with a `Cargo.toml`, which `Firmwares` builds once per project with
+  `cargo::Settings` (`ParseOptions::cargo`, the CLI's `--cargo`) and whose `bin` it
+  runs: the project's one program when `bin` is not given, else an error naming its
+  programs; a `bin` it does not have, a folder without `Cargo.toml`, and `bin` with an
+  ELF are errors at the line that names them. Each build adds a note. The element
+  (`McuSpec::Esp32c3`) holds the program behind an `Arc` (`Esp32c3Firmware`, with its
+  path, `bin` and ELF), the `Options`, and its nodes.
+- **The build** makes it `Esp32c3::with_options(program, Boot::Bootloader, options)`
+  with `electrical::wiring`, in the same `McuSystem` as any ATmega328P of the netlist.
+- **Tests**: `crates/simf-netlist/tests/esp32c3.rs` (a Cargo project's blinky, an ELF
+  with `usb` and `mac`, each error at its line, the ATmega328P and the C3 talking both
+  ways, two chips with EN, the reset state at `.op`, `.dc` and `.ac`, power-up at
+  2.7 V under `uic`); `crates/simf-cli/tests/esp32c3.rs` (`simf build` of a netlist and
+  of a project).
 
 ## AC analysis
 

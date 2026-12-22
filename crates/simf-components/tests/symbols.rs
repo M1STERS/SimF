@@ -357,3 +357,103 @@ fn every_shipped_symbol_and_component_reads() {
     assert!(shipped_symbol("RESISTOR").is_some());
     assert!(shipped_symbol("no_such").is_none());
 }
+
+/// A component with two live buttons and a knob that is not live, for the control
+/// areas of its symbol.
+fn buttons(controls: &str) -> Result<ComponentDef, String> {
+    let text = format!(
+        r#"format = 1
+
+[component]
+name = "board"
+pins = ["a", "b"]
+
+[parameters]
+boot = {{ default = 0, min = 0, max = 1, live = true, control = "press" }}
+rst = {{ default = 0, min = 0, max = 1, live = true, control = "press" }}
+gain = {{ default = 1 }}
+
+[[switch]]
+name = "s1"
+between = ["a", "b"]
+closed = "boot"
+ron = 1
+roff = 1e9
+
+[symbol]
+pins = [{{ name = "a", at = [0, 0] }}, {{ name = "b", at = [0, 4] }}]
+{controls}
+"#
+    );
+    ComponentDef::parse(&text, "board.toml").map_err(|e| e.to_string())
+}
+
+#[test]
+fn a_symbol_gives_each_live_parameter_its_own_area() {
+    let def = buttons(
+        "controls = [\n  { parameter = \"boot\", from = [1, 1], to = [3, 2] },\n  { parameter = \"RST\", from = [3, 3.5], to = [1, 2.5] },\n]",
+    )
+    .unwrap();
+    let symbol = def.symbol.unwrap();
+    let areas: Vec<(&str, [f32; 2], [f32; 2])> = symbol
+        .controls
+        .iter()
+        .map(|c| (c.parameter.as_str(), c.from, c.to))
+        .collect();
+    // The parameter keeps the component's spelling; the corners as written.
+    assert_eq!(
+        areas,
+        [
+            ("boot", [1.0, 1.0], [3.0, 2.0]),
+            ("rst", [3.0, 3.5], [1.0, 2.5]),
+        ]
+    );
+    // Without `controls`, none.
+    assert!(buttons("").unwrap().symbol.unwrap().controls.is_empty());
+}
+
+#[test]
+fn control_areas_name_live_parameters_once_and_have_room() {
+    let cases = [
+        (
+            "controls = [{ parameter = \"nope\", from = [1, 1], to = [2, 2] }]",
+            "`nope` is not a parameter of the component",
+            21,
+        ),
+        (
+            "controls = [{ parameter = \"gain\", from = [1, 1], to = [2, 2] }]",
+            "the parameter `gain` is not live: only a live parameter (`live = true`) is worked during a run",
+            21,
+        ),
+        (
+            "controls = [\n  { parameter = \"boot\", from = [1, 1], to = [2, 2] },\n  { parameter = \"Boot\", from = [3, 3], to = [4, 4] },\n]",
+            "the parameter `Boot` has two areas in [symbol]",
+            23,
+        ),
+        (
+            "controls = [{ parameter = \"boot\", from = [1, 1], to = [1, 2] }]",
+            "a control's area needs a width and a height",
+            21,
+        ),
+        // Once one live parameter has an area, each has one: the part is worked only on
+        // its areas, so one without could not be worked at all.
+        (
+            "controls = [{ parameter = \"boot\", from = [1, 1], to = [2, 2] }]",
+            "the live parameter `rst` has no area in [symbol]'s `controls`: give each live \
+             parameter an area, or none",
+            21,
+        ),
+    ];
+    for (controls, message, line) in cases {
+        let error = buttons(controls).unwrap_err();
+        assert!(error.contains(message), "{controls}: {error}");
+        assert!(error.contains(&format!("line {line}:")), "{error}");
+    }
+    // An element's symbol file has no live parameters: no areas.
+    let text = "format = 1\n\n[symbol]\npins = [{ name = \"p\", at = [0, 0] }, { name = \"n\", at = [0, 4] }]\ncontrols = [{ parameter = \"x\", from = [1, 1], to = [2, 2] }]\n";
+    let error = SymbolDef::parse(text, "wire.toml").unwrap_err().to_string();
+    assert!(
+        error.contains("only a component's symbol has control areas"),
+        "{error}"
+    );
+}

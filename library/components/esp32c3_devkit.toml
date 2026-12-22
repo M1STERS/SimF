@@ -1,0 +1,203 @@
+# ESP32-C3 DevKit: an ESP32-C3 board laid out as Espressif's ESP32-C3-DevKitM-1, its
+# header pins named as on the board, powered as from USB, with its RST and BOOT buttons.
+#
+# Espressif's ESP32-C3-DevKitM-1 user guide (esp-dev-kits, "latest", read 2026-12-21:
+# the header block J1/J3) and its schematic SCH_ESP32-C3-DEVKITM-1_V1_20200915A (Rev
+# V1.0, sheet 2), see datasheets.md.
+#
+# Inside: the `esp32c3` component, wired as on the board:
+#
+# - IO0–IO10 are GPIO0–GPIO10, IO18 and IO19 are GPIO18 and GPIO19 (the USB pads, only
+#   on the headers: the board's USB connector goes to the USB-to-UART bridge), TX is
+#   GPIO21 (U0TXD) and RX is GPIO20 (U0RXD); GPIO11–GPIO17 (the module's flash) are not
+#   on the headers. The chip runs with `usb=0`: no USB host on its USB-Serial-JTAG, so
+#   esp-println prints to UART0, which the bridge carries to the PC.
+# - RST is the chip's EN: R5, 10 kΩ to 3V3, and C6, 1 µF to GND; the RST button (SW2)
+#   shorts it to GND. The chip starts once EN rises through 0.75·3.3 V, 13.9 ms after
+#   power-up.
+# - The BOOT button (SW1) shorts GPIO9 to GND; GPIO9 has no pull-up on the board, the
+#   pad's own holds it high. Held while the chip starts (power-up, or RST released), the
+#   chip enters its download mode and the program does not run.
+# - GPIO8 has R20, 10 kΩ to 3V3 (it is a strapping pin).
+# - An ideal 5 V source between 5V and GND stands for USB (the Schottky diode D1 after
+#   the connector is left out), and an ideal 3.3 V source between 3V3 and GND for the
+#   regulator U2 (SGM2212-3.3).
+#
+# - The power LED (D5, red, on 5 V) and the addressable RGB LED on GPIO8 (D6,
+#   SK68XXMINI-HS) are lamps on the symbol (`[[lamp]]`), drawn by the window and not
+#   simulated: the power lamp is lit while 5V is above 4 V; the RGB lamp shows the
+#   colour the SK68XX data on IO8 sets, decoded from the voltage (the SK6812MINI's
+#   timing, see the window's run/lamp.rs; esp-hal drives it with the RMT, which the
+#   chip's model does not have, so with esp-hal's driver it stays dark).
+# - The serial line (`[serial]`): the window's Serial monitor types into UART0's RX
+#   (GPIO20) as the bridge does, through 100 Ω: the bridge (CP2102N, datasheet Rev.
+#   1.5, Table 3.7) drives its TXD high to at least VIO − 0.7 V at 7 mA and low to at
+#   most 0.6 V at 13.5 mA: 100 Ω on the high side, the weaker (44 Ω on the low), and
+#   the line idles high (the board's 0 Ω link to GPIO20 is a wire; see datasheets.md).
+#
+# Not modeled: the bridge chip itself and its auto-program transistors on EN and GPIO9
+# (they stay off while the PC leaves DTR and RTS alone), the 5 V and 3.3 V capacitors,
+# the regulator's limits, and the module's antenna and radio.
+#
+# The symbol is a plain labeled box, J1's pins on the left and J3's on the right (each
+# GND of the headers is the one GND pin), not the board's picture. In a live run, RST
+# and BOOT are pressed by clicking them on the symbol.
+#
+#   XDevKit1 v3v3 io2 io3 rst io0 io1 io10 v5 0 tx rx io9 io8 io7 io6 io5 io4 io18 io19
+#   + esp32c3_devkit firmware="blink"
+
+format = 1
+
+[component]
+name = "esp32c3_devkit"
+description = "ESP32-C3 DevKit board: an ESP32-C3 running its program, header pins IO0–IO10, IO18–IO19, TX and RX, RST and BOOT buttons, powered with 5 V as from USB"
+title = "ESP32-C3 DevKit"
+category = "Boards and chips"
+prefix = "DevKit"
+pins = ["v3v3", "io2", "io3", "rst", "io0", "io1", "io10", "v5", "gnd", "tx", "rx", "io9", "io8", "io7", "io6", "io5", "io4", "io18", "io19"]
+nodes = ["io11", "io12", "io13", "io14", "io15", "io16", "io17"]
+
+[parameters]
+firmware = { type = "text", file = true, description = "The program, relative to the file of the X line: an ELF file, or a Cargo project's folder, which SimF builds with cargo" }
+bin = { type = "text", default = "", description = "The Cargo project's program (its bin target) to run; may be left out when it has one" }
+mac = { type = "text", default = "02:00:00:00:00:01", description = "The MAC address in eFuse, six bytes in hexadecimal" }
+supply = { default = 5, unit = "V", min = 0, description = "The voltage on 5V, from USB (the power LED's; the chip's 3.3 V stays: the regulator is ideal)" }
+boot = { default = 0, min = 0, max = 1, live = true, control = "press", description = "Whether the BOOT button (GPIO9 to GND) is pressed (1) or not (0)" }
+rst = { default = 0, min = 0, max = 1, live = true, control = "press", description = "Whether the RST button (EN to GND) is pressed (1) or not (0)" }
+
+[[voltage_source]]
+name = "usb"
+between = ["v5", "gnd"]
+value = "supply"
+
+[[voltage_source]]
+name = "regulator"
+between = ["v3v3", "gnd"]
+value = 3.3
+
+[[resistor]]
+name = "en_pullup"
+between = ["rst", "v3v3"]
+value = "10k"
+
+[[capacitor]]
+name = "en_cap"
+between = ["rst", "gnd"]
+value = "1u"
+
+[[resistor]]
+name = "io8_pullup"
+between = ["io8", "v3v3"]
+value = "10k"
+
+# The buttons' contacts, as the push button's (100 mΩ closed).
+[[switch]]
+name = "rst_button"
+between = ["rst", "gnd"]
+closed = "rst"
+ron = "100m"
+roff = "1T"
+
+[[switch]]
+name = "boot_button"
+between = ["io9", "gnd"]
+closed = "boot"
+ron = "100m"
+roff = "1T"
+
+[[subcomponent]]
+name = "c3"
+component = "esp32c3"
+connect = { gpio0 = "io0", gpio1 = "io1", gpio2 = "io2", gpio3 = "io3", gpio4 = "io4", gpio5 = "io5", gpio6 = "io6", gpio7 = "io7", gpio8 = "io8", gpio9 = "io9", gpio10 = "io10", gpio11 = "io11", gpio12 = "io12", gpio13 = "io13", gpio14 = "io14", gpio15 = "io15", gpio16 = "io16", gpio17 = "io17", gpio18 = "io18", gpio19 = "io19", gpio20 = "rx", gpio21 = "tx", en = "rst", vdd = "v3v3", gnd = "gnd" }
+parameters = { firmware = "firmware", bin = "bin", mac = "mac", usb = "0" }
+
+# The USB-to-UART bridge's line into RX, for a schematic editor's Serial monitor (the
+# simulation ignores it): in a live run, SimF's window types into it through 100 Ω at
+# 115200 Bd.
+[serial]
+pin = "rx"
+r = "100"
+channel = "UART0"
+baud = 115200
+
+[symbol]
+pin_labels = true
+pins = [
+  { name = "v3v3", at = [0, 0], label = "3V3" },
+  { name = "io2", at = [0, 1], label = "IO2" },
+  { name = "io3", at = [0, 2], label = "IO3" },
+  { name = "rst", at = [0, 3], label = "RST" },
+  { name = "io0", at = [0, 4], label = "IO0" },
+  { name = "io1", at = [0, 5], label = "IO1" },
+  { name = "io10", at = [0, 6], label = "IO10" },
+  { name = "v5", at = [0, 7], label = "5V" },
+  { name = "gnd", at = [0, 8], label = "GND" },
+  { name = "tx", at = [12, 0], label = "TX" },
+  { name = "rx", at = [12, 1], label = "RX" },
+  { name = "io9", at = [12, 2], label = "IO9" },
+  { name = "io8", at = [12, 3], label = "IO8" },
+  { name = "io7", at = [12, 4], label = "IO7" },
+  { name = "io6", at = [12, 5], label = "IO6" },
+  { name = "io5", at = [12, 6], label = "IO5" },
+  { name = "io4", at = [12, 7], label = "IO4" },
+  { name = "io18", at = [12, 8], label = "IO18" },
+  { name = "io19", at = [12, 9], label = "IO19" },
+]
+lines = [
+  [[1, -1], [11, -1], [11, 12], [1, 12], [1, -1]],
+  [[0, 0], [1, 0]],
+  [[0, 1], [1, 1]],
+  [[0, 2], [1, 2]],
+  [[0, 3], [1, 3]],
+  [[0, 4], [1, 4]],
+  [[0, 5], [1, 5]],
+  [[0, 6], [1, 6]],
+  [[0, 7], [1, 7]],
+  [[0, 8], [1, 8]],
+  [[12, 0], [11, 0]],
+  [[12, 1], [11, 1]],
+  [[12, 2], [11, 2]],
+  [[12, 3], [11, 3]],
+  [[12, 4], [11, 4]],
+  [[12, 5], [11, 5]],
+  [[12, 6], [11, 6]],
+  [[12, 7], [11, 7]],
+  [[12, 8], [11, 8]],
+  [[12, 9], [11, 9]],
+  # The RST and BOOT buttons.
+  [[3, 10], [5.4, 10], [5.4, 11.4], [3, 11.4], [3, 10]],
+  [[6.6, 10], [9, 10], [9, 11.4], [6.6, 11.4], [6.6, 10]],
+]
+texts = [
+  { at = [6, 4.2], text = "ESP32-C3 DevKit", size = 0.8 },
+  { at = [6, 5.3], text = "USB to UART0", size = 0.5 },
+  { at = [4.2, 10.7], text = "RST", size = 0.5 },
+  { at = [7.8, 10.7], text = "BOOT", size = 0.5 },
+]
+controls = [
+  { parameter = "rst", from = [3, 10], to = [5.4, 11.4] },
+  { parameter = "boot", from = [6.6, 10], to = [9, 11.4] },
+]
+name = { at = [1, -2.6] }
+value = { at = [1, -1.6] }
+
+# The board's LEDs, as lamps on the symbol (for the window; the simulation ignores
+# them): the power LED (D5, red, on 5 V through 5.1 kΩ) lit while 5V is up, and the RGB
+# LED (D6) showing the colour its data on GPIO8 sets. The SK68XX's data is read at half
+# of 3.3 V. Without the RMT peripheral (not modeled), esp-hal's driver for it sends
+# nothing: only a program that drives GPIO8 itself lights it.
+[[lamp]]
+name = "power"
+at = [4.2, 2]
+label = "PWR"
+between = ["v5", "gnd"]
+above = 4
+color = "#e8231e"
+
+[[lamp]]
+name = "rgb"
+at = [7.2, 2]
+label = "RGB"
+between = ["io8", "gnd"]
+above = 1.65
+decode = "sk68xx"

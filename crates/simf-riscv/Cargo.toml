@@ -1,0 +1,20 @@
+[package]
+name = "simf-riscv"
+description = "SimF's RISC-V core: RV32IMC with Zicsr and Zifencei, machine and user modes, PMP and traps, behind a memory-bus trait; and an ELF32 reader"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true
+
+[features]
+# `simf_riscv::asm`, an instruction encoder for tests (simf-riscv's and a chip's).
+asm = []
+
+[dev-dependencies]
+simf-riscv = { path = ".", features = ["asm"] }

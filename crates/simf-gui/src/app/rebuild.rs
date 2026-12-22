@@ -10,6 +10,7 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant, SystemTime};
 
 use simf_netlist::arduino::{Compiler, Settings, is_source};
+use simf_netlist::cargo;
 use simf_schematic::{Catalog, ItemId, PartKind, Schematic};
 
 use super::SimfApp;
@@ -83,9 +84,13 @@ pub fn firmware_files(schematic: &Schematic, catalog: &Catalog, folder: &Path) -
     found
 }
 
-/// The files whose changes change what `path` builds: a sketch folder's sketch files;
-/// a source file and the sketch files beside it; any other file itself.
+/// The files whose changes change what `path` builds: a Cargo project's (see
+/// [`cargo_files`]); a sketch folder's sketch files; a source file and the sketch files
+/// beside it; any other file itself.
 fn watched(path: &Path) -> Vec<PathBuf> {
+    if is_cargo(path) {
+        return cargo_files(path);
+    }
     let folder = if path.is_dir() {
         Some(path)
     } else if is_source(path) {
@@ -113,6 +118,77 @@ fn watched(path: &Path) -> Vec<PathBuf> {
     }
     files.sort();
     files
+}
+
+/// The files of a Cargo project at its top that change its build: its manifest, lock,
+/// build script, cargo configuration and toolchain file.
+const CARGO_FILES: [&str; 7] = [
+    "Cargo.toml",
+    "Cargo.lock",
+    "build.rs",
+    ".cargo/config.toml",
+    ".cargo/config",
+    "rust-toolchain.toml",
+    "rust-toolchain",
+];
+
+/// Whether `path` is a Cargo project: a folder with a `Cargo.toml`, which cargo builds.
+pub fn is_cargo(path: &Path) -> bool {
+    path.is_dir() && path.join("Cargo.toml").is_file()
+}
+
+/// The files of the Cargo project `folder` whose changes change its build: those of
+/// [`CARGO_FILES`] it has, its linker scripts (`*.x`) at its top, and every `.rs` file
+/// under `src/`, sorted.
+fn cargo_files(folder: &Path) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = CARGO_FILES
+        .iter()
+        .map(|f| folder.join(f))
+        .filter(|p| p.is_file())
+        .collect();
+    files.extend(
+        std::fs::read_dir(folder)
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .filter(|p| p.is_file() && p.extension().is_some_and(|e| e == "x")),
+    );
+    let mut folders = vec![folder.join("src")];
+    while let Some(dir) = folders.pop() {
+        for entry in std::fs::read_dir(&dir)
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+        {
+            let path = entry.path();
+            if path.is_dir() {
+                folders.push(path);
+            } else if path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("rs"))
+            {
+                files.push(path);
+            }
+        }
+    }
+    files.sort();
+    files
+}
+
+/// The parts of `firmware`, each once, for a sentence: `U1`, `U1 and U2`, `U1, U2 and U3`.
+fn names(firmware: &[Firmware]) -> String {
+    let mut names: Vec<&str> = Vec::new();
+    for f in firmware {
+        if !names.contains(&f.name.as_str()) {
+            names.push(&f.name);
+        }
+    }
+    match names.as_slice() {
+        [] => String::new(),
+        [one] => one.to_string(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
 }
 
 /// The modification times seen so far.
@@ -190,31 +266,67 @@ impl SimfApp {
         }
         let sources: Vec<Firmware> = firmware
             .into_iter()
-            .filter(|f| is_source(&f.path) && f.files.iter().any(|p| changed.contains(p)))
+            .filter(|f| {
+                (is_source(&f.path) || is_cargo(&f.path))
+                    && f.files.iter().any(|p| changed.contains(p))
+            })
             .collect();
         if sources.is_empty() {
             self.status = Some(format!("{name} changed: the next run loads it"));
             return;
         }
+        let status = if sources.iter().all(|f| is_cargo(&f.path)) {
+            format!(
+                "{name} changed: building {}'s firmware with cargo…",
+                names(&sources)
+            )
+        } else {
+            format!("{name} changed: building…")
+        };
         let (send, receive) = channel();
         std::thread::spawn(move || {
-            let compiler = match Compiler::new(&Settings::default()) {
-                Ok(c) => c,
-                Err(e) => {
-                    let _ = send.send(Report::Failed {
-                        part: sources[0].part,
-                        message: e.to_string(),
-                    });
-                    return;
-                }
-            };
+            // arduino-cli only when a sketch is built: a Rust project needs none.
+            let mut compiler = None;
             for f in sources {
-                let report = match compiler.compile(&f.path, &f.board) {
-                    Ok(build) => Report::Built(format!("{}: built, {}", f.name, build.summary())),
-                    Err(e) => Report::Failed {
-                        part: f.part,
-                        message: format!("part `{}`: {e}", f.name),
-                    },
+                let report = if is_cargo(&f.path) {
+                    match cargo::Settings::default()
+                        .builder()
+                        .and_then(|b| b.build(&f.path))
+                    {
+                        Ok(programs) => Report::Built(format!(
+                            "{}: built with cargo, {} program{}",
+                            f.name,
+                            programs.len(),
+                            if programs.len() == 1 { "" } else { "s" }
+                        )),
+                        Err(e) => Report::Failed {
+                            part: f.part,
+                            message: format!("part `{}`: {e}", f.name),
+                        },
+                    }
+                } else {
+                    if compiler.is_none() {
+                        match Compiler::new(&Settings::default()) {
+                            Ok(c) => compiler = Some(c),
+                            Err(e) => {
+                                let _ = send.send(Report::Failed {
+                                    part: f.part,
+                                    message: e.to_string(),
+                                });
+                                return;
+                            }
+                        }
+                    }
+                    let compiler = compiler.as_ref().expect("made");
+                    match compiler.compile(&f.path, &f.board) {
+                        Ok(build) => {
+                            Report::Built(format!("{}: built, {}", f.name, build.summary()))
+                        }
+                        Err(e) => Report::Failed {
+                            part: f.part,
+                            message: format!("part `{}`: {e}", f.name),
+                        },
+                    }
                 };
                 if send.send(report).is_err() {
                     return;
@@ -225,7 +337,27 @@ impl SimfApp {
         // The last build's errors go: this build lists its own.
         self.problems.clear();
         self.problems_revision = None;
-        self.status = Some(format!("{name} changed: building…"));
+        self.status = Some(status);
+    }
+
+    /// What the status line says while Play builds the schematic's Cargo projects
+    /// (cargo runs before the live run starts, and its first build of a project downloads
+    /// and compiles every crate it uses), if it has any.
+    pub(super) fn cargo_status(&self) -> Option<String> {
+        let folder = self.document.folder();
+        let projects: Vec<Firmware> =
+            firmware_files(self.document.schematic(), &self.catalog, &folder)
+                .into_iter()
+                .filter(|f| is_cargo(&f.path))
+                .collect();
+        if projects.is_empty() {
+            return None;
+        }
+        let mut status = format!("Building {}'s firmware with cargo…", names(&projects));
+        if projects.iter().any(|f| !f.path.join("target").is_dir()) {
+            status.push_str(" (the first build downloads its crates once: it may take minutes)");
+        }
+        Some(status)
     }
 
     /// Takes the background build's reports; looks at the files when they are due.
@@ -312,5 +444,55 @@ mod tests {
         assert_eq!(watched(&sketch), expected);
         assert_eq!(watched(&sketch.join("blink.ino")), expected);
         assert_eq!(watched(&dir.join("fw.hex")), [dir.join("fw.hex")]);
+    }
+
+    #[test]
+    fn a_cargo_project_is_watched_as_its_manifests_and_its_sources() {
+        let dir = std::env::temp_dir().join(format!("simf-watched-cargo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for f in [
+            "Cargo.toml",
+            "Cargo.lock",
+            "build.rs",
+            "rust-toolchain.toml",
+            "memory.x",
+            "README.md",
+            ".cargo/config.toml",
+            ".cargo/notes.txt",
+            "src/main.rs",
+            "src/bin/echo.rs",
+            "src/net/mod.rs",
+            "src/notes.txt",
+            "target/release/build/out.rs",
+            "examples/demo.rs",
+        ] {
+            let path = dir.join(f);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "").unwrap();
+        }
+        let mut expected: Vec<PathBuf> = [
+            ".cargo/config.toml",
+            "Cargo.lock",
+            "Cargo.toml",
+            "build.rs",
+            "memory.x",
+            "rust-toolchain.toml",
+            "src/bin/echo.rs",
+            "src/main.rs",
+            "src/net/mod.rs",
+        ]
+        .iter()
+        .map(|f| dir.join(f))
+        .collect();
+        expected.sort();
+        assert_eq!(watched(&dir), expected);
+        // The old name of the toolchain file counts too.
+        std::fs::write(dir.join("rust-toolchain"), "").unwrap();
+        assert!(watched(&dir).contains(&dir.join("rust-toolchain")));
+        // And the old name of cargo's config file.
+        std::fs::write(dir.join(".cargo/config"), "").unwrap();
+        assert!(watched(&dir).contains(&dir.join(".cargo/config")));
+        assert!(is_cargo(&dir));
+        assert!(!is_cargo(&dir.join("src")));
     }
 }

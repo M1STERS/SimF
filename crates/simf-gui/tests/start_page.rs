@@ -84,6 +84,7 @@ fn every_example_opens_as_a_copy_whose_netlist_is_the_command_line_s() {
             "divider_pot.simf",
             "uno_pot_led.simf",
             "pot_led.simf",
+            "c3_devkit_blink.simf",
             "symbols.simf"
         ]
     );
@@ -128,6 +129,51 @@ fn every_example_opens_as_a_copy_whose_netlist_is_the_command_line_s() {
             .iter()
             .any(|(name, _)| *name == "pot_led/pot_led.ino")
     );
+    // The ESP32-C3's brings its whole Cargo project: what cargo reads to build it the
+    // same way (the lock, the target, the toolchain), its program, and the .gitignore
+    // that leaves the build out; never the build itself.
+    let c3 = EXAMPLES
+        .iter()
+        .position(|e| e.file() == "c3_devkit_blink.simf")
+        .unwrap();
+    let mut shipped: Vec<&str> = EXAMPLES[c3].files[1..].iter().map(|(n, _)| *n).collect();
+    shipped.sort();
+    assert_eq!(
+        shipped,
+        [
+            "c3_blink/.cargo/config.toml",
+            "c3_blink/.gitignore",
+            "c3_blink/Cargo.lock",
+            "c3_blink/Cargo.toml",
+            "c3_blink/rust-toolchain.toml",
+            "c3_blink/src/main.rs",
+        ]
+    );
+    // Those are all the repository's project holds, its build left out.
+    fn files(dir: &Path, under: &str, out: &mut Vec<String>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
+            let name = format!("{under}/{}", entry.file_name().to_string_lossy());
+            if entry.file_type().unwrap().is_dir() {
+                if name != "c3_blink/target" {
+                    files(&entry.path(), &name, out);
+                }
+            } else {
+                out.push(name);
+            }
+        }
+    }
+    let mut there = Vec::new();
+    files(
+        &repository().join("examples/schematics/c3_blink"),
+        "c3_blink",
+        &mut there,
+    );
+    there.sort();
+    assert_eq!(there, shipped);
+    let schematic = EXAMPLES[c3].schematic();
+    let board = schematic.part_named("XDevKit1").unwrap();
+    assert_eq!(board.parameters["firmware"], "c3_blink");
 }
 
 #[test]

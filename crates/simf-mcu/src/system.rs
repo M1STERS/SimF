@@ -505,6 +505,37 @@ impl<M: Mcu> McuSystem<M> {
             Drive::Low => (0.0, 1.0 / e.rlow),
             Drive::Input { pull_up: true } => (1.0, 1.0 / e.pull_up),
             Drive::Input { pull_up: false } => (0.0, FLOATING),
+            Drive::Pad {
+                out,
+                strength,
+                pull_up,
+                pull_down,
+                strong_pull_up,
+            } => {
+                // Each part on is a conductance to the supply (level 1) or to ground
+                // (level 0): together one source, at their weighted level.
+                let (rhigh, rlow) = e.strengths[usize::from(strength)];
+                let strong =
+                    strong_pull_up.map_or(f64::INFINITY, |k| e.strong_pull_ups[usize::from(k)]);
+                let parts = [
+                    (out == Some(true), 1.0, rhigh),
+                    (out == Some(false), 0.0, rlow),
+                    (pull_up, 1.0, e.pull_up),
+                    (pull_down, 0.0, e.pull_down),
+                    (strong_pull_up.is_some(), 1.0, strong),
+                ];
+                let (g, weighted) = parts
+                    .iter()
+                    .filter(|p| p.0)
+                    .fold((0.0, 0.0), |(g, w), &(_, level, r)| {
+                        (g + 1.0 / r, w + level / r)
+                    });
+                if g == 0.0 {
+                    (0.0, FLOATING)
+                } else {
+                    (weighted / g, g)
+                }
+            }
         };
         Segment {
             start,
@@ -855,7 +886,18 @@ impl<M: Mcu> McuSystem<M> {
                 |a: f64, b: f64| (a - b).abs() > RESAMPLE_TOLERANCE * a.abs().max(b.abs());
             changed |= differs(now.rhigh, domain.now.rhigh)
                 || differs(now.rlow, domain.now.rlow)
-                || differs(now.pull_up, domain.now.pull_up);
+                || differs(now.pull_up, domain.now.pull_up)
+                || differs(now.pull_down, domain.now.pull_down)
+                || now
+                    .strong_pull_ups
+                    .iter()
+                    .zip(&domain.now.strong_pull_ups)
+                    .any(|(&a, &b)| differs(a, b))
+                || now
+                    .strengths
+                    .iter()
+                    .zip(&domain.now.strengths)
+                    .any(|(a, b)| differs(a.0, b.0) || differs(a.1, b.1));
             domain.now = now;
             domain.volts = values[domain.supply];
         }

@@ -24,9 +24,10 @@
 //! - **At a DC solution** the processor is held in reset; a transient starts it at time
 //!   0.
 //! - **Firmware from source code** is compiled with arduino-cli, found on the user's
-//!   machine ([`arduino`]).
+//!   machine ([`arduino`]), or from a Rust project with cargo ([`cargo`]).
 
 pub mod arduino;
+pub mod cargo;
 mod mcu;
 mod system;
 mod wiring;

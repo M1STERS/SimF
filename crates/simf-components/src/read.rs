@@ -18,8 +18,8 @@ use toml::Spanned;
 use crate::ComponentError;
 use crate::def::{
     BoolExpr, ComponentDef, Control, DigitalKind, GENERATOR_SHAPES, Generator, Glow, Instrument,
-    InstrumentKind, LogicKeys, LogicTable, Meter, MeterMode, Origin, Parameter, ParameterKind,
-    Part, PartKind, Polarity, Rule, SerialLine, State, SubcomponentLines, Text,
+    InstrumentKind, Lamp, LampShows, LogicKeys, LogicTable, Meter, MeterMode, Origin, Parameter,
+    ParameterKind, Part, PartKind, Polarity, Rule, SerialLine, State, SubcomponentLines, Text,
     check_generator_value,
 };
 use crate::symbol::RawSymbol;
@@ -302,6 +302,8 @@ struct RawFile {
     glow: Option<Spanned<RawGlow>>,
     serial: Option<Spanned<RawSerial>>,
     instrument: Option<Spanned<RawInstrument>>,
+    #[serde(default)]
+    lamp: Vec<Spanned<RawLamp>>,
 }
 
 /// The `[instrument]` table.
@@ -320,6 +322,20 @@ struct RawInstrument {
     display: Spanned<[Spanned<[f64; 2]>; 2]>,
 }
 
+/// A `[[lamp]]` table.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawLamp {
+    name: Spanned<String>,
+    at: Spanned<[f64; 2]>,
+    #[serde(default)]
+    label: String,
+    between: Spanned<Vec<String>>,
+    above: Spanned<toml::Value>,
+    color: Option<Spanned<String>>,
+    decode: Option<Spanned<String>>,
+}
+
 /// The `[serial]` table.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -328,6 +344,8 @@ struct RawSerial {
     r: Spanned<String>,
     #[serde(default)]
     only_if_free: bool,
+    channel: Option<Spanned<String>>,
+    baud: Option<Spanned<i64>>,
 }
 
 /// The `[glow]` table.
@@ -712,6 +730,9 @@ impl Reader<'_> {
             .map(|symbol| self.symbol(symbol, Some(&def.pins)))
             .transpose()?;
         self.parameters(&raw.parameters, &mut def)?;
+        if let Some(symbol) = &raw.symbol {
+            self.symbol_controls(symbol, &mut def)?;
+        }
         def.glow = raw
             .glow
             .as_ref()
@@ -722,6 +743,7 @@ impl Reader<'_> {
             .as_ref()
             .map(|serial| self.serial(serial, &def))
             .transpose()?;
+        def.lamps = self.lamps(&raw.lamp, &def)?;
         self.states(&raw.state, &mut def)?;
         def.logic = raw
             .logic
@@ -886,6 +908,7 @@ impl Reader<'_> {
             symbol: None,
             glow: None,
             serial: None,
+            lamps: Vec::new(),
             instrument: None,
             file: self.file.to_string(),
             origin: Origin::Text,
@@ -1201,19 +1224,12 @@ impl Reader<'_> {
             },
         };
         let text = raw.color.get_ref();
-        let color = text
-            .strip_prefix('#')
-            .filter(|hex| hex.len() == 6 && hex.chars().all(|c| c.is_ascii_hexdigit()))
-            .map(|hex| {
-                let byte = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).expect("checked");
-                [byte(0), byte(2), byte(4)]
-            })
-            .ok_or_else(|| {
-                self.at(
-                    &raw.color,
-                    format!("[glow]: `color` is written \"#rrggbb\" (hexadecimal), not \"{text}\""),
-                )
-            })?;
+        let color = hex_color(text).ok_or_else(|| {
+            self.at(
+                &raw.color,
+                format!("[glow]: `color` is written \"#rrggbb\" (hexadecimal), not \"{text}\""),
+            )
+        })?;
         Ok(Glow { pin, full, color })
     }
 
@@ -1566,6 +1582,89 @@ impl Reader<'_> {
         Ok(Meter { mode, window })
     }
 
+    /// The `[[lamp]]` tables, read once the pins and the symbol are.
+    fn lamps(
+        &self,
+        raws: &[Spanned<RawLamp>],
+        def: &ComponentDef,
+    ) -> Result<Vec<Lamp>, ComponentError> {
+        let mut lamps: Vec<Lamp> = Vec::new();
+        for item in raws {
+            let raw = item.get_ref();
+            let name = self.name(&raw.name)?;
+            let fail = |message: String| self.at(item, format!("[[lamp]] `{name}`: {message}"));
+            if lamps.iter().any(|l| l.name.eq_ignore_ascii_case(&name)) {
+                return Err(self.at(item, format!("[[lamp]] `{name}` appears twice")));
+            }
+            if def.symbol.is_none() {
+                return Err(fail(
+                    "a lamp is drawn on the component's [symbol], which it has not".into(),
+                ));
+            }
+            let pin = |given: &str| {
+                def.pins
+                    .iter()
+                    .find(|p| p.eq_ignore_ascii_case(given))
+                    .cloned()
+                    .ok_or_else(|| fail(format!("the component has no pin `{given}`")))
+            };
+            let [a, b] = raw.between.get_ref().as_slice() else {
+                return Err(fail(
+                    "`between` names two pins, such as [\"v5\", \"gnd\"]".into(),
+                ));
+            };
+            let between = [pin(a)?, pin(b)?];
+            if between[0] == between[1] {
+                return Err(fail("`between` names two different pins".into()));
+            }
+            let above = match raw.above.get_ref() {
+                toml::Value::Integer(v) => Some(*v as f64),
+                toml::Value::Float(v) => Some(*v),
+                toml::Value::String(s) => simf_expr::parse_value(s.trim()),
+                _ => None,
+            };
+            let above = above.filter(|v| v.is_finite()).ok_or_else(|| {
+                let written = match raw.above.get_ref() {
+                    toml::Value::String(s) => format!("\"{s}\""),
+                    other => other.to_string(),
+                };
+                fail(format!(
+                    "`above` is a voltage, such as 4 or \"2.5\", not {written}"
+                ))
+            })?;
+            let shows = match (&raw.color, &raw.decode) {
+                (Some(color), None) => {
+                    let text = color.get_ref();
+                    LampShows::Level(hex_color(text).ok_or_else(|| {
+                        fail(format!(
+                            "`color` is written \"#rrggbb\" (hexadecimal), not \"{text}\""
+                        ))
+                    })?)
+                }
+                (None, Some(decode)) => match decode.get_ref().as_str() {
+                    "sk68xx" => LampShows::Sk68xx,
+                    other => return Err(fail(format!("`decode` is \"sk68xx\", not \"{other}\""))),
+                },
+                _ => {
+                    return Err(fail(
+                        "give `color` (lit in one colour) or `decode` (the colour an LED's data sets)"
+                            .into(),
+                    ));
+                }
+            };
+            let at = self.point(&raw.at)?;
+            lamps.push(Lamp {
+                name,
+                at,
+                label: raw.label.trim().to_string(),
+                between,
+                above,
+                shows,
+            });
+        }
+        Ok(lamps)
+    }
+
     /// The `[serial]` table, read once the pins are.
     fn serial(
         &self,
@@ -1585,17 +1684,44 @@ impl Reader<'_> {
             })?
             .clone();
         let r = raw.r.get_ref().trim();
-        match simf_expr::parse_value(r) {
-            Some(value) if value > 0.0 => Ok(SerialLine {
-                pin,
-                r: r.to_string(),
-                only_if_free: raw.only_if_free,
-            }),
-            _ => Err(self.at(
+        if !simf_expr::parse_value(r).is_some_and(|value| value > 0.0) {
+            return Err(self.at(
                 &raw.r,
                 format!("[serial]: `r` is a resistance above 0 such as \"1k\", not \"{r}\""),
-            )),
+            ));
         }
+        let channel = match &raw.channel {
+            None => "USART0".to_string(),
+            Some(c) if !c.get_ref().trim().is_empty() => c.get_ref().trim().to_string(),
+            Some(c) => {
+                return Err(self.at(
+                    c,
+                    "[serial]: `channel` names the chip's serial line, such as \"UART0\"",
+                ));
+            }
+        };
+        let baud = match &raw.baud {
+            None => 9600,
+            Some(b) => u32::try_from(*b.get_ref())
+                .ok()
+                .filter(|&b| b > 0)
+                .ok_or_else(|| {
+                    self.at(
+                        b,
+                        format!(
+                            "[serial]: `baud` is a whole number above 0 such as 115200, not {}",
+                            b.get_ref()
+                        ),
+                    )
+                })?,
+        };
+        Ok(SerialLine {
+            pin,
+            r: r.to_string(),
+            only_if_free: raw.only_if_free,
+            channel,
+            baud,
+        })
     }
 
     /// A parameter's or state's name, which must not be one formulas reserve.
@@ -2757,4 +2883,14 @@ fn not_a_node(def: &ComponentDef, name: &str) -> String {
             def.nodes.join(", ")
         )
     }
+}
+
+/// A colour written "#rrggbb" (hexadecimal): red, green, blue; `None` otherwise.
+fn hex_color(text: &str) -> Option<[u8; 3]> {
+    text.strip_prefix('#')
+        .filter(|hex| hex.len() == 6 && hex.chars().all(|c| c.is_ascii_hexdigit()))
+        .map(|hex| {
+            let byte = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).expect("checked");
+            [byte(0), byte(2), byte(4)]
+        })
 }

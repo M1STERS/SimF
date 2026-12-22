@@ -7,7 +7,7 @@ The goal is a mixed-signal simulator that can also run real microcontroller firm
 components easy to create, use every CPU core and, optionally, the GPU. The models
 follow the published equations and SPICE3 practice.
 
-> **Status: early development.** Phases 1 to 8 are done: phase 1 brought linear DC
+> **Status: early development.** Phases 1 to 10 are done: phase 1 brought linear DC
 > analysis, and phase 2 transient analysis. Phase 3 added Newton-Raphson for nonlinear
 > devices; diodes, bipolar transistors, MOSFETs and switches; parameters, subcircuits
 > and included model files; and AC small-signal analysis. SimF solves DC operating
@@ -64,8 +64,13 @@ follow the published equations and SPICE3 practice.
 > a start page with the recent files and built-in examples, with a [beginner's
 > guide](docs/src/gui.md#start-here). Its exit check builds a supply, a resistor, an
 > LED, a voltmeter and the scope from the start page, presses Play, and finds the meter
-> at the LED's voltage solved by hand from its model. See the
-> [roadmap](docs/src/roadmap.md).
+> at the LED's voltage solved by hand from its model. Phase 10 added an ESP32-C3: a
+> RISC-V core and the chip around it, booting esp-hal programs built from a Cargo
+> project, with its timers, watchdogs, interrupts, pins in the circuit, UARTs, USB
+> Serial/JTAG, LED PWM, ADC1, I2C, SPI and light sleep, and the DevKit board in the
+> window. Its exit check runs 8 of esp-hal's own examples in circuits, built from
+> esp-hal's release tag, and plays the start page's ESP32-C3 example in the window. See
+> the [roadmap](docs/src/roadmap.md).
 
 ## What works today
 
@@ -293,8 +298,10 @@ SimF has three kinds of component models:
 | `crates/simf-core` | The engine: circuit model, MNA equations, solvers, analyses, ideal elements |
 | `crates/simf-devices` | Semiconductor models: SPICE3 diode, Gummel-Poon BJT, level-1 MOSFET, switches |
 | `crates/simf-digital` | The event-driven digital engine and its bridges to the analog circuit |
-| `crates/simf-mcu` | Microcontrollers in a circuit: the `Mcu` trait, pins and inputs, the scheduler that runs a program ahead of the solver; compiling firmware with arduino-cli |
+| `crates/simf-mcu` | Microcontrollers in a circuit: the `Mcu` trait, pins and inputs, the scheduler that runs a program ahead of the solver; compiling firmware with arduino-cli, building Rust firmware with cargo |
 | `crates/simf-avr` | The ATmega328P emulator: core, memories, I/O ports, the three timer/counters (Timer2 also asynchronous), USART0, SPI, TWI, the ADC, the analog comparator, the EEPROM, the watchdog, the sleep modes and PRR; the chip in a circuit (pins, fuses, reset, clock) |
+| `crates/simf-riscv` | A RISC-V core (RV32IMC, Zicsr, Zifencei, machine and user modes, PMP, triggers, traps) behind a memory-bus trait, and an ELF32 reader; the ESP32-C3 runs on it |
+| `crates/simf-esp32c3` | The ESP32-C3 emulator: the core as the C3's, the memory map and flash image, the ROM functions in Rust, the chip's own CSRs, the peripherals esp-hal's start and printing need (clocks, SYSTIMER, USB-Serial-JTAG output, eFuse, RNG), UART0 and UART1, the LED PWM, ADC1, the I2C master, SPI2, light sleep with the RTC timer and its alarm, the interrupt matrix and controller, the timers' alarms, the watchdogs and the resets, the pins (GPIO, IO MUX and matrix, pin interrupts, strapping) with the datasheet's electrical values, EN, the supply and the brown-out detector; esp-hal programs boot, print, take interrupts, reset, drive and read pins, use those peripherals and sleep, on an `X` line of a netlist (the shipped `esp32c3`, its firmware an ELF or a Cargo project SimF builds), and in the window: its symbol, the `esp32c3_devkit` board with RST, BOOT and its LEDs, a Serial monitor tab per line, and a start-page example |
 | `crates/simf-netlist` | SPICE netlist parser (parameters, subcircuits, included files, component instances, microcontrollers with their firmware) and runner |
 | `crates/simf-expr` | The expression language: parameters, formulas and their derivatives |
 | `crates/simf-components` | Component files: components written in TOML, read and checked |

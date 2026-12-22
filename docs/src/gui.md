@@ -112,6 +112,23 @@ monitor of a sketch that prints each new reading, after two turns of the knob:
 
 Type in the line at the bottom and press **Enter** to send text to the sketch.
 
+### An ESP32-C3 in Rust
+
+The example **ESP32-C3 DevKit: blink, button and Serial** is a DevKit board whose
+Rust program (esp-hal, on embassy) blinks an LED on IO4 every 500 ms, prints
+`blink 1`, `blink 2`, … on UART0, and prints `button` when BOOT is pressed. Its copy
+holds the schematic and the program's Cargo project, `c3_blink`. Press **Play**: the
+window builds the program with cargo first (it needs Rust and the target
+`riscv32imc-unknown-none-elf`, see [Microcontrollers](microcontrollers.md#the-esp32-c3);
+the first build downloads its crates once and can take minutes), then runs it. The
+board's **PWR** lamp lights, the LED blinks, and the Serial monitor shows the count on
+its **UART0** tab. Click **BOOT** on the board (its buttons are outlined in cyan):
+
+![The ESP32-C3 example playing: the LED lit, UART0 showing the greeting, blink 1 and button](images/esp32c3-devkit.png)
+
+Change `c3_blink/src/main.rs` and save it: the window builds it again and restarts the
+run.
+
 ### Where next
 
 | To… | Read |

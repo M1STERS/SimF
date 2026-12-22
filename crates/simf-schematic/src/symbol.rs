@@ -12,11 +12,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use simf_components::{
-    Align, ComponentDef, Library, Shape, SymbolDef, SymbolPoint, TextPlace, shipped_symbol,
+    Align, ComponentDef, ControlArea, Library, Shape, SymbolDef, SymbolPoint, TextPlace,
+    shipped_symbol,
 };
 
 use crate::document::{Element, Part, PartKind, Schematic};
-use crate::geometry::{Point, place};
+use crate::geometry::{Point, place, place_f};
 
 /// Width of a box symbol with pins on both sides, in grid units.
 const BOX_WIDTH: i32 = 6;
@@ -55,6 +56,9 @@ pub struct Symbol {
     /// Two opposite corners of a box around the drawing and the pins, in the symbol's
     /// grid: where a click selects the part.
     pub body: (Point, Point),
+    /// Where some live parameters are worked during a run (a board's buttons): none
+    /// for a part worked anywhere on it.
+    pub controls: Vec<ControlArea>,
 }
 
 impl Symbol {
@@ -94,7 +98,26 @@ impl Symbol {
             def.name,
             def.value,
             def.pin_labels,
-        ))
+        )
+        .with_controls(def.controls.clone()))
+    }
+
+    /// The symbol with `controls` as its control areas.
+    fn with_controls(mut self, controls: Vec<ControlArea>) -> Symbol {
+        self.controls = controls;
+        self
+    }
+
+    /// The live parameter whose control area holds the sheet point `at` (in grid units)
+    /// on `part`, placed as the part is (its position, rotation and mirroring); `None`
+    /// off every area, and for a symbol with none.
+    pub fn control_at(&self, part: &Part, at: [f32; 2]) -> Option<&str> {
+        self.controls.iter().find_map(|c| {
+            let a = place_f(c.from, part.at, part.rotation, part.mirror);
+            let b = place_f(c.to, part.at, part.rotation, part.mirror);
+            let inside = (0..2).all(|k| at[k] >= a[k].min(b[k]) && at[k] <= a[k].max(b[k]));
+            inside.then_some(c.parameter.as_str())
+        })
     }
 
     fn new(
@@ -112,6 +135,7 @@ impl Symbol {
             value,
             pin_labels,
             body,
+            controls: Vec::new(),
         }
     }
 }
@@ -518,6 +542,48 @@ mod tests {
         );
         let error = catalog.pins(&missing).unwrap_err();
         assert!(error.contains("no component `no_such_part`"), "{error}");
+    }
+
+    #[test]
+    fn a_control_area_is_found_where_the_part_puts_it() {
+        let def = SymbolDef {
+            pins: vec![simf_components::SymbolPinDef {
+                name: "a".into(),
+                label: "a".into(),
+                x: 0,
+                y: 0,
+            }],
+            controls: vec![
+                simf_components::ControlArea {
+                    parameter: "boot".into(),
+                    from: [1.0, 1.0],
+                    to: [3.0, 2.0],
+                },
+                simf_components::ControlArea {
+                    parameter: "rst".into(),
+                    from: [3.0, 4.0],
+                    to: [1.0, 3.0],
+                },
+            ],
+            ..SymbolDef::default()
+        };
+        let symbol = Symbol::from_def(&def, &["a"]).unwrap();
+        let mut part = Part::new("X1", PartKind::Component("x".into()), Point::new(10, 10));
+        assert_eq!(symbol.control_at(&part, [12.0, 11.5]), Some("boot"));
+        // Corners in either order; edges count.
+        assert_eq!(symbol.control_at(&part, [11.0, 14.0]), Some("rst"));
+        assert_eq!(symbol.control_at(&part, [12.0, 12.5]), None);
+        assert_eq!(symbol.control_at(&part, [9.0, 11.5]), None);
+        // Turned a quarter clockwise: right becomes down.
+        part = part.turned(Rotation::R90, false);
+        assert_eq!(symbol.control_at(&part, [8.5, 12.0]), Some("boot"));
+        assert_eq!(symbol.control_at(&part, [12.0, 11.5]), None);
+        // Mirrored: left and right swapped.
+        let mirrored = Part::new("X2", PartKind::Component("x".into()), Point::new(10, 10))
+            .turned(Rotation::R0, true);
+        assert_eq!(symbol.control_at(&mirrored, [8.0, 11.5]), Some("boot"));
+        // A box symbol has none.
+        assert!(box_symbol(&["a", "b", "c"]).controls.is_empty());
     }
 
     #[test]

@@ -13,8 +13,8 @@ use simf_core::{
     Transient,
 };
 use simf_mcu::{
-    Activity, Change, Delay, Domain, Drive, Electrical, Input, McuSystem, Probe, Speculation,
-    Ticks, Wiring,
+    Activity, Change, Delay, Domain, Drive, Electrical, ElectricalAt, Input, McuSystem, Probe,
+    Speculation, Ticks, Wiring,
 };
 
 /// The toys run at 1 MHz: a tick is 0.5 µs.
@@ -470,6 +470,15 @@ fn supplied(vcc: SourceValue, input: f64, toy: Toy) -> (Simulator, Arc<Mutex<Act
                 rhigh: 100.0 / v.max(0.1),
                 rlow: 100.0 / v.max(0.1),
                 pull_up: 200e3 / v.max(0.1),
+                pull_down: 250e3 / v.max(0.1),
+                strengths: [
+                    (800.0, 800.0),
+                    (400.0, 400.0),
+                    (200.0, 200.0),
+                    (100.0, 100.0),
+                ]
+                .map(|(h, l)| (h / v.max(0.1), l / v.max(0.1))),
+                strong_pull_ups: [2e3 / v.max(0.1), 1e3 / v.max(0.1)],
                 rising: 0.3 + 0.06 * v.min(5.0),
                 falling: 0.1 + 0.06 * v.min(5.0),
             }),
@@ -1837,4 +1846,285 @@ fn a_comparison_needs_a_node_and_its_delay_a_domain() {
         .unwrap_err()
         .to_string();
     assert!(err.contains("lower voltage first"), "{err}");
+}
+
+// A pad (`Drive::Pad`, the ESP32-C3's pins): its output at one of four strengths and
+// its two pulls make one source, whatever is on.
+
+/// The voltage of a node tied through `up` ohms to VCC and `down` ohms to ground.
+fn divider(up: &[f64], down: &[f64]) -> f64 {
+    let g = |r: &[f64]| r.iter().map(|r| 1.0 / r).sum::<f64>();
+    VCC * g(up) / (g(up) + g(down))
+}
+
+/// Pin 0's voltage at the operating point while it drives `pad` into `load`.
+fn pad_level(pad: Drive, load: Load) -> f64 {
+    let toy = Toy::new(vec![Op::Wait(1)], MHZ, 1, 0).with_drive(0, pad);
+    let Bench { mut sim, .. } = bench(toy, &[load], &[], None);
+    values(&sim.op().unwrap(), "V(p0)")[0]
+}
+
+fn pad(out: Option<bool>, strength: u8, pull_up: bool, pull_down: bool) -> Drive {
+    Drive::Pad {
+        out,
+        strength,
+        pull_up,
+        pull_down,
+        strong_pull_up: None,
+    }
+}
+
+#[test]
+fn a_pads_output_and_pulls_make_one_source() {
+    let (pu, pd) = (PINS.pull_up, PINS.pull_down);
+    let close = |got: f64, want: f64, what: &str| {
+        assert!((got - want).abs() < 1e-9, "{what}: {got} V, not {want} V");
+    };
+    // Nothing on: a floating pin's 1 TΩ only.
+    let floating = pad_level(pad(None, 0, false, false), Load::ToSupply(1e3));
+    assert!((floating - VCC).abs() < 1e-6, "floating: {floating}");
+    close(
+        pad_level(pad(None, 0, true, false), Load::Resistor(1e3)),
+        divider(&[pu], &[1e3]),
+        "pull-up",
+    );
+    close(
+        pad_level(pad(None, 0, false, true), Load::ToSupply(1e3)),
+        divider(&[1e3], &[pd]),
+        "pull-down",
+    );
+    close(
+        pad_level(pad(None, 3, true, true), Load::Resistor(1e3)),
+        divider(&[pu], &[pd, 1e3]),
+        "both pulls",
+    );
+    for k in 0..4u8 {
+        let (rhigh, rlow) = PINS.strengths[usize::from(k)];
+        close(
+            pad_level(pad(Some(true), k, false, true), Load::Resistor(1e3)),
+            divider(&[rhigh], &[pd, 1e3]),
+            &format!("high at strength {k}, pull-down on"),
+        );
+        close(
+            pad_level(pad(Some(false), k, true, false), Load::ToSupply(1e3)),
+            divider(&[1e3, pu], &[rlow]),
+            &format!("low at strength {k}, pull-up on"),
+        );
+    }
+}
+
+#[test]
+fn a_pads_strength_changes_mid_run() {
+    let program = vec![
+        Op::Set(0, pad(Some(true), 0, false, false)),
+        Op::Wait(9),
+        Op::Set(0, pad(Some(true), 3, false, false)),
+        Op::Wait(100),
+    ];
+    let Bench { mut sim, activity } = bench(
+        Toy::new(program, MHZ, 1, 0),
+        &[Load::Resistor(1e3)],
+        &[],
+        None,
+    );
+    let tran = sim.transient(&Transient::new(0.0, 20e-6)).unwrap();
+    let (time, v) = (times(&tran), values(&tran, "V(p0)"));
+    let at = |s: f64| v[time.iter().rposition(|&t| t <= s).unwrap()];
+    let weak = divider(&[PINS.strengths[0].0], &[1e3]);
+    let strong = divider(&[PINS.strengths[3].0], &[1e3]);
+    assert!((at(5e-6) - weak).abs() < 1e-9, "{}", at(5e-6));
+    assert!((at(19e-6) - strong).abs() < 1e-9, "{}", at(19e-6));
+    assert_eq!(snapshot_of(&activity).changes.len(), 2);
+}
+
+/// Pin 0's voltage at the operating point at a 3 V supply, through 1 kΩ to the supply,
+/// while it drives `pad` with the values `electrical` gives at the supply's voltage.
+fn pad_at_3v(pad: Drive, electrical: ElectricalAt) -> f64 {
+    let mut c = Circuit::new();
+    let supply = c.node("vcc");
+    c.add_device(VoltageSource::new("VCC", supply, NodeId::GROUND, 3.0).unwrap())
+        .unwrap();
+    let p0 = c.node("p0");
+    c.add_device(simf_core::elements::Resistor::new("R0", p0, supply, 1e3).unwrap())
+        .unwrap();
+    let wiring = Wiring {
+        name: "U1".into(),
+        ground: NodeId::GROUND,
+        domains: vec![Domain {
+            device: "U1 pins".into(),
+            supply,
+            electrical,
+        }],
+        pins: vec![(p0, 0)],
+        inputs: vec![],
+        analog: vec![],
+    };
+    let toy = Toy::new(vec![Op::Wait(1)], MHZ, 1, 0).with_drive(0, pad);
+    let system = McuSystem::new(toy, wiring).unwrap();
+    for device in system.devices().unwrap() {
+        c.add_device(device).unwrap();
+    }
+    c.add_subsystem(Box::new(system));
+    let op = Simulator::new(c).unwrap().op().unwrap();
+    values(&op, "V(p0)")[0]
+}
+
+/// 3 V across `up` ohms to the supply and `down` to ground.
+fn at_3v(up: f64, down: f64) -> f64 {
+    3.0 * (1.0 / up) / (1.0 / up + 1.0 / down)
+}
+
+// In each, only the value the pad uses depends on the supply: the circuit must be
+// solved again with it once the supply (3 V) is sampled.
+
+#[test]
+fn a_pads_pull_down_follows_the_supply() {
+    let v = pad_at_3v(
+        pad(None, 0, false, true),
+        Arc::new(|v: f64| Electrical {
+            pull_down: 30e3 * v.max(0.1),
+            ..PINS
+        }),
+    );
+    assert!((v - at_3v(1e3, 90e3)).abs() < 1e-9, "{v}");
+}
+
+#[test]
+fn a_pads_strengths_follow_the_supply() {
+    let v = pad_at_3v(
+        pad(Some(false), 2, false, false),
+        // Only the low side depends on it, the side the pad drives.
+        Arc::new(|v: f64| Electrical {
+            strengths: PINS.strengths.map(|(h, l)| (h, l * v.max(0.1))),
+            ..PINS
+        }),
+    );
+    assert!((v - at_3v(1e3, 150.0)).abs() < 1e-9, "{v}");
+}
+
+#[test]
+fn a_pads_drives_running_ahead_are_the_drives_in_step() {
+    // Pin 0 a pad: high at strength 3, then at strength 0 with the pull-down, then, once
+    // pin 1 (driven from outside, rising at 5 ms) reads high, released with the pull-up
+    // and then low at strength 1. The input sends the run ahead back.
+    let program = vec![
+        Op::Set(0, pad(Some(true), 3, false, false)),
+        Op::Wait(500),
+        Op::Set(0, pad(Some(true), 0, false, true)),
+        Op::Sleep {
+            input: 0,
+            high: true,
+        },
+        Op::Set(0, pad(None, 0, true, false)),
+        Op::Wait(500),
+        Op::Set(0, pad(Some(false), 1, false, false)),
+        Op::Wait(1_000_000),
+    ];
+    let source = Load::Source {
+        value: pwl(&[(0.0, 0.0), (5e-3, 0.0), (5.001e-3, 5.0)]),
+        ohms: 0.0,
+        farads: 0.0,
+    };
+    let run = |speculation| {
+        let toy = Toy::new(program.clone(), MHZ, 2, 1);
+        let loads = [Load::Resistor(1e3), source.clone()];
+        let Bench { mut sim, activity } = bench(toy, &loads, &[1], Some(speculation));
+        let tran = sim.transient(&Transient::new(0.0, 8e-3)).unwrap();
+        let v0 = values(&tran, "V(p0)").to_vec();
+        (snapshot_of(&activity), times(&tran).to_vec(), v0)
+    };
+    let (off, t_off, v_off) = run(Speculation::Off);
+    assert_eq!(off.changes.len(), 4, "{off:?}");
+    let level = |t: f64, times: &[f64], v: &[f64]| v[times.partition_point(|&x| x <= t) - 1];
+    for speculation in [
+        Speculation::default_for(2),
+        Speculation::Ahead {
+            snapshot: 16,
+            horizon: 64,
+        },
+    ] {
+        let (ahead, t, v) = run(speculation);
+        assert_eq!(ahead.changes, off.changes, "{speculation:?}");
+        for probe in [0.3e-3, 2e-3, 5.2e-3, 7e-3] {
+            let (a, b) = (level(probe, &t, &v), level(probe, &t_off, &v_off));
+            assert!((a - b).abs() < 1e-9, "{speculation:?} at {probe}: {a} {b}");
+        }
+        if let Speculation::Ahead { snapshot: 16, .. } = speculation {
+            assert!(
+                ahead.rollbacks_to_base + ahead.rollbacks_to_snapshot > 0,
+                "{ahead:?}"
+            );
+        }
+    }
+}
+
+/// A pad with only the pull-down and the strong pull-up `strong` on.
+fn strong(k: u8) -> Drive {
+    Drive::Pad {
+        out: None,
+        strength: 0,
+        pull_up: false,
+        pull_down: true,
+        strong_pull_up: Some(k),
+    }
+}
+
+#[test]
+fn a_pads_strong_pull_up_is_its_own_resistance() {
+    // Against the 50 kΩ pull-down, with the 1 kΩ to the supply: each strong pull-up in
+    // parallel with the 1 kΩ.
+    let par = |a: f64, b: f64| 1.0 / (1.0 / a + 1.0 / b);
+    let electrical = || {
+        Arc::new(|_: f64| Electrical {
+            strong_pull_ups: [2.2e3, 1.1e3],
+            ..PINS
+        }) as ElectricalAt
+    };
+    for (k, ohms) in [(0, 2.2e3), (1, 1.1e3)] {
+        let v = pad_at_3v(strong(k), electrical());
+        let want = at_3v(par(1e3, ohms), PINS.pull_down);
+        assert!(
+            (v - want).abs() < 1e-9,
+            "strong pull-up {k}: {v}, want {want}"
+        );
+    }
+    // With the weak pull-up on too, both pull up.
+    let both = Drive::Pad {
+        out: None,
+        strength: 0,
+        pull_up: true,
+        pull_down: true,
+        strong_pull_up: Some(0),
+    };
+    let v = pad_at_3v(both, electrical());
+    let want = at_3v(par(par(1e3, 2.2e3), PINS.pull_up), PINS.pull_down);
+    assert!((v - want).abs() < 1e-9, "{v}, want {want}");
+}
+
+#[test]
+fn a_pads_strong_pull_up_follows_the_supply() {
+    let v = pad_at_3v(
+        strong(1),
+        Arc::new(|v: f64| Electrical {
+            strong_pull_ups: [2.2e3, 400.0 * v.max(0.1)],
+            ..PINS
+        }),
+    );
+    let up = 1.0 / (1.0 / 1.2e3 + 1.0 / 1e3);
+    assert!((v - at_3v(up, PINS.pull_down)).abs() < 1e-9, "{v}");
+}
+
+#[test]
+fn a_pads_high_side_follows_the_supply() {
+    // Driving high against the pull-down: only the high side depends on the supply,
+    // 40 Ω × 3 V = 120 Ω, in parallel with the 1 kΩ to the supply.
+    let v = pad_at_3v(
+        pad(Some(true), 2, false, true),
+        Arc::new(|v: f64| Electrical {
+            strengths: PINS.strengths.map(|(h, l)| (h * v.max(0.1), l)),
+            ..PINS
+        }),
+    );
+    let up = 1.0 / (1.0 / 120.0 + 1.0 / 1e3);
+    assert!((v - at_3v(up, PINS.pull_down)).abs() < 1e-9, "{v}");
 }

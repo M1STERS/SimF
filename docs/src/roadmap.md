@@ -16,7 +16,7 @@ microcontrollers depend on it.
 | 7 | AVR ATmega328P emulator and co-simulation | Arduino sketches behave as the datasheet says | **Done** (every AVRe+ instruction with its cycle count; the scheduler that runs a program ahead of the solver and rolls it back; the chip in circuits: pin levels and thresholds over the supply, fuses, start-up, power-on reset, brown-out and RESET; firmware from Arduino sketches, `.cpp` or `.c` through arduino-cli, or a `.hex`, and `simf build`; the three timers with PWM, input capture, T0/T1 and Timer2's watch crystal; USART0, SPI and TWI; the ADC and the analog comparator; the EEPROM, the watchdog, the six sleep modes and PRR. The exit check: seven Arduino sketches (`tests/sketches`) give what the datasheet's arithmetic gives. Runs at about a third of real time (0.29–0.57 measured); see [Performance](performance.md#the-microcontroller-phase-7h)) |
 | 8 | GUI with egui + wgpu: schematic editor, GPU waveform viewer, interactive parts | Arduino + LED + potentiometer circuit built and run in the GUI | **Done** (the `simf-gui` window, see [The window](gui.md): transients run in pieces with live inputs in the engine, the results unchanged bit for bit; `.simf` schematic files, which `simf` runs too, through the same netlist text; symbols in component files, a box symbol for the rest, and new parts: a red LED fitted to a datasheet's curve, a push button, a toggle switch and an Arduino Uno board; the editor (place, wire, label, move, rotate, mirror, copy, undo, a property pane checked as the netlist is); a waveform viewer of panes, cursors, AC and `.step` families that keeps ten 10-million-point signals under 16 ms a frame; runs from the window with progress, Stop, problems shown at their parts, `.op` values and probes; live runs paced to real time or slower, with knobs, buttons and switches worked by the pointer, glowing LEDs, a serial terminal, and firmware rebuilt when saved. The exit check: a test builds the circuit with the pointer and the keys, runs it live, and at three positions of the knob checks the ADC's code exactly, the PWM's duty to 1e-4 and the LED's current to 0.5 % against the datasheet's arithmetic (0.014 % in the recorded run), and the current to 0.2 % against the exported netlist (0.0008 % recorded)) |
 | 9 | A window for beginners: a new look from the app's icon, one Play button that runs the circuit with no simulation command, probes that show their values on the schematic, and instruments (voltmeters, ammeters, an oscilloscope, a signal generator, a Serial monitor with a pane for each chip) | A test starts from an empty window, builds a circuit, presses Play, and checks a meter's reading and the oscilloscope's measurements against hand arithmetic | **Done** (a dark look from the icon in Atkinson Hyperlegible; **Play** runs any schematic live with no simulation command, Run for… and Advanced analysis beside it, and astable circuits start on their own; probes on the sheet with their values; DC and AC voltmeters and ammeters; an oscilloscope with a lab scope's front panel; a signal generator; a Serial monitor with a pane for each chip; friendly part names (`LED1`, `Uno1`, the netlist adding SPICE's letter); one message for a part's unconnected pins, with a Show button on each message; a start page with the recent files and built-in examples; a [beginner's guide](gui.md#start-here). The exit check: from the start page, a test builds a 5 V supply, 220 Ω, a red LED, a DC voltmeter and the scope, presses Play, and finds the meter's display at the LED's voltage solved by hand from its model (`1.83013 V`, its last digit) and the scope's channels averaging 5 V and the meter's reading within 1 µV) |
-| 10 | ESP32-C3 (RISC-V) emulator | esp-hal examples run | |
+| 10 | ESP32-C3 (RISC-V) emulator | esp-hal examples run | **Done** (an RV32IMC core with the C3's CSRs, interrupts and PMP; the chip booting an ELF as the ROM and ESP-IDF's bootloader leave it, with SYSTIMER, the timer groups, the watchdogs, the interrupt matrix, its pins in the circuit, UART0/1, the USB Serial/JTAG, the LED PWM, ADC1, I2C0, SPI2 and light sleep; esp-hal programs built from a Cargo project; the DevKit board in the window with its Serial monitor tabs and lamps. The exit check: 8 of esp-hal 1.2.3's own examples, built from its tag with the published crates, work in circuits; and the start page's example plays in the window, its LED, IO4, UART0, BOOT and RST as they should be) |
 | 11 | Optional GPU compute for batched simulations | Measured speedup with automatic CPU fallback | |
 
 After the MVP: classic ESP32 (Xtensa), STM32 (Cortex-M), more AVRs, Verilog-A models
@@ -34,6 +34,50 @@ far:
   Serial monitor pane. Show also selects a part whose name is the same as a pin label
   in the message. Shift+F5 does nothing until the window has been clicked once. Adding
   a saved file to the recent list has no test, because it goes through a file dialog.
+- **Two things Phase 10d1 left in the ESP32-C3.** A store to the IO MUX that turns a
+  pad's input or filter on dates the edge it makes at the start of the storing
+  instruction, about a cycle before the store's end, where every other pad change is.
+  And a microcontroller run in lockstep (`Speculation::Off`) puts a solver time point
+  at each instruction of a program that never waits, about 1300 times slower than real
+  time for the C3 (66 s for 50 ms of a blink loop); the tests compare such a program
+  with the chip run alone instead.
+- **What Phase 10d2 left in the ESP32-C3.** A supply outside the datasheet's 3.0 to
+  3.6 V is not warned of (the pins' values are the 3.3 V ones at every supply). The
+  brown-out detector's RST_WAIT is not counted (its reset acts at once), its interrupt
+  is warned of and not raised, and USB_SERIAL_JTAG_CONF0's PAD_PULL_OVERRIDE, whose
+  meaning the TRM does not give, is not modeled. A reset by EN or VDD due while the ROM's
+  `ets_delay_us` runs acts when the delay ends (SimF runs it in one step).
+- **The ATmega328P's TWI at a repeated START.** Addressed as a slave receiver, it
+  enters 0xA0 when it sees a repeated START and pulls SCL low at once, while SCL is
+  still high; the master's next clock is then one pulse off and the slave misses its
+  address. A real TWI holds SCL from the master's next falling edge. Found in 10e3
+  with the C3's I2C master; its tests send the ATmega no repeated START.
+- **What Phase 10f left in the window's ESP32-C3.** The Serial monitor does not type
+  into the USB Serial/JTAG or UART1 (they only listen). The RMT is not modeled, so
+  esp-hal's driver for the DevKit's RGB LED sends nothing and its lamp stays dark; the
+  lamp's SK68XX timings are the SK6812MINI's, the board's SK68XXMINI-HS datasheet not
+  found. A program that waits with esp-hal's busy `Delay` runs at 0.08 of real time
+  (the loop is executed instruction by instruction; one waiting on embassy's timers
+  runs at real time). Browse… picks only files, so a Cargo project's folder is typed in.
+  The status line's "first build downloads its crates" is guessed from the project
+  having no `target` folder, so a project built into another target folder (or a
+  workspace member, whose `target` is at the workspace's root) is told so each time.
+  Rebuild on save watches the project's own folder only: a `.cargo/config.toml` or a
+  `Cargo.lock` in a parent folder, which cargo reads for a workspace member, is not
+  watched.
+
+- **What Phase 10g left in the ESP32-C3.** Three of esp-hal's examples need what SimF
+  does not model: GDMA (`embassy_spi`), an I2C slave (`peripheral/i2c`) and ADC2
+  (`qa-test`'s `embassy_adc`). Every esp-hal program with an interrupt gets the warning
+  that it read a byte from SRAM1 through the instruction bus (its interrupt priority
+  table; SimF reads it, as the chip does), which tells a beginner nothing they can act
+  on. TXFIFO_EMPTY is set below its threshold as the TRM says; no program has checked
+  that boundary, as esp-hal's showed RXFIFO_FULL's wrong. The timer group's RC_SLOW
+  calibration always counts the whole XTAL cycles passed (esp-hal counts 4705 for
+  4705.88, so a slept second lasts 1.0001875 s); a chip counts 4705 or 4706, 4706
+  most often, so its slept second is nearer 0.999975 s: whether to count the
+  fraction is open. That a wake from light sleep resets the AT_CMD detector has no
+  test (it needs a program that sleeps with AT_CMD on).
 
 Planned additions that do not belong to a phase yet:
 

@@ -3731,6 +3731,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "simf-esp32c3"
+version = "0.1.0"
+dependencies = [
+ "simf-core",
+ "simf-mcu",
+ "simf-riscv",
+]
+
+[[package]]
 name = "simf-expr"
 version = "0.1.0"
 
@@ -3746,6 +3755,7 @@ dependencies = [
  "simf-avr",
  "simf-components",
  "simf-core",
+ "simf-esp32c3",
  "simf-io",
  "simf-netlist",
  "simf-schematic",
@@ -3780,10 +3790,18 @@ dependencies = [
  "simf-core",
  "simf-devices",
  "simf-digital",
+ "simf-esp32c3",
  "simf-expr",
  "simf-io",
  "simf-mcu",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "simf-riscv"
+version = "0.1.0"
+dependencies = [
+ "simf-riscv",
 ]
 
 [[package]]

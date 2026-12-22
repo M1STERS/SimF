@@ -262,6 +262,45 @@ pins' drive, pull-ups and thresholds over the supply, the reset levels and times
 start-up times) are in `crates/simf-avr/src/electrical.rs`, each with its figure and
 page, and `fuses.rs`, each with its table.
 
+## The ESP32-C3
+
+Espressif's *ESP32-C3 Technical Reference Manual* v1.4 (2026-03-26) and *ESP32-C3 Series
+Datasheet* v2.5 (2026-11-11), both on espressif.com. File: `esp32c3.toml`, which is
+SimF's model `esp32c3`: the registers come from the manual, each with its chapter and
+register number in `crates/simf-esp32c3`, and the pins' values from the datasheet's DC
+characteristics and its power-up and reset timing, in
+`crates/simf-esp32c3/src/electrical.rs`.
+
+| Value | Where | How SimF uses it |
+| --- | --- | --- |
+| VIH ≥ 0.75·VDD, VIL ≤ 0.25·VDD, no typical, no hysteresis | Datasheet, DC characteristics (3.3 V, 25 °C) | Both thresholds at 0.5·VDD, an assumption |
+| IOH 40 mA at VOH 2.64 V, IOL 28 mA at VOL 0.495 V, VDD 3.3 V | Datasheet, DC characteristics | 16.5 Ω to the supply and 17.7 Ω to ground at the strongest drive (FUN_DRV's 40 mA); 2, 4 and 8 times those at 20, 10 and 5 mA, an assumption |
+| RPU = RPD = 45 kΩ | Datasheet, DC characteristics | The pads' pull-up and pull-down |
+| USB pull-up 2.2 kΩ, 1.1 kΩ with PULLUP_VALUE | Manual, Register 30.2 (USB_SERIAL_JTAG_CONF0) | GPIO19's (D+) pull-up while DP_PULLUP is set |
+| VIH_nRST 0.75·VDD, VIL_nRST 0.25·VDD; tRST ≥ 50 µs | Datasheet, CHIP_EN, power-up and reset timing | EN releases the chip rising through 0.75·VDD, holds it falling through 0.25·VDD; low for 50 µs resets it |
+| Brown-out detector at 2.7 V | Manual, §9.3.4.3 | The chip starts with VDD above 2.7 V; a drop below resets it as RTC_CNTL_BROWN_OUT_REG says |
+
+The values are given at 3.3 V only (VDD 3.0–3.6 V): SimF uses them at every supply, the
+thresholds as fractions of it. CIN (2 pF) is not modeled.
+
+### The ESP32-C3 DevKit
+
+Espressif's *ESP32-C3-DevKitM-1* user guide (esp-dev-kits documentation, "latest",
+read 2026-12-21) and its schematic *SCH_ESP32-C3-DEVKITM-1_V1_20200915A* (Rev. V1.0),
+both on espressif.com; Silicon Labs' *CP2102N Data Sheet* Rev. 1.5 (the USB-to-UART
+bridge); Opsco's *SK6812MINI Specification* Rev. 01 (2015-07-22), standing in for the
+board's SK68XXMINI-HS, whose datasheet could not be found. File: `esp32c3_devkit.toml`.
+
+| Value | Where | How SimF uses it |
+| --- | --- | --- |
+| J1 and J3: 3V3, IO0–IO10, IO18–IO19, TX (GPIO21), RX (GPIO20), 5V, GND | User guide, header block | The board's pins and their order on the symbol |
+| EN: R5 10 kΩ to 3V3, C6 1 µF to GND; RST (SW2) shorts EN to GND | Schematic | The same parts, and a switch |
+| BOOT (SW1) shorts GPIO9 to GND; no pull-up on the board | Schematic | A switch; the pad's own pull-up |
+| GPIO8: R20 10 kΩ to 3V3, and the RGB LED's data input | Schematic | The resistor; the RGB lamp |
+| Power LED D5 (red) on 5 V | Schematic | The power lamp, lit above 4 V |
+| TXD drives VOH ≥ VIO − 0.7 V at −7 mA, VOL ≤ 0.6 V at 13.5 mA (High Drive) | CP2102N, Table 3.7 | `[serial]` types into RX through 100 Ω, about what those give |
+| T0H 0.3 µs, T1H 0.6 µs (±0.15 µs), 1.25 µs a bit, reset ≥ 80 µs, GRB, MSB first | SK6812MINI, pp. 5–6 | The RGB lamp's decoder (`crates/simf-gui/src/run/lamp.rs`) |
+
 ## The red LED
 
 Vishay's datasheet *TLHR540., TLHY540. - High Efficiency LED, 5 mm Tinted Diffused

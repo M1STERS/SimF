@@ -8,7 +8,9 @@
 //! fuses as a whole.
 //!
 //! A firmware given as source code is compiled then, with arduino-cli
-//! ([`simf_mcu::arduino`]), once for every run of a `.step` ([`Firmwares`]).
+//! ([`simf_mcu::arduino`]), once for every run of a `.step` ([`Firmwares`]); an
+//! ESP32-C3's given as a Cargo project is built with cargo ([`simf_mcu::cargo`]), once
+//! too.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -17,10 +19,12 @@ use std::sync::{Arc, Mutex, OnceLock};
 use simf_avr::{Atmega328p, Config, ConfigError, Fuses, Nodes, PINOUT, Program};
 use simf_components::{ComponentDef, ParameterKind, Part, Text};
 use simf_core::{Circuit, SimError};
+use simf_esp32c3::electrical as c3_electrical;
+use simf_esp32c3::{Boot, Esp32c3};
 use simf_mcu::arduino::{self, Build, CompileError, Compiler};
-use simf_mcu::{McuSystem, Speculation};
+use simf_mcu::{Mcu, McuSystem, Speculation, Wiring, cargo};
 
-use crate::ast::{ElementKind, Firmware, McuSpec, Netlist};
+use crate::ast::{ElementKind, Esp32c3Firmware, Firmware, McuSpec, Netlist};
 use crate::build::BuildError;
 use crate::elaborate::{TextValue, decode};
 use crate::parser::ParseError;
@@ -29,9 +33,13 @@ use crate::parser::ParseError;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Model {
     Atmega328p,
+    Esp32c3,
 }
 
-const MODELS: [(&str, Model); 1] = [("atmega328p", Model::Atmega328p)];
+const MODELS: [(&str, Model); 2] = [
+    ("atmega328p", Model::Atmega328p),
+    ("esp32c3", Model::Esp32c3),
+];
 
 impl Model {
     fn find(name: &str) -> Option<Self> {
@@ -44,13 +52,18 @@ impl Model {
     fn name(self) -> &'static str {
         match self {
             Model::Atmega328p => "atmega328p",
+            Model::Esp32c3 => "esp32c3",
         }
     }
 
     /// Its pins, lowercased: the ATmega328P's I/O pins by port name, in DIP order, then
-    /// its supplies.
+    /// its supplies; the ESP32-C3's GPIOs, then EN, VDD and GND.
     fn pins(self) -> Vec<String> {
         match self {
+            Model::Esp32c3 => (0..simf_esp32c3::GPIOS)
+                .map(|k| format!("gpio{k}"))
+                .chain(["en", "vdd", "gnd"].map(String::from))
+                .collect(),
             Model::Atmega328p => PINOUT
                 .iter()
                 .map(|(_, pin)| pin.to_string().to_ascii_lowercase())
@@ -71,6 +84,12 @@ impl Model {
                 ("hfuse", ParameterKind::Text),
                 ("efuse", ParameterKind::Text),
                 ("eeprom", ParameterKind::Text),
+            ],
+            Model::Esp32c3 => &[
+                ("firmware", ParameterKind::Text),
+                ("bin", ParameterKind::Text),
+                ("usb", ParameterKind::Number),
+                ("mac", ParameterKind::Text),
             ],
         }
     }
@@ -105,10 +124,16 @@ type Hexes = Mutex<HashMap<PathBuf, Cell<Result<Arc<Program>, HexFailure>>>>;
 /// The EEPROM images read, by absolute path.
 type Eeproms = Mutex<HashMap<PathBuf, Cell<Result<Arc<[u8]>, HexFailure>>>>;
 
+/// The Cargo projects built, by absolute folder: their programs, or why not.
+type Projects = Mutex<HashMap<PathBuf, Cell<Result<Vec<cargo::Program>, String>>>>;
+
+/// The ESP32-C3 ELF files read, by absolute path.
+type Elves = Mutex<HashMap<PathBuf, Cell<Result<Arc<simf_esp32c3::Firmware>, String>>>>;
+
 /// The microcontrollers' programs (and EEPROM images) of a netlist as read, shared by
-/// every evaluation of it (each run of a `.step`): each `.hex` or EEPROM file is read
-/// once, each source compiled once per board, and arduino-cli is looked for once, when
-/// a source first needs it.
+/// every evaluation of it (each run of a `.step`): each `.hex`, ELF or EEPROM file is
+/// read once, each source compiled once per board, each Cargo project built once, and
+/// arduino-cli and cargo are looked for once, when a firmware first needs them.
 #[derive(Debug)]
 pub(crate) struct Firmwares {
     settings: arduino::Settings,
@@ -116,6 +141,10 @@ pub(crate) struct Firmwares {
     compiled: Compiles,
     hexes: Hexes,
     eeproms: Eeproms,
+    cargo: cargo::Settings,
+    builder: OnceLock<Result<cargo::Builder, String>>,
+    projects: Projects,
+    elves: Elves,
 }
 
 impl PartialEq for Firmwares {
@@ -126,14 +155,47 @@ impl PartialEq for Firmwares {
 }
 
 impl Firmwares {
-    pub(crate) fn new(settings: arduino::Settings) -> Self {
+    pub(crate) fn new(settings: arduino::Settings, cargo: cargo::Settings) -> Self {
         Self {
             settings,
             compiler: OnceLock::new(),
             compiled: Mutex::new(HashMap::new()),
             hexes: Mutex::new(HashMap::new()),
             eeproms: Mutex::new(HashMap::new()),
+            cargo,
+            builder: OnceLock::new(),
+            projects: Mutex::new(HashMap::new()),
+            elves: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// The Cargo project in `folder` built: its programs, and whether this call built it.
+    fn project(&self, folder: &Path) -> (Result<Vec<cargo::Program>, String>, bool) {
+        let key = std::path::absolute(folder).unwrap_or_else(|_| folder.to_path_buf());
+        let mut fresh = false;
+        let result = Self::cell(&self.projects, key)
+            .get_or_init(|| {
+                fresh = true;
+                let builder = self
+                    .builder
+                    .get_or_init(|| self.cargo.builder().map_err(|e| e.to_string()))
+                    .clone()?;
+                builder.build(folder).map_err(|e| e.to_string())
+            })
+            .clone();
+        (result, fresh)
+    }
+
+    /// The ESP32-C3 program of the ELF file `path`.
+    fn elf(&self, path: &Path) -> Result<Arc<simf_esp32c3::Firmware>, String> {
+        let key = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+        Self::cell(&self.elves, key)
+            .get_or_init(|| {
+                simf_esp32c3::Firmware::read(path)
+                    .map(Arc::new)
+                    .map_err(|e| e.reason)
+            })
+            .clone()
     }
 
     /// The cell of `key` in `map`, made if it is not there.
@@ -367,7 +429,156 @@ pub(crate) fn expand(
     }
     match model {
         Model::Atmega328p => atmega328p(mcu, &nodes, &values),
+        Model::Esp32c3 => esp32c3(mcu, &nodes, &values),
     }
+}
+
+/// An ESP32-C3: its program, whether a USB host is connected (yes where not given), its
+/// MAC address (simf_esp32c3's default where not given), and its nodes.
+fn esp32c3(
+    mcu: &McuPart<'_>,
+    nodes: &HashMap<String, String>,
+    values: &HashMap<&'static str, Value>,
+) -> Result<(ElementKind, Option<String>), ParseError> {
+    let (file, line) = mcu.used_at.clone();
+    let at_instance = |message: String| ParseError {
+        line,
+        file: file.clone(),
+        message,
+    };
+    let text = |name: &str| match values.get(name) {
+        Some(Value::Text(text)) if !text.text.trim().is_empty() => Some(text),
+        _ => None,
+    };
+    let mut options = simf_esp32c3::Options::default();
+    if let Some(Value::Number(usb)) = values.get("usb") {
+        options.usb = match *usb {
+            1.0 => true,
+            0.0 => false,
+            v => {
+                return Err(at_instance(format!(
+                    "`usb` is 1 (a USB host connected to the USB-Serial-JTAG, as a DevKit \
+                     plugged into a PC) or 0 (none), not {v}"
+                )));
+            }
+        };
+    }
+    if let Some(mac) = text("mac") {
+        options.mac = mac_address(mac)?;
+    }
+    let Some(Value::Text(firmware)) = values.get("firmware") else {
+        unreachable!("`expand` requires the firmware, as a text");
+    };
+    let (firmware, note) = load_c3(firmware, text("bin"), mcu)?;
+    let node = |pin: &str| nodes[pin].clone();
+    let kind = ElementKind::Mcu(Box::new(McuSpec::Esp32c3 {
+        firmware,
+        options,
+        gpio: (0..simf_esp32c3::GPIOS)
+            .map(|k| node(&format!("gpio{k}")))
+            .collect(),
+        en: node("en"),
+        vdd: node("vdd"),
+        ground: node("gnd"),
+    }));
+    Ok((kind, note))
+}
+
+/// A MAC address written as six bytes in hexadecimal, `02:00:00:00:00:01` (or with `-`).
+fn mac_address(value: &TextValue) -> Result<[u8; 6], ParseError> {
+    let text = value.text.trim();
+    let bytes: Vec<Option<u8>> = text
+        .split([':', '-'])
+        .map(|b| {
+            (b.len() == 2)
+                .then(|| u8::from_str_radix(b, 16).ok())
+                .flatten()
+        })
+        .collect();
+    match bytes.iter().copied().collect::<Option<Vec<u8>>>() {
+        Some(b) if b.len() == 6 => Ok([b[0], b[1], b[2], b[3], b[4], b[5]]),
+        _ => Err(value.error(format!(
+            "`mac={text}`: a MAC address is six bytes in hexadecimal, as 02:00:00:00:00:01"
+        ))),
+    }
+}
+
+/// The ESP32-C3 program that `value` names, next to the file that names it: an ELF file,
+/// or a Cargo project's folder, which cargo builds, and its program `bin` (which may be
+/// left out when it has one). The note says what built it, the first time.
+fn load_c3(
+    value: &TextValue,
+    bin: Option<&TextValue>,
+    mcu: &McuPart<'_>,
+) -> Result<(Esp32c3Firmware, Option<String>), ParseError> {
+    let name = value.text.trim();
+    if name.is_empty() {
+        return Err(value.error(
+            "the firmware's name is empty: give its ELF file, or its Cargo project's folder",
+        ));
+    }
+    let path = beside(value, name);
+    if !path.exists() {
+        return Err(value.error(format!(
+            "cannot find the firmware `{name}` (`{}`)",
+            path.display()
+        )));
+    }
+    let (elf, built, note) = if path.is_dir() {
+        if !path.join("Cargo.toml").is_file() {
+            return Err(value.error(format!(
+                "the firmware `{name}` is a folder but not a Cargo project: it has no Cargo.toml"
+            )));
+        }
+        let (programs, fresh) = mcu.firmwares.project(&path);
+        let programs = programs.map_err(|e| value.error(format!("the firmware `{name}`: {e}")))?;
+        let names: Vec<&str> = programs.iter().map(|p| p.name.as_str()).collect();
+        let program = match bin {
+            Some(bin) => {
+                let wanted = bin.text.trim();
+                programs.iter().find(|p| p.name == wanted).ok_or_else(|| {
+                    bin.error(format!(
+                        "the project `{name}` has no program `{wanted}`; its programs are {}",
+                        names.join(", ")
+                    ))
+                })?
+            }
+            None if programs.len() == 1 => &programs[0],
+            None => {
+                return Err(value.error(format!(
+                    "the project `{name}` has the programs {}: choose one with `bin`",
+                    names.join(", ")
+                )));
+            }
+        };
+        let note = fresh.then(|| {
+            format!(
+                "{}: built `{}` with cargo, running its program `{}`",
+                mcu.instance,
+                path.display(),
+                program.name
+            )
+        });
+        (program.elf.clone(), Some(program.name.clone()), note)
+    } else {
+        if let Some(bin) = bin {
+            return Err(bin.error(format!(
+                "`bin` names a program of a Cargo project; the firmware `{name}` is an ELF file"
+            )));
+        }
+        (path.clone(), None, None)
+    };
+    let program = mcu
+        .firmwares
+        .elf(&elf)
+        .map_err(|e| value.error(format!("the firmware `{name}` (`{}`): {e}", elf.display())))?;
+    if !program.has_app_descriptor() {
+        return Err(value.error(format!(
+            "the firmware `{name}` has no app descriptor, which the bootloader needs: add \
+             `esp_bootloader_esp_idf::esp_app_desc!();` to it"
+        )));
+    }
+    Ok((Esp32c3Firmware::new(path, built, elf, program), note))
 }
 
 /// An ATmega328P: its program, its clock and fuses (the Uno's where none is given), and
@@ -702,19 +913,54 @@ pub(crate) fn build(
                     pins: io,
                 };
                 let wiring = chip.wiring(&element.name, &nodes);
-                let mut system = McuSystem::new(chip, wiring).map_err(failed)?;
-                if lockstep {
-                    system = system.with_speculation(Speculation::Off);
+                add(circuit, chip, wiring, lockstep).map_err(failed)?;
+            }
+            McuSpec::Esp32c3 {
+                firmware,
+                options,
+                gpio,
+                en,
+                vdd,
+                ground,
+            } => {
+                let mut chip =
+                    Esp32c3::with_options(firmware.program(), Boot::Bootloader, *options)
+                        .map_err(|e| invalid(e.to_string()))?;
+                chip.sample_from_circuit();
+                let mut io = [simf_core::NodeId::GROUND; simf_esp32c3::GPIOS];
+                for (slot, pin) in io.iter_mut().zip(gpio) {
+                    *slot = circuit.node(pin);
                 }
-                for device in system.devices().map_err(failed)? {
-                    circuit.add_device(device).map_err(failed)?;
-                }
-                for leak in system.leaks().map_err(failed)? {
-                    circuit.add_device(leak).map_err(failed)?;
-                }
-                circuit.add_subsystem(Box::new(system));
+                let nodes = c3_electrical::Nodes {
+                    gpio: io,
+                    en: circuit.node(en),
+                    vdd: circuit.node(vdd),
+                    ground: circuit.node(ground),
+                };
+                let wiring = c3_electrical::wiring(&element.name, &nodes);
+                add(circuit, chip, wiring, lockstep).map_err(failed)?;
             }
         }
     }
+    Ok(())
+}
+
+/// Adds `chip`, wired as `wiring` says, to `circuit`: an `McuSystem` with its pins'
+/// drivers and leaks, in step with the solver if `lockstep`.
+fn add<M>(circuit: &mut Circuit, chip: M, wiring: Wiring, lockstep: bool) -> Result<(), SimError>
+where
+    M: Mcu + Clone + Send + 'static,
+{
+    let mut system = McuSystem::new(chip, wiring)?;
+    if lockstep {
+        system = system.with_speculation(Speculation::Off);
+    }
+    for device in system.devices()? {
+        circuit.add_device(device)?;
+    }
+    for leak in system.leaks()? {
+        circuit.add_device(leak)?;
+    }
+    circuit.add_subsystem(Box::new(system));
     Ok(())
 }

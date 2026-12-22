@@ -346,7 +346,7 @@ fn read(source: &str, dir: &Path, options: &ParseOptions) -> Result<Source, Pars
         top,
         seed,
         components,
-        firmwares: Firmwares::new(options.firmware.clone()),
+        firmwares: Firmwares::new(options.firmware.clone(), options.cargo.clone()),
         live: live_requests(&options.live)?,
         pins: pin_requests(&options.pin_currents)?,
     })
@@ -2497,6 +2497,16 @@ fn rename(kind: &mut ElementKind, ctx: &Context<'_>) {
             } => {
                 [vcc, avcc, ground].into_iter().for_each(node);
                 pins.iter_mut().for_each(node);
+            }
+            McuSpec::Esp32c3 {
+                gpio,
+                en,
+                vdd,
+                ground,
+                ..
+            } => {
+                [en, vdd, ground].into_iter().for_each(node);
+                gpio.iter_mut().for_each(node);
             }
         },
         ElementKind::Digital(spec) => {

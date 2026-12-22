@@ -7,7 +7,8 @@
 //! ```
 //!
 //! They go to `docs/src/images/` unless a folder is given. The Serial monitor's picture
-//! builds a sketch: it needs arduino-cli, as the window does.
+//! builds a sketch: it needs arduino-cli, as the window does; the ESP32-C3's builds a
+//! Cargo project: it needs cargo and the Rust target `riscv32imc-unknown-none-elf`.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -118,6 +119,7 @@ fn main() {
     built(&out, &first);
     playing(&out, &first);
     serial_monitor(&out, &work.join("uno"));
+    devkit(&out, &work.join("c3"));
 }
 
 fn harness(app: SimfApp) -> Harness<'static, SimfApp> {
@@ -233,4 +235,29 @@ fn serial_monitor(out: &Path, folder: &Path) {
     }
     h.state_mut().show_drawer(Drawer::Serial);
     save(&mut h, &out.join("serial-monitor.png"));
+}
+
+/// The ESP32-C3 DevKit example playing: the LED on IO4 lit, BOOT pressed once, the
+/// Serial monitor on UART0.
+fn devkit(out: &Path, folder: &Path) {
+    let c3 = EXAMPLES
+        .iter()
+        .find(|e| e.file() == "c3_devkit_blink.simf")
+        .expect("the ESP32-C3 example");
+    let path = c3.copy_to(folder).expect("copied");
+    let clock = Arc::new(ManualClock::new());
+    let mut app = SimfApp::from_path(&path, Vec::new()).expect("opened");
+    app.set_live_clock(clock.clone());
+    let mut h = harness(app);
+    // cargo builds the program first: minutes the first time in a new folder.
+    play_to(&mut h, &clock, 0.7);
+    for (pressed, t) in [(1.0, 0.73), (0.0, 0.8)] {
+        h.state_mut()
+            .set_live_value("XDevKit1", "boot", pressed)
+            .expect("BOOT");
+        play_to(&mut h, &clock, t);
+    }
+    h.state_mut().show_drawer(Drawer::Serial);
+    h.key_press(eframe::egui::Key::F);
+    save(&mut h, &out.join("esp32c3-devkit.png"));
 }

@@ -372,11 +372,15 @@ impl Mcu for Toy {
 /// The supply of the benches.
 pub const VCC: f64 = 5.0;
 /// The pins' values in the benches: outputs of 20 Ω high and 25 Ω low, a 40 kΩ
-/// pull-up, thresholds at 0.6 and 0.4 of the supply.
+/// pull-up and a 50 kΩ pull-down (strong pull-ups of 2 and 1 kΩ), thresholds at 0.6 and 0.4 of the supply; a pad's
+/// strengths 0–3 at 8, 4, 2 and 1 times the outputs.
 pub const PINS: Electrical = Electrical {
     rhigh: 20.0,
     rlow: 25.0,
     pull_up: 40e3,
+    pull_down: 50e3,
+    strengths: [(160.0, 200.0), (80.0, 100.0), (40.0, 50.0), (20.0, 25.0)],
+    strong_pull_ups: [2e3, 1e3],
     rising: 0.6,
     falling: 0.4,
 };

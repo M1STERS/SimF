@@ -1,0 +1,158 @@
+# ESP32-C3: 32-bit RISC-V microcontroller (RV32IMC at up to 160 MHz, 400 KB SRAM) with
+# Wi-Fi and Bluetooth LE, its pins by name.
+#
+# Espressif's ESP32-C3 Technical Reference Manual v1.4 and datasheet v2.5 (see
+# datasheets.md). The chip is SimF's model `esp32c3` (crates/simf-esp32c3), which runs
+# the program `firmware` instruction by instruction against the circuit, started as a
+# board starts it: after the ROM and ESP-IDF's second-stage bootloader, whose time is not
+# counted (the program's first instruction is at power-up, or at EN's release).
+#
+# Modeled:
+#
+# - the RV32IMC core with its machine and user modes, PMP and triggers; the memory map;
+#   the ROM functions programs call (SimF's own versions);
+# - the CPU clock and SYSTEM's clock registers; SYSTIMER; the timer groups' timers and
+#   watchdogs and the RTC watchdog; the resets and their causes; the interrupt matrix
+#   and the CPU's interrupt controller; eFuse (its MAC address from `mac`); the RNG;
+# - the USB-Serial-JTAG's output (bytes as events; with `usb=1` a USB host is
+#   connected, as a DevKit plugged into a PC);
+# - UART0 and UART1: frames sent and received on the pins at their baud rates, the
+#   FIFOs, parity, stop bits, breaks and the receive errors and timeout (bytes as
+#   events); UART0 on GPIO21/GPIO20, either through the GPIO matrix on any pin;
+# - the LED PWM: four timers and six channels on any pin, fractional dividers, dither,
+#   fades, the overflow counter and the interrupts;
+# - ADC1's one-shot conversions on GPIO0-GPIO4 (an ideal 12-bit converter on 1.1 V,
+#   with the four attenuations), with the calibration switches esp-hal uses;
+# - the I2C controller as a master (its command list, FIFOs, timing registers, ACK
+#   check, clock stretching by slaves, timeouts) and SPI2 as a master (CPU transfers in
+#   the four modes, CMD/ADDR/DUMMY/data phases, CS timing), on any pins;
+# - light sleep: the RTC timer and its alarm, the clocks from the crystal and the PLL
+#   stopped while the chip sleeps, wake-ups by the alarm, a pin's level and a UART's
+#   RX edges, and the rejection of a sleep;
+# - GPIO, the IO MUX and the GPIO matrix: each pin's output at its four drive strengths,
+#   open drain, its pull-up and pull-down, its input with the matrix's synchronization
+#   and filter, the pin interrupts, and the CPU's dedicated GPIO; GPIO18/19 start as the
+#   USB pads (D+ with the USB pull-up, 2.2 kΩ, or 1.1 kΩ with PULLUP_VALUE);
+# - the strapping pins (GPIO2, GPIO3, GPIO8, GPIO9) latched at the chip's reset: GPIO9
+#   low enters a download mode, in which the program does not run;
+# - EN and VDD: the chip starts once EN is up (rising through 0.75 VDD; it falls at
+#   0.25 VDD) and VDD above 2.7 V, the brown-out detector's level; EN low for 50 µs
+#   resets it; a drop of VDD below 2.7 V resets it as RTC_CNTL_BROWN_OUT_REG says
+#   (after the bootloader, a chip reset).
+#
+# The pins' values are the datasheet's at 3.3 V, the same at every supply: thresholds at
+# 0.5 VDD (the datasheet gives only VIH ≥ 0.75 VDD and VIL ≤ 0.25 VDD), outputs of 16.5 Ω
+# high and 17.7 Ω low at the strongest drive (40 mA) and 2, 4 and 8 times those at
+# 20, 10 and 5 mA, pulls of 45 kΩ.
+#
+# Not modeled yet: ADC2 and ADC1's scanning modes, filters and channels 5-15, the I2C
+# and SPI slave modes and SPI's DMA and dual/quad modes, the UARTs' flow
+# control, IrDA, RS485 and glitch filter, Wi-Fi and Bluetooth LE, deep sleep, the flash's traffic on
+# GPIO12–17 (a program that takes one of those pins is warned of), and the crystal: the
+# clocks are ideal. A register not modeled keeps what the program writes, warned of
+# once.
+#
+# The pins are by name, not in the package's order; the supply pins are one, `vdd`:
+#
+#   X1 gpio0 gpio1 ... gpio21 en vdd gnd esp32c3 firmware="blinky.elf"
+#
+# The firmware is an ELF file (with ESP-IDF's app descriptor, `esp_app_desc!()`), or a
+# Cargo project's folder, which SimF builds with cargo (`cargo build --release`) and
+# whose program `bin` it runs (`bin` may be left out when the project has one).
+
+format = 1
+
+[component]
+name = "esp32c3"
+description = "32-bit RISC-V microcontroller with Wi-Fi and Bluetooth LE, running its program (an ELF file, or a Cargo project SimF builds)"
+title = "ESP32-C3"
+category = "Boards and chips"
+prefix = "U"
+pins = ["gpio0", "gpio1", "gpio2", "gpio3", "gpio4", "gpio5", "gpio6", "gpio7", "gpio8", "gpio9", "gpio10", "gpio11", "gpio12", "gpio13", "gpio14", "gpio15", "gpio16", "gpio17", "gpio18", "gpio19", "gpio20", "gpio21", "en", "vdd", "gnd"]
+
+[parameters]
+firmware = { type = "text", file = true, description = "The program, relative to the file of the X line: an ELF file, or a Cargo project's folder, which SimF builds with cargo" }
+bin = { type = "text", default = "", description = "The Cargo project's program (its bin target) to run; may be left out when it has one" }
+usb = { default = "1", description = "1: a USB host is connected to the USB-Serial-JTAG (a DevKit plugged into a PC); 0: none" }
+mac = { type = "text", default = "02:00:00:00:00:01", description = "The MAC address in eFuse, six bytes in hexadecimal" }
+
+# The serial line, for a schematic editor's Serial monitor (the simulation ignores it):
+# in a live run, SimF's window types into UART0's RX (GPIO20, U0RXD) through 1 kΩ at
+# 115200 Bd (the ROM's and esp-println's), as a USB-serial adapter clipped onto the
+# chip would, but only while nothing else is wired to GPIO20.
+[serial]
+pin = "gpio20"
+r = "1k"
+only_if_free = true
+channel = "UART0"
+baud = 115200
+
+# The model's pins have the names of the component's.
+[[mcu]]
+name = "chip"
+model = "esp32c3"
+parameters = { firmware = "firmware", bin = "bin", usb = "usb", mac = "mac" }
+
+# A labeled box: EN and GPIO0–GPIO10 on the left, VDD, the USB and UART0 pins and the
+# flash's GPIO11–GPIO17 on the right, GND at the bottom left; each label gives the pin's
+# main use on a board (ADC1's channels, BOOT, USB D−/D+, UART0's RX/TX, the flash).
+[symbol]
+pin_labels = true
+pins = [
+  { name = "en", at = [0, 0], label = "EN" },
+  { name = "gpio0", at = [0, 2], label = "GPIO0 ADC1_0" },
+  { name = "gpio1", at = [0, 3], label = "GPIO1 ADC1_1" },
+  { name = "gpio2", at = [0, 4], label = "GPIO2 ADC1_2" },
+  { name = "gpio3", at = [0, 5], label = "GPIO3 ADC1_3" },
+  { name = "gpio4", at = [0, 6], label = "GPIO4 ADC1_4" },
+  { name = "gpio5", at = [0, 7], label = "GPIO5" },
+  { name = "gpio6", at = [0, 8], label = "GPIO6" },
+  { name = "gpio7", at = [0, 9], label = "GPIO7" },
+  { name = "gpio8", at = [0, 10], label = "GPIO8" },
+  { name = "gpio9", at = [0, 11], label = "GPIO9 BOOT" },
+  { name = "gpio10", at = [0, 12], label = "GPIO10" },
+  { name = "gnd", at = [0, 14], label = "GND" },
+  { name = "vdd", at = [14, 0], label = "VDD" },
+  { name = "gpio18", at = [14, 2], label = "GPIO18 D−" },
+  { name = "gpio19", at = [14, 3], label = "GPIO19 D+" },
+  { name = "gpio20", at = [14, 4], label = "GPIO20 RX" },
+  { name = "gpio21", at = [14, 5], label = "GPIO21 TX" },
+  { name = "gpio11", at = [14, 7], label = "GPIO11" },
+  { name = "gpio12", at = [14, 8], label = "GPIO12 flash" },
+  { name = "gpio13", at = [14, 9], label = "GPIO13 flash" },
+  { name = "gpio14", at = [14, 10], label = "GPIO14 flash" },
+  { name = "gpio15", at = [14, 11], label = "GPIO15 flash" },
+  { name = "gpio16", at = [14, 12], label = "GPIO16 flash" },
+  { name = "gpio17", at = [14, 13], label = "GPIO17 flash" },
+]
+lines = [
+  [[1, -1], [13, -1], [13, 15], [1, 15], [1, -1]],
+  [[0, 0], [1, 0]],
+  [[0, 2], [1, 2]],
+  [[0, 3], [1, 3]],
+  [[0, 4], [1, 4]],
+  [[0, 5], [1, 5]],
+  [[0, 6], [1, 6]],
+  [[0, 7], [1, 7]],
+  [[0, 8], [1, 8]],
+  [[0, 9], [1, 9]],
+  [[0, 10], [1, 10]],
+  [[0, 11], [1, 11]],
+  [[0, 12], [1, 12]],
+  [[0, 14], [1, 14]],
+  [[14, 0], [13, 0]],
+  [[14, 2], [13, 2]],
+  [[14, 3], [13, 3]],
+  [[14, 4], [13, 4]],
+  [[14, 5], [13, 5]],
+  [[14, 7], [13, 7]],
+  [[14, 8], [13, 8]],
+  [[14, 9], [13, 9]],
+  [[14, 10], [13, 10]],
+  [[14, 11], [13, 11]],
+  [[14, 12], [13, 12]],
+  [[14, 13], [13, 13]],
+]
+texts = [{ at = [7, 1], text = "ESP32-C3", size = 0.9 }]
+name = { at = [1, -2.6] }
+value = { at = [1, -1.6] }

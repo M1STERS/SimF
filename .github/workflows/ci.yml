@@ -81,6 +81,9 @@ jobs:
           for circuit in tests/sketches/*/circuit.cir; do
             cargo run -q --locked -p simf-cli -- build "$circuit"
           done
+      # The ESP32-C3's programs: the Rust of `tests/firmware/esp32c3/rust-toolchain.toml`
+      # with the chip's target (its tests skip without it).
+      - run: rustup toolchain install 1.99.1 --profile minimal --target riscv32imc-unknown-none-elf
       - run: cargo test --workspace --locked
 
   bench:

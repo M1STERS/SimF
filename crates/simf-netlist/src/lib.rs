@@ -27,9 +27,9 @@ mod waveform;
 
 pub use ast::{
     Analysis, AnalysisCommand, DigitalModel, DigitalParams, DigitalSpec, DigitalSupply, Element,
-    ElementKind, Firmware, InitialCondition, InitialTarget, LiveParameter, McuSpec, ModelDef,
-    Netlist, OptionEntry, PolyControls, PolyOutput, RuleDef, SourceSpec, StateDef, SwitchControl,
-    WaveformSpec,
+    ElementKind, Esp32c3Firmware, Firmware, InitialCondition, InitialTarget, LiveParameter,
+    McuSpec, ModelDef, Netlist, OptionEntry, PolyControls, PolyOutput, RuleDef, SourceSpec,
+    StateDef, SwitchControl, WaveformSpec,
 };
 pub use build::{
     BuildError, Run, RunError, RunSettings, Simulation, prepare, simulate, simulate_with,
@@ -42,8 +42,9 @@ pub use parser::{
 };
 pub use results::{output_path, raw_plot};
 pub use simf_expr::parse_value;
-/// Compiling firmware from source code with arduino-cli, as [`ParseOptions`] set it up.
-pub use simf_mcu::arduino;
+/// Compiling firmware from source code with arduino-cli, and building it with cargo, as
+/// [`ParseOptions`] set them up.
+pub use simf_mcu::{arduino, cargo};
 pub use step::{Step, StepTarget};
 pub use uart::Uart;
 pub use waveform::WaveformDefaults;

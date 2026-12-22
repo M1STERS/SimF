@@ -15,6 +15,13 @@ pub struct Electrical {
     pub rlow: f64,
     /// The pull-up resistance (ohms), to the supply.
     pub pull_up: f64,
+    /// The pull-down resistance (ohms), to ground, of a [`Drive::Pad`](crate::Drive::Pad).
+    pub pull_down: f64,
+    /// A [`Drive::Pad`](crate::Drive::Pad)'s output resistances (ohms) at each strength,
+    /// 0 to 3: high (to the supply), low (to ground).
+    pub strengths: [(f64, f64); 4],
+    /// A [`Drive::Pad`](crate::Drive::Pad)'s strong pull-ups (ohms), to the supply.
+    pub strong_pull_ups: [f64; 2],
     /// The input reads high from this fraction of the supply up.
     pub rising: f64,
     /// The input reads low from this fraction of the supply down; not above `rising`.

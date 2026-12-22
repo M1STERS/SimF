@@ -12,14 +12,15 @@ use simf_netlist::parse_value;
 use simf_schematic::{DEFAULT_TRANSIENT, ItemId, PartKind, Schematic, is_analysis};
 
 use super::generator::{LiveGenerator, live_generators};
+use super::lamps::{LiveLamp, live_lamps};
 use super::meters::{LiveMeter, live_meters};
 use super::scope::{LiveScope, live_scopes};
 use super::{Drawer, Ran, SimfApp};
 use crate::canvas::{ControlState, Gesture, GlowState, LiveAction};
 use crate::icons::{self, Icon, Look};
 use crate::run::live::{Clock, End, LiveJob, State, Status, WallClock};
-use crate::run::{Glow, MonitorSettings, add_usb_lines};
-use crate::runner::{Origin, RunProblem, crash_problem, parse_problem, run_problem, warning};
+use crate::run::{Glow, add_usb_lines, typed_settings};
+use crate::runner::{Origin, RunProblem, crash_problem, parse_problem, run_problem};
 use crate::theme;
 use crate::waves::scale::engineering;
 use crate::waves::{Viewer, Waves};
@@ -46,6 +47,8 @@ pub(super) struct LiveRun {
     pub(super) glows: Vec<LiveGlow>,
     /// The meters on the sheet, each with its last window of points.
     pub(super) meters: Vec<LiveMeter>,
+    /// The lamps of the parts on the sheet.
+    pub(super) lamps: Vec<LiveLamp>,
     /// The oscilloscopes on the sheet, each with its newest points.
     pub(super) scopes: Vec<LiveScope>,
     /// The signal generators on the sheet, as their panels set them.
@@ -64,6 +67,10 @@ pub(super) struct LiveRun {
     pub(super) events: Vec<Event>,
     /// How many of its warnings Messages lists.
     warned: usize,
+    /// Its warnings as Messages lists them.
+    listed: crate::runner::Warnings,
+    /// What the status line says while it starts.
+    starting: String,
     /// The netlist it runs, as the Netlist tab shows it while it runs (with the
     /// boards' USB-serial lines).
     pub(super) text: String,
@@ -249,6 +256,7 @@ impl SimfApp {
                 controls: Vec::new(),
                 glows: Vec::new(),
                 meters: Vec::new(),
+                lamps: Vec::new(),
                 scopes: Vec::new(),
                 generators: Vec::new(),
                 generation: super::next_generation(),
@@ -258,6 +266,8 @@ impl SimfApp {
                 worked: Vec::new(),
                 events: Vec::new(),
                 warned: 0,
+                listed: Default::default(),
+                starting: STARTING.into(),
                 text,
             }));
             self.status = Some(STARTING.into());
@@ -287,11 +297,16 @@ impl SimfApp {
             self.document.schematic(),
             &self.catalog,
             &mut ran.generated,
-            |part| MonitorSettings::from_map(&part.settings).0.baud,
+            |part| typed_settings(part, &self.catalog).baud,
         );
         request.text = ran.generated.text.clone();
         let text = request.text.clone();
         let meters = live_meters(
+            self.document.schematic(),
+            &self.catalog,
+            &ran.generated.connectivity,
+        );
+        let lamps = live_lamps(
             self.document.schematic(),
             &self.catalog,
             &ran.generated.connectivity,
@@ -302,6 +317,8 @@ impl SimfApp {
             &ran.generated.connectivity,
         );
         let generators = live_generators(self.document.schematic(), &self.catalog);
+        // cargo builds the Rust programs first, which takes long the first time.
+        let starting = self.cargo_status().unwrap_or_else(|| STARTING.into());
         // The Serial monitor comes to the front, unless there is a scope to watch.
         if !self.serial_monitors().is_empty() && scopes.is_empty() {
             self.drawer = Drawer::Serial;
@@ -319,6 +336,7 @@ impl SimfApp {
             controls,
             glows,
             meters,
+            lamps,
             scopes,
             generators,
             generation: super::next_generation(),
@@ -328,9 +346,11 @@ impl SimfApp {
             worked: Vec::new(),
             events: Vec::new(),
             warned: 0,
+            listed: Default::default(),
+            starting: starting.clone(),
             text,
         }));
-        self.status = Some(STARTING.into());
+        self.status = Some(starting);
     }
 
     /// Paces live runs by `clock` from now on, in place of the wall clock (for tests:
@@ -504,7 +524,7 @@ impl SimfApp {
             self.serial.sources = live.job.uart_sources();
             // Unless a notice has taken its place, the status line no longer says the
             // run is starting.
-            if self.status.as_deref() == Some(STARTING) {
+            if self.status.as_deref() == Some(live.starting.as_str()) {
                 self.status = Some(STARTED.into());
             }
         }
@@ -522,6 +542,9 @@ impl SimfApp {
             }
             for meter in &mut live.meters {
                 meter.push(&points);
+            }
+            for lamp in &mut live.lamps {
+                lamp.push(&points);
             }
             if live.started
                 && let Some(viewer) = &mut self.waves
@@ -581,7 +604,7 @@ impl SimfApp {
                 generated: &r.generated,
             });
             for w in &warnings[live.warned..] {
-                self.problems.push(warning(w, origin.as_ref()));
+                live.listed.add(&mut self.problems, w, origin.as_ref());
             }
             live.warned = warnings.len();
             self.problems_revision = Some(live.revision);

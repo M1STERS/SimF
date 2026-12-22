@@ -226,6 +226,8 @@ fn the_shipped_parts_say_how_they_are_worked() {
             pin: "d0".into(),
             r: "1k".into(),
             only_if_free: false,
+            channel: "USART0".into(),
+            baud: 9600,
         })
     );
     // A bare chip's adapter, on its RXD pin while nothing else is wired to it.
@@ -235,6 +237,30 @@ fn the_shipped_parts_say_how_they_are_worked() {
             pin: "pd0".into(),
             r: "1k".into(),
             only_if_free: true,
+            channel: "USART0".into(),
+            baud: 9600,
+        })
+    );
+    // An ESP32-C3's UART0 RX (GPIO20) at 115200 Bd: a bare chip's adapter, and the
+    // DevKit's USB-to-UART bridge behind its 100 Ω.
+    assert_eq!(
+        load("esp32c3").serial,
+        Some(SerialLine {
+            pin: "gpio20".into(),
+            r: "1k".into(),
+            only_if_free: true,
+            channel: "UART0".into(),
+            baud: 115_200,
+        })
+    );
+    assert_eq!(
+        load("esp32c3_devkit").serial,
+        Some(SerialLine {
+            pin: "rx".into(),
+            r: "100".into(),
+            only_if_free: false,
+            channel: "UART0".into(),
+            baud: 115_200,
         })
     );
     for part in ["led", "potentiometer"] {
@@ -255,6 +281,16 @@ fn a_chip_or_a_board_holding_one_has_a_microcontroller() {
     ] {
         assert_eq!(load(part).has_mcu(), mcu, "{part}");
     }
+    // Which chip, through a board's subcomponents.
+    for (part, model) in [
+        ("atmega328p", Some("atmega328p")),
+        ("arduino_uno", Some("atmega328p")),
+        ("esp32c3", Some("esp32c3")),
+        ("esp32c3_devkit", Some("esp32c3")),
+        ("led", None),
+    ] {
+        assert_eq!(load(part).mcu_model(), model, "{part}");
+    }
     // A subcomponent not found (read alone, with no library) holds none that is known.
     let board = parse(&with(
         "x = 1",
@@ -272,6 +308,8 @@ fn a_board_may_have_a_serial_line() {
             pin: "b".into(),
             r: "1k".into(),
             only_if_free: false,
+            channel: "USART0".into(),
+            baud: 9600,
         })
     );
     let def = parse(&with(
@@ -284,6 +322,8 @@ fn a_board_may_have_a_serial_line() {
             pin: "a".into(),
             r: "2.2k".into(),
             only_if_free: true,
+            channel: "USART0".into(),
+            baud: 9600,
         })
     );
     assert!(parse(&with("x = 1", "")).serial.is_none());
@@ -294,9 +334,21 @@ fn a_board_may_have_a_serial_line() {
     fails(&serial("pin = \"a\"\nr = \"x\""), 16, "not \"x\"");
     fails(&serial("pin = \"a\""), 14, "missing key `r`");
     fails(
-        &serial("pin = \"a\"\nr = \"1k\"\nbaud = 9600"),
+        &serial("pin = \"a\"\nr = \"1k\"\nspeed = 9600"),
         17,
-        "unknown key `baud`",
+        "unknown key `speed`",
+    );
+    // An ESP32-C3's line: its UART0, at the 115200 Bd its ROM and esp-println use.
+    let def = parse(&serial(
+        "pin = \"a\"\nr = \"100\"\nchannel = \"UART0\"\nbaud = 115200",
+    ));
+    let line = def.serial.unwrap();
+    assert_eq!((line.channel.as_str(), line.baud), ("UART0", 115_200));
+    fails(&serial("pin = \"a\"\nr = \"1k\"\nbaud = 0"), 17, "above 0");
+    fails(
+        &serial("pin = \"a\"\nr = \"1k\"\nchannel = \" \""),
+        17,
+        "names",
     );
     fails(
         &serial("pin = \"a\"\nr = \"1k\"\nonly_if_free = \"yes\""),

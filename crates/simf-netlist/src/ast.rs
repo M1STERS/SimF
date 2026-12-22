@@ -452,6 +452,86 @@ pub enum McuSpec {
         /// The node of each I/O pin, in the order of `simf_avr::PINOUT`.
         pins: Vec<String>,
     },
+    /// An ESP32-C3 (`simf_esp32c3::Esp32c3`), started as a board starts it: after the
+    /// ROM and ESP-IDF's second-stage bootloader.
+    Esp32c3 {
+        /// Its program.
+        firmware: Esp32c3Firmware,
+        /// What is around it: a USB host or none, its MAC address.
+        options: simf_esp32c3::Options,
+        /// The node of each GPIO, GPIO0 to GPIO21.
+        gpio: Vec<String>,
+        /// The node of EN (CHIP_EN).
+        en: String,
+        /// The node of VDD, its supply pins tied together.
+        vdd: String,
+        /// The node of GND, its ground.
+        ground: String,
+    },
+}
+
+/// An ESP32-C3's program: an ELF file, or a program of a Cargo project that cargo built.
+#[derive(Clone)]
+pub struct Esp32c3Firmware {
+    path: std::path::PathBuf,
+    bin: Option<String>,
+    elf: std::path::PathBuf,
+    program: Arc<simf_esp32c3::Firmware>,
+}
+
+impl Esp32c3Firmware {
+    /// The program `program`, read from `elf`; `path` is what the netlist names (the ELF,
+    /// or the Cargo project's folder), and `bin` the project's program, if built.
+    pub(crate) fn new(
+        path: std::path::PathBuf,
+        bin: Option<String>,
+        elf: std::path::PathBuf,
+        program: Arc<simf_esp32c3::Firmware>,
+    ) -> Self {
+        Self {
+            path,
+            bin,
+            elf,
+            program,
+        }
+    }
+
+    /// What the netlist names: the ELF file, or the Cargo project's folder.
+    pub fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+
+    /// The Cargo project's program (its bin target), if cargo built it.
+    pub fn bin(&self) -> Option<&str> {
+        self.bin.as_deref()
+    }
+
+    /// The ELF file the program was read from.
+    pub fn elf(&self) -> &std::path::Path {
+        &self.elf
+    }
+
+    /// The program.
+    pub fn program(&self) -> &simf_esp32c3::Firmware {
+        &self.program
+    }
+}
+
+impl PartialEq for Esp32c3Firmware {
+    /// The same files: a file read again holds what it held.
+    fn eq(&self, other: &Self) -> bool {
+        (&self.path, &self.bin, &self.elf) == (&other.path, &other.bin, &other.elf)
+    }
+}
+
+impl std::fmt::Debug for Esp32c3Firmware {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Esp32c3Firmware")
+            .field("path", &self.path)
+            .field("bin", &self.bin)
+            .field("elf", &self.elf)
+            .finish_non_exhaustive()
+    }
 }
 
 /// A program: read from its `.hex` file, or compiled from its source code.

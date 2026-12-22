@@ -43,6 +43,9 @@ pub struct ComponentDef {
     pub glow: Option<Glow>,
     /// Its USB-serial line (`[serial]`); `None` for a component without one.
     pub serial: Option<SerialLine>,
+    /// Its lamps (`[[lamp]]`), in file order, for a schematic editor: lights on its
+    /// symbol. The simulation ignores them.
+    pub lamps: Vec<Lamp>,
     /// What it measures (`[instrument]`); `None` for a component that is not an
     /// instrument.
     pub instrument: Option<Instrument>,
@@ -66,6 +69,18 @@ impl ComponentDef {
                 definition.as_ref().is_some_and(|d| d.has_mcu())
             }
             _ => false,
+        })
+    }
+
+    /// The model of the microcontroller it holds (`atmega328p`, `esp32c3`), itself or in
+    /// a subcomponent: the first found.
+    pub fn mcu_model(&self) -> Option<&str> {
+        self.parts.iter().find_map(|p| match &p.kind {
+            PartKind::Mcu { model, .. } => Some(model.as_str()),
+            PartKind::Subcomponent { definition, .. } => {
+                definition.as_ref().and_then(|d| d.mcu_model())
+            }
+            _ => None,
         })
     }
 
@@ -165,6 +180,37 @@ pub enum Control {
     Press,
     /// Flipped between 0 and 1 by each click: a toggle switch.
     Toggle,
+}
+
+/// A lamp of a component (a `[[lamp]]` table), for a schematic editor: a small round
+/// light on its symbol, lit by the voltage between two of its pins. The simulation
+/// ignores it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Lamp {
+    /// Its name, as written.
+    pub name: String,
+    /// Its centre, in the symbol's grid.
+    pub at: crate::SymbolPoint,
+    /// What is written beside it (`PWR`); may be empty.
+    pub label: String,
+    /// The two pins whose voltage (the first's less the second's) it reads, in the
+    /// component's spelling.
+    pub between: [String; 2],
+    /// The voltage above which the pins' voltage is high, in volts.
+    pub above: f64,
+    /// What it shows.
+    pub shows: LampShows,
+}
+
+/// What a lamp shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LampShows {
+    /// Lit in this colour (red, green, blue) while the voltage is high: a power LED.
+    Level([u8; 3]),
+    /// The colour an SK68XX addressable LED's data on the pins sets (`decode =
+    /// "sk68xx"`): the first 24 bits after a reset, green, red, blue, most significant
+    /// bit first, shown at the next reset.
+    Sk68xx,
 }
 
 /// How a component lights up (its `[glow]` table), for a schematic editor: by the
@@ -273,6 +319,12 @@ pub struct SerialLine {
     /// Whether the line is there only while nothing else is wired to `pin` (a bare
     /// chip's adapter), rather than always (a board's USB chip, soldered to its pin).
     pub only_if_free: bool,
+    /// The chip's serial line it types into, as the chip's events name it (`channel`):
+    /// `USART0` by default (the ATmega328P's), `UART0` for an ESP32-C3.
+    pub channel: String,
+    /// The baud it types at until it is set (`baud`): 9600 by default (Arduino's
+    /// `Serial.begin(9600)`), 115200 for an ESP32-C3 (its ROM's and esp-println's).
+    pub baud: u32,
 }
 /// A state variable: a number that only rules change.
 #[derive(Debug, Clone, PartialEq)]

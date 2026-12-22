@@ -1,0 +1,19 @@
+[package]
+name = "simf-esp32c3"
+description = "SimF's ESP32-C3: memory map, boot state, ROM functions and peripherals around the simf-riscv core, behind simf-mcu's Mcu trait"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+simf-core.workspace = true
+simf-mcu.workspace = true
+simf-riscv.workspace = true
+
+[dev-dependencies]
+simf-riscv = { workspace = true, features = ["asm"] }
+
+[lints]
+workspace = true

@@ -168,8 +168,9 @@ fn every_shipped_component_names_its_new_parts() {
     for component in &components {
         let expected = match component.name.as_str() {
             n if n.starts_with("74hc") => "U",
-            "timer555" | "atmega328p" => "U",
+            "timer555" | "atmega328p" | "esp32c3" => "U",
             "arduino_uno" => "Uno",
+            "esp32c3_devkit" => "DevKit",
             "dc_voltmeter" | "ac_voltmeter" => "VM",
             "dc_ammeter" | "ac_ammeter" => "AM",
             "oscilloscope" => "Scope",

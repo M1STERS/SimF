@@ -36,6 +36,8 @@ pub struct Shipped {
 pub static SHIPPED: &[Shipped] = &[
     shipped!("arduino_uno.toml"),
     shipped!("atmega328p.toml"),
+    shipped!("esp32c3.toml"),
+    shipped!("esp32c3_devkit.toml"),
     shipped!("74hc00.toml"),
     shipped!("74hc02.toml"),
     shipped!("74hc04.toml"),

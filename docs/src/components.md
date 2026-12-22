@@ -330,7 +330,8 @@ parameters = { firmware = "firmware", lfuse = "fuse", clock = "8Meg" }
 ```
 
 A microcontroller of a model SimF has, which runs its program in the circuit (see
-[Microcontrollers](microcontrollers.md)). The only model is `atmega328p`:
+[Microcontrollers](microcontrollers.md)). The models are `atmega328p` and `esp32c3`.
+`atmega328p`:
 
 - its pins are `pc6`, `pd0` to `pd7`, `pb0` to `pb7` and `pc0` to `pc5` (the I/O pins),
   `vcc`, `avcc`, `gnd` and `aref` (the ADC's external reference: optional, the chip's
@@ -341,14 +342,23 @@ A microcontroller of a model SimF has, which runs its program in the circuit (se
   Uno's if not given), and `eeprom` (text: an Intel HEX file of the EEPROM's contents;
   empty or not given, the EEPROM is erased).
 
+`esp32c3`:
+
+- its pins are `gpio0` to `gpio21`, `en` (CHIP_EN), `vdd` and `gnd`;
+- its parameters are `firmware` (text, required: an ELF file or a Cargo project's
+  folder), `bin` (text: the Cargo project's program, which may be left out when the
+  project has one), `usb` (a number, 1 if not given: a USB host on the USB-Serial-JTAG,
+  or 0 for none) and `mac` (text, the MAC address in eFuse, six bytes in hexadecimal;
+  `02:00:00:00:00:01` if not given).
+
 `connect` gives a pin of the model a node of this component; a pin it leaves out
 connects to the pin or internal node of the same name. `parameters` gives the model's
 parameters: a formula for a number, the name of a text parameter for a text. The model,
 its pins and its parameters are checked when an instance is built, with errors in the
 file: at the `[[mcu]]` table for a pin, at a parameter's line for a parameter. Most
 circuits use the shipped
-[`atmega328p`](#atmega328p-microcontroller) instead, on an `X` line or as a
-subcomponent.
+[`atmega328p`](#atmega328p-microcontroller) or
+[`esp32c3`](#esp32c3-microcontroller) instead, on an `X` line or as a subcomponent.
 
 ### `[state]` and `[[when]]`
 
@@ -483,6 +493,7 @@ within ±1000. Pins are on grid points (whole numbers); the drawing may use frac
 | `texts` | `{ at, text }`, with `size` (its height in grid units, 0.8) and `align` (`"left"`, `"center"`, the default, or `"right"`). Texts stay upright however the part is turned. |
 | `name`, `value` | Where the part's name and its value (a component's name) are written: `{ at = [x, y] }`, with `align` (`"left"` by default). |
 | `pin_labels` | Whether each pin's label is written inside, next to the pin (false). |
+| `controls` | Where the part is worked in a live run, one area per live parameter: `{ parameter, from = [x, y], to = [x, y] }`, the box between two opposite corners (differing in x and in y). Each names a live parameter of the component, once, and every live parameter has one (or none has). A part with `controls` is worked only on its areas, which the window outlines in cyan (filled while pressed); without, the whole part works its first live parameter. The DevKit's RST and BOOT are two such areas. Not in an element's symbol file. |
 
 The built-in elements' symbols are files of their own in `library/symbols`, with
 `format = 1` and a `[symbol]` table.
@@ -512,12 +523,15 @@ A bare chip's table adds `only_if_free = true` (the `atmega328p`'s: `pin = "pd0"
 | `[serial]` | `pin` | The pin the part's serial line drives: the chip's receive pin. |
 | | `r` | The resistance between the line and the pin, a plain value above 0, such as `"1k"`. |
 | | `only_if_free` | Optional, `false` at first. `true`: the line is there only while nothing else is wired to `pin` (a USB-serial adapter clipped onto a bare chip); `false`: always (a board's USB chip, soldered to its pin). |
+| | `channel` | Optional, `"USART0"` at first: the chip's serial line that `pin` receives on, as the chip's events name it (`"UART0"` for the ESP32-C3, whose pane has a tab per line). |
+| | `baud` | Optional, 9600 at first: the Serial monitor's baud for that line until the user picks another (115200 for the ESP32-C3 and its DevKit, esp-println's and the ROM's). A whole number above 0. |
 
 A part with `[glow]` glows with the average current into its pin (see
 [Glowing LEDs](gui-live.md#glowing-leds)); every run of a schematic records that
 current. A part with `[serial]` gets a serial line in a live run, which the
 [Serial monitor](gui-live.md#serial-monitor) types into. Each key is required but
-`only_if_free`, a pin must be one of the component's, and any other key is an error.
+`only_if_free`, `channel` and `baud`, a pin must be one of the component's, and any
+other key is an error.
 
 `[instrument]` makes the part a [meter](gui-instruments.md#meters), an
 [oscilloscope](gui-instruments.md#oscilloscope) or a
@@ -583,6 +597,43 @@ The panel sets the parameters of the generator's values by name (`shape`, `frequ
 
 A component with `[instrument]` needs a `[symbol]`. Each mistake is refused at its
 line.
+
+### `[[lamp]]`: lights on the symbol
+
+A board's own LEDs, drawn as small round lights on its symbol (as the Serial
+monitor's RX and TX lights), are lamps: the window lights them from the voltages of a
+live run; the simulation ignores them, and puts nothing in the circuit for them.
+
+```toml
+[[lamp]]
+name = "power"
+at = [4.2, 2]
+label = "PWR"
+between = ["v5", "gnd"]
+above = 4
+color = "#e8231e"
+
+[[lamp]]
+name = "rgb"
+at = [7.2, 2]
+label = "RGB"
+between = ["io8", "gnd"]
+above = 1.65
+decode = "sk68xx"
+```
+
+| Key | What it is |
+| --- | --- |
+| `name` | Its name, once in the file. |
+| `at` | Its centre on the symbol, in grid units. |
+| `label` | The text written beside it (may be empty). |
+| `between` | Two different pins of the component: the lamp reads the voltage of the first against the second (a pin wired to nothing reads its own net; ground is 0 V). |
+| `above` | A voltage, such as `4` or `"2.5"`: the level the voltage is compared with. |
+| `color` | `"#rrggbb"`: the lamp is lit in that colour while the voltage is above `above`. |
+| `decode` | `"sk68xx"`: in place of `color`, the lamp shows the colour an SK68XX addressable LED's data on the pin sets: each high (above `above`) shorter than 0.45 µs is a 0, one up to 0.75 µs a 1, 24 bits (green, red, blue, most significant first) make the colour, and a low of 80 µs or more shows it; a longer high spoils the frame up to the next low of 80 µs (one before the frame's first bit is the line idling high). The timings are the SK6812MINI's (Opsco, Rev. 01), see `library/components/datasheets.md`. The colour is drawn at full brightness (its hue kept); black is dark. |
+
+One of `color` and `decode`; each other mistake (no `[symbol]`, a pin the component
+has not, a name twice) is refused at its line. Before a live run, a lamp is dark.
 
 ## Formulas
 
@@ -1118,6 +1169,34 @@ solver and in step with it, an `eeprom` file read back; the Arduino sketch tests
 its EEPROM (with and without an `eeprom` file), and run its watchdog as an interrupt
 waking Idle and as a reset loop.
 
+### `esp32c3`: microcontroller
+
+`X1 gpio0 gpio1 ... gpio21 en vdd gnd esp32c3 firmware=<text> [bin=<text>] [usb=1]
+[mac=02:00:00:00:00:01]`
+
+Espressif's ESP32-C3, a RISC-V chip, running the program `firmware`: an ELF file (with
+ESP-IDF's app descriptor, which esp-hal's `esp_app_desc!()` puts in), or a Cargo
+project's folder, which SimF builds with cargo (`cargo build --release`) and whose
+program `bin` it runs. Its pins are by name, not in the package's order, and its supply
+pins are one, `vdd`. One `[[mcu]]` of the model `esp32c3`, whose pins have the
+component's names. The chip starts as ESP-IDF's bootloader leaves it, the time of the
+ROM and the bootloader not counted, once EN and VDD are both up (VDD above 2.7 V);
+running, EN low for 50 µs resets it, and a drop of VDD below 2.7 V resets it as
+RTC_CNTL_BROWN_OUT_REG says. `usb=1` connects a USB host to its USB-Serial-JTAG, as a DevKit plugged into a
+PC; `mac` is the MAC address in its eFuse. Its symbol is a labeled box (EN, GPIO0–GPIO10
+and GND down the left, VDD, GPIO18–GPIO21 and GPIO11–GPIO17 down the right), each pin's
+label with its main role (`GPIO9 BOOT`, `GPIO20 RX`, `GPIO12 flash`); its
+`[serial]` types into UART0's RX (GPIO20) through 1 kΩ at 115200 Bd while nothing else
+is wired there. [Microcontrollers](microcontrollers.md#the-esp32-c3)
+describes it, and its values come from Espressif's TRM v1.4 and datasheet v2.5
+(`library/components/datasheets.md`). The netlist tests
+(`crates/simf-netlist/tests/esp32c3.rs`) build a Cargo project and run its blinking LED,
+run an ELF with `usb` and `mac`, check each error at its line, connect it both ways with
+an ATmega328P, run two chips (one released by its EN), and give its pins' reset state
+at `.op`, `.dc` and `.ac`; the circuit tests (`crates/simf-netlist/tests/esp32c3_firmware.rs`)
+check its thresholds at 3.0, 3.3 and 3.6 V, the USB pull-up, EN's RC release and tRST,
+and the release and reset from VDD.
+
 ### `ntc`: thermistor
 
 `X1 a b ntc [r25=10k] [beta=3950] [temp=25]`
@@ -1222,6 +1301,46 @@ for bit (`fade`, and `analog` reading A0); a test checks every header pin agains
 board's pinout; D0–D5 come back on D8–D13, each with a code of its own, through a
 program that copies port D to port B; and `examples/schematics/uno_pot_led.simf` runs
 from the command line, its LED's PWM duty following the potentiometer.
+
+### `esp32c3_devkit`: ESP32-C3 DevKit board
+
+`X1 v3v3 io2 io3 rst io0 io1 io10 v5 gnd tx rx io9 io8 io7 io6 io5 io4 io18 io19
+esp32c3_devkit firmware=<text> [bin=<text>]`
+
+An ESP32-C3 board laid out as Espressif's ESP32-C3-DevKitM-1 (its user guide and
+schematic V1.0, see `library/components/datasheets.md`): the
+[`esp32c3`](#esp32c3-microcontroller) (inside as `c3`, so its events are named
+`X1:c3:chip`), its header pins under the board's names (J1 on the left of the symbol,
+J3 on the right, every GND one `gnd` pin), and an ideal 5 V source (`supply`) between
+`v5` and `gnd` standing for USB, an ideal 3.3 V one between `v3v3` and `gnd` for the
+regulator. IO0–IO10 are GPIO0–GPIO10, IO18 and IO19 GPIO18 and GPIO19, TX GPIO21 and RX
+GPIO20; GPIO11–GPIO17 (the module's flash) are not on the headers. RST is the chip's EN
+with R5 (10 kΩ to 3V3) and C6 (1 µF to GND), so the chip starts 13.9 ms after power-up;
+GPIO8 has R20, 10 kΩ to 3V3. The chip runs with `usb=0`: the board's USB connector goes
+to a USB-to-UART bridge on UART0, so esp-println prints on UART0. Its parameters are the
+chip's `firmware`, `bin` and `mac`, and `supply` (5 V; only the power lamp follows it, the
+3.3 V source being ideal).
+
+`rst` and `boot` are live (`control = "press"`): in a [live run](gui-live.md) they are
+the RST and BOOT buttons on the symbol (its `controls`), RST shorting EN to GND and BOOT
+GPIO9 to GND (100 mΩ). BOOT held while the chip starts puts it in its download mode, as
+the chip's [strapping](microcontrollers.md#the-esp32-c3) says. Its two
+[lamps](#lamp-lights-on-the-symbol) are the power LED, lit while 5V is above 4 V, and
+the RGB LED, decoding SK68XX data on IO8 (esp-hal drives that LED with the RMT, which
+SimF does not model: with esp-hal's driver it stays dark). Its `[serial]` types into RX
+on UART0 at 115200 Bd through 100 Ω, the bridge's drive (the CP2102N's Table 3.7: at
+most 0.7 V below its supply at 7 mA).
+
+Not modeled: the bridge chip itself and its auto-program transistors on EN and GPIO9
+(off while the PC leaves DTR and RTS alone), the board's capacitors, the regulator's
+limits, the Schottky diode after the USB connector, and the radio.
+
+Checked (`crates/simf-netlist/tests/esp32c3.rs`): the board powers its chip, which
+prints on UART0; held in BOOT at power-up it waits in download mode; held in RST it does
+not start. The window's tests (`crates/simf-gui/tests/esp32c3.rs`) press RST and BOOT
+on the symbol, light the power lamp, type into UART0 through an echo program, and run
+the start page's example: its LED blinks every 500 ms, UART0 counts, and BOOT prints
+"button".
 
 ### `dc_voltmeter`, `ac_voltmeter`, `dc_ammeter` and `ac_ammeter`: meters
 

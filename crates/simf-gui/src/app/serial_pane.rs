@@ -1,6 +1,7 @@
 //! The Serial monitor, a tab of the bottom drawer: a pane for each part of the schematic
-//! that holds a microcontroller, side by side, with what its chip sends over USART0 and
-//! a line to type into its serial line; or one log of them all, in time order. A
+//! that holds a microcontroller, side by side, with what its chip sends on its serial
+//! lines (an ATmega328P's USART0; an ESP32-C3's USB Serial/JTAG, UART0 and UART1, a tab
+//! each) and a line to type into its serial line; or one log of them all, in time order. A
 //! netlist open as text has no parts: it keeps a port picker (its chips, and its
 //! `uart()` sources to type into).
 
@@ -11,8 +12,8 @@ use simf_schematic::ItemId;
 
 use super::SimfApp;
 use crate::run::{
-    BAUDS, Ending, Line, Listening, MonitorSettings, Terminal, UsbLine, UsbLines, View, lamp,
-    line_bytes, stamp,
+    BAUDS, ChipLine, DEFAULT_BAUD, Ending, Line, Listening, MonitorSettings, Terminal, USART0,
+    UsbLine, UsbLines, View, chip_lines, lamp, line_bytes, stamp,
 };
 use crate::theme;
 
@@ -36,6 +37,8 @@ pub(super) enum Ran {
 struct PaneUi {
     line: String,
     popped: bool,
+    /// The serial line chosen on its tabs (a chip of several), if one was.
+    tab: Option<&'static str>,
 }
 
 /// The monitor and its state. What was received stays after a run ends, until the next
@@ -71,6 +74,8 @@ pub struct SerialPort {
     pub label: String,
     /// The part whose chip's output it shows.
     pub part: Option<String>,
+    /// Which of its lines (`USART0`, `UART0` …).
+    pub line: String,
     /// The source it types into.
     pub source: Option<String>,
 }
@@ -84,8 +89,16 @@ pub struct Monitor {
     pub part: String,
     /// Its component's title (`Arduino Uno`).
     pub title: String,
-    /// Its settings.
+    /// Its settings: the shown line's.
     pub settings: MonitorSettings,
+    /// Its chip's serial lines: one tab each when there are several.
+    pub lines: &'static [ChipLine],
+    /// The line shown (its tab), and what of it the settings are.
+    pub line: ChipLine,
+    /// The line its component's `[serial]` types into (`USART0`, `UART0`), if it has one.
+    pub channel: Option<String>,
+    /// The baud that line starts at (its `[serial]`'s `baud`).
+    pub baud: u32,
 }
 
 /// What a pane says after a run that is not in time.
@@ -151,14 +164,22 @@ impl SerialPane {
             .map(|u| SerialPort {
                 label: u.part.clone(),
                 part: Some(u.part.clone()),
+                line: u.line.clone(),
                 source: Some(u.source.clone()),
             })
             .collect();
-        for part in self.terminal.parts() {
-            if !ports.iter().any(|p| p.label.eq_ignore_ascii_case(part)) {
+        for (part, line) in self.terminal.ports() {
+            // An ATmega328P's one line is named by its part; an ESP32-C3's each by both.
+            let label = if line == USART0 {
+                part.to_string()
+            } else {
+                format!("{part} {line}")
+            };
+            if !ports.iter().any(|p| p.label.eq_ignore_ascii_case(&label)) {
                 ports.push(SerialPort {
-                    label: part.to_string(),
+                    label,
                     part: Some(part.to_string()),
+                    line: line.to_string(),
                     source: None,
                 });
             }
@@ -172,6 +193,7 @@ impl SerialPane {
                 ports.push(SerialPort {
                     label: source.clone(),
                     part: None,
+                    line: String::new(),
                     source: Some(source.clone()),
                 });
             }
@@ -188,11 +210,11 @@ impl SerialPane {
             .or_else(|| ports.into_iter().next())
     }
 
-    /// Part `part`'s lines as its pane shows them, one string each: in its view, what
-    /// was typed (with Echo) after `> `.
-    fn rows(&self, part: &str, settings: &MonitorSettings) -> Vec<(String, bool)> {
+    /// Part `part`'s lines of text on `line` as its pane shows them, one string each: in
+    /// its view, what was typed (with Echo) after `> `.
+    fn rows(&self, part: &str, line: &str, settings: &MonitorSettings) -> Vec<(String, bool)> {
         self.terminal
-            .lines(part, settings.echo)
+            .lines(part, line, settings.echo)
             .iter()
             .flat_map(|l| rows_of(l, settings.view).into_iter().map(|r| (r, l.typed)))
             .collect()
@@ -234,14 +256,77 @@ impl SimfApp {
                     return None;
                 };
                 let def = self.catalog.component(name).ok()?;
-                def.has_mcu().then(|| Monitor {
+                if !def.has_mcu() {
+                    return None;
+                }
+                let lines = chip_lines(def.mcu_model());
+                let channel = def.serial.as_ref().map(|s| s.channel.clone());
+                let baud = def.serial.as_ref().map_or(DEFAULT_BAUD, |s| s.baud);
+                let line = self.shown_line(part, lines, channel.as_deref());
+                Some(Monitor {
                     id: part.id,
                     part: part.name.clone(),
                     title: def.title.clone(),
-                    settings: MonitorSettings::from_map(&part.settings).0,
+                    settings: MonitorSettings::of_line(&part.settings, line.key, baud).0,
+                    lines,
+                    line,
+                    channel,
+                    baud,
                 })
             })
             .collect()
+    }
+
+    /// The line part `part`'s pane shows, of its chip's `lines`: the one chosen on its
+    /// tabs; else the first that sent in the last run; else the one its `[serial]`
+    /// types into (`channel`); else the first.
+    fn shown_line(
+        &self,
+        part: &simf_schematic::Part,
+        lines: &'static [ChipLine],
+        channel: Option<&str>,
+    ) -> ChipLine {
+        let find = |tab: &str| lines.iter().find(|l| l.tab.eq_ignore_ascii_case(tab));
+        let chosen = self.serial.panes.get(&part.id).and_then(|p| p.tab);
+        let sent = || {
+            self.serial
+                .terminal
+                .ports()
+                .find(|(p, l)| p.eq_ignore_ascii_case(&part.name) && find(l).is_some())
+                .map(|(_, l)| l)
+        };
+        chosen
+            .and_then(find)
+            .or_else(|| sent().and_then(find))
+            .or_else(|| channel.and_then(find))
+            .copied()
+            .unwrap_or(lines[0])
+    }
+
+    /// The serial lines of part `part`'s chip, as its pane's tabs name them (one, with
+    /// no tabs, for an ATmega328P).
+    pub fn serial_lines(&self, part: &str) -> Vec<&'static str> {
+        self.serial_monitor(part)
+            .map(|m| m.lines.iter().map(|l| l.tab).collect())
+            .unwrap_or_default()
+    }
+
+    /// The line part `part`'s pane shows (its tab), if it has a pane.
+    pub fn serial_line(&self, part: &str) -> Option<&'static str> {
+        self.serial_monitor(part).map(|m| m.line.tab)
+    }
+
+    /// Shows line `line` (a tab's name, in any case) in part `part`'s pane: whether it
+    /// has one.
+    pub fn select_serial_line(&mut self, part: &str, line: &str) -> bool {
+        let Some(m) = self.serial_monitor(part) else {
+            return false;
+        };
+        let Some(l) = m.lines.iter().find(|l| l.tab.eq_ignore_ascii_case(line)) else {
+            return false;
+        };
+        self.serial.panes.entry(m.id).or_default().tab = Some(l.tab);
+        true
     }
 
     /// The monitor's pane of part `part` (its name, in any case).
@@ -259,26 +344,30 @@ impl SimfApp {
             .collect()
     }
 
-    /// [`SimfApp::monitor_warnings`], each with its part.
+    /// [`SimfApp::monitor_warnings`], each with its part: its own settings', then each
+    /// of its lines' (an ESP32-C3's `serial.uart0.…`).
     pub(super) fn monitor_problems(&self) -> Vec<(ItemId, String)> {
-        self.serial_monitors()
-            .iter()
-            .filter_map(|m| {
-                let part = self.document.schematic().part(m.id)?;
-                let (_, problems) = MonitorSettings::from_map(&part.settings);
-                Some(
-                    problems
-                        .into_iter()
-                        .map(|p| (m.id, format!("{}: {p}", m.part)))
-                        .collect::<Vec<_>>(),
-                )
-            })
-            .flatten()
-            .collect()
+        let mut found = Vec::new();
+        for m in self.serial_monitors() {
+            let Some(part) = self.document.schematic().part(m.id) else {
+                continue;
+            };
+            let mut problems = MonitorSettings::from_map(&part.settings).1;
+            for line in m.lines.iter().filter(|l| !l.key.is_empty()) {
+                problems.extend(MonitorSettings::of_line(&part.settings, line.key, m.baud).1);
+            }
+            problems.extend(crate::run::serial::unused_keys(&part.settings, m.lines));
+            found.extend(
+                problems
+                    .into_iter()
+                    .map(|p| (m.id, format!("{}: {p}", m.part))),
+            );
+        }
+        found
     }
 
-    /// Sets part `part`'s monitor settings: saved with the schematic, no step of undo,
-    /// as a scope's knobs are. Whether there is such a pane.
+    /// Sets the monitor settings of the line part `part`'s pane shows: saved with the
+    /// schematic, no step of undo, as a scope's knobs are. Whether there is such a pane.
     pub fn set_serial_settings(&mut self, part: &str, settings: MonitorSettings) -> bool {
         let Some(monitor) = self.serial_monitor(part) else {
             return false;
@@ -287,7 +376,7 @@ impl SimfApp {
             .document
             .schematic()
             .part(monitor.id)
-            .map(|p| settings.written(&p.settings))
+            .map(|p| settings.written_line(&p.settings, monitor.line.key, monitor.baud))
         else {
             return false;
         };
@@ -295,7 +384,7 @@ impl SimfApp {
         true
     }
 
-    /// Sets the baud of part `part`'s serial line, from the next live run on.
+    /// Sets the baud of the line part `part`'s pane shows, from the next live run on.
     pub fn set_serial_baud(&mut self, part: &str, baud: u32) -> bool {
         let Some(monitor) = self.serial_monitor(part) else {
             return false;
@@ -309,22 +398,31 @@ impl SimfApp {
         )
     }
 
-    /// What part `part`'s chip sent over USART0 in the last run, as the monitor's text
-    /// shows it (no echo).
+    /// What part `part`'s chip sent in the last run on the line its pane shows, as the
+    /// monitor's text shows it (no echo).
     pub fn serial_output(&self, part: &str) -> String {
-        self.serial.terminal.text(part)
+        match self.serial_line(part) {
+            Some(line) => self.serial_output_on(part, line),
+            None => self.serial.terminal.text(part, USART0),
+        }
+    }
+
+    /// What part `part`'s chip sent in the last run on its line `line` (`UART0`).
+    pub fn serial_output_on(&self, part: &str, line: &str) -> String {
+        self.serial.terminal.text(part, line)
     }
 
     /// Part `part`'s pane as it reads: a row a line, in its view, with Echo's lines
     /// after `> `.
     pub fn serial_screen(&self, part: &str) -> String {
-        let settings = self
+        let (line, settings) = self
             .serial_monitor(part)
-            .map(|m| m.settings)
-            .unwrap_or_default();
+            .map_or((USART0, MonitorSettings::default()), |m| {
+                (m.line.tab, m.settings)
+            });
         let rows: Vec<String> = self
             .serial
-            .rows(part, &settings)
+            .rows(part, line, &settings)
             .into_iter()
             .map(|(r, _)| r)
             .collect();
@@ -332,7 +430,8 @@ impl SimfApp {
     }
 
     /// The combined log as it reads: the shown panes' lines in time order, each after
-    /// its time and part, in columns (`    12.304 ms  XU1  › boot ok`).
+    /// its time and part (and its serial line, for a chip of several), in columns
+    /// (`    12.304 ms  XU1  › boot ok`).
     pub fn serial_log(&self) -> String {
         self.log_rows()
             .into_iter()
@@ -343,39 +442,61 @@ impl SimfApp {
 
     /// The combined log's rows, each with whether it was typed.
     fn log_rows(&self) -> Vec<(String, bool)> {
-        let monitors: Vec<Monitor> = self
+        // Every line of each shown pane, with its own settings and its name in the log.
+        let mut lines: Vec<(String, &'static str, MonitorSettings, String)> = Vec::new();
+        for m in self
             .serial_monitors()
             .into_iter()
             .filter(|m| m.settings.shown)
-            .collect();
-        let parts: Vec<(&str, bool)> = monitors
+        {
+            let map = self
+                .document
+                .schematic()
+                .part(m.id)
+                .map(|p| p.settings.clone())
+                .unwrap_or_default();
+            for line in m.lines {
+                let settings = MonitorSettings::of_line(&map, line.key, m.baud).0;
+                let name = if m.lines.len() > 1 {
+                    format!("{} {}", m.part, line.tab)
+                } else {
+                    m.part.clone()
+                };
+                lines.push((m.part.clone(), line.tab, settings, name));
+            }
+        }
+        let wanted: Vec<(&str, &str, bool)> = lines
             .iter()
-            .map(|m| (m.part.as_str(), m.settings.echo))
+            .map(|(part, line, s, _)| (part.as_str(), *line, s.echo))
             .collect();
-        let width = monitors
+        let width = lines
             .iter()
-            .map(|m| m.part.chars().count())
+            .map(|(_, _, _, name)| name.chars().count())
             .max()
             .unwrap_or(0);
-        let merged = self.serial.terminal.merged(&parts);
+        let merged = self.serial.terminal.merged(&wanted);
         // The times right-aligned to the longest (a run of minutes has more digits).
-        let stamps: Vec<String> = merged.iter().map(|(_, l)| stamp(l.time)).collect();
+        let stamps: Vec<String> = merged.iter().map(|(_, _, l)| stamp(l.time)).collect();
         let time_width = stamps.iter().map(String::len).max().unwrap_or(0);
         merged
             .into_iter()
             .zip(stamps)
-            .flat_map(|((part, line), stamp)| {
-                let view = monitors
+            .flat_map(|((part, line_name, line), stamp)| {
+                let (view, name) = lines
                     .iter()
-                    .find(|m| m.part.eq_ignore_ascii_case(part))
-                    .map_or(View::Text, |m| m.settings.view);
+                    .find(|(p, l, _, _)| {
+                        p.eq_ignore_ascii_case(part) && l.eq_ignore_ascii_case(line_name)
+                    })
+                    .map_or((View::Text, part), |(_, _, s, name)| {
+                        (s.view, name.as_str())
+                    });
                 // A line's next rows under its first, with no time or part.
                 rows_of(&line, view)
                     .into_iter()
                     .enumerate()
                     .map(|(k, r)| {
                         let row = if k == 0 {
-                            format!("{stamp:>time_width$}  {part:<width$} › {r}")
+                            format!("{stamp:>time_width$}  {name:<width$} › {r}")
                         } else {
                             format!("{:time_width$}  {:width$}   {r}", "", "")
                         };
@@ -409,26 +530,38 @@ impl SimfApp {
         }
     }
 
-    /// Whether part `part`'s RX and TX lamps are lit: while a live run goes on, for
-    /// [`LAMP_SECONDS`](crate::run::LAMP_SECONDS) of its time after the chip received
-    /// or sent a byte.
+    /// Whether the RX and TX lamps of the line part `part`'s pane shows are lit: while a
+    /// live run goes on, for [`LAMP_SECONDS`](crate::run::LAMP_SECONDS) of its time
+    /// after the chip received or sent a byte on it.
     pub fn serial_lamps(&self, part: &str) -> (bool, bool) {
+        let line = self.serial_line(part).unwrap_or(USART0);
         let now = self.live_status().map(|s| s.time);
         let lit = |last: Option<f64>| now.is_some_and(|t| lamp(last, t));
         (
-            lit(self.serial.terminal.last_received(part)),
-            lit(self.serial.terminal.last_sent(part)),
+            lit(self.serial.terminal.last_received(part, line)),
+            lit(self.serial.terminal.last_sent(part, line)),
         )
     }
 
-    /// Forgets what part `part`'s pane shows (its Clear key).
+    /// Forgets what part `part`'s pane shows on its line (its Clear key).
     pub fn clear_serial(&mut self, part: &str) {
-        self.serial.terminal.clear_part(part);
+        let line = self.serial_line(part).unwrap_or(USART0);
+        self.serial.terminal.clear_part(part, line);
     }
 
-    /// Whether part `part` can be typed into now: the source its line types into, or
-    /// why it cannot (`Press Play to type`; `RX (pd0) is wired to …`).
+    /// Whether the line part `part`'s pane shows can be typed into now: the source that
+    /// types into it, or why it cannot (`Press Play to type`; `RX (pd0) is wired to …`;
+    /// an ESP32-C3's lines its `[serial]` does not type into only listen).
     pub fn serial_typing(&self, part: &str) -> Result<String, String> {
+        if let Some(m) = self.serial_monitor(part)
+            && m.lines.len() > 1
+            && !m
+                .channel
+                .as_deref()
+                .is_some_and(|c| c.eq_ignore_ascii_case(m.line.tab))
+        {
+            return Err(listen_only(m.line.tab));
+        }
         if self.live.is_none() {
             return Err("Press Play to type".into());
         }
@@ -454,8 +587,8 @@ impl SimfApp {
     }
 
     /// Types `text` and the line ending into `port` of the live run, as Send does: for
-    /// a schematic, a part's serial line (its ending, and kept for its Echo); for a
-    /// netlist open as text, a port of the picker (its ending).
+    /// a schematic, the line a part's pane shows (its ending, and kept for its Echo);
+    /// for a netlist open as text, a port of the picker (its ending).
     pub fn send_serial(&mut self, port: &str, text: &str) -> Result<(), String> {
         let live = self
             .live
@@ -482,7 +615,9 @@ impl SimfApp {
         let bytes = line_bytes(text, monitor.settings.ending);
         live.job.type_bytes(&source, &bytes)?;
         let now = live.job.status().time;
-        self.serial.terminal.typed(&monitor.part, now, &bytes);
+        self.serial
+            .terminal
+            .typed(&monitor.part, monitor.line.tab, now, &bytes);
         Ok(())
     }
 
@@ -520,8 +655,9 @@ impl SimfApp {
         if monitors.is_empty() {
             ui.label(
                 RichText::new(
-                    "No microcontroller on the schematic: place an Arduino Uno or an \
-                     ATmega328P, and press Play to see what it sends.",
+                    "No microcontroller on the schematic: place an Arduino Uno, an \
+                     ATmega328P, an ESP32-C3 DevKit or an ESP32-C3, and press Play to \
+                     see what it sends.",
                 )
                 .color(theme::WEAK),
             );
@@ -618,10 +754,17 @@ impl SimfApp {
                     .iter()
                     .find(|u| u.part.eq_ignore_ascii_case(&m.part))
             })
+            .filter(|u| u.line.eq_ignore_ascii_case(m.line.tab))
             .map(|u| u.baud)
             .filter(|&b| b != m.settings.baud);
+        // A line SimF types into has a baud; one that only listens shows bytes as they come.
+        let types = m.lines.len() == 1
+            || m.channel
+                .as_deref()
+                .is_some_and(|c| c.eq_ignore_ascii_case(m.line.tab));
         let mut clear = false;
         let mut pop = None;
+        let mut tab = None;
         pane_frame().show(ui, |ui| {
             ui.set_min_size(ui.available_size());
             // The part, its line's baud and the lamps; then how it shows, and the keys.
@@ -630,25 +773,51 @@ impl SimfApp {
                     egui::Label::new(RichText::new(format!("{} · {}", m.part, m.title)).strong())
                         .truncate(),
                 );
-                let label = ui.label(RichText::new("Baud").small().color(theme::WEAK));
-                egui::ComboBox::from_id_salt(("serial baud", m.id, popped))
-                    .width(80.0)
-                    .selected_text(m.settings.baud.to_string())
-                    .show_ui(ui, |ui| {
-                        for b in BAUDS {
-                            ui.selectable_value(&mut set.baud, b, b.to_string());
-                        }
-                    })
-                    .response
-                    .labelled_by(label.id)
-                    .on_hover_text(if self.live.is_some() {
-                        "The baud of the line typed in: from the next Play on"
-                    } else {
-                        "The baud of the line typed in"
-                    });
+                if types {
+                    let label = ui.label(RichText::new("Baud").small().color(theme::WEAK));
+                    egui::ComboBox::from_id_salt(("serial baud", m.id, popped))
+                        .width(80.0)
+                        .selected_text(m.settings.baud.to_string())
+                        .show_ui(ui, |ui| {
+                            for b in BAUDS {
+                                ui.selectable_value(&mut set.baud, b, b.to_string());
+                            }
+                        })
+                        .response
+                        .labelled_by(label.id)
+                        .on_hover_text(if self.live.is_some() {
+                            "The baud of the line typed in: from the next Play on"
+                        } else {
+                            "The baud of the line typed in"
+                        });
+                }
                 lamp_ui(ui, "RX", rx, "A byte came in to the chip's RX");
                 lamp_ui(ui, "TX", tx, "The chip sent a byte from its TX");
             });
+            // A chip of several lines: a tab each.
+            if m.lines.len() > 1 {
+                ui.horizontal(|ui| {
+                    for l in m.lines {
+                        let sent = !self.serial.terminal.bytes(&m.part, l.tab).is_empty();
+                        let text = if sent {
+                            RichText::new(l.tab).strong()
+                        } else {
+                            RichText::new(l.tab)
+                        };
+                        if ui
+                            .selectable_label(l.tab == m.line.tab, text)
+                            .on_hover_text(if sent {
+                                format!("{}'s {}: it sent something", m.part, l.tab)
+                            } else {
+                                format!("{}'s {}", m.part, l.tab)
+                            })
+                            .clicked()
+                        {
+                            tab = Some(l.tab);
+                        }
+                    }
+                });
+            }
             if let Some(baud) = running_baud {
                 ui.label(
                     RichText::new(format!(
@@ -682,7 +851,7 @@ impl SimfApp {
                 self.line_ui(ui, m, &mut set, popped);
                 ui.separator();
                 ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-                    let rows = self.serial.rows(&m.part, &m.settings);
+                    let rows = self.serial.rows(&m.part, m.line.tab, &m.settings);
                     let placeholder = match self.serial.ran {
                         Ran::Nothing => {
                             Some(format!("Press Play: what {} sends shows here", m.part))
@@ -698,10 +867,14 @@ impl SimfApp {
             });
         });
         if clear {
-            self.serial.terminal.clear_part(&m.part);
+            self.serial.terminal.clear_part(&m.part, m.line.tab);
         }
         if let Some(pop) = pop {
             self.serial.panes.entry(m.id).or_default().popped = pop;
+        }
+        if let Some(tab) = tab {
+            self.serial.panes.entry(m.id).or_default().tab = Some(tab);
+            return;
         }
         if set != m.settings {
             self.set_serial_settings(&m.part, set);
@@ -869,8 +1042,7 @@ impl SimfApp {
         }
         let text = chosen
             .as_ref()
-            .and_then(|p| p.part.as_ref())
-            .map(|part| self.serial.terminal.text(part))
+            .and_then(|p| Some(self.serial.terminal.text(p.part.as_ref()?, &p.line)))
             .unwrap_or_default();
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
@@ -930,4 +1102,13 @@ fn screen_ui(
                 );
             }
         });
+}
+
+/// Why a line of a chip of several only listens: one its `[serial]` does not type into.
+fn listen_only(line: &str) -> String {
+    if line.eq_ignore_ascii_case(simf_esp32c3::SERIAL_LINES[0]) {
+        "SimF does not type into the USB Serial/JTAG yet: this line only listens".into()
+    } else {
+        format!("The program picks {line}'s pins as it runs: this line only listens")
+    }
 }

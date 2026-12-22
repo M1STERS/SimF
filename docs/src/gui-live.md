@@ -54,9 +54,13 @@ part's name. The shipped ones:
 | `potentiometer` (`position`) | knob | Drag up or down over it: 200 pixels from one end to the other, ten times finer with Shift. Or the wheel over it: 1 % a notch (the wheel does not zoom there). |
 | `push_button` (`pressed`) | press | Pressed while the left button is held on it; released when the button is let go or the pointer leaves it. |
 | `toggle_switch` (`on`) | toggle | A click flips it. |
+| `esp32c3_devkit` (`rst`, `boot`) | press | Each button is pressed while the left button is held on it, on the board's symbol: only there, so the pins beside them stay clear. |
 
 Each part worked shows its state beside it (`position 0.47`, `pressed`, `on`, `off`),
-and an outline that is green while a button is pressed or a switch is on. Each change
+and an outline that is green while a button is pressed or a switch is on. A part whose
+symbol has areas of its own for its controls (the DevKit's RST and BOOT, the
+[`controls`](components.md#symbol-how-a-schematic-draws-it) of its file) has no
+outline: each area is outlined in cyan, filled while it is pressed. Each change
 is applied at the run's time and logged as an event of the run (`X1:position = 0.47`),
 as `simf run --events` lists events; the window itself does not list the events yet.
 
@@ -76,6 +80,17 @@ a probe, so a probe on the LED's pin, or an Alt+click on it, plots it without an
 run. As for any [probed pin](gui-running.md#probes), this puts a 0 V source in series
 with the pin, which can change the other results in their last digits from a
 `simf run` without `--pin-current`.
+
+## A board's lamps
+
+A board's own LEDs are small round lamps on its symbol, as the Serial monitor's RX and
+TX lamps, which a component file gives with
+[`[[lamp]]`](components.md#lamp-lights-on-the-symbol): they are drawn, not simulated,
+and dark until a live run reads them. The `esp32c3_devkit`'s **PWR** lamp is lit
+(red) while its 5V pin is above 4 V; its **RGB** lamp shows the colour SK68XX data on
+IO8 sets, at full brightness (black is dark). esp-hal drives that LED with the RMT,
+which SimF does not model, so a program using esp-hal's driver leaves it dark; one that
+drives GPIO8 itself lights it.
 
 ## The viewer while live
 
@@ -128,8 +143,9 @@ real time sooner.
 ## Serial monitor
 
 The drawer below the sheet has a **Serial monitor** tab whenever the schematic has a
-part with a microcontroller (a board such as the `arduino_uno`, or a bare
-`atmega328p`); the number after its name counts those parts. Nothing needs to be
+part with a microcontroller (a board such as the `arduino_uno` or the
+`esp32c3_devkit`, or a bare `atmega328p` or `esp32c3`); the number after its name
+counts those parts. Nothing needs to be
 placed or wired for it. A live run brings it to the front, unless the schematic has an
 oscilloscope, whose panel comes first.
 
@@ -149,7 +165,8 @@ the schematic, side by side: one pane fills the width, two share it, and when th
 not fit at 360 px each the row scrolls sideways. **Show** below them chooses which are
 shown. A pane shows:
 
-- **the bytes its chip's USART0 sent**, read from the run's events (as
+- **the bytes its chip sent on its serial line** (an ATmega328P's USART0; an
+  ESP32-C3's line of the tab chosen, below), read from the run's events (as
   [Microcontrollers](microcontrollers.md#talking-to-the-chip) describes them), in cyan.
   In **Text**, `\n` ends a line and tabs are shown as they are, `\r` is dropped (so
   `\r\n` is one line break), and any other byte that is not printable ASCII is shown as
@@ -165,6 +182,17 @@ shown. A pane shows:
 - **Clear**, which empties the pane, and **Pop out**, which puts the pane in a window of
   its own (**Dock**, or closing that window, brings it back).
 
+**An ESP32-C3's lines.** Its pane has a tab for each of its lines, **USB Serial/JTAG**,
+**UART0** and **UART1**, a tab in bold once its line has sent. It opens on the tab
+chosen last, or else on the first line that sent, or else (before any did) on the line
+its `[serial]` types into, UART0. Each tab has its own screen, Text or Hex, Echo,
+ending and baud. Only UART0 is typed into; the others only listen and say why in the
+typing line's place: `SimF does not type into the USB Serial/JTAG yet: this line only
+listens`, and for UART1, whose pins the program chooses as it runs, `The program picks
+UART1's pins as it runs: this line only listens`. The DevKit prints on UART0 (its USB
+connector goes to a USB-to-UART bridge); a bare chip with `usb=1` prints on its USB
+Serial/JTAG, as esp-println does when a host is plugged in.
+
 The monitor keeps the newest 64 KiB each chip sent (once it drops older bytes, its first
 line kept may begin mid-line). What it shows stays after the run ends, until the next
 one starts.
@@ -179,15 +207,19 @@ says:
 
 - **a board** (the `arduino_uno`): always, through 1 kΩ to D0, as the board's USB chip
   drives D0;
+- **the DevKit** (`esp32c3_devkit`): always, through 100 Ω to RX (GPIO20, UART0), at
+  115200 Bd, as its USB-to-UART bridge drives RX;
 - **a bare chip** (the `atmega328p`): through 1 kΩ to PD0, as a USB-serial adapter
   clipped onto it would, but only while nothing else is wired to PD0. When something
   is (another chip's TX, ground), the pane only listens, and says why in the line's
   place: `RX (pd0) is wired to XUNO's D1: this monitor only listens`. A voltmeter or an
   oscilloscope on PD0 does not count: they only read. While the adapter is there, its
-  idle line holds PD0 high through 1 kΩ.
+  idle line holds PD0 high through 1 kΩ. A bare `esp32c3` is typed into the same way,
+  through 1 kΩ to GPIO20 at 115200 Bd.
 
 **Baud** sets the rate of the chip's line from the next Play on (9600 at first,
-`Serial.begin(9600)`'s); each chip has its own. Changed during a run, the pane says
+`Serial.begin(9600)`'s; 115200 for an ESP32-C3, esp-println's); each chip has its own.
+It is offered only on the line typed into. Changed during a run, the pane says
 that the run still types at the old one. The bytes reach the chip exactly as a
 `uart()` source with that text and that `delay` would: the tests type into an Uno and
 into a bare chip, each echoing what it receives, and compare the events with a batch
@@ -203,15 +235,19 @@ kept) and its part:
    34.719 ms  XU1  › hello
 ```
 
-A line still being received shows where its first byte puts it. Typing goes through each
+An ESP32-C3's lines are named after its part (`U1 UART0 › blink 1`). A line still
+being received shows where its first byte puts it. Typing goes through each
 pane's own line, so the log has none: untick it to type.
 
 **Saved with the part.** Each pane's Text or Hex, Echo, ending, baud and whether it is
 shown are kept in its part's settings (`serial.view`, `serial.echo`, `serial.ending`,
-`serial.baud`, `serial.shown`, written only when not the defaults) and saved with the
-schematic. Changing them is no step of undo, as a scope's knobs are not. Settings that
+`serial.baud`, `serial.shown`, written only when not the defaults; an ESP32-C3's per
+line, `serial.uart0.view`, `serial.usb.echo`, …, with `serial.shown` for the pane) and
+saved with the schematic. Changing them is no step of undo, as a scope's knobs are not. Settings that
 cannot be read keep their defaults and are listed in Messages, until the pane's
-settings are next changed: that writes the defaults in their place. A pane hidden under
+settings are next changed: that writes the defaults in their place. A key no line of
+the chip reads (`serial.baud` on an ESP32-C3, whose lines each have their own;
+`serial.uart0.view` on an ATmega328P) is listed there too. A pane hidden under
 Show closes its window if it was popped out. Whether the log is shown,
 and which panes are popped out, are for the session only.
 
@@ -223,10 +259,12 @@ and which panes are popped out, are for the session only.
 | after Stop | what was received, until the next run |
 
 **A netlist open as text** has no parts, so its tab keeps a port picker in place of the
-panes: **Port** chooses a chip that sent (its output) or a `uart()` source of the
-netlist (typing only), with the ending and Send as above.
+panes: **Port** chooses a chip that sent (its output; an ESP32-C3's by its line,
+`X1 UART0`, `X1 USB Serial/JTAG`) or a `uart()` source of the netlist (typing only),
+with the ending and Send as above.
 
-What the monitor does not do yet: USART1 and chips with several USARTs, a pane for each
+What the monitor does not do yet: typing into an ESP32-C3's USB Serial/JTAG or UART1,
+USART1 and other chips with several USARTs, a pane for each
 chip of a part that holds two (their bytes share the part's pane), SoftwareSerial on
 other pins, a warning when two chips' baud rates differ (the monitor reads each chip's
 USART, not the wire, so a mismatch does not show as garbage in the sender's pane: the
@@ -236,14 +274,23 @@ each pane, and logging to a file.
 ## Firmware
 
 A component's parameter that names a file (`file = true` in its component file: the
-`atmega328p`'s and the `arduino_uno`'s `firmware` and `eeprom`) has two buttons in the
-property pane:
+`atmega328p`'s and the `arduino_uno`'s `firmware` and `eeprom`, the `esp32c3`'s and the
+`esp32c3_devkit`'s `firmware`) has two buttons in the property pane:
 
 - **Browse…** picks the file: a sketch's `.ino`, a `.cpp` or `.c`, a `.hex` or `.eep`.
   Inside the schematic's folder it is stored relative to it, with `/`
   (`blink/blink.ino`), so that the schematic can be moved with its files; elsewhere, or
   before the schematic is saved, as an absolute path.
 - **Edit** opens it in the system's editor for that kind of file.
+
+An ESP32-C3's `firmware` is an ELF file or a Cargo project's folder: Browse… picks only
+files, so type the folder's name in the field (`c3_blink`, relative to the schematic),
+or pick the ELF under **All files**. The window builds a Cargo project with cargo (see
+[The ESP32-C3](microcontrollers.md#the-esp32-c3)) when the run starts; while
+it builds, the status line says `Building U1's firmware with cargo…`, adding `(the
+first build downloads its crates once: it may take minutes)` when the project has no
+`target` folder yet. cargo's errors are listed in Messages at the part, a problem per
+error or warning with the lines cargo writes under it.
 
 Source code is compiled with arduino-cli, as `simf build` does it (see
 [The firmware](microcontrollers.md#the-firmware)). When it does not compile, Messages
@@ -253,14 +300,18 @@ drawn in red.
 
 **Rebuild on save.** Once a second, the window looks at the modification times of the
 schematic's firmware files: the file a parameter names and, for source code, every
-`.ino`, `.cpp`, `.c`, `.h`, `.hpp` and `.s` file of its folder. When one changes:
+`.ino`, `.cpp`, `.c`, `.h`, `.hpp` and `.s` file of its folder; for a Cargo project,
+its `Cargo.toml`, `Cargo.lock`, `build.rs`, `.cargo/config.toml` (or `.cargo/config`), `rust-toolchain.toml`
+(or `rust-toolchain`), the `.x` linker scripts beside them and every `.rs` file under
+`src/`. When one changes:
 
 - during a live run, the run stops and starts again from 0 s, building the firmware
   anew, as an upload resets the board (`blink.ino changed: rebuilt, run restarted`); a
   build that fails lists its errors and leaves the run stopped;
 - while nothing runs, source code is built in the background, and the status line says
-  how it went (`XUNO: built, …` with its size), or Messages lists its errors; a changed
-  `.hex` is loaded by the next run;
+  how it went (`XUNO: built, …` with its size; `U1: built with cargo, …` for a Cargo
+  project), or Messages lists its errors; a changed `.hex` or ELF is loaded by the next
+  run;
 - during a batch run, the next run builds it.
 
 ## Performance

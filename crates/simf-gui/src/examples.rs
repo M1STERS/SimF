@@ -1,5 +1,6 @@
 //! The examples the start page offers, built into the program: each is opened as a copy
-//! saved in a folder the user chooses, with the files it needs (a sketch) beside it.
+//! saved in a folder the user chooses, with the files it needs (a sketch, a Cargo
+//! project) beside it.
 
 use std::path::{Path, PathBuf};
 
@@ -63,6 +64,41 @@ pub const EXAMPLES: &[Example] = &[
                 include_str!("../../../examples/schematics/pot_led.simf"),
             ),
             POT_LED_SKETCH,
+        ],
+    },
+    Example {
+        name: "ESP32-C3 DevKit: blink, button and Serial",
+        description: "A Rust program blinks an LED on IO4, counts on UART0 and prints \
+                      \"button\" when BOOT is pressed (cargo builds it).",
+        files: &[
+            (
+                "c3_devkit_blink.simf",
+                include_str!("../../../examples/schematics/c3_devkit_blink.simf"),
+            ),
+            (
+                "c3_blink/Cargo.toml",
+                include_str!("../../../examples/schematics/c3_blink/Cargo.toml"),
+            ),
+            (
+                "c3_blink/Cargo.lock",
+                include_str!("../../../examples/schematics/c3_blink/Cargo.lock"),
+            ),
+            (
+                "c3_blink/.cargo/config.toml",
+                include_str!("../../../examples/schematics/c3_blink/.cargo/config.toml"),
+            ),
+            (
+                "c3_blink/rust-toolchain.toml",
+                include_str!("../../../examples/schematics/c3_blink/rust-toolchain.toml"),
+            ),
+            (
+                "c3_blink/.gitignore",
+                include_str!("../../../examples/schematics/c3_blink/.gitignore"),
+            ),
+            (
+                "c3_blink/src/main.rs",
+                include_str!("../../../examples/schematics/c3_blink/src/main.rs"),
+            ),
         ],
     },
     Example {

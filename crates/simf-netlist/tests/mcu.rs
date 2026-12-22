@@ -101,6 +101,7 @@ fn parse_with(
         },
         live: Vec::new(),
         pin_currents: Vec::new(),
+        ..ParseOptions::default()
     };
     parse_file_with(dir.join("main.cir"), &options)
 }
@@ -851,6 +852,7 @@ fn config_of(netlist: &Netlist) -> simf_avr::Config {
         .find_map(|e| match &e.kind {
             ElementKind::Mcu(spec) => match &**spec {
                 McuSpec::Atmega328p { config, .. } => Some(*config),
+                McuSpec::Esp32c3 { .. } => None,
             },
             _ => None,
         })
@@ -1291,6 +1293,7 @@ fn firmware_of(netlist: &Netlist) -> &simf_netlist::Firmware {
         .find_map(|e| match &e.kind {
             ElementKind::Mcu(spec) => match &**spec {
                 McuSpec::Atmega328p { firmware, .. } => Some(firmware),
+                McuSpec::Esp32c3 { .. } => None,
             },
             _ => None,
         })

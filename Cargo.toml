@@ -18,10 +18,12 @@ simf-components = { path = "crates/simf-components" }
 simf-core = { path = "crates/simf-core" }
 simf-devices = { path = "crates/simf-devices" }
 simf-digital = { path = "crates/simf-digital" }
+simf-esp32c3 = { path = "crates/simf-esp32c3" }
 simf-expr = { path = "crates/simf-expr" }
 simf-mcu = { path = "crates/simf-mcu" }
 simf-io = { path = "crates/simf-io" }
 simf-netlist = { path = "crates/simf-netlist" }
+simf-riscv = { path = "crates/simf-riscv" }
 simf-schematic = { path = "crates/simf-schematic" }
 
 # Third-party crates
@@ -70,4 +72,13 @@ opt-level = 3
 # The emulator runs millions of instructions per simulated second: unoptimized, an
 # Arduino sketch's one second of millis() took 57 s, and two chips talking over a
 # serial line take longer. Comment this out to step through simf-avr in a debugger.
+opt-level = 3
+
+[profile.dev.package.simf-riscv]
+# The same for the RISC-V core: an ESP32-C3 runs 160 million instructions a simulated
+# second. Comment this out to step through simf-riscv in a debugger.
+opt-level = 3
+
+[profile.dev.package.simf-esp32c3]
+# The chip around the core: its bus answers every load, store and fetch.
 opt-level = 3

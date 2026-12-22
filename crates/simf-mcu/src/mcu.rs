@@ -18,6 +18,25 @@ pub enum Drive {
     Low,
     /// An output, high.
     High,
+    /// A pad with an output stage of four strengths and both pulls, such as the
+    /// ESP32-C3's: whatever is on makes one source (an output with a pull left on
+    /// drives through both).
+    Pad {
+        /// What the output drives, if it is on.
+        out: Option<bool>,
+        /// Its strength, 0 (weakest) to 3: an index in
+        /// [`Electrical::strengths`](crate::Electrical::strengths).
+        strength: u8,
+        /// Whether the pull-up is on.
+        pull_up: bool,
+        /// Whether the pull-down is on.
+        pull_down: bool,
+        /// A stronger pull-up that is on, if any: an index in
+        /// [`Electrical::strong_pull_ups`](crate::Electrical::strong_pull_ups), such as
+        /// the ESP32-C3's USB pull-up on GPIO18/19. With the weak one also on, both
+        /// pull.
+        strong_pull_up: Option<u8>,
+    },
 }
 
 /// A pin's drive changing.

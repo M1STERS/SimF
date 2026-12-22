@@ -84,6 +84,9 @@ pub struct ParseOptions {
     /// How a microcontroller's firmware is compiled from source code: where arduino-cli
     /// is, and SimF's cache folder (see [`simf_mcu::arduino`]).
     pub firmware: simf_mcu::arduino::Settings,
+    /// How an ESP32-C3's firmware given as a Cargo project is built: where cargo is
+    /// (see [`simf_mcu::cargo`]).
+    pub cargo: simf_mcu::cargo::Settings,
     /// Component parameters to make live for the run, as `instance.parameter` (such as
     /// `x1.position`): each must be marked `live = true` in its component file, and
     /// becomes a state that [`LiveParameter::set`](crate::LiveParameter::set) changes

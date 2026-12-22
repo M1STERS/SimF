@@ -9,7 +9,7 @@ use std::time::Instant;
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
 use simf_core::{AnalysisKind, Dataset, SolverKind};
-use simf_netlist::{ElementKind, McuSpec, arduino};
+use simf_netlist::{ElementKind, McuSpec, arduino, cargo};
 
 mod format;
 
@@ -53,8 +53,9 @@ struct NetlistArgs {
 #[derive(Debug, Args)]
 struct BuildArgs {
     /// A netlist or a schematic (`.simf`), whose microcontrollers' firmware is compiled
-    /// as `simf run` compiles it; or source code: a sketch folder, a `.ino`, `.cpp` or
-    /// `.c` file.
+    /// or built as `simf run` does it; or source code: a sketch folder, a `.ino`, `.cpp`
+    /// or `.c` file; or a Cargo project's folder (an ESP32-C3's firmware), which cargo
+    /// builds.
     input: PathBuf,
     /// The `.hex` to write, when there is one firmware. By default each is written
     /// beside its source: `blink/blink.ino` and the folder `blink` give `blink/blink.hex`,
@@ -69,6 +70,10 @@ struct BuildArgs {
     /// the Arduino IDE 2).
     #[arg(long = "arduino-cli", value_name = "PATH")]
     arduino_cli: Option<PathBuf>,
+    /// cargo's program, to build an ESP32-C3's firmware given as a Cargo project, if
+    /// SimF does not find it (in SIMF_CARGO, PATH or cargo's home).
+    #[arg(long = "cargo", value_name = "PATH")]
+    cargo: Option<PathBuf>,
     /// A folder to look in for files the netlist includes, as with `simf run --lib`.
     /// Can be given several times.
     #[arg(long = "lib", value_name = "DIR")]
@@ -125,6 +130,10 @@ struct RunArgs {
     /// code, if SimF does not find it (in SIMF_ARDUINO_CLI, PATH or the Arduino IDE 2).
     #[arg(long = "arduino-cli", value_name = "PATH")]
     arduino_cli: Option<PathBuf>,
+    /// cargo's program, to build an ESP32-C3's firmware given as a Cargo project, if
+    /// SimF does not find it (in SIMF_CARGO, PATH or cargo's home).
+    #[arg(long = "cargo", value_name = "PATH")]
+    cargo: Option<PathBuf>,
     /// Record the current into a pin of a subcircuit or component instance, written
     /// instance.pin (`--pin-current x1.a` gives `I(X1:a)`). Each gets a 0 V source in
     /// series, as the GUI's probes do. Can be given several times.
@@ -158,6 +167,10 @@ fn run(args: &RunArgs) -> Result<()> {
         firmware: arduino::Settings {
             cli: args.arduino_cli.clone(),
             ..arduino::Settings::default()
+        },
+        cargo: cargo::Settings {
+            cargo: args.cargo.clone(),
+            ..cargo::Settings::default()
         },
         pin_currents: args.pin_currents.clone(),
         ..simf_netlist::ParseOptions::default()
@@ -350,6 +363,25 @@ fn build(args: &BuildArgs) -> Result<()> {
         cli: args.arduino_cli.clone(),
         ..arduino::Settings::default()
     };
+    let cargo_settings = cargo::Settings {
+        cargo: args.cargo.clone(),
+        ..cargo::Settings::default()
+    };
+    if input.join("Cargo.toml").is_file() {
+        if args.board.is_some() || args.output.is_some() {
+            bail!(
+                "--board and -o are for source code compiled with arduino-cli; cargo writes a Cargo project's programs in its `target` folder"
+            );
+        }
+        let programs = cargo_settings
+            .builder()
+            .and_then(|builder| builder.build(input))
+            .with_context(|| input.display().to_string())?;
+        for program in programs {
+            println!("built `{}`: {}", program.name, program.elf.display());
+        }
+        return Ok(());
+    }
     if arduino::is_source(input) {
         let board = args.board.as_deref().unwrap_or(simf_netlist::DEFAULT_BOARD);
         let compiled = arduino::Compiler::new(&settings)
@@ -372,6 +404,7 @@ fn build(args: &BuildArgs) -> Result<()> {
     let options = simf_netlist::ParseOptions {
         libraries: args.libraries.clone(),
         firmware: settings,
+        cargo: cargo_settings,
         ..simf_netlist::ParseOptions::default()
     };
     let netlist = read_netlist(input, &options, false)?;
@@ -389,6 +422,24 @@ fn build(args: &BuildArgs) -> Result<()> {
         chips += 1;
         let firmware = match &**spec {
             McuSpec::Atmega328p { firmware, .. } => firmware,
+            McuSpec::Esp32c3 { firmware, .. } => {
+                // cargo built it as the netlist was read, its ELF in the project's
+                // `target` folder.
+                match firmware.bin() {
+                    Some(bin) => println!(
+                        "{} runs `{}`, the program `{bin}` of `{}`, which cargo built",
+                        element.name,
+                        firmware.elf().display(),
+                        firmware.path().display()
+                    ),
+                    None => println!(
+                        "{} runs `{}`, which needs no build",
+                        element.name,
+                        firmware.path().display()
+                    ),
+                }
+                continue;
+            }
         };
         match firmware.build() {
             None => println!(

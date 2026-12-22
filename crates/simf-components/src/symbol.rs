@@ -130,6 +130,22 @@ pub struct SymbolDef {
     pub value: Option<TextPlace>,
     /// Whether each pin's label is written inside the body, next to the pin.
     pub pin_labels: bool,
+    /// Where on the drawing each of some live parameters is worked during a run
+    /// (`controls`, a component's only): a board's buttons. A part whose symbol has
+    /// none is worked anywhere on it.
+    pub controls: Vec<ControlArea>,
+}
+
+/// A live parameter's area on a symbol (an entry of `controls`): a rectangle by two
+/// opposite corners, worked as the parameter's `control` says.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ControlArea {
+    /// The live parameter, in the component's spelling.
+    pub parameter: String,
+    /// One corner.
+    pub from: SymbolPoint,
+    /// The opposite corner.
+    pub to: SymbolPoint,
 }
 
 impl SymbolDef {
@@ -177,6 +193,16 @@ pub(crate) struct RawSymbol {
     value: Option<Spanned<RawPlace>>,
     #[serde(default)]
     pin_labels: bool,
+    #[serde(default)]
+    controls: Vec<Spanned<RawControl>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawControl {
+    parameter: Spanned<String>,
+    from: RawPoint,
+    to: RawPoint,
 }
 
 #[derive(Deserialize)]
@@ -448,7 +474,95 @@ impl Reader<'_> {
         }
         symbol.name = table.name.as_ref().map(|p| self.place(p)).transpose()?;
         symbol.value = table.value.as_ref().map(|p| self.place(p)).transpose()?;
+        for control in &table.controls {
+            if pins.is_none() {
+                return Err(self.at(
+                    control,
+                    "only a component's symbol has control areas (`controls`): an element has no live parameters",
+                ));
+            }
+            let raw = control.get_ref();
+            let parameter = self.name(&raw.parameter)?;
+            if symbol
+                .controls
+                .iter()
+                .any(|c: &ControlArea| c.parameter.eq_ignore_ascii_case(&parameter))
+            {
+                return Err(self.at(
+                    control,
+                    format!("the parameter `{parameter}` has two areas in [symbol]"),
+                ));
+            }
+            let (from, to) = (self.point(&raw.from)?, self.point(&raw.to)?);
+            if from[0] == to[0] || from[1] == to[1] {
+                return Err(self.at(
+                    control,
+                    "a control's area needs a width and a height: its corners `from` and `to` differ in x and in y",
+                ));
+            }
+            symbol.controls.push(ControlArea {
+                parameter,
+                from,
+                to,
+            });
+        }
         Ok(symbol)
+    }
+
+    /// Checks the control areas of a component's `[symbol]` (`raw`, read into `def`)
+    /// against its parameters, which must be read first: each names a live parameter,
+    /// and takes its spelling.
+    pub(crate) fn symbol_controls(
+        &self,
+        raw: &Spanned<RawSymbol>,
+        def: &mut crate::ComponentDef,
+    ) -> Result<(), ComponentError> {
+        let Some(symbol) = def.symbol.as_mut() else {
+            return Ok(());
+        };
+        for (control, area) in raw.get_ref().controls.iter().zip(&mut symbol.controls) {
+            let Some(parameter) = def
+                .parameters
+                .iter()
+                .find(|p| p.name.eq_ignore_ascii_case(&area.parameter))
+            else {
+                return Err(self.at(
+                    control,
+                    format!("`{}` is not a parameter of the component", area.parameter),
+                ));
+            };
+            if !parameter.live {
+                return Err(self.at(
+                    control,
+                    format!(
+                        "the parameter `{}` is not live: only a live parameter (`live = true`) is worked during a run",
+                        area.parameter
+                    ),
+                ));
+            }
+            area.parameter = parameter.name.clone();
+        }
+        // A part with areas is worked only on them: each live parameter needs one.
+        if let Some(first) = raw.get_ref().controls.first() {
+            let missing = def.parameters.iter().find(|p| {
+                p.live
+                    && !symbol
+                        .controls
+                        .iter()
+                        .any(|c| c.parameter.eq_ignore_ascii_case(&p.name))
+            });
+            if let Some(p) = missing {
+                return Err(self.at(
+                    first,
+                    format!(
+                        "the live parameter `{}` has no area in [symbol]'s `controls`: give \
+                         each live parameter an area, or none",
+                        p.name
+                    ),
+                ));
+            }
+        }
+        Ok(())
     }
 }
 

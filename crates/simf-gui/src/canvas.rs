@@ -214,6 +214,8 @@ pub struct Scene<'a> {
     pub scopes: &'a HashMap<ItemId, ScopeFace>,
     /// What each signal generator's display shows.
     pub generators: &'a HashMap<ItemId, GeneratorFace>,
+    /// The colour each lit lamp shows, by part and lamp name (a lamp not here is dark).
+    pub lamps: &'a HashMap<(ItemId, String), [u8; 3]>,
 }
 
 /// What an oscilloscope's small screen on the sheet shows: the traces of its panel.
@@ -581,6 +583,7 @@ pub fn show(
     draw_meters(&painter, *view, rect, schematic, scene.meters);
     draw_scopes(&painter, *view, rect, schematic, scene.scopes);
     draw_generators(&painter, *view, rect, schematic, scene.generators);
+    draw_lamps(&painter, *view, rect, schematic, scene.catalog, scene.lamps);
     if overlay.moved.is_none() {
         draw_values(&painter, *view, rect, scene);
     }
@@ -626,6 +629,17 @@ fn control_at(
     tags: &TagBoxes,
 ) -> Option<usize> {
     let id = hit_drawn(schematic, catalog, at, CONTROL_PIXELS / scale, tags)?;
+    // A symbol with control areas (a board's buttons) is worked only on them, each
+    // area its own parameter; any other part anywhere on it, by its first control.
+    let part = schematic.parts.iter().find(|p| p.id == id)?;
+    let symbol = catalog.drawing(part, schematic).ok()?;
+    if !symbol.controls.is_empty() {
+        let parameter = symbol.control_at(part, at)?;
+        return live
+            .controls
+            .iter()
+            .position(|c| c.part == id && c.on_sheet && c.name.eq_ignore_ascii_case(parameter));
+    }
     live.controls
         .iter()
         .position(|c| c.part == id && c.on_sheet)
@@ -808,7 +822,35 @@ fn draw_live(
         }
     }
     let font = FontId::proportional((view.scale * 0.65).clamp(9.0, 15.0));
+    // A control area of the part's symbol (a board's button), if it has one for `c`.
+    let button = |c: &ControlState| {
+        let part = schematic.parts.iter().find(|p| p.id == c.part)?;
+        let symbol = catalog.drawing(part, schematic).ok()?;
+        let area = symbol
+            .controls
+            .iter()
+            .find(|a| a.parameter.eq_ignore_ascii_case(&c.name))?;
+        let screen = |p: SymbolPoint| {
+            let [x, y] = place_f(p, part.at, part.rotation, part.mirror);
+            rect.min + view.offset + Vec2::new(x, y) * view.scale
+        };
+        Some(Rect::from_two_pos(screen(area.from), screen(area.to)))
+    };
     for c in live.controls.iter().filter(|c| c.on_sheet) {
+        // A button of the symbol's own: outlined in cyan where it is, filled while
+        // pressed; the rest of the part (its pins) stays as drawn.
+        if let Some(at) = button(c) {
+            if c.value > 0.5 {
+                painter.rect_filled(at, 2.0, theme::CYAN.gamma_multiply(0.45));
+            }
+            painter.rect_stroke(
+                at,
+                2.0,
+                Stroke::new(2.0, theme::CYAN),
+                egui::StrokeKind::Outside,
+            );
+            continue;
+        }
         let Some(body) = area(c.part) else {
             continue;
         };
@@ -902,6 +944,47 @@ pub struct MeterFace {
     pub state: TagState,
     /// The display's box on the symbol, `[[left, top], [right, bottom]]`.
     pub display: [SymbolPoint; 2],
+}
+
+/// The lamps of the parts' components (`[[lamp]]`): a small round light on the symbol,
+/// as the Serial monitor's TX and RX lamps are drawn, in its colour while lit (from
+/// `lit`), dark otherwise; its label beside it.
+fn draw_lamps(
+    painter: &Painter,
+    view: View,
+    rect: Rect,
+    schematic: &Schematic,
+    catalog: &Catalog,
+    lit: &HashMap<(ItemId, String), [u8; 3]>,
+) {
+    let to = |p: [f32; 2]| rect.min + view.offset + Vec2::new(p[0], p[1]) * view.scale;
+    let font = FontId::proportional((view.scale * 0.45).clamp(7.0, 12.0));
+    for part in &schematic.parts {
+        let PartKind::Component(name) = &part.kind else {
+            continue;
+        };
+        let Ok(def) = catalog.component(name) else {
+            continue;
+        };
+        for lamp in &def.lamps {
+            let at = to(place_f(lamp.at, part.at, part.rotation, part.mirror));
+            let radius = (view.scale * 0.32).clamp(3.0, 9.0);
+            let color = match lit.get(&(part.id, lamp.name.clone())) {
+                Some(&[r, g, b]) => Color32::from_rgb(r, g, b),
+                None => theme::LINE,
+            };
+            painter.circle_filled(at, radius, color);
+            if !lamp.label.is_empty() {
+                painter.text(
+                    at + Vec2::new(radius * 1.6, 0.0),
+                    Align2::LEFT_CENTER,
+                    &lamp.label,
+                    font.clone(),
+                    theme::WEAK,
+                );
+            }
+        }
+    }
 }
 
 /// The meters' displays: a dark box on the symbol, turned and mirrored with it, with

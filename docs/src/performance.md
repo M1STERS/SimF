@@ -592,3 +592,52 @@ them, is not counted.
 No target was set beyond the Phase 8 plan's: slower than real time is acceptable.
 Faster does not happen beyond one time step, or 50 ms after a slow stretch (see
 [Live runs](gui-live.md)).
+
+## The ESP32-C3 live (Phase 10f)
+
+The same bench, once, on the adaptor, for 20 s, with a bare `esp32c3` wired as the
+DevKit wires it (`usb=0`, EN's 10 kΩ and 1 µF, a push button on GPIO9, 330 Ω and an
+LED on GPIO4; the viewer following three voltages), running two programs:
+
+| Program | Run time per real second | Frames: median | 95 % | Worst | Started in |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| the start page's example (`c3_blink`: embassy, waits on its timer and BOOT's interrupt) | 1.00 (slowest second 0.98) | 2.13 ms | 4.23 ms | 7.82 ms | 1.40 s |
+| a blinky waiting with esp-hal's `Delay` (polls SYSTIMER) | 0.08 (0.06 at the slowest) | 1.73 ms | 3.36 ms | 7.22 ms | 0.93 s |
+
+- **The example keeps up:** between its timer's wakes the chip sleeps in WFI, which
+  the emulator skips to the next event, so the solver's quiet steps are nearly all the
+  work.
+- **The `Delay` blinky runs at 0.08 of real time:** the CPU executes its polling loop
+  instruction by instruction, about 12 times slower than the chip does. Making a
+  busy wait cheap (seeing the loop and jumping over it) is on the
+  [after-MVP list](roadmap.md).
+- "Started in" counts reading the schematic and cargo finding the build up to date.
+
+## The ESP32-C3 in batch runs
+
+`simf run <netlist> --quiet --stats` from one release build, on the adaptor, in a
+console of its own: five programs on a bare `esp32c3` (`usb=0`, 330 Ω and an LED on
+GPIO4), each for 2 s of simulated time, in three interleaved rounds. The times are the
+"simulating ... in total" lines, fastest to slowest; the programs were built
+beforehand, so no cargo runs in them.
+
+| Program | How it waits | Simulating 2 s | Simulated per wall second | Time points |
+| --- | --- | ---: | ---: | ---: |
+| `blinky` (SimF's firmware: GPIO4 toggled every 500 ms) | esp-hal's `Delay`, polling SYSTIMER | 23.7–25.3 s | 0.079–0.084 | 2,925 |
+| `busy` (SimF's firmware: a counted loop, then `spin_loop` for ever) | never: it computes | 19.4–20.8 s | 0.096–0.103 | 3,351 |
+| `hello_world` (esp-hal's example) | polling `Instant` | 26.0–26.6 s | 0.075–0.077 | 3,234 |
+| `embassy` (SimF's firmware: three 10 ms timers, then one of 20 s) | WFI, until the timer's interrupt | 34–41 ms | 49–59 | 1,377 |
+| `embassy_hello_world` (esp-hal's example) | WFI | 43–79 ms | 25–47 | 2,193 |
+
+- **A program that never waits** runs at about 0.1 of real time: SimF counts one cycle
+  for each instruction at 160 MHz, so `busy` executes 15 to 17 million instructions a
+  wall second. A busy wait costs as much (a little more here): `Delay` and `Instant`
+  read SYSTIMER in a loop, instruction by instruction.
+- **A program that waits in WFI** costs almost nothing while it waits: the emulator
+  skips to the next event, and 2 s take 34 to 79 ms.
+- **esp-hal's examples** cost what SimF's own programs of the same kind cost. The
+  ones that wait in a busy loop take the longest: `hello_world`'s 11 s about 150 s.
+
+The [live run](#the-esp32-c3-live-phase-10f) of a `Delay` blinky ran at 0.08 of real
+time, as here. Making a busy wait cheap (seeing the loop and jumping over it) stays on
+the [after-MVP list](roadmap.md).

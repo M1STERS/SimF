@@ -375,6 +375,20 @@ pub struct Ran {
 pub trait Runner: fmt::Debug + Send + Sync {
     /// Runs `program` with `args` and waits for it.
     fn run(&self, program: &Path, args: &[OsString]) -> io::Result<Ran>;
+
+    /// Runs `program` with `args` in `folder`, without the variables `unset`, and waits
+    /// for it (cargo, [`crate::cargo`]). A stand-in that does not care where it runs
+    /// may leave this to [`Runner::run`].
+    fn run_in(
+        &self,
+        folder: &Path,
+        unset: &[&str],
+        program: &Path,
+        args: &[OsString],
+    ) -> io::Result<Ran> {
+        let _ = (folder, unset);
+        self.run(program, args)
+    }
 }
 
 /// Runs programs as processes.
@@ -384,6 +398,26 @@ pub struct Processes;
 impl Runner for Processes {
     fn run(&self, program: &Path, args: &[OsString]) -> io::Result<Ran> {
         let output = Command::new(program).args(args).output()?;
+        Ok(Ran {
+            success: output.status.success(),
+            stdout: output.stdout,
+            stderr: output.stderr,
+        })
+    }
+
+    fn run_in(
+        &self,
+        folder: &Path,
+        unset: &[&str],
+        program: &Path,
+        args: &[OsString],
+    ) -> io::Result<Ran> {
+        let mut command = Command::new(program);
+        command.args(args).current_dir(folder);
+        for name in unset {
+            command.env_remove(name);
+        }
+        let output = command.output()?;
         Ok(Ran {
             success: output.status.success(),
             stdout: output.stdout,
