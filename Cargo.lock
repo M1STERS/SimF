@@ -3752,6 +3752,7 @@ dependencies = [
  "egui_kittest",
  "rfd",
  "serde",
+ "serde_json",
  "simf-avr",
  "simf-components",
  "simf-core",

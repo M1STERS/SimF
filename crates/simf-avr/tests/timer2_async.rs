@@ -520,6 +520,17 @@ fn clearing_as2_completes_a_pending_write_and_counts_the_io_clock_again() {
 }
 
 #[test]
+fn as2_changed_again_and_again_warns_once() {
+    let mut avr = osc(
+        &[(TCCR2B, 1), (ASSR, AS2), (ASSR, 0), (ASSR, AS2)],
+        &[],
+        20.0,
+    );
+    run_to(&mut avr, 30);
+    assert_eq!(avr.take_warnings().len(), 1);
+}
+
+#[test]
 fn setting_as2_restarts_the_prescaler_on_the_new_clock() {
     // Synchronous at N = 8 from cycle 3: counts at the taps 8, 16, 24 and 32 (TCNT2 = 4).
     // AS2 ends at cycle 33 (tick 66), after the oscillator's edge 3 (P = 20): the

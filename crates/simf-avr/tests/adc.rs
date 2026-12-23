@@ -832,6 +832,19 @@ fn idle_sleep_starts_a_conversion_when_none_runs_and_auto_triggering_is_off() {
 }
 
 #[test]
+fn pradc_set_again_and_again_warns_once() {
+    let mut avr = program(&[
+        (3, ADCSRA, ADEN | 1),
+        (20, PRR, 0x01),
+        (30, PRR, 0x00),
+        (40, PRR, 0x01),
+    ]);
+    run_to(&mut avr, 60);
+    let warnings = avr.take_warnings();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+}
+
+#[test]
 fn pradc_stops_the_adc_and_its_registers_read_0() {
     // ADSC at 9 (d = 2; would sample at 38 and end at 61); PRADC set at 20 and cleared
     // at 50: the conversion stops for those 30 cycles, samples at 68 and ends at 91.

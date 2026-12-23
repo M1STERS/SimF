@@ -1,0 +1,94 @@
+{
+  "libraries": [
+    {
+      "name": "Servo",
+      "releases": {},
+      "latest": {
+        "author": "Michael Margolis, Arduino",
+        "version": "1.3.0",
+        "maintainer": "Arduino <info@arduino.cc>",
+        "sentence": "Allows Arduino boards to control a variety of servo motors.",
+        "website": "https://www.arduino.cc/reference/en/libraries/servo/",
+        "category": "Device Control",
+        "architectures": [
+          "avr",
+          "megaavr",
+          "sam",
+          "samd",
+          "nrf52",
+          "stm32f4",
+          "mbed",
+          "mbed_nano",
+          "mbed_portenta",
+          "mbed_rp2040",
+          "renesas",
+          "renesas_portenta",
+          "renesas_uno",
+          "zephyr"
+        ],
+        "types": [
+          "Arduino"
+        ],
+        "resources": {
+          "url": "https://downloads.arduino.cc/libraries/github.com/arduino-libraries/Servo-1.3.0.zip",
+          "archive_filename": "Servo-1.3.0.zip",
+          "checksum": "SHA-256:d25b0d77f10a810d24876c570410f32cc3129f9cc3d0370c861a278b969b4b38",
+          "size": 133580,
+          "cache_path": "libraries"
+        }
+      },
+      "available_versions": [
+        "1.0.0",
+        "1.0.1",
+        "1.0.2",
+        "1.0.3",
+        "1.1.0",
+        "1.1.1",
+        "1.1.2",
+        "1.1.3",
+        "1.1.4",
+        "1.1.5",
+        "1.1.6",
+        "1.1.7",
+        "1.1.8",
+        "1.2.0",
+        "1.2.1",
+        "1.2.2",
+        "1.3.0"
+      ]
+    },
+    {
+      "name": "107-Arduino-Servo-RP2040",
+      "releases": {},
+      "latest": {
+        "author": "Alexander Entinger <consulting@lxrobotics.com>",
+        "version": "0.2.0",
+        "maintainer": "Alexander Entinger <consulting@lxrobotics.com>",
+        "sentence": "Hardware-PWM based servo signal generation for RP2040.",
+        "website": "https://github.com/107-systems/107-Arduino-Servo-RP2040",
+        "category": "Other",
+        "architectures": [
+          "rp2040"
+        ],
+        "types": [
+          "Contributed"
+        ],
+        "resources": {
+          "url": "https://downloads.arduino.cc/libraries/github.com/107-systems/107_Arduino_Servo_RP2040-0.2.0.zip",
+          "archive_filename": "107_Arduino_Servo_RP2040-0.2.0.zip",
+          "checksum": "SHA-256:febd3f92121519bff3318e0403b08d6344f34011b7a8144100a1974009d69142",
+          "size": 6321,
+          "cache_path": "libraries"
+        },
+        "provides_includes": [
+          "107-Arduino-Servo-RP2040.h"
+        ]
+      },
+      "available_versions": [
+        "0.1.0",
+        "0.2.0"
+      ]
+    }
+  ],
+  "status": "success"
+}

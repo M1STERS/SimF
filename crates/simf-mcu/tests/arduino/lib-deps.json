@@ -1,0 +1,16 @@
+{
+  "dependencies": [
+    {
+      "name": "Adafruit BusIO",
+      "version_required": "1.17.4"
+    },
+    {
+      "name": "Adafruit GFX Library",
+      "version_required": "2.0.0"
+    },
+    {
+      "name": "Adafruit SSD1306",
+      "version_required": "2.5.17"
+    }
+  ]
+}

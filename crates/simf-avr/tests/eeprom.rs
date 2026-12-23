@@ -364,12 +364,13 @@ fn eear_and_eeprom_reads_wait_for_a_write_in_progress_and_say_so() {
     words.extend(put(EEARL_IO, 0x30)); // 14 → 16
     words.extend(put(EECR_IO, 0b01 << 4)); // 16 → 18
     words.push(in_(17, EEDR_IO)); // 18
+    words.push(sbi(EECR_IO, EERE)); // 19: again, with no second warning
     let mut avr = run(&words);
     let mut image = vec![0xff; EEPROM_BYTES];
     image[0x30] = 0x77;
     avr.load_eeprom(&image);
-    let starts = step_starts(&mut avr, 19);
-    assert_eq!(&starts[8..], [12, 14, 15, 16, 17, 18]);
+    let starts = step_starts(&mut avr, 21);
+    assert_eq!(&starts[8..], [12, 14, 15, 16, 17, 18, 19]);
     assert_eq!(avr.register(17), 0x11, "EEDR keeps the byte being written");
     assert_eq!(avr.data(EEARL), 0x20);
     assert_eq!(avr.data(EECR), 1 << EEPE);

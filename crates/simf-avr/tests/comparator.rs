@@ -206,6 +206,14 @@ fn changing_acis_while_acie_is_set_warns_and_acis_01_is_reserved() {
     let warnings = avr.take_warnings();
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert!(warnings[0].to_string().contains("ACIS"), "{}", warnings[0]);
+    // Again and again, as in a loop: one warning.
+    let mut avr = program(&[
+        (10, ACSR, ACIE),
+        (20, ACSR, ACIE | RISING),
+        (30, ACSR, ACIE),
+    ]);
+    run_to(&mut avr, 40);
+    assert_eq!(avr.take_warnings().len(), 1);
     let mut avr = program(&[(10, ACSR, 0x01)]);
     let err = first_error(&mut avr, 20);
     assert!(matches!(err, AvrError::Reserved { .. }), "{err}");

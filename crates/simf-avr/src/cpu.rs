@@ -488,6 +488,9 @@ pub struct Avr {
     clock_hz: f64,
     /// Whether the ADC clock's warning has been given.
     warned_adc_clock: bool,
+    /// The other warnings given, by their register and words: a loop would repeat each
+    /// for ever.
+    warned_words: Vec<(&'static str, &'static str)>,
     /// The analog comparator, and the tick at which its synchronizer next shows a change
     /// that its interrupt or the ADC's trigger waits for (`Ticks::MAX` if none).
     comparator: Comparator,
@@ -660,6 +663,7 @@ impl Avr {
             drives: [[Drive::Input { pull_up: false }; 8]; 3],
             changes: Vec::new(),
             warned: 0,
+            warned_words: Vec::new(),
             warned_reserved: [0; 4],
             warnings: Vec::new(),
             timers: TIMERS.map(Timer::new),
@@ -749,6 +753,7 @@ impl Avr {
         self.warned_frozen = 0;
         self.warned_asleep = 0;
         self.warned_adc_clock = false;
+        self.warned_words.clear();
         self.warnings.clear();
         self.events.clear();
         self.data[SPL as usize] = RAMEND as u8;
@@ -1923,7 +1928,9 @@ impl Avr {
             address: self.address(),
             what,
         })?;
-        if let Some(what) = written.warning {
+        if let Some(what) = written.warning
+            && self.warns_first("ACSR", what)
+        {
             self.warnings.push(Warning::Analog {
                 ticks: self.now,
                 register: "ACSR",
@@ -2097,12 +2104,24 @@ impl Avr {
             self.events.push((self.clock.edge(edge), words));
         }
         for SerialWarning { register, what } in report.warnings {
-            self.warnings.push(Warning::Serial {
-                ticks: self.now,
-                register,
-                what,
-            });
+            if self.warns_first(register, what) {
+                self.warnings.push(Warning::Serial {
+                    ticks: self.now,
+                    register,
+                    what,
+                });
+            }
         }
+    }
+
+    /// Whether the warning `what` about `register` comes for the first time in this run,
+    /// and is to be given.
+    fn warns_first(&mut self, register: &'static str, what: &'static str) -> bool {
+        let first = !self.warned_words.contains(&(register, what));
+        if first {
+            self.warned_words.push((register, what));
+        }
+        first
     }
 
     /// When the serial interfaces' next event is.
@@ -2195,7 +2214,9 @@ impl Avr {
                 },
             })?;
         self.halt += outcome.halt;
-        if let Some((register, what)) = outcome.warning {
+        if let Some((register, what)) = outcome.warning
+            && self.warns_first(register, what)
+        {
             self.warnings.push(Warning::Eeprom {
                 ticks: self.now,
                 register,
@@ -2388,13 +2409,14 @@ impl Avr {
             if address == PRR {
                 let prr = &mut self.data[PRR as usize];
                 *prr = (*prr & !mask | value & mask) & PRR_BITS;
-                if self.apply_power(end) {
+                let what = "to stop the ADC while it was enabled: the datasheet says \"The ADC \
+                            must be disabled before shut down\" (§10.11.3); SimF stops it as it \
+                            is";
+                if self.apply_power(end) && self.warns_first("PRR", what) {
                     self.warnings.push(Warning::Analog {
                         ticks: self.now,
                         register: "PRR",
-                        what: "to stop the ADC while it was enabled: the datasheet says \"The \
-                               ADC must be disabled before shut down\" (§10.11.3); SimF stops \
-                               it as it is",
+                        what,
                     });
                 }
                 continue;
@@ -2840,7 +2862,7 @@ impl Avr {
             return Ok(());
         }
         let busy = self.asynch.latches.iter().any(Option::is_some);
-        if busy || self.timers[2].running() {
+        if (busy || self.timers[2].running()) && self.warns_first("ASSR", "AS2") {
             self.warnings.push(Warning::As2Changed { ticks: self.now });
         }
         // The writes on their way complete at the change, on the old clock.

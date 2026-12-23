@@ -294,6 +294,10 @@ A component's parameter that names a file (`file = true` in its component file: 
 `atmega328p`'s and the `arduino_uno`'s `firmware` and `eeprom`, the `esp32c3`'s and the
 `esp32c3_devkit`'s `firmware`) has buttons in the property pane:
 
+- **Edit code** (for source code) shows the program in the [Code tab](gui-code.md).
+- **New…** (beside the `firmware` of an ATmega328P, an ESP32-C3 or their boards) makes a
+  new program beside the schematic (see [A program from
+  nothing](gui-code.md#a-program-from-nothing)).
 - **Browse…** picks the file: a sketch's `.ino`, a `.cpp` or `.c`, a `.hex` or `.eep`.
   Inside the schematic's folder it is stored relative to it, with `/`
   (`blink/blink.ino`), so that the schematic can be moved with its files; elsewhere, or
@@ -301,7 +305,7 @@ A component's parameter that names a file (`file = true` in its component file: 
 - **Folder…** (beside `firmware`, whose component file says `folder = true`) picks a
   folder, stored in the same way: a sketch's (`blink`, with its `blink.ino`) or a Cargo
   project's. A folder that is neither is refused, with what it lacks.
-- **Edit** opens it in the system's editor for that kind of file.
+- **Open outside** opens it in the system's editor for that kind of file.
 
 An ESP32-C3's `firmware` is an ELF file (pick it under **All files**) or a Cargo
 project's folder. The window builds a Cargo project with cargo (see
@@ -315,8 +319,9 @@ error or warning with the lines cargo writes under it.
 Source code is compiled with arduino-cli, as `simf build` does it (see
 [The firmware](microcontrollers.md#the-firmware)). When it does not compile, Messages
 lists the compiler's message, one line a problem
-(`blink.ino:3:1: error: expected ';' before '}' token`), each about the part, which is
-drawn in red.
+(`blink.ino:3:1: error: expected ';' before '}' token`) with the code the compiler shows
+under it, each about the part, which is drawn in red. A line that names a place in a file is marked there, and its **Show** opens
+it in the [Code tab](gui-code.md#errors).
 
 **Rebuild on save.** Once a second, the window looks at the modification times of the
 schematic's firmware files: the file a parameter names and, for source code, every

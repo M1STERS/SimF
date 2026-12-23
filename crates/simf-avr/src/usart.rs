@@ -298,9 +298,6 @@ pub(crate) struct Usart {
     xck: Xck,
     /// DDRD4, as the core last told it: whether XCK is an output (a synchronous master).
     xck_output: bool,
-    /// Whether the Master SPI mode's warning of DDRD4 = 0 was given since the last
-    /// change of mode or of DDRD4.
-    warned_xck: bool,
     /// The edge it has been brought up to.
     done: u64,
 }
@@ -318,7 +315,6 @@ impl Default for Usart {
             rx: Receiver::default(),
             xck: Xck::default(),
             xck_output: false,
-            warned_xck: false,
             done: 0,
         }
     }
@@ -816,7 +812,6 @@ impl Usart {
     ) {
         let before = self.mode();
         self.xck_output = output;
-        self.warned_xck = false;
         self.change_mode(before, edge, inputs, out);
     }
 
@@ -865,7 +860,6 @@ impl Usart {
                 self.xck.last = [None; 2];
                 self.xck.pending = None;
             }
-            self.warned_xck = false;
         }
         if now == Mode::Async {
             if self.xck.driving {
@@ -1322,8 +1316,7 @@ impl Usart {
     /// and the transmitter on; in Master SPI mode straight into an empty shift register.
     fn write_udr0(&mut self, value: u8, edge: u64, out: &mut SerialReport) {
         let mspim = self.mode() == Mode::Mspim;
-        if mspim && self.b & TXEN0 != 0 && !self.xck_output && !self.warned_xck {
-            self.warned_xck = true;
+        if mspim && self.b & TXEN0 != 0 && !self.xck_output {
             out.warnings.push(SerialWarning {
                 register: "UDR0",
                 what: "with DDRD4 = 0 in Master SPI mode: \"DDR_XCKn must therefore be set to \

@@ -28,6 +28,12 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use serde_json::Value;
 
+mod flags;
+mod libraries;
+
+pub use flags::Flags;
+pub use libraries::{Found, Installed, Libraries, Need, Used, runs_on};
+
 /// arduino-cli's program file.
 pub const PROGRAM: &str = if cfg!(windows) {
     "arduino-cli.exe"
@@ -38,10 +44,11 @@ pub const PROGRAM: &str = if cfg!(windows) {
 /// The variable that names arduino-cli.
 const VARIABLE: &str = "SIMF_ARDUINO_CLI";
 
-/// Held while arduino-cli compiles: one compile at a time in a process. arduino-cli
-/// 1.5.1 on Windows fails now and then when compiles run at once (at its prototype step,
-/// ctags, with "exit status 1" and no message), whatever their folders.
-static COMPILING: Mutex<()> = Mutex::new(());
+/// Held while arduino-cli compiles, or finds, installs or removes a library: one at a time
+/// in a process. arduino-cli 1.5.1 on Windows fails now and then when compiles run at once
+/// (at its prototype step, ctags, with "exit status 1" and no message), whatever their
+/// folders; and a library must not change under a compile that reads it.
+static RUNNING: Mutex<()> = Mutex::new(());
 
 /// The variable that names SimF's cache folder.
 const CACHE_VARIABLE: &str = "SIMF_CACHE_DIR";
@@ -440,6 +447,17 @@ pub struct Settings {
     pub runner: Option<Arc<dyn Runner>>,
 }
 
+impl Settings {
+    /// arduino-cli, where these settings find it.
+    fn cli(&self) -> Result<ArduinoCli, CompileError> {
+        let mut lookup = self.lookup.clone().unwrap_or_else(|| Lookup::system(None));
+        if self.cli.is_some() {
+            lookup.given = self.cli.clone();
+        }
+        lookup.find()
+    }
+}
+
 /// The versions of what compiled a program.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Versions {
@@ -484,6 +502,8 @@ pub struct Build {
     pub sram: Option<u64>,
     /// What compiled it.
     pub versions: Versions,
+    /// The libraries it used.
+    pub libraries: Vec<Used>,
 }
 
 impl Build {
@@ -535,14 +555,7 @@ pub struct Compiler {
 impl Compiler {
     /// arduino-cli as `settings` find it, and the cache folder.
     pub fn new(settings: &Settings) -> Result<Self, CompileError> {
-        let mut lookup = settings
-            .lookup
-            .clone()
-            .unwrap_or_else(|| Lookup::system(None));
-        if settings.cli.is_some() {
-            lookup.given = settings.cli.clone();
-        }
-        let cli = lookup.find()?;
+        let cli = settings.cli()?;
         let cache = settings
             .cache
             .clone()
@@ -585,16 +598,22 @@ impl Compiler {
             .clone()
     }
 
-    /// Compiles `source` (a sketch folder, a `.ino`, `.cpp` or `.c`) for `board`, an
-    /// FQBN such as `arduino:avr:uno`.
-    pub fn compile(&self, source: &Path, board: &str) -> Result<Build, CompileError> {
-        let prepared = prepare(source, &self.cache, board)?;
+    /// The command line that compiles `prepared` for `board` in the folder `build`, with
+    /// `options` more.
+    fn arguments(
+        &self,
+        prepared: &Prepared,
+        board: &str,
+        build: &Path,
+        options: &[&str],
+    ) -> Vec<OsString> {
         let mut args: Vec<OsString> = ["compile", "--fqbn", board, "--build-path"]
             .into_iter()
             .map(OsString::from)
             .collect();
-        args.push(prepared.build.clone().into_os_string());
+        args.push(build.into());
         args.extend(["--format", "json"].map(OsString::from));
+        args.extend(options.iter().map(OsString::from));
         if let Some(config) = &self.cli.config {
             args.push("--config-file".into());
             args.push(config.clone().into_os_string());
@@ -608,14 +627,27 @@ impl Compiler {
             }
         }
         args.push(prepared.sketch.clone().into_os_string());
-        let ran = {
-            let _one_at_a_time = COMPILING.lock().unwrap_or_else(|e| e.into_inner());
-            self.runner.run(&self.cli.program, &args)
-        }
-        .map_err(|e| CompileError::Run {
+        args
+    }
+
+    /// Runs arduino-cli with `args`.
+    fn run(&self, args: &[OsString]) -> Result<Ran, CompileError> {
+        let ran = self.runner.run(&self.cli.program, args);
+        ran.map_err(|e| CompileError::Run {
             program: self.cli.program.clone(),
             error: e.to_string(),
-        })?;
+        })
+    }
+
+    /// Compiles `source` (a sketch folder, a `.ino`, `.cpp` or `.c`) for `board`, an
+    /// FQBN such as `arduino:avr:uno`.
+    pub fn compile(&self, source: &Path, board: &str) -> Result<Build, CompileError> {
+        let prepared = prepare(source, &self.cache, board)?;
+        let args = self.arguments(&prepared, board, &prepared.build, &[]);
+        let ran = {
+            let _one_at_a_time = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+            self.run(&args)
+        }?;
         let stdout = String::from_utf8_lossy(&ran.stdout);
         let unreadable = || {
             let stderr = String::from_utf8_lossy(&ran.stderr);
@@ -671,6 +703,7 @@ impl Compiler {
             flash: report.flash,
             sram: report.sram,
             versions,
+            libraries: report.libraries.clone(),
         })
     }
 }
@@ -726,6 +759,7 @@ struct Report {
     platform: Option<(String, String)>,
     flash: Option<u64>,
     sram: Option<u64>,
+    libraries: Vec<Used>,
     diagnostics: Vec<Diagnostic>,
     compiler_err: String,
     error: Option<String>,
@@ -761,6 +795,7 @@ impl Report {
         report.platform = builder
             .get("build_platform")
             .and_then(|p| Some((text_of(p, "id")?, text_of(p, "version")?)));
+        report.libraries = libraries::used(builder);
         for section in list("executable_sections_size") {
             let size = section.get("size").and_then(Value::as_u64);
             match section.get("name").and_then(Value::as_str) {
@@ -856,7 +891,11 @@ impl Report {
                     shown(&d.file),
                     d.line,
                     d.column,
-                    d.severity.to_ascii_lowercase(),
+                    match d.severity.to_ascii_lowercase().as_str() {
+                        // As gcc writes it.
+                        "fatal" => "fatal error",
+                        severity => severity,
+                    },
                     message.next().unwrap_or("")
                 ));
                 lines.extend(message.map(str::to_string));
@@ -907,6 +946,8 @@ pub enum CompileError {
     Run { program: PathBuf, error: String },
     /// arduino-cli's output is not what SimF reads.
     Unreadable { program: PathBuf, output: String },
+    /// arduino-cli refused a library command, in its own words.
+    Refused { said: String },
     /// The compile failed.
     Failed {
         source: PathBuf,
@@ -983,6 +1024,7 @@ impl fmt::Display for CompileError {
                 "arduino-cli (`{}`) gave an output SimF cannot read: {output}",
                 program.display()
             ),
+            CompileError::Refused { said } => f.write_str(said),
             CompileError::Failed {
                 source,
                 board,

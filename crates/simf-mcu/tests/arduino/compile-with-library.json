@@ -1,0 +1,72 @@
+{
+  "compiler_out": "",
+  "compiler_err": "",
+  "builder_result": {
+    "build_path": "/tmp/build",
+    "used_libraries": [
+      {
+        "name": "Servo",
+        "author": "Michael Margolis, Arduino",
+        "maintainer": "Arduino <info@arduino.cc>",
+        "sentence": "Allows Arduino boards to control a variety of servo motors.",
+        "website": "https://www.arduino.cc/reference/en/libraries/servo/",
+        "category": "Device Control",
+        "architectures": [
+          "avr",
+          "megaavr",
+          "sam",
+          "samd",
+          "nrf52",
+          "stm32f4",
+          "mbed",
+          "mbed_nano",
+          "mbed_portenta",
+          "mbed_rp2040",
+          "renesas"
+        ],
+        "install_dir": "/home/me/Arduino/libraries/Servo",
+        "source_dir": "/home/me/Arduino/libraries/Servo/src",
+        "version": "1.2.0",
+        "license": "Unspecified",
+        "properties": {},
+        "location": "user",
+        "layout": "recursive",
+        "provides_includes": [
+          "Servo.h"
+        ],
+        "compatible_with": {}
+      }
+    ],
+    "executable_sections_size": [
+      {
+        "name": "text",
+        "size": 1406,
+        "max_size": 32256
+      },
+      {
+        "name": "data",
+        "size": 50,
+        "max_size": 2048
+      }
+    ],
+    "board_platform": {
+      "id": "arduino:avr",
+      "version": "1.8.8",
+      "install_dir": "/home/me/.arduino15/packages/arduino/hardware/avr/1.8.8"
+    },
+    "build_platform": {
+      "id": "arduino:avr",
+      "version": "1.8.8",
+      "install_dir": "/home/me/.arduino15/packages/arduino/hardware/avr/1.8.8"
+    },
+    "build_properties": [
+      "build.f_cpu=16000000L",
+      "build.fqbn=arduino:avr:uno",
+      "build.mcu=atmega328p",
+      "build.project_name=srv.ino",
+      "name=Arduino UNO"
+    ]
+  },
+  "upload_result": {},
+  "success": true
+}

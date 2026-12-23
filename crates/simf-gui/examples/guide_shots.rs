@@ -1,4 +1,4 @@
-//! The pictures of the beginner's guide (`docs/src/gui.md`), drawn offscreen with the
+//! The pictures of the beginner's guide (`docs/src/gui.md`) and of the Code tab's page, drawn offscreen with the
 //! window's own renderer (no screen capture), so that they can be made again after any
 //! change to the look:
 //!
@@ -8,18 +8,19 @@
 //!
 //! They go to `docs/src/images/` unless a folder is given. The Serial monitor's picture
 //! builds a sketch: it needs arduino-cli, as the window does; the ESP32-C3's builds a
-//! Cargo project: it needs cargo and the Rust target `riscv32imc-unknown-none-elf`.
+//! Cargo project: it needs cargo and the Rust target `riscv32imc-unknown-none-elf`; the
+//! Code tab's needs arduino-cli and clangd.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use eframe::egui::Vec2;
+use eframe::egui::{Event, Key, Modifiers, Vec2};
 use egui_kittest::Harness;
 use simf_gui::examples::EXAMPLES;
 use simf_gui::recent::RecentFiles;
 use simf_gui::run::{ManualClock, State};
-use simf_gui::{Drawer, SimfApp};
+use simf_gui::{Drawer, Servers, SimfApp};
 use simf_schematic::Document;
 
 /// The window's size in the pictures, in pixels.
@@ -120,6 +121,7 @@ fn main() {
     playing(&out, &first);
     serial_monitor(&out, &work.join("uno"));
     devkit(&out, &work.join("c3"));
+    code_tab(&out, &work.join("code"));
 }
 
 fn harness(app: SimfApp) -> Harness<'static, SimfApp> {
@@ -235,6 +237,53 @@ fn serial_monitor(out: &Path, folder: &Path) {
     }
     h.state_mut().show_drawer(Drawer::Serial);
     save(&mut h, &out.join("serial-monitor.png"));
+}
+
+/// The Uno example's sketch in the Code tab, with a line begun and what clangd offers.
+fn code_tab(out: &Path, folder: &Path) {
+    let uno = EXAMPLES
+        .iter()
+        .find(|e| e.file() == "uno_pot_led.simf")
+        .expect("the Uno example");
+    let path = uno.copy_to(folder).expect("copied");
+    let sketch = folder.join("pot_led/pot_led.ino");
+    let text = std::fs::read_to_string(&sketch).expect("the sketch");
+    std::fs::write(&sketch, text.trim_end()).expect("written");
+    let mut app = SimfApp::from_path(&path, Vec::new()).expect("opened");
+    app.set_servers(Servers::system());
+    let mut h = harness(app);
+    h.state_mut().show_code(true);
+    h.run_steps(4);
+    let typed = |h: &mut Harness<'_, SimfApp>, text: &str| {
+        h.event(Event::Text(text.into()));
+        h.step();
+    };
+    let key = |h: &mut Harness<'_, SimfApp>, modifiers, key| {
+        h.key_press_modifiers(modifiers, key);
+        h.step();
+    };
+    key(&mut h, Modifiers::COMMAND | Modifiers::CTRL, Key::End);
+    typed(&mut h, "\n\nvoid report(int code) {\n  Serial");
+    // Until arduino-cli said how it is compiled there is nothing to ask.
+    let start = Instant::now();
+    while h.state().completions().0.len() < 2 {
+        assert!(
+            start.elapsed() < Duration::from_secs(60),
+            "clangd offers nothing"
+        );
+        key(&mut h, Modifiers::NONE, Key::Backspace);
+        typed(&mut h, "l.p");
+        for _ in 0..200 {
+            std::thread::sleep(Duration::from_millis(5));
+            h.step();
+        }
+        if h.state().completions().0.len() < 2 {
+            for _ in 0..2 {
+                key(&mut h, Modifiers::NONE, Key::Backspace);
+            }
+        }
+    }
+    save(&mut h, &out.join("code-tab.png"));
 }
 
 /// The ESP32-C3 DevKit example playing: the LED on IO4 lit, BOOT pressed once, the

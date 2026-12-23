@@ -7,12 +7,14 @@ use std::path::PathBuf;
 
 use eframe::egui::{self, RichText};
 use simf_components::ParameterKind;
-use simf_netlist::arduino::{CompileError, check_folder};
+use simf_netlist::arduino::{CompileError, check_folder, is_source};
 use simf_netlist::{ParameterProblem, check_parameters};
 use simf_schematic::{
     Catalog, Document, Item, ItemId, Part, PartKind, Rotation, label_name_problem, name_problem,
 };
 
+use crate::app::is_cargo;
+use crate::code::new_program::Kind;
 use crate::editor::Editor;
 use crate::theme;
 
@@ -39,6 +41,10 @@ pub struct Properties {
     scope: Option<ScopeView>,
     /// The scope whose panel Show its panel asked for, until the window takes it.
     show_scope: Option<ItemId>,
+    /// The part whose program Edit code asked for.
+    edit_code: Option<ItemId>,
+    /// The part New… asked to make a program for.
+    new_program: Option<ItemId>,
 }
 
 /// What the panel shows for an oscilloscope: the window works out its channels.
@@ -192,6 +198,16 @@ impl Properties {
     /// The scope whose panel Show its panel asked for, once.
     pub fn take_show_scope(&mut self) -> Option<ItemId> {
         self.show_scope.take()
+    }
+
+    /// The part whose program Edit code asked to edit here, once.
+    pub fn take_edit_code(&mut self) -> Option<ItemId> {
+        self.edit_code.take()
+    }
+
+    /// The part New… asked to make a program for, once.
+    pub fn take_new_program(&mut self) -> Option<ItemId> {
+        self.new_program.take()
     }
 
     /// An oscilloscope's channels, and the key to its panel.
@@ -630,7 +646,30 @@ impl Properties {
                     }
                     let mut chosen = field.committed;
                     if parameter.file {
-                        ui.horizontal(|ui| {
+                        // A program is edited here; what is already built, or an EEPROM's
+                        // contents, only outside.
+                        let path = document.folder().join(current.trim());
+                        let code = !current.trim().is_empty()
+                            && parameter.name.eq_ignore_ascii_case("firmware")
+                            && (is_source(&path) || is_cargo(&path));
+                        if code
+                            && ui
+                                .add(theme::main_button("Edit code"))
+                                .on_hover_text("Edit the program in the Code tab")
+                                .clicked()
+                        {
+                            self.edit_code = Some(id);
+                        }
+                        ui.horizontal_wrapped(|ui| {
+                            if parameter.name.eq_ignore_ascii_case("firmware")
+                                && Kind::of(&def).is_some()
+                                && ui
+                                    .button("New…")
+                                    .on_hover_text("Make a new program beside the schematic")
+                                    .clicked()
+                            {
+                                self.new_program = Some(id);
+                            }
                             if ui
                                 .button("Browse…")
                                 .on_hover_text("Pick the file (a sketch's .ino, a .cpp, a .hex)")
@@ -672,7 +711,7 @@ impl Properties {
                             }
                             let named = !current.trim().is_empty();
                             if ui
-                                .add_enabled(named, egui::Button::new("Edit"))
+                                .add_enabled(named, egui::Button::new("Open outside"))
                                 .on_hover_text("Open the file in the system's editor for it")
                                 .clicked()
                             {
@@ -773,7 +812,7 @@ pub(crate) fn editor_command(path: &std::path::Path) -> (&'static str, Vec<std::
 }
 
 /// Opens `path` in the system's editor for it (without waiting for it).
-fn open_in_editor(path: &std::path::Path) -> Result<(), String> {
+pub(crate) fn open_in_editor(path: &std::path::Path) -> Result<(), String> {
     if !path.exists() {
         return Err(format!("`{}` does not exist", path.display()));
     }

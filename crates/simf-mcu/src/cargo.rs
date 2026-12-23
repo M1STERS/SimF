@@ -218,6 +218,8 @@ pub enum BuildError {
         /// Cargo's rendered errors.
         details: String,
     },
+    /// cargo refused a command on the project's crates, in its own words.
+    Refused { said: String },
     /// The project has no program.
     NoProgram { project: PathBuf },
 }
@@ -262,6 +264,7 @@ impl fmt::Display for BuildError {
                     project.display()
                 )
             }
+            BuildError::Refused { said } => f.write_str(said),
             BuildError::NoProgram { project } => write!(
                 f,
                 "cargo built `{}`, but it has no program (no bin target)",

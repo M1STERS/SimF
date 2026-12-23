@@ -4,8 +4,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::Parser;
-use simf_gui::SimfApp;
 use simf_gui::recent::RecentFiles;
+use simf_gui::{Servers, SimfApp};
 use simf_schematic::Document;
 
 #[derive(Debug, Parser)]
@@ -39,6 +39,7 @@ fn main() -> ExitCode {
             }
         },
     };
+    app.set_servers(Servers::system());
     app.use_recent_list(RecentFiles::for_user());
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()

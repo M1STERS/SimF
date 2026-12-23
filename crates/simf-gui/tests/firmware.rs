@@ -59,14 +59,15 @@ fn count(h: &Harness<'_, SimfApp>, label: &str) -> usize {
 fn parameters_that_name_a_file_can_be_browsed_for_and_opened() {
     let path = sheet("buttons", &uno("blink.ino"), &[]);
     let mut h = window(&path);
-    let edits_before = count(&h, "Edit");
     assert_eq!(count(&h, "Browse…"), 0);
     let id = h.state().document().schematic().parts[0].id;
     h.state_mut().document_mut().select([id]);
     h.run();
     // `firmware` and `eeprom` name files; `board`, the fuses and the clock do not.
     assert_eq!(count(&h, "Browse…"), 2);
-    assert_eq!(count(&h, "Edit") - edits_before, 2);
+    assert_eq!(count(&h, "Open outside"), 2);
+    // The sketch is edited here too; the EEPROM's contents are not.
+    assert_eq!(count(&h, "Edit code"), 1);
     // A sketch may be a folder; an EEPROM's contents may not.
     assert_eq!(count(&h, "Folder…"), 1);
 }
@@ -118,7 +119,11 @@ fn a_sketch_that_does_not_compile_lists_its_errors_at_its_part() {
         })
         .unwrap_or_else(|| panic!("{problems:?}"));
     assert!(error.items.contains(&id), "{error:?}");
-    assert!(problems.iter().all(|p| !p.message.contains('\n')));
+    // The code gcc shows is under its error, not a problem of its own.
+    assert!(
+        !problems.iter().any(|p| p.message.starts_with([' ', '^'])),
+        "{problems:?}"
+    );
     // The status line says the first line only.
     let status = h.state().status().unwrap().to_string();
     assert!(!status.contains('\n'), "{status}");

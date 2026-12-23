@@ -9,8 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant, SystemTime};
 
-use simf_netlist::arduino::{Compiler, Settings, is_source};
-use simf_netlist::cargo;
+use simf_netlist::arduino::{Compiler, Used, is_source};
 use simf_schematic::{Catalog, ItemId, PartKind, Schematic};
 
 use super::SimfApp;
@@ -23,7 +22,7 @@ pub(super) const EVERY: Duration = Duration::from_secs(1);
 
 /// The kinds of file a sketch is made of: a change to any of them beside the source
 /// changes the build.
-const SKETCH_FILES: [&str; 6] = ["ino", "cpp", "c", "h", "hpp", "s"];
+pub(super) const SKETCH_FILES: [&str; 6] = ["ino", "cpp", "c", "h", "hpp", "s"];
 
 /// A file a part's parameter names, and what it is.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -241,17 +240,32 @@ impl Watch {
 /// What a background build found.
 #[derive(Debug)]
 enum Report {
-    Built(String),
+    Built(String, Vec<(PathBuf, Vec<Used>)>),
     Failed { part: ItemId, message: String },
 }
 
 impl SimfApp {
+    /// A run starts, which builds the firmware as the files are now: what changed until
+    /// now starts nothing else, and a build going on in the background reports nothing
+    /// more (the run says the same, of newer files).
+    pub(super) fn run_builds(&mut self) {
+        let folder = self.document.folder();
+        let firmware = firmware_files(self.document.schematic(), &self.catalog, &folder);
+        let files = firmware.iter().flat_map(|f| &f.files);
+        self.watch.changed(files.map(PathBuf::as_path), true);
+        self.watch.build = None;
+        self.watch.build_starts();
+        self.code_build_starts();
+    }
+
     /// Looks at the schematic's firmware files now (the window does it once a
     /// second): a change restarts a live run, or builds the source in the background
     /// while nothing runs.
     pub fn check_firmware(&mut self) {
         self.watch.last = Some(Instant::now());
-        if self.text.is_some() || self.waves_only {
+        // While a library or a crate changes, a file cargo edits is not finished: the look
+        // after it sees all that changed, and builds once.
+        if self.text.is_some() || self.waves_only || self.libraries_changing() {
             return;
         }
         let folder = self.document.folder();
@@ -277,7 +291,7 @@ impl SimfApp {
         if self.live.is_some() {
             // As an upload resets the board: the run starts again from 0 s, built anew.
             self.live = None;
-            self.play();
+            self.play_again();
             if self.live.is_some() {
                 self.status = Some(format!("{name} changed: rebuilt, run restarted"));
             }
@@ -307,21 +321,20 @@ impl SimfApp {
             format!("{name} changed: building…")
         };
         let (send, receive) = channel();
+        let arduino = self.arduino.clone();
+        let cargo = self.cargo.clone();
         std::thread::spawn(move || {
             // arduino-cli only when a sketch is built: a Rust project needs none.
             let mut compiler = None;
             for f in sources {
                 let report = if is_cargo(&f.path) {
-                    match cargo::Settings::default()
-                        .builder()
-                        .and_then(|b| b.build(&f.path))
-                    {
-                        Ok(programs) => Report::Built(format!(
-                            "{}: built with cargo, {} program{}",
-                            f.name,
-                            programs.len(),
-                            if programs.len() == 1 { "" } else { "s" }
-                        )),
+                    match cargo.builder().and_then(|b| b.build(&f.path)) {
+                        Ok(programs) => {
+                            let s = if programs.len() == 1 { "" } else { "s" };
+                            let count = programs.len();
+                            let said = format!("{}: built with cargo, {count} program{s}", f.name);
+                            Report::Built(said, Vec::new())
+                        }
                         Err(e) => Report::Failed {
                             part: f.part,
                             message: format!("part `{}`: {e}", f.name),
@@ -329,7 +342,7 @@ impl SimfApp {
                     }
                 } else {
                     if compiler.is_none() {
-                        match Compiler::new(&Settings::default()) {
+                        match Compiler::new(&arduino) {
                             Ok(c) => compiler = Some(c),
                             Err(e) => {
                                 let _ = send.send(Report::Failed {
@@ -343,7 +356,8 @@ impl SimfApp {
                     let compiler = compiler.as_ref().expect("made");
                     match compiler.compile(&f.path, &f.board) {
                         Ok(build) => {
-                            Report::Built(format!("{}: built, {}", f.name, build.summary()))
+                            let said = format!("{}: built, {}", f.name, build.summary());
+                            Report::Built(said, vec![(f.path.clone(), build.libraries)])
                         }
                         Err(e) => Report::Failed {
                             part: f.part,
@@ -358,6 +372,7 @@ impl SimfApp {
         });
         self.watch.build = Some(receive);
         self.watch.build_starts();
+        self.code_build_starts();
         // The last build's errors go: this build lists its own.
         self.problems.clear();
         self.problems_revision = None;
@@ -393,7 +408,10 @@ impl SimfApp {
         if let Some(receive) = &self.watch.build {
             loop {
                 match receive.try_recv() {
-                    Ok(Report::Built(summary)) => self.status = Some(summary),
+                    Ok(Report::Built(summary, libraries)) => {
+                        self.status = Some(summary);
+                        self.library_pane.built(libraries);
+                    }
                     Ok(Report::Failed { part, message }) => {
                         let mut problem = RunProblem::new(message);
                         problem.items.insert(part);
@@ -414,6 +432,7 @@ impl SimfApp {
             }
         }
         if self.watch.last.is_none_or(|t| t.elapsed() >= EVERY) {
+            self.check_code();
             self.check_firmware();
         }
     }

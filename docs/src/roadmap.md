@@ -20,7 +20,7 @@ microcontrollers depend on it.
 | 11 | Optional GPU compute for batched simulations | Measured speedup with automatic CPU fallback | **Dropped** (2026-12-22, after a measurement: see [GPU compute, measured and dropped](performance.md#gpu-compute-measured-and-dropped-phase-11). The GPU solved a Monte Carlo `.ac`'s complex systems 2.0 times faster than the CPU, but a GPU's start-up of about 0.3 s ate the gain at 1000 runs, and the same fixed-pivot method on the CPU was faster than the GPU at every size. That CPU method moves to the phases after the MVP) |
 | 12 | Fixes: the wrong behavior and bugs the earlier phases found and left (see [Phase 12](#phase-12-fixes)) | Each known problem has a test that failed before its fix | **Done** |
 | 13 | Speed: AC sweeps with fixed pivots, microcontrollers at real time in live runs | Measured against Phase 10's numbers | **Done** (on a laptop on its adaptor: an Uno that reads a pot and dims an LED plays live at 1.00 of real time, from 0.44–0.46, and an ESP32-C3 blinky with esp-hal's busy `Delay` at 1.00, from 0.08; `simf run` does 10 s of a blink sketch in 1.5 s; a 1000-run Monte Carlo `.ac` factors and solves 3.4 times faster; lockstep takes one time point an instruction; see [Performance](performance.md#microcontrollers-at-real-time-phase-13)) |
-| 14 | A code editor in the window, with libraries | A sketch and a Cargo project written, given a library and run without leaving SimF | |
+| 14 | A code editor in the window, with libraries | A sketch and a Cargo project written, given a library and run without leaving SimF | **Done** ([the Code tab](gui-code.md): an editor with colours, errors at their lines and new programs made from the part; Arduino libraries and crates found and added in the window; completion through clangd and rust-analyzer. The exit check: typing in a 2,000-line sketch at 7 to 12 ms a frame, a live run at 0.998 of real time while typing) |
 | 15 | The ESP32-C3 completed: RMT, typing into every Serial port, GDMA, an I2C slave, ADC2 | The DevKit's RGB LED lights; the three esp-hal examples that cannot run today pass | |
 | 16 | Wi-Fi and Bluetooth, with a web view of the chip's page (starts with a measurement, as Phase 11 did) | A simulated chip serves a web page that the user works while the circuit runs | |
 | 17 | The engine completed: `.save`, pin currents, `.lib` sections, a DC fallback, `.noise`, `.tf`, `.ac list`, `.four`, its own results format | Each against a closed form | |
@@ -104,14 +104,16 @@ did not hold up the path to the MVP:
 
 ### Phase 14: a code editor in the window
 
-- **A code editor in the window** for the firmware, with its libraries (Arduino
-  libraries for a sketch, crates for a Cargo project), for users who want to write the
-  program inside SimF. Until then the window opens the sketch in the system's editor
-  and rebuilds it when it is saved; the external editor stays an option.
-- **Libraries:** for a sketch, Arduino's library index through arduino-cli (search,
-  install, update, remove, and `#include` the installed ones); for a Cargo project,
-  crates added to its `Cargo.toml`; from a panel in the window. Completion and hover
-  (clangd, rust-analyzer) come after, as their own step.
+- **A code editor in the window** for the firmware, for users who want to write the
+  program inside SimF. Done (14a, 14b): [the Code tab](gui-code.md), beside the Circuit
+  tab, with errors at their lines, Play saving the code, and new programs made from the
+  part. The external editor stays an option.
+- **Libraries.** Done (14c, 14d): [the Libraries tab](gui-code.md#libraries) under the
+  code. For a sketch, Arduino's library index through arduino-cli (search, install,
+  update, remove, and `#include` the installed ones); for a Cargo project, crates added
+  to its `Cargo.toml`.
+- **Completion and hover.** Done (14e): [the names that may come next](gui-code.md#completion),
+  from clangd for a sketch and, when asked for, rust-analyzer for a Cargo project.
 
 ### Phase 15: the ESP32-C3 completed
 

@@ -593,6 +593,43 @@ simf-core is unchanged by it.
   taken as the build's own. A change restarts a live run, or builds the firmware on a
   thread of its own: source code with the CLI's `Compiler` (made only when a sketch is
   built), a Cargo project with `simf_mcu::cargo`.
+- **The Code tab** (`src/code/`, `app/code_pane.rs`): what works on text alone (reading
+  and writing a file byte for byte, undo, find, indenting, colours) knows nothing of the
+  window; `view.rs` draws a file in egui's text field, with the numbers and marks around
+  it. Undo is the file's own (`history.rs`): egui's takes cursor moves for steps. The
+  compilers' messages are read once, in `runner::listed`, which gives a problem its
+  `Place`; a file's marks are placed from those and then follow its edits. A run the user
+  starts saves the code first (`save_before_run`); a restart for a changed file does not
+  (`play_again`), as what is being typed is not ready. `run_builds` takes the files as
+  they are then, so that the save starts no other build.
+- **Completion** (`app/assist.rs`, `code/lsp.rs`, `complete.rs`, `clangd.rs`,
+  `rust_analyzer.rs`): one client of the Language Server Protocol for both servers, which
+  reads and writes on threads of its own; the window only polls it. An answer about a text
+  that has changed since is dropped. clangd is asked nothing about a file before its first
+  report on it, as until then it offers the words of the text only; rust-analyzer nothing
+  before it says that it is quiescent. What is written comes as a snippet, of which
+  `lsp::call` keeps the name, its brackets and where the cursor goes: the server knows
+  what takes arguments, and where a name alone is meant (in a `use`). A server that ends is started once more. The window
+  starts none unless given `Servers` (`main` does), so no test starts one by accident.
+  - *A sketch for clangd*: its `.ino` files as one C++ text in memory
+    (`clangd::Joined`), with `#include <Arduino.h>` and the prototypes of its functions,
+    in the order arduino-cli joins them; only places in it are translated, from a file to
+    the joined text. Its flags are those of arduino-cli's compilation database
+    (`simf_mcu::arduino::flags`), with avr-g++'s own include folders, which clangd cannot
+    ask of it for flags given this way. The program's files are looked at once a second for
+    another `#include`; flags that cannot be had leave the old ones.
+  - *rust-analyzer* runs without its check at each save and with a target folder of its
+    own (`target/rust-analyzer`), so that it never holds a build up.
+  - On Windows both run below normal priority, and clangd with two threads: reading along
+    at each letter took 4 to 5 % of a live run's speed otherwise.
+- **The Libraries tab** (`app/libraries_pane.rs` for a sketch, `app/crates_pane.rs` for a
+  Cargo project): each command runs on a thread, one at a time (`Jobs`), and gives back
+  what to do with its answer in the window, unless another circuit was opened since. The commands and their answers are
+  `simf_mcu::arduino::libraries` and `simf_mcu::crates`. The look for changed files waits
+  while one installs, adds or removes something, so that one build follows it, and a
+  `Cargo.toml` that cargo is to edit is not saved until it has (`CratesPane::edits`). A
+  project's crates are read from the text of `Cargo.toml` (`cargo_project::dependencies`),
+  not asked of cargo.
 - **What Play runs** (`app/live_mode.rs`, `play`): the schematic's netlist as it is
   when its command is a `.tran`; otherwise `generate_with_command` writes
   `DEFAULT_TRANSIENT` (`simf-schematic`) in place of the command line, for that run
@@ -2067,16 +2104,24 @@ the ESP32-C3's, is built with cargo instead (see
   not installed, with arduino-cli's own hint to install it), and when that says only
   "exit status 1", how to see the step that failed. The `.hex` is `<build
   folder>/<project>.hex`, without the boot loader.
-- **One compile at a time** in a process: arduino-cli 1.5.1 on Windows fails now and
-  then when several compile at once (at its prototype step, ctags, with "exit status 1"
+- **One compile or library command at a time** in a process: arduino-cli 1.5.1 on
+  Windows fails now and then when several compile at once (at its prototype step, ctags, with "exit status 1"
   and no message, whatever their folders). SimF compiles a netlist's programs one after
-  the other anyway; the lock is for callers on several threads, such as tests.
+  the other anyway; the lock is for callers on several threads: the window's Libraries
+  tab, whose commands also change what a compile reads, and tests.
+- **Libraries** (`arduino/libraries.rs`): `arduino-cli lib search`, `list`, `deps`,
+  `install`, `uninstall` and `update-index`, with `--format json` and the same settings
+  file as a compile. A refusal comes as JSON on stderr (`{"error": …}`), and its words are
+  shown. The date of the index is that of `library_index.json` in arduino-cli's data
+  folder. The libraries a build used are in the compile's own output.
 - **Tests**: those without arduino-cli read its outputs recorded by `cargo xtask
   regen-arduino` (`crates/simf-mcu/tests/arduino`, from our sketches, in the Docker
   image of `tools/arduino`: arduino-cli 1.5.1 and `arduino:avr` 1.8.8), with only the
   build properties SimF reads kept (and the board's FQBN, the build folder and the
   core's version, to read the record by), and stand in for arduino-cli with a `Runner`
-  that gives them. The tests named `arduino` compile with arduino-cli itself, and say they
+  that gives them. The answers to library commands there (`lib-*.json`,
+  `compile-with-library.json`) are of arduino-cli 1.5.1 with a scratch sketchbook on
+  Windows, cut short by hand, their paths replaced. The tests named `arduino` compile with arduino-cli itself, and say they
   were skipped without it; `cargo xtask test-arduino` runs them in that image, where
   they must not be skipped.
 

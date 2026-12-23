@@ -9,6 +9,7 @@
 //! in a buffer the window empties each frame ([`LiveJob::take`]); the thread keeps none.
 
 use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -17,6 +18,7 @@ use std::time::{Duration, Instant};
 
 use simf_core::waveform::FunctionSettings;
 use simf_core::{Dataset, Event, Progress, SimError, Simulator, TransientRun};
+use simf_netlist::arduino::Used;
 use simf_netlist::{
     AnalysisCommand, ElementKind, LiveParameter, Netlist, ParseError, RunError, prepare,
 };
@@ -234,6 +236,7 @@ struct Shared {
     live: Vec<LiveParameter>,
     uarts: Vec<String>,
     notes: Vec<String>,
+    libraries: Vec<(PathBuf, Vec<Used>)>,
     /// The simulator's warnings so far, such as a start from power-on.
     warnings: Vec<String>,
     /// The `.tran` stop time, once the netlist is read.
@@ -266,6 +269,7 @@ impl LiveJob {
             live: Vec::new(),
             uarts: Vec::new(),
             notes: Vec::new(),
+            libraries: Vec::new(),
             warnings: Vec::new(),
             scale: None,
         }));
@@ -380,6 +384,12 @@ impl LiveJob {
     /// The netlist's notes (what compiled the firmware), once it is read.
     pub fn notes(&self) -> Vec<String> {
         lock(&self.shared).notes.clone()
+    }
+
+    /// The libraries each sketch it compiled used, by its source, once the netlist is
+    /// read.
+    pub fn libraries(&self) -> Vec<(PathBuf, Vec<Used>)> {
+        lock(&self.shared).libraries.clone()
     }
 
     /// The simulator's warnings so far, in the order they came, each once: a start
@@ -556,6 +566,7 @@ impl Worker<'_> {
             shared.live = netlist.live.clone();
             shared.uarts = uart_sources(&netlist);
             shared.notes = netlist.notes().to_vec();
+            shared.libraries = super::worker::libraries_used(&netlist);
             shared.scale = netlist.transient().map(|spec| spec.tstop);
         }
         let mut sim = match prepare(&netlist, &request.settings) {

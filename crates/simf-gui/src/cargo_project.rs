@@ -200,6 +200,82 @@ pub fn home() -> Option<PathBuf> {
     })
 }
 
+/// A dependency of a project, as its manifest gives it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Dependency {
+    /// Its name in the manifest.
+    pub name: String,
+    /// The crate's own name, if the manifest gives it another.
+    pub package: Option<String>,
+    /// The version asked for; empty if it gives none.
+    pub version: String,
+    pub features: Vec<String>,
+    pub default_features: bool,
+    /// Where it comes from, if not by its version from the registry: SimF leaves those
+    /// as they are.
+    pub from: Option<String>,
+}
+
+/// The dependencies that the manifest `text` gives a program: `[dependencies]`, then
+/// those for some targets only. Why not, if it cannot be read.
+pub fn dependencies(text: &str) -> Result<Vec<Dependency>, String> {
+    let manifest: Table = text.parse().map_err(|e: toml::de::Error| {
+        let line = e.span().map(|s| text[..s.start].matches('\n').count() + 1);
+        let line = line.map(|l| format!("line {l}: ")).unwrap_or_default();
+        format!("{line}{}", e.message())
+    })?;
+    let read = |table: Option<&Value>, target: Option<&str>| -> Vec<Dependency> {
+        let entries = table.and_then(Value::as_table).into_iter().flatten();
+        entries
+            .map(|(name, v)| dependency(name, v, target))
+            .collect()
+    };
+    let mut found = read(manifest.get("dependencies"), None);
+    for (target, tables) in manifest
+        .get("target")
+        .and_then(Value::as_table)
+        .into_iter()
+        .flatten()
+    {
+        found.extend(read(tables.get("dependencies"), Some(target)));
+    }
+    Ok(found)
+}
+
+fn dependency(name: &str, value: &Value, target: Option<&str>) -> Dependency {
+    let has = |key: &str| value.get(key).is_some();
+    let text = |key: &str| value.get(key).and_then(Value::as_str);
+    let from = if has("workspace") {
+        Some("from the workspace".to_string())
+    } else if has("path") {
+        Some("from a folder".to_string())
+    } else if has("git") {
+        Some("from git".to_string())
+    } else if let Some(package) = text("package") {
+        Some(format!("is the crate {package}"))
+    } else if has("registry") || has("registry-index") {
+        Some("from another registry".to_string())
+    } else {
+        target.map(|t| format!("for {t}"))
+    };
+    let features = value.get("features").and_then(Value::as_array);
+    Dependency {
+        name: name.to_string(),
+        package: text("package").map(str::to_string),
+        version: value.as_str().or(text("version")).unwrap_or("").to_string(),
+        features: features
+            .into_iter()
+            .flatten()
+            .filter_map(|f| f.as_str().map(str::to_string))
+            .collect(),
+        default_features: ["default-features", "default_features"]
+            .iter()
+            .find_map(|k| value.get(k)?.as_bool())
+            .unwrap_or(true),
+        from,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -229,6 +305,71 @@ mod tests {
         let text = String::from_utf8(out.stdout).unwrap();
         let after = text.split_once("\"target_directory\":\"").unwrap().1;
         PathBuf::from(after.split_once('"').unwrap().0.replace("\\\\", "\\"))
+    }
+
+    #[test]
+    fn dependencies_are_read_in_every_form() {
+        let text = r#"
+[dependencies]
+plain = "1.2"
+table = { version = "=0.5.0", features = ["a", "b"], default-features = false }
+dotted.version = "2"
+dotted.features = ["c"]
+shared.workspace = true
+near = { path = "../near", version = "0.1" }
+far = { git = "https://example.org/far" }
+short = { package = "a-long-name", version = "3" }
+private = { version = "4", registry = "mine" }
+
+[dependencies.section]
+version = "5"
+default_features = false
+
+[dev-dependencies]
+tests = "1"
+
+[build-dependencies]
+builds = "1"
+
+[target.'cfg(target_arch = "riscv32")'.dependencies]
+chip = "6"
+"#;
+        let found = dependencies(text).unwrap();
+        let said: Vec<String> = found
+            .iter()
+            .map(|d| {
+                let default = if d.default_features {
+                    ""
+                } else {
+                    " no default"
+                };
+                let from = d.from.as_deref().unwrap_or("-");
+                format!(
+                    "{} {} {}{default} {from}",
+                    d.name,
+                    d.version,
+                    d.features.join("+")
+                )
+            })
+            .collect();
+        for one in [
+            "plain 1.2  -",
+            "table =0.5.0 a+b no default -",
+            "dotted 2 c -",
+            "shared   from the workspace",
+            "near 0.1  from a folder",
+            "far   from git",
+            "short 3  is the crate a-long-name",
+            "private 4  from another registry",
+            "section 5  no default -",
+            "chip 6  for cfg(target_arch = \"riscv32\")",
+        ] {
+            assert!(said.iter().any(|s| s == one), "{one}\nnot in {said:#?}");
+        }
+        assert_eq!(said.len(), 10);
+        assert_eq!(dependencies("[package]\nname = \"x\"\n"), Ok(Vec::new()));
+        let e = dependencies("[dependencies]\na = \n").unwrap_err();
+        assert!(e.starts_with("line 2: "), "{e}");
     }
 
     #[test]

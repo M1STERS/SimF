@@ -17,6 +17,8 @@ pub enum Drawer {
     Serial,
     /// The waveform viewer.
     Graphs,
+    /// The libraries of the sketch in the Code tab, or the crates of the project.
+    Libraries,
     /// The netlist the schematic gives (not for a netlist open as text: it is the
     /// centre then).
     Netlist,
@@ -31,6 +33,7 @@ impl Drawer {
             Drawer::Messages => "Messages",
             Drawer::Serial => "Serial monitor",
             Drawer::Graphs => "Graphs",
+            Drawer::Libraries => "Libraries",
             Drawer::Netlist => "Netlist",
             Drawer::Instruments => "Instruments",
         }
@@ -43,6 +46,18 @@ pub const INSTRUMENTS_HEIGHT: f32 = 440.0;
 /// The drawer's height when it first opens on the Serial monitor: room for a dozen
 /// lines in each pane.
 pub const SERIAL_HEIGHT: f32 = 380.0;
+
+/// The drawer's least height under the code when it first opens: the code keeps the rest.
+pub const CODE_HEIGHT: f32 = 240.0;
+
+/// The drawer's height when it first opens on the Libraries, under the code.
+pub const LIBRARIES_HEIGHT: f32 = 350.0;
+
+/// The part of a tall window's height the drawer has under the code when it first opens.
+const CODE_SHARE: f32 = 0.32;
+
+/// A row of buttons, for the serial lines of a chip of several, and what is around it.
+const PORTS_ROW: f32 = 50.0;
 
 impl SimfApp {
     /// The drawer's tab chosen. The next frame shows Messages instead if the window
@@ -67,8 +82,9 @@ impl SimfApp {
 
     /// The tabs the window has now, in order: Messages; the Serial monitor while the
     /// schematic has a part with a microcontroller (a netlist open as text: a port), or
-    /// it is chosen; Graphs while there are waveforms; Instruments while the schematic
-    /// has an oscilloscope or a signal generator; Netlist for a schematic.
+    /// it is chosen; Graphs while there are waveforms; Libraries under a program;
+    /// Instruments while the schematic has an oscilloscope or a signal generator; Netlist
+    /// for a schematic.
     fn drawer_tabs(&self) -> Vec<Drawer> {
         let mut tabs = vec![Drawer::Messages];
         if self.has_serial_tab() || self.drawer == Drawer::Serial {
@@ -76,6 +92,9 @@ impl SimfApp {
         }
         if self.waves.is_some() {
             tabs.push(Drawer::Graphs);
+        }
+        if self.program_shown().is_some() {
+            tabs.push(Drawer::Libraries);
         }
         if self.text.is_none() && (self.has_scope() || self.has_generator()) {
             tabs.push(Drawer::Instruments);
@@ -113,7 +132,21 @@ impl SimfApp {
         if self.drawer_open == Some(true) {
             // Instruments and the Serial monitor have their own heights, kept apart from
             // the other tabs'.
-            let (id, size) = if self.drawer == Drawer::Instruments {
+            let (id, size) = if self.code_shown() {
+                // The code keeps most of the window, whichever tab is below it.
+                let size = CODE_HEIGHT.max(ui.available_height() * CODE_SHARE);
+                if self.drawer == Drawer::Libraries {
+                    ("drawer code libraries", size.max(LIBRARIES_HEIGHT))
+                } else if self.drawer == Drawer::Serial && self.text.is_none() {
+                    let ports = self.serial_monitors().iter().any(|m| m.lines.len() > 1);
+                    (
+                        "drawer code serial",
+                        size + if ports { PORTS_ROW } else { 0.0 },
+                    )
+                } else {
+                    ("drawer code", size)
+                }
+            } else if self.drawer == Drawer::Instruments {
                 ("drawer instruments", INSTRUMENTS_HEIGHT)
             } else if self.drawer == Drawer::Serial && self.text.is_none() {
                 ("drawer serial", SERIAL_HEIGHT)
@@ -173,6 +206,21 @@ impl SimfApp {
             ui.separator();
             // The status first, then the tool's hint: each cut short to the room left
             // (the whole text in its tooltip), so the row never runs past the drawer.
+            if self.code_shown() {
+                // The sheet's own messages and hints are out of place; the cursor's line
+                // and column at the right, the status in the room left.
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if let Some(position) = self.code_position() {
+                        ui.label(RichText::new(position).color(theme::WEAK));
+                    }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        if let Some(status) = &self.status {
+                            ui.add(egui::Label::new(RichText::new(status).strong()).truncate());
+                        }
+                    });
+                });
+                return;
+            }
             if let Some(status) = self.editor.message.as_ref().or(self.status.as_ref()) {
                 ui.add(egui::Label::new(RichText::new(status).strong()).truncate());
                 ui.separator();
@@ -204,6 +252,7 @@ impl SimfApp {
                     viewer.show(ui);
                 }
             }
+            Drawer::Libraries => self.libraries_ui(ui),
             Drawer::Netlist => self.netlist_ui(ui),
             Drawer::Instruments => self.instruments_ui(ui),
         }

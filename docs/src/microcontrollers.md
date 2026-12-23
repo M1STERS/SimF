@@ -103,12 +103,13 @@ your board. Either of:
 SimF looks for it in this order: `--arduino-cli <path>` (on `simf run` and `simf
 build`), the variable `SIMF_ARDUINO_CLI`, the folders of `PATH`, and the Arduino IDE 2's
 install folders (on Windows and macOS). The libraries you install (in the IDE's
-Library Manager, or with `arduino-cli lib install`) are available to your sketches, as
-in the IDE.
+Library Manager, with `arduino-cli lib install`, or in the window's [Libraries
+tab](gui-code.md#libraries)) are available to your sketches, as in the IDE.
 
 ### Writing the program in any editor
 
-The sources are plain files, so any editor will do (VS Code, say, with its C++
+The window has [an editor of its own](gui-code.md). The sources are plain files, so any
+other will do (VS Code, say, with its C++
 extension): save, and `simf run` compiles what changed. arduino-cli builds in a folder
 of SimF's cache (`SIMF_CACHE_DIR`, or by default `%LOCALAPPDATA%\SimF\cache` on Windows,
 `~/Library/Caches/SimF` on macOS, `~/.cache/simf` elsewhere), one per source and board,
@@ -173,7 +174,9 @@ such peripheral gives a warning, such as this one of a sketch whose `setup()` wr
 warning: X1:chip: at t = 1.0338125e-3 s, the program set bits of OSCCAL (the oscillator's calibration), which SimF does not model yet: the register keeps them and nothing else happens
 ```
 
-A sketch that uses only what SimF models gives no warning.
+A sketch that uses only what SimF models, as the datasheet says to, gives no warning.
+What a loop does wrong again and again gives one warning a run, at its first time: a
+sketch that prints without `Serial.begin`, for example.
 
 ## Parameters
 

@@ -47,6 +47,16 @@ pub enum Icon {
     Closed,
     /// A chevron pointing down (an open list).
     Open,
+    /// A chevron pointing up.
+    Up,
+    /// An arrow turning back to the left.
+    Undo,
+    /// An arrow turning on to the right.
+    Redo,
+    /// Two slashes.
+    Comment,
+    /// An arrow leaving a box.
+    OpenOutside,
 }
 
 /// A polyline in the 24 × 24 box; `true` closes it.
@@ -107,6 +117,51 @@ fn lines(icon: Icon) -> &'static [Line] {
         Icon::Search => &[(&[(15.0, 15.0), (20.0, 20.0)], false)],
         Icon::Closed => &[(&[(9.0, 6.0), (15.0, 12.0), (9.0, 18.0)], false)],
         Icon::Open => &[(&[(6.0, 9.0), (12.0, 15.0), (18.0, 9.0)], false)],
+        Icon::Up => &[(&[(6.0, 15.0), (12.0, 9.0), (18.0, 15.0)], false)],
+        Icon::Undo => &[
+            (&[(9.0, 5.0), (4.0, 10.0), (9.0, 15.0)], false),
+            (
+                &[
+                    (4.0, 10.0),
+                    (15.0, 10.0),
+                    (19.0, 12.0),
+                    (20.0, 16.0),
+                    (20.0, 19.0),
+                ],
+                false,
+            ),
+        ],
+        Icon::Redo => &[
+            (&[(15.0, 5.0), (20.0, 10.0), (15.0, 15.0)], false),
+            (
+                &[
+                    (20.0, 10.0),
+                    (9.0, 10.0),
+                    (5.0, 12.0),
+                    (4.0, 16.0),
+                    (4.0, 19.0),
+                ],
+                false,
+            ),
+        ],
+        Icon::Comment => &[
+            (&[(11.0, 4.0), (5.0, 20.0)], false),
+            (&[(19.0, 4.0), (13.0, 20.0)], false),
+        ],
+        Icon::OpenOutside => &[
+            (
+                &[
+                    (11.0, 5.0),
+                    (4.0, 5.0),
+                    (4.0, 20.0),
+                    (19.0, 20.0),
+                    (19.0, 13.0),
+                ],
+                false,
+            ),
+            (&[(14.0, 4.0), (20.0, 4.0), (20.0, 10.0)], false),
+            (&[(20.0, 4.0), (11.0, 13.0)], false),
+        ],
         Icon::Play | Icon::Run | Icon::Pause | Icon::Stop => &[],
     }
 }
@@ -293,6 +348,31 @@ pub fn button(
     response
 }
 
+/// A small button of a bar, with `icon` alone; it reports `name`.
+pub fn small(ui: &mut Ui, icon: Icon, name: &str) -> Response {
+    let enabled = ui.is_enabled();
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, name));
+    if ui.is_rect_visible(rect) {
+        let look = ui.style().interact(&response);
+        let ink = if enabled {
+            theme::INK
+        } else {
+            theme::INK.gamma_multiply(0.4)
+        };
+        ui.painter().rect(
+            rect,
+            look.corner_radius,
+            look.weak_bg_fill,
+            look.bg_stroke,
+            StrokeKind::Inside,
+        );
+        let square = Rect::from_center_size(rect.center(), Vec2::splat(16.0));
+        paint(ui.painter(), square, icon, ink);
+    }
+    response
+}
+
 /// A thin vertical line between groups of buttons.
 pub fn divider(ui: &mut Ui) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(13.0, 28.0), Sense::hover());
@@ -348,7 +428,7 @@ pub fn section(ui: &mut Ui, text: &str, count: Option<usize>, open: bool) -> boo
 mod tests {
     use super::*;
 
-    const ALL: [Icon; 16] = [
+    const ALL: [Icon; 21] = [
         Icon::Select,
         Icon::Wire,
         Icon::Label,
@@ -365,6 +445,11 @@ mod tests {
         Icon::Search,
         Icon::Closed,
         Icon::Open,
+        Icon::Up,
+        Icon::Undo,
+        Icon::Redo,
+        Icon::Comment,
+        Icon::OpenOutside,
     ];
 
     #[test]

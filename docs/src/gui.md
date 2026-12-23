@@ -105,7 +105,8 @@ the LED follows.
 
 A sketch that prints shows its lines in the **Serial monitor** tab: add
 `Serial.begin(9600);` to `setup()` and `Serial.println(analogRead(A0));` where you
-want a line, and save the file: the window builds it again. The picture shows the
+want a line (**Code**, at the left of the toolbar, shows the sketch), and press **Play**
+or save the file: the window builds it again. The picture shows the
 monitor of a sketch that prints each new reading, after two turns of the knob:
 
 ![The Serial monitor showing the codes the Uno read](images/serial-monitor.png)
@@ -126,7 +127,7 @@ its **UART0** tab. Click **BOOT** on the board (its buttons are outlined in cyan
 
 ![The ESP32-C3 example playing: the LED lit, UART0 showing the greeting, blink 1 and button](images/esp32c3-devkit.png)
 
-Change `c3_blink/src/main.rs` and save it: the window builds it again and restarts the
+Change `src/main.rs` in the [Code tab](gui-code.md) and save it: the window builds it again and restarts the
 run.
 
 ### Where next
@@ -138,7 +139,8 @@ run.
 | work knobs, buttons and switches while it runs | [Live runs](gui-live.md) |
 | use the meters, the scope and the signal generator | [Instruments](gui-instruments.md) |
 | zoom, measure and compare waveforms | [Waveforms](waveforms.md) |
-| program a microcontroller | [Microcontrollers](microcontrollers.md) |
+| write a board's program | [The Code tab](gui-code.md) |
+| know what the microcontrollers model | [Microcontrollers](microcontrollers.md) |
 
 ## The pages of this part
 
@@ -148,6 +150,7 @@ run.
 | [Waveforms](waveforms.md) | the viewer: panes, traces, zoom and pan, cursors, AC plots, `.step` families, files of millions of points |
 | [Running simulations](gui-running.md) | Play, Run for… and Advanced analysis, the default transient, problems shown at their parts, `.op` values on the schematic, probes on the sheet and their values, netlists opened as text |
 | [Live runs](gui-live.md) | open-ended runs paced to real time: knobs, buttons and switches worked by the pointer, glowing LEDs, the oscilloscope and the signal generator while live, the Serial monitor (a pane for each chip), firmware rebuilt when its file is saved |
+| [The Code tab](gui-code.md) | the programs of the circuit's boards, written in the window: new programs, files, keys, saving, errors at their lines, completion, and libraries |
 | [Instruments](gui-instruments.md) | DC and AC voltmeters and ammeters: their faces on the sheet, what a reading is (the mean, or the RMS of the AC part, over a window of simulated time), ideal or with a resistance; the oscilloscope as a lab guide: its front panel, a first measurement, triggering, coupling, measurements, cursors; the signal generator: its panel, setting a value by knob or keypad, OUTPUT, what a change does during a run |
 
 ## The look

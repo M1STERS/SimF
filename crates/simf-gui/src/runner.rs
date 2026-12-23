@@ -27,8 +27,20 @@ pub struct RunProblem {
     pub command: bool,
     /// The line of a netlist edited as text it is about (1-based).
     pub line: Option<usize>,
+    /// Where in a program's code it is, when a compiler said so and the file is there.
+    pub place: Option<Place>,
     /// A warning, not an error.
     pub warning: bool,
+}
+
+/// A place in a program's code.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Place {
+    /// The file, as the compiler names it, from the folder it ran in.
+    pub file: PathBuf,
+    /// The line and the column, both from 1 (column 1 when only the line was given).
+    pub line: usize,
+    pub column: usize,
 }
 
 impl RunProblem {
@@ -38,6 +50,7 @@ impl RunProblem {
             items: BTreeSet::new(),
             command: false,
             line: None,
+            place: None,
             warning: false,
         }
     }
@@ -53,7 +66,7 @@ pub fn schematic_problem(problem: &simf_schematic::Problem) -> RunProblem {
 /// A problem as Messages shows it: a failed compile's message (its first
 /// line, then the compiler's lines, such as `sketch.ino:5:3: error: …`) as one problem
 /// a line, each about what the whole is about (the part whose firmware it is); any
-/// other problem as it is.
+/// other problem as it is. The code gcc shows under a line stays with it.
 pub fn listed(problem: RunProblem) -> Vec<RunProblem> {
     let mut lines = problem.message.lines().filter(|l| !l.trim().is_empty());
     let Some(first) = lines.next() else {
@@ -65,12 +78,24 @@ pub fn listed(problem: RunProblem) -> Vec<RunProblem> {
     if !first.contains("could not compile") {
         return vec![problem];
     }
-    std::iter::once(first)
-        .chain(lines)
-        .map(|line| RunProblem {
-            message: line.trim_end().to_string(),
+    let mut blocks = vec![first.trim_end().to_string()];
+    for line in lines {
+        // The code it is about, and the `^` under it, go with the line above.
+        match blocks.last_mut() {
+            Some(said) if line.starts_with(' ') => {
+                said.push('\n');
+                said.push_str(line.trim_end());
+            }
+            _ => blocks.push(line.trim_end().to_string()),
+        }
+    }
+    blocks
+        .into_iter()
+        .map(|message| RunProblem {
             // The compiler's warnings stay warnings.
-            warning: problem.warning || line.contains(": warning: "),
+            warning: problem.warning || message.contains(": warning: "),
+            place: gcc_place(&message),
+            message,
             ..problem.clone()
         })
         .collect()
@@ -82,7 +107,7 @@ pub fn listed(problem: RunProblem) -> Vec<RunProblem> {
 fn cargo_listed(problem: &RunProblem) -> Vec<RunProblem> {
     let mut lines = problem.message.lines();
     let mut blocks: Vec<String> = vec![lines.next().unwrap_or("").trim_end().to_string()];
-    for line in lines {
+    for line in lines.filter(|l| !is_progress(l)) {
         let starts = line.starts_with("error") || line.starts_with("warning");
         if starts || blocks.len() == 1 {
             if !line.trim().is_empty() {
@@ -93,15 +118,95 @@ fn cargo_listed(problem: &RunProblem) -> Vec<RunProblem> {
             block.push_str(line.trim_end());
         }
     }
+    // cargo names files from the workspace's folder, or in full.
+    let folders: Vec<PathBuf> = problem
+        .message
+        .split_once("cargo could not build `")
+        .and_then(|(_, rest)| rest.split_once('`'))
+        .map(|(folder, _)| Path::new(folder))
+        .map(|f| vec![crate::cargo_project::workspace_root(f), f.to_path_buf()])
+        .unwrap_or_default();
     blocks
         .into_iter()
         .map(|b| b.trim_end().to_string())
         .map(|message| RunProblem {
             warning: problem.warning || message.starts_with("warning"),
+            place: cargo_place(&message, &folders),
             message,
             ..problem.clone()
         })
         .collect()
+}
+
+/// Whether `line` is one that cargo writes of its progress: a verb that ends at the
+/// twelfth column (`   Compiling serde v1.0.228`).
+fn is_progress(line: &str) -> bool {
+    line.starts_with(' ')
+        && line.split_at_checked(12).is_some_and(|(verb, rest)| {
+            let verb = verb.trim_start();
+            rest.starts_with(' ')
+                && verb.starts_with(|c: char| c.is_ascii_uppercase())
+                && verb.chars().all(|c| c.is_ascii_alphabetic())
+        })
+}
+
+/// The place gcc's `line` starts with: `C:/s/blink.ino:5:3: error: …`, or only the line,
+/// as its linker writes it. `None` without one, or if there is no such file.
+fn gcc_place(line: &str) -> Option<Place> {
+    fn place(line: &str) -> Option<Place> {
+        // Each `:` may be a drive's, or in the message: the first with a number after it.
+        line.match_indices(':').find_map(|(at, _)| {
+            let (number, rest) = line[at + 1..].split_once(':')?;
+            let number = number.parse().ok()?;
+            let column = rest
+                .split_once(':')
+                .and_then(|(column, _)| column.parse().ok());
+            Some(Place {
+                file: PathBuf::from(line[..at].trim_start()),
+                line: number,
+                column: column.unwrap_or(1),
+            })
+        })
+    }
+    let mut place = place(line).filter(|p| p.line > 0 && p.file.is_file())?;
+    // Arduino's gcc (7.3) counts a column in bytes; cargo, and the editor, in letters.
+    if let Ok(text) = std::fs::read_to_string(&place.file)
+        && let Some(line) = text.lines().nth(place.line - 1)
+    {
+        let before = line.floor_char_boundary(place.column.saturating_sub(1));
+        if before < line.len() {
+            place.column = line[..before].chars().count() + 1;
+        }
+    }
+    Some(place)
+}
+
+/// The first place a diagnostic of cargo's shows (` --> src/main.rs:7:5`), its file from
+/// the first of `folders` that has it.
+fn cargo_place(message: &str, folders: &[PathBuf]) -> Option<Place> {
+    let shown = message
+        .lines()
+        .find_map(|l| l.trim_start().strip_prefix("--> "))?;
+    let mut parts = shown.trim_end().rsplitn(3, ':');
+    let column = parts.next()?.parse().ok()?;
+    let line = parts.next()?.parse().ok()?;
+    let file = parts.next()?;
+    folders
+        .iter()
+        .map(|f| f.join(file))
+        .find(|f| f.is_file())
+        .map(|file| Place { file, line, column })
+}
+
+/// The header a sketch's compile did not find, from what gcc says of it (`blink.ino:1:10:
+/// fatal error: Servo.h: No such file or directory`).
+pub fn missing_header(message: &str) -> Option<&str> {
+    let (_, said) = message.lines().next()?.split_once(": fatal error: ")?;
+    let header = said
+        .trim_end()
+        .strip_suffix(": No such file or directory")?;
+    let kind = Path::new(header).extension()?;
+    ["h", "hpp"].iter().any(|k| kind == *k).then_some(header)
 }
 
 /// The worker's own failure (a bug in SimF).
@@ -826,7 +931,7 @@ mod tests {
         let mut problem = RunProblem::new(
             "part `XUNO`: arduino-cli could not compile `blink.ino` for arduino:avr:uno \
              (arduino-cli 1.1.1):\n\
-             C:/s/blink.ino:5:3: error: expected ';' before '}' token\n\
+             C:/s/blink.ino:5:3: error: expected ';' before '}' token\n   }\n   ^\n\
              \n\
              C:/s/blink.ino:2:7: warning: unused variable 'x'\n"
                 .into(),
@@ -838,7 +943,7 @@ mod tests {
             messages,
             [
                 "part `XUNO`: arduino-cli could not compile `blink.ino` for arduino:avr:uno (arduino-cli 1.1.1):",
-                "C:/s/blink.ino:5:3: error: expected ';' before '}' token",
+                "C:/s/blink.ino:5:3: error: expected ';' before '}' token\n   }\n   ^",
                 "C:/s/blink.ino:2:7: warning: unused variable 'x'",
             ]
         );
@@ -852,11 +957,116 @@ mod tests {
         assert_eq!(listed_one(other.clone()), other);
     }
 
+    /// A folder of its own for a test, its name with a space and a letter not in ASCII,
+    /// with the files `files`.
+    fn folder(test: &str, files: &[&str]) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("simf ñ {test} {}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for file in files {
+            let path = dir.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "").unwrap();
+        }
+        dir
+    }
+
+    fn places(message: String) -> Vec<Option<(PathBuf, usize, usize)>> {
+        listed(RunProblem::new(message))
+            .into_iter()
+            .map(|p| p.place.map(|p| (p.file, p.line, p.column)))
+            .collect()
+    }
+
+    #[test]
+    fn a_column_of_gccs_counts_letters_not_their_bytes() {
+        // As avr-gcc 7.3 says it: `foo` is the 31st character, at the 32nd byte.
+        let dir = folder("gcc-bytes", &["blink/blink.ino"]);
+        let path = dir.join("blink/blink.ino");
+        std::fs::write(&path, "\nvoid f(){ const char*s=\"año\"; foo(); }\n").unwrap();
+        let column = |at: &str| {
+            let line = format!("{}:{at}: error: x", path.display());
+            super::gcc_place(&line).unwrap().column
+        };
+        assert_eq!([column("2:32"), column("2:5"), column("9:4")], [31, 5, 4]);
+    }
+
+    #[test]
+    fn a_compilers_line_says_where_it_is() {
+        let dir = folder("gcc", &["blink/blink.ino", "blink/pins.h", "lib/S.h"]);
+        // With this machine's drive, and a `..` in the path.
+        let (d, up) = (dir.display(), dir.join("lib/../blink/pins.h"));
+        let found = places(format!(
+            "part `Uno1`: the firmware `blink`: arduino-cli could not compile `{d}/blink` for a:b:c (1):\n\
+             {d}/blink/blink.ino: In function 'void setup()':\n\
+             {d}/blink/blink.ino:5:3: error: expected ';' before '}}' token\n\
+             {}:2:7: warning: unused\n\
+             {d}/lib/S.h:12:10: fatal error: at 3:4: no\n\
+             {d}/blink/blink.ino:9: undefined reference to `f'\n\
+             {d}/blink/gone.h:1:1: error: x\n\
+             error: 5:3: x\n\
+             collect2.exe: error: ld returned 1 exit status\n",
+            up.display()
+        ));
+        let ino = PathBuf::from(format!("{d}/blink/blink.ino"));
+        assert_eq!(
+            found,
+            [
+                None,
+                None,
+                Some((ino.clone(), 5, 3)),
+                Some((up, 2, 7)),
+                Some((PathBuf::from(format!("{d}/lib/S.h")), 12, 10)),
+                Some((ino, 9, 1)),
+                None,
+                None,
+                None,
+            ]
+        );
+    }
+
+    #[test]
+    fn a_cargo_diagnostic_says_where_it_is_from_the_workspaces_folder() {
+        let files = ["ws/fw/src/main.rs", "ws/fw/Cargo.toml", "dep/src/lib.rs"];
+        let dir = folder("cargo", &files);
+        std::fs::write(
+            dir.join("ws/Cargo.toml"),
+            "[workspace]\nmembers = [\"fw\"]\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("ws/fw/Cargo.toml"), "[package]\nname = \"fw\"\n").unwrap();
+        let project = dir.join("ws/fw");
+        let dep = dir.join("dep/src/lib.rs");
+        let found = places(format!(
+            "part `C3`: cargo could not build `{}`:\n\
+             error[E0425]: cannot find value `y`\n  --> fw/src/main.rs:7:5\n   |\n  --> fw/src/main.rs:1:1\n\n\
+             warning: x\n --> {}:3:9\n\n\
+             error: expected `=`\n --> Cargo.toml:2:4\n\n\
+             error: y\n --> fw/src/gone.rs:3:9\n\n\
+             error: could not compile `fw` (bin \"fw\") due to 1 previous error\n",
+            project.display(),
+            dep.display(),
+        ));
+        let root = std::path::absolute(dir.join("ws")).unwrap();
+        assert_eq!(
+            found,
+            [
+                None,
+                Some((root.join("fw/src/main.rs"), 7, 5)),
+                Some((dep, 3, 9)),
+                Some((root.join("Cargo.toml"), 2, 4)),
+                None,
+                None,
+            ]
+        );
+    }
+
     #[test]
     fn a_failed_cargo_build_is_listed_a_diagnostic_a_problem() {
         let mut problem = RunProblem::new(
-            "part `XDevKit1`: cargo could not build `C:/p/blink`:\n\
+            "part `XDevKit1`: cargo could not build `C:/p/blink`:\n    \
+             Updating crates.io index\n  Downloaded x v1.0.0\n   Compiling x v1.0.0\n\
              warning: unused variable: `x`\n --> src/main.rs:5:9\n  |\n5 |     let x = 1;\n\n\
+             \u{20}  Compiling blink v0.1.0 (C:/p/blink)\n\
              error[E0425]: cannot find value `y` in this scope\n --> src/main.rs:7:5\n\n\
              error: could not compile `blink` (bin \"blink\") due to 1 previous error\n"
                 .into(),
@@ -950,6 +1160,23 @@ mod tests {
         assert_eq!(problems.len(), 2);
         assert_eq!(problems[0].message, "something else");
         assert_eq!(problems[1].message, read("X1:chip", "5.5e-5", rtc));
+    }
+
+    #[test]
+    fn a_header_that_is_missing_is_named() {
+        let said = |what: &str| format!("C:/s/blink.ino:1:10: fatal error: {what}");
+        let gone = said("Servo.h: No such file or directory\n #include <Servo.h>");
+        assert_eq!(missing_header(&gone), Some("Servo.h"));
+        let gone = said("fonts/Big.hpp: No such file or directory");
+        assert_eq!(missing_header(&gone), Some("fonts/Big.hpp"));
+        // No library has them.
+        for other in ["table.csv: No such file or directory", "too many errors"] {
+            assert_eq!(missing_header(&said(other)), None);
+        }
+        assert_eq!(
+            missing_header("cannot read `a.h`: No such file or directory"),
+            None
+        );
     }
 
     #[test]

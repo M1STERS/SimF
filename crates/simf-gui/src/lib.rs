@@ -7,6 +7,7 @@
 mod app;
 mod canvas;
 mod cargo_project;
+mod code;
 mod editor;
 pub mod examples;
 mod icons;
@@ -19,11 +20,13 @@ mod theme;
 pub mod waves;
 
 pub use app::{
-    Drawer, GeneratorKey, GeneratorView, Message, Monitor, SERIAL_NOT_IN_TIME, SerialPort, SimfApp,
+    Drawer, FindRust, GeneratorKey, GeneratorView, Message, Monitor, SERIAL_NOT_IN_TIME,
+    SerialPort, Servers, SimfApp,
 };
 pub use canvas::{
     GeneratorFace, KNOB_NOTCH, KNOB_TRAVEL, MeterFace, ProbeTag, ScopeFace, TagState, View,
 };
+pub use code::lsp::{Link, Reads, Setup};
 pub use editor::Tool;
 
 /// Puts SimF's look (colours, fonts) on `ctx`. The window does it itself on its first

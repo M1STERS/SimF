@@ -45,7 +45,9 @@ below the sheet has a tab at a time: **Messages** (the mistakes that stop the ne
 whose parts are drawn in red, its warnings, and the problems of the last run, with
 their count beside the tab), **Serial monitor** (a pane for each chip on the schematic,
 see [Live runs](gui-live.md#serial-monitor)), **Graphs** (the waveform viewer, once there
-are waveforms) and **Netlist** (what a run reads). It starts folded down to its row of tabs when
+are waveforms), **Libraries** (under the code of a program, see [The Code
+tab](gui-code.md#libraries)), **Instruments** (once there is an oscilloscope or a signal
+generator, see [Instruments](gui-instruments.md)) and **Netlist** (what a run reads). It starts folded down to its row of tabs when
 the schematic has no messages; a click on a tab opens it there, a click on the tab
 shown folds it again. It opens on Graphs when a run gives results, on Messages when
 one fails, and on Serial when a live run starts with a board's USB-serial line. The status line and the tool's hint are beside the tabs.

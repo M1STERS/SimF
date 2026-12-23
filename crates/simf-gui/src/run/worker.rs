@@ -9,7 +9,11 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use simf_core::RunControl;
-use simf_netlist::{AnalysisCommand, ParseError, ParseOptions, RunError, RunSettings, Simulation};
+use simf_netlist::arduino::Used;
+use simf_netlist::{
+    AnalysisCommand, ElementKind, McuSpec, Netlist, ParseError, ParseOptions, RunError,
+    RunSettings, Simulation,
+};
 
 use crate::waves::scale::engineering;
 
@@ -41,6 +45,22 @@ pub enum Outcome {
     Crashed(String),
 }
 
+/// The libraries that each sketch compiled for `netlist` used, by its source.
+pub(super) fn libraries_used(netlist: &Netlist) -> Vec<(PathBuf, Vec<Used>)> {
+    netlist
+        .elements
+        .iter()
+        .filter_map(|e| match &e.kind {
+            ElementKind::Mcu(spec) => match &**spec {
+                McuSpec::Atmega328p { firmware, .. } => Some(firmware),
+                McuSpec::Esp32c3 { .. } => None,
+            },
+            _ => None,
+        })
+        .filter_map(|f| Some((f.path().to_path_buf(), f.build()?.libraries.clone())))
+        .collect()
+}
+
 /// A simulation that ran to its end.
 #[derive(Debug)]
 pub struct Finished {
@@ -48,6 +68,8 @@ pub struct Finished {
     pub simulation: Simulation,
     /// The netlist's notes (what compiled the firmware, say).
     pub notes: Vec<String>,
+    /// The libraries each sketch it compiled used, by its source.
+    pub libraries: Vec<(PathBuf, Vec<Used>)>,
     /// The time from the start to the end, reading included.
     pub elapsed: Duration,
 }
@@ -239,6 +261,7 @@ fn work(
         Ok(simulation) => Outcome::Finished(Box::new(Finished {
             simulation,
             notes: netlist.notes().to_vec(),
+            libraries: libraries_used(&netlist),
             elapsed: started.elapsed(),
         })),
         Err(RunError::Stopped) => Outcome::Stopped,

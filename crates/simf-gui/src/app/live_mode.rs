@@ -223,7 +223,7 @@ fn play_command(schematic: &Schematic) -> Option<&'static str> {
 impl SimfApp {
     /// Play: runs what is open live (on its own thread), open-ended and paced to real
     /// time (see [`MAX_LEAD`](crate::run::live::MAX_LEAD)); its parts are worked on the
-    /// canvas while it runs. A schematic runs its `.tran` command, or the default
+    /// canvas while it runs. Its programs' unsaved code is saved first. A schematic runs its `.tran` command, or the default
     /// transient (whose stop time is the time scale) in place of any other for this run;
     /// the file keeps its command. While a live run is paused, Play resumes it. Not
     /// while a batch run goes on.
@@ -235,6 +235,16 @@ impl SimfApp {
         if self.running.is_some() || self.live.is_some() || self.waves_only {
             return;
         }
+        if self.text.is_none() && !self.save_before_run() {
+            return;
+        }
+        self.play_again();
+    }
+
+    /// Starts a live run of the files as they are on the disk: Play, once it has saved
+    /// the code; and the restart a changed file asks for, which saves nothing (what is
+    /// being typed is not ready).
+    pub(super) fn play_again(&mut self) {
         let clock: Arc<dyn Clock> = match &self.live_clock {
             Some(clock) => clock.clone(),
             None => Arc::new(WallClock::new()),
@@ -523,6 +533,7 @@ impl SimfApp {
             }
             live.initial = true;
             self.serial.sources = live.job.uart_sources();
+            self.library_pane.built(live.job.libraries());
             // Unless a notice has taken its place, the status line no longer says the
             // run is starting.
             if self.status.as_deref() == Some(live.starting.as_str()) {

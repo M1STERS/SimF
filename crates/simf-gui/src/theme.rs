@@ -60,6 +60,31 @@ pub const CYAN: Color32 = Color32::from_rgb(0x00, 0xED, 0xFC);
 /// Currents written on the sheet, told apart from voltages by lightness and hue.
 pub const CURRENT: Color32 = Color32::from_rgb(0x7C, 0xB8, 0xFF);
 
+/// Source code in the Code tab: each kind of word in a trace's colour, so that the
+/// window keeps one palette; comments are [`WEAK`], the rest [`TEXT`].
+pub const CODE_KEYWORD: Color32 = Color32::from_rgb(0xB3, 0x9D, 0xFF);
+/// Types, lifetimes, a manifest's keys.
+pub const CODE_TYPE: Color32 = Color32::from_rgb(0x5E, 0xA8, 0xFF);
+/// Functions and macros.
+pub const CODE_FUNCTION: Color32 = Color32::from_rgb(0xA6, 0xE3, 0xF2);
+/// Strings and characters.
+pub const CODE_STRING: Color32 = Color32::from_rgb(0x8C, 0xF0, 0x7A);
+/// Numbers and constants.
+pub const CODE_NUMBER: Color32 = Color32::from_rgb(0xFF, 0x9B, 0x6A);
+/// `#include`, attributes, a manifest's tables.
+pub const CODE_DIRECTIVE: Color32 = Color32::from_rgb(0xFF, 0x7E, 0xD1);
+/// Behind the line the cursor is on.
+pub const CODE_LINE: Color32 = Color32::from_rgb(0x13, 0x1A, 0x24);
+/// Behind the match Find is on, and behind the others.
+pub const CODE_MATCH: Color32 = Color32::from_rgb(0x7A, 0x4A, 0x12);
+pub const CODE_MATCHES: Color32 = Color32::from_rgb(0x3A, 0x2F, 0x1C);
+/// A line of code with an error, and what is said beside it.
+pub const CODE_ERROR_LINE: Color32 = Color32::from_rgb(0x24, 0x15, 0x1C);
+pub const CODE_ERROR_TAG: Color32 = Color32::from_rgb(0x3E, 0x1C, 0x27);
+/// The same for a warning.
+pub const CODE_WARN_LINE: Color32 = Color32::from_rgb(0x21, 0x1D, 0x14);
+pub const CODE_WARN_TAG: Color32 = Color32::from_rgb(0x38, 0x2E, 0x17);
+
 /// Warnings: yellow, lighter than the orange so the two never mix.
 pub const WARN: Color32 = Color32::from_rgb(0xFF, 0xD4, 0x5C);
 /// Errors.
@@ -235,6 +260,16 @@ pub fn apply(ctx: &egui::Context) {
     ctx.set_style_of(Theme::Dark, style());
 }
 
+/// The button a dialog or a pane is for: orange, its name in bold.
+pub fn main_button(name: &str) -> egui::Button<'static> {
+    egui::Button::new(
+        egui::RichText::new(name)
+            .font(bold_font(14.5))
+            .color(ON_ORANGE),
+    )
+    .fill(ORANGE)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -274,6 +309,45 @@ mod tests {
         for text in [ORANGE, TEXT, WEAK, INK] {
             let ratio = contrast(text, ORANGE_TINT);
             assert!(ratio >= 4.5, "{text:?} on the tint: {ratio:.2}:1");
+        }
+    }
+
+    #[test]
+    fn code_reads_on_its_line_and_on_what_is_found_in_it() {
+        for text in [
+            TEXT,
+            WEAK,
+            CODE_KEYWORD,
+            CODE_TYPE,
+            CODE_FUNCTION,
+            CODE_STRING,
+            CODE_NUMBER,
+            CODE_DIRECTIVE,
+        ] {
+            for behind in [
+                SHEET,
+                CODE_LINE,
+                CODE_MATCHES,
+                ORANGE_TINT,
+                CODE_ERROR_LINE,
+                CODE_WARN_LINE,
+            ] {
+                let ratio = contrast(text, behind);
+                assert!(ratio >= 4.5, "{text:?} on {behind:?}: {ratio:.2}:1");
+            }
+            // The one match selected is brighter, to stand out, at the cost of contrast.
+            let ratio = contrast(text, CODE_MATCH);
+            assert!(ratio >= 2.8, "{text:?} on the match: {ratio:.2}:1");
+        }
+        // What a build said beside a line, and that line's number.
+        for (text, behind) in [
+            (ERROR, [CODE_ERROR_TAG, CODE_ERROR_LINE]),
+            (WARN, [CODE_WARN_TAG, CODE_WARN_LINE]),
+        ] {
+            for behind in behind {
+                let ratio = contrast(text, behind);
+                assert!(ratio >= 4.5, "{text:?} on {behind:?}: {ratio:.2}:1");
+            }
         }
     }
 

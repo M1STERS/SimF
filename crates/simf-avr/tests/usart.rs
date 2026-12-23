@@ -539,6 +539,24 @@ fn udr0_written_with_the_transmitter_off_is_ignored_with_a_warning() {
 }
 
 #[test]
+fn a_warning_that_every_byte_would_repeat_is_given_once_a_run() {
+    // A sketch that prints and never calls `Serial.begin`; then one that never looks at
+    // UDRE0: 'A' waits in the buffer from 9 to 147, the others are ignored.
+    let off = [(UBRR0L, 8), (UDR0, b'A'), (UDR0, b'B'), (UDR0, b'C')];
+    let on = [(UCSR0B, TXEN0), (UDR0, b'A'), (UDR0, b'B'), (UDR0, b'C')];
+    let mut avr = chip(&[&off[..], &on[..]].concat(), &[]);
+    for _ in 0..2 {
+        run_to(&mut avr, 100);
+        let got = warnings(&mut avr);
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert!(got[0].contains("TXEN0"), "{}", got[0]);
+        assert!(got[1].contains("UDRE0"), "{}", got[1]);
+        // A new run says it again.
+        avr.reset();
+    }
+}
+
+#[test]
 fn a_change_of_rate_or_format_during_a_frame_warns_and_acts_at_once() {
     // The frame of 0x00 starts at 147 (UDRE0 sets). The loop polls UCSR0A at 9 + 5k:
     // at 149 it sees UDRE0, and the store of `register` ends at 156 (`lds` 2, `sbrs` 2

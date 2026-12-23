@@ -26,10 +26,14 @@ use crate::runner::{
 use crate::theme;
 use crate::waves::{PlotKind, Viewer, Waves};
 
+mod assist;
+mod code_pane;
+mod crates_pane;
 mod drawer;
 mod generator;
 mod generator_panel;
 mod lamps;
+mod libraries_pane;
 mod live_mode;
 mod meters;
 mod parts_pane;
@@ -40,10 +44,12 @@ mod scope_panel;
 mod serial_pane;
 mod start_page;
 
+pub use assist::{FindRust, Servers};
 pub use drawer::Drawer;
 pub use generator::{GeneratorKey, GeneratorView};
 pub(crate) use meters::NO_READING;
 pub(crate) use parts_pane::element_title;
+pub(crate) use rebuild::is_cargo;
 pub use serial_pane::{Monitor, NOT_IN_TIME as SERIAL_NOT_IN_TIME, SerialPort};
 
 /// How close (in pixels) a probe click must be to a pin's end to take its current.
@@ -141,6 +147,22 @@ pub struct Message {
     /// The run's problem it is ([`SimfApp::problems`]), when that points somewhere: a
     /// line of a netlist open as text, or the simulation command, as well as items.
     problem: Option<usize>,
+    /// Whether it is about a line of a program, which Show opens in the Code tab.
+    in_code: bool,
+    /// Whether it is about a header that was not found, which a library may have.
+    no_header: bool,
+}
+
+/// A compiler's `line` with its file named without its folder (`blink.ino:5:3: error: …`);
+/// any other line as it is.
+fn with_short_name(line: &str) -> String {
+    line.split_once(": ")
+        .filter(|(place, _)| Path::new(place).is_absolute())
+        .and_then(|(place, said)| {
+            let name = Path::new(place).file_name()?.to_string_lossy();
+            Some(format!("{name}: {said}"))
+        })
+        .unwrap_or_else(|| line.to_string())
 }
 
 impl Message {
@@ -235,6 +257,16 @@ pub struct SimfApp {
     recent: crate::recent::RecentFiles,
     /// The examples' schematics, read once, for their pictures.
     pictures: Option<Vec<Schematic>>,
+    /// The Code tab.
+    code: code_pane::CodePane,
+    /// Completion in it.
+    assist: assist::Assist,
+    /// The Libraries tab under it.
+    library_pane: libraries_pane::LibrariesPane,
+    /// How arduino-cli is found and run.
+    arduino: simf_netlist::arduino::Settings,
+    /// How cargo is.
+    cargo: simf_netlist::cargo::Settings,
 }
 
 /// A number no earlier results or live run had: what a scope tells them apart by.
@@ -302,9 +334,25 @@ impl SimfApp {
             start: false,
             recent: crate::recent::RecentFiles::default(),
             pictures: None,
+            code: code_pane::CodePane::default(),
+            assist: assist::Assist::default(),
+            library_pane: libraries_pane::LibrariesPane::default(),
+            arduino: simf_netlist::arduino::Settings::default(),
+            cargo: simf_netlist::cargo::Settings::default(),
         };
         app.reload_library();
         app
+    }
+
+    /// Finds and runs arduino-cli as `settings` say, for builds and for libraries (tests
+    /// give a stand-in).
+    pub fn set_arduino(&mut self, settings: simf_netlist::arduino::Settings) {
+        self.arduino = settings;
+    }
+
+    /// The same for cargo.
+    pub fn set_cargo(&mut self, settings: simf_netlist::cargo::Settings) {
+        self.cargo = settings;
     }
 
     /// A window with the netlist `netlist` open as text (its file `path`, if any).
@@ -442,8 +490,13 @@ impl SimfApp {
         &self.probes
     }
 
-    /// Whether the document has changes not saved: the schematic's, or the text's.
+    /// Whether anything has changes not saved: the document, or the code.
     fn is_dirty(&self) -> bool {
+        self.document_dirty() || self.code_dirty()
+    }
+
+    /// Whether the document has changes not saved: the schematic's, or the text's.
+    fn document_dirty(&self) -> bool {
         match &self.text {
             Some(text) => text.is_dirty(),
             None => self.document.is_dirty(),
@@ -491,6 +544,9 @@ impl SimfApp {
         self.properties = Properties::new(self.libraries.clone());
         self.circuit_open = false;
         self.start = false;
+        self.code = code_pane::CodePane::default();
+        self.library_pane.leave_circuit();
+        self.leave_assist();
         // Ids start again in each document: no instrument's panel state carries over.
         self.scopes.clear();
         self.generators.clear();
@@ -617,7 +673,11 @@ impl SimfApp {
 
     fn leave(&mut self, action: Leave, ctx: &egui::Context) {
         match action {
-            Leave::New => self.replace_document(Document::default()),
+            Leave::New => {
+                self.replace_document(Document::default());
+                // What it says is of the circuit that went.
+                self.status = None;
+            }
             Leave::Open => self.open_dialog(),
             Leave::OpenPath(path) => self.open(&path),
             Leave::Example(k) => self.example_dialog(k),
@@ -907,6 +967,9 @@ impl SimfApp {
             self.status = Some("Stop the live run first (Esc)".into());
             return;
         }
+        if self.text.is_none() && !self.save_before_run() {
+            return;
+        }
         self.problems.clear();
         self.problems_revision = None;
         let revision = self.document.revision();
@@ -959,6 +1022,8 @@ impl SimfApp {
             dir: text.folder(),
             options: ParseOptions {
                 libraries: self.libraries.clone(),
+                firmware: self.arduino.clone(),
+                cargo: self.cargo.clone(),
                 ..ParseOptions::default()
             },
             settings,
@@ -971,7 +1036,7 @@ impl SimfApp {
     /// is its analysis line in place of the schematic's, for this run only. A schematic
     /// with mistakes gives none: its mistakes are listed.
     fn schematic_request(&mut self, command: Option<&str>) -> Option<(Request, Ran)> {
-        self.watch.build_starts();
+        self.run_builds();
         let revision = self.document.revision();
         let settings = self.settings();
         self.refresh_netlist();
@@ -1060,6 +1125,8 @@ impl SimfApp {
             dir: self.document.folder(),
             options: ParseOptions {
                 libraries: self.libraries.clone(),
+                firmware: self.arduino.clone(),
+                cargo: self.cargo.clone(),
                 pin_currents,
                 ..ParseOptions::default()
             },
@@ -1154,6 +1221,7 @@ impl SimfApp {
         let pending = self.probe_pending.take();
         let error = match outcome {
             Outcome::Finished(finished) => {
+                self.library_pane.built(finished.libraries.clone());
                 self.problems.clear();
                 let mut list = crate::runner::Warnings::default();
                 for w in &finished.simulation.warnings {
@@ -1654,6 +1722,10 @@ impl SimfApp {
             text.mark_line(line);
             return;
         }
+        if let Some(place) = &problem.place {
+            self.show_place(k, place);
+            return;
+        }
         self.show_items(&problem.items);
         if problem.command {
             self.edit_command();
@@ -1672,7 +1744,12 @@ impl SimfApp {
         let generator_keys = self.generator_with_keys();
         // A dialog has the keys: none reaches the sheet, the viewer or the run behind it
         // (Escape closes the dialog).
-        if self.dialog.is_some() || self.run_for.is_some() || self.circuit_open {
+        if self.dialog.is_some()
+            || self.run_for.is_some()
+            || self.circuit_open
+            || self.code_asks()
+            || self.libraries_ask()
+        {
             return;
         }
         // A generator's panel that was clicked takes its keys first: Esc then drops what is
@@ -1688,9 +1765,13 @@ impl SimfApp {
             }
             return;
         }
+        let code = self.code_shown();
+        if code {
+            self.code_keys(ctx);
+        }
         // A netlist edited as text: the text field undoes and redoes its own typing. A
         // live run locks the schematic.
-        if self.text.is_none() && self.live.is_none() {
+        if self.text.is_none() && self.live.is_none() && !code {
             if pressed(shift_command, Key::Z) || pressed(Modifiers::COMMAND, Key::Y) {
                 self.document.redo();
             } else if pressed(Modifiers::COMMAND, Key::Z) {
@@ -1700,7 +1781,11 @@ impl SimfApp {
         if pressed(shift_command, Key::S) {
             self.save_as();
         } else if pressed(Modifiers::COMMAND, Key::S) {
-            self.save();
+            if code {
+                self.save_code();
+            } else {
+                self.save();
+            }
         }
         if pressed(Modifiers::COMMAND, Key::O) {
             self.ask_or(Leave::Open, ctx);
@@ -1730,7 +1815,7 @@ impl SimfApp {
             }
             return;
         }
-        if self.waves_only || self.text.is_some() {
+        if self.waves_only || self.text.is_some() || code {
             return;
         }
         if !ctx.text_edit_focused()
@@ -1772,11 +1857,26 @@ impl SimfApp {
                     self.ask_or(Leave::Open, &ctx);
                     ui.close();
                 }
-                if ui.button("Save").clicked() {
+                let code = self.code_shown();
+                if code
+                    && let Some(name) = self.code_name()
+                    && ui
+                        .add(egui::Button::new(format!("Save {name}")).shortcut_text("Ctrl+S"))
+                        .clicked()
+                {
+                    self.save_code();
+                    ui.close();
+                }
+                let (save, save_as) = if code {
+                    ("Save the circuit", "Save the circuit as…")
+                } else {
+                    ("Save", "Save as…")
+                };
+                if ui.button(save).clicked() {
                     self.save();
                     ui.close();
                 }
-                if ui.button("Save as…").clicked() {
+                if ui.button(save_as).clicked() {
                     self.save_as();
                     ui.close();
                 }
@@ -1846,6 +1946,10 @@ impl SimfApp {
                 return;
             }
             ui.menu_button("Edit", |ui| {
+                if self.code_shown() {
+                    self.code_menu(ui);
+                    return;
+                }
                 if self.live.is_some() {
                     ui.label(RichText::new("Stop Play (Esc) to edit").weak());
                     return;
@@ -2050,10 +2154,18 @@ impl SimfApp {
         let Some(action) = self.leaving.clone() else {
             return;
         };
-        let name = self.current_path().and_then(Path::file_name).map_or_else(
-            || "the new schematic".into(),
-            |n| n.to_string_lossy().into_owned(),
-        );
+        let mut unsaved = self.unsaved_code();
+        if self.document_dirty() {
+            let name = self.current_path().and_then(Path::file_name).map_or_else(
+                || "the new schematic".into(),
+                |n| n.to_string_lossy().into_owned(),
+            );
+            unsaved.insert(0, name);
+        }
+        let name = match unsaved.split_last() {
+            Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+            _ => unsaved.concat(),
+        };
         let mut answer = None;
         let modal = egui::Modal::new(egui::Id::unique("save changes?")).show(ctx, |ui| {
             ui.label(format!("Save the changes to {name}?"));
@@ -2075,9 +2187,12 @@ impl SimfApp {
         }
         match answer {
             Some(true) => {
-                if self.save() {
+                if !self.document_dirty() || self.save() {
                     self.leaving = None;
-                    self.leave(action, ctx);
+                    // A file that cannot be saved is shown, with why: nothing is left.
+                    if self.save_all_code() {
+                        self.leave(action, ctx);
+                    }
                 }
             }
             Some(false) => {
@@ -2094,8 +2209,14 @@ impl SimfApp {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             if self.text.is_none() {
-                let unlocked = self.live.is_none();
-                ui.add_enabled_ui(unlocked, |ui| self.tools(ui));
+                self.page_switch(ui);
+                if self.code_shown() {
+                    // A live run locks the schematic, not the code.
+                    self.code_tools(ui);
+                } else {
+                    let unlocked = self.live.is_none();
+                    ui.add_enabled_ui(unlocked, |ui| self.tools(ui));
+                }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 self.run_controls(ui);
@@ -2222,16 +2343,23 @@ impl SimfApp {
             warning,
             items,
             problem: None,
+            in_code: false,
+            no_header: false,
         };
         let mut out: Vec<Message> = self
             .problems
             .iter()
             .enumerate()
             .map(|(k, p)| {
-                let pointing = !p.items.is_empty() || p.command || p.line.is_some();
+                let pointing =
+                    !p.items.is_empty() || p.command || p.line.is_some() || p.place.is_some();
+                let text = with_short_name(&p.message);
                 Message {
                     problem: pointing.then_some(k),
-                    ..line(p.warning, &p.message, p.items.clone())
+                    in_code: p.place.is_some(),
+                    no_header: self.text.is_none()
+                        && crate::runner::missing_header(&p.message).is_some(),
+                    ..line(p.warning, &text, p.items.clone())
                 }
             })
             .collect();
@@ -2290,6 +2418,7 @@ impl SimfApp {
         if items.is_empty() {
             return;
         }
+        self.show_code(false);
         if let Some(bounds) =
             simf_schematic::bounds(self.document.schematic(), &self.catalog, Some(&items))
         {
@@ -2302,22 +2431,39 @@ impl SimfApp {
     fn messages_list(&mut self, ui: &mut egui::Ui) -> bool {
         let messages = self.messages();
         let mut clicked = None;
+        let mut find = None;
         for (k, m) in messages.iter().enumerate() {
             let color = if m.warning { theme::WARN } else { theme::ERROR };
-            ui.horizontal_wrapped(|ui| {
+            ui.horizontal_top(|ui| {
                 if m.can_show()
                     && ui
                         .small_button("Show")
-                        .on_hover_text("Select what it is about and show it on the sheet")
+                        .on_hover_text(if m.in_code {
+                            "Show the line in the Code tab"
+                        } else {
+                            "Select what it is about and show it on the sheet"
+                        })
                         .clicked()
                 {
                     clicked = Some(k);
                 }
-                ui.label(RichText::new(&m.text).color(color));
+                if m.no_header
+                    && ui
+                        .small_button("Find a library")
+                        .on_hover_text("Search Arduino's libraries for this header")
+                        .clicked()
+                {
+                    find = m.problem;
+                }
+                // Its lines go beside the button, none under it.
+                ui.add(egui::Label::new(RichText::new(&m.text).color(color)).wrap());
             });
         }
         if let Some(k) = clicked {
             self.show_message(k);
+        }
+        if let Some(k) = find {
+            self.find_library(k);
         }
         !messages.is_empty()
     }
@@ -2403,6 +2549,8 @@ impl SimfApp {
         self.poll_run(&ctx);
         self.poll_live(&ctx);
         self.poll_firmware();
+        self.poll_libraries(&ctx);
+        self.poll_assist(&ctx);
         // Wakes the window to look at the firmware files even while nothing happens.
         ctx.request_repaint_after(rebuild::EVERY);
         egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
@@ -2430,6 +2578,17 @@ impl SimfApp {
             egui::CentralPanel::default().show(ui, |ui| self.text_centre(ui));
             self.save_question(&ctx);
             self.editor.frame_end(&ctx);
+            return;
+        }
+        if self.code_shown() {
+            // The drawer's panels read the schematic, shown or not.
+            self.refresh_netlist();
+            self.update_scopes();
+            self.drawer_panel(ui);
+            egui::CentralPanel::default()
+                .frame(egui::Frame::new().fill(theme::SHEET))
+                .show(ui, |ui| self.code_centre(ui));
+            self.windows_and_dialogs(&ctx);
             return;
         }
         egui::Panel::left("parts")
@@ -2476,6 +2635,12 @@ impl SimfApp {
                 }
                 if let Some(id) = self.properties.take_show_scope() {
                     self.show_instrument_panel(id);
+                }
+                if let Some(id) = self.properties.take_edit_code() {
+                    self.edit_code(id);
+                }
+                if let Some(id) = self.properties.take_new_program() {
+                    self.ask_new_program(id);
                 }
             });
         // Each scope's screen, once, for its panel in the drawer and its face.
@@ -2583,14 +2748,21 @@ impl SimfApp {
                 }
             });
 
-        self.scope_windows(&ctx);
-        self.serial_windows(&ctx);
-        self.generator_windows(&ctx);
-        self.command_dialog(&ctx);
-        self.run_for_dialog(&ctx);
-        self.circuit_dialog(&ctx);
-        self.save_question(&ctx);
-        self.editor.frame_end(&ctx);
+        self.windows_and_dialogs(&ctx);
+    }
+
+    /// What is drawn over the window's centre, whichever tab it shows.
+    fn windows_and_dialogs(&mut self, ctx: &egui::Context) {
+        self.scope_windows(ctx);
+        self.serial_windows(ctx);
+        self.generator_windows(ctx);
+        self.command_dialog(ctx);
+        self.run_for_dialog(ctx);
+        self.circuit_dialog(ctx);
+        self.new_program_dialog(ctx);
+        self.library_question(ctx);
+        self.save_question(ctx);
+        self.editor.frame_end(ctx);
     }
 
     /// The window as a viewer only: the viewer, and a status line.
