@@ -20,7 +20,8 @@ use crate::SimOptions;
 pub enum IntegrationMethod {
     /// Trapezoidal rule (second order). The SPICE default: accurate and free of
     /// numerical damping, which also means it can ring on stiff circuits. SimF takes
-    /// one Backward Euler step after every breakpoint to prevent that.
+    /// one Backward Euler step after every breakpoint, and another where a value is seen
+    /// to ring (not with a fixed step), to prevent that.
     #[default]
     Trapezoidal,
     /// Second-order backward differentiation (Gear-2, BDF2). Damps stiff components,

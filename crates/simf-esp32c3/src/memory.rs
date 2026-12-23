@@ -50,6 +50,13 @@ impl Paged {
         }
     }
 
+    /// The four bytes at `offset`, even; `None` across a page's end.
+    pub(crate) fn code(&self, offset: u32) -> Option<u32> {
+        let o = offset as usize;
+        let bytes = self.pages.get(o / PAGE)?.get(o % PAGE..o % PAGE + 4)?;
+        Some(u32::from_le_bytes(bytes.try_into().ok()?))
+    }
+
     /// A store of the low `width` bits of `value` at `offset`, aligned to it.
     pub(crate) fn store(&mut self, offset: u32, width: Width, value: u32) {
         let o = offset as usize;

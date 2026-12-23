@@ -7,7 +7,7 @@
 
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: generate <grid | rc-ladder | diode-ladder | inverter-chain | ring | opamp-chain | digital-chain> <size> [periods]";
+const USAGE: &str = "usage: generate <grid | rc-ladder | diode-ladder | inverter-chain | ring | opamp-chain | monte-carlo-ac | digital-chain> <size> [periods]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -23,6 +23,7 @@ fn main() -> ExitCode {
         (Some("inverter-chain"), Some(n)) if n >= 1 => simf_bench::inverter_chain(n),
         (Some("ring"), Some(n)) if n >= 3 && n % 2 == 1 => simf_bench::ring_oscillator(n, periods),
         (Some("opamp-chain"), Some(n)) if n >= 1 => simf_bench::opamp_chain(n),
+        (Some("monte-carlo-ac"), Some(n)) if n >= 1 => simf_bench::monte_carlo_ac(n),
         (Some("digital-chain"), Some(n)) if n >= 1 => simf_bench::digital_chain(n, periods),
         _ => {
             eprintln!("{USAGE}");

@@ -1,17 +1,20 @@
 //! Linear solvers for the MNA system.
 //!
 //! The engine only talks to the [`LinearSolver`] trait, so solvers can be swapped
-//! without touching devices or analyses. There are two:
+//! without touching devices or analyses. There are three:
 //!
-//! - [`DenseLu`] stores the whole matrix. It is the simpler of the two, and the
-//!   reference the sparse one is checked against, but its cost grows with the cube of
+//! - [`DenseLu`] stores the whole matrix. It is the simplest, and the reference
+//!   the others are checked against, but its cost grows with the cube of
 //!   the number of unknowns.
 //! - [`SparseLu`] stores only the entries a circuit can make non-zero, and orders the
 //!   columns so that elimination creates few new ones. Circuit matrices have a few
 //!   entries per row, so its cost grows roughly in proportion to the size.
+//! - [`FixedPivotLu`] is a sparse solver for the many matrices of an AC sweep: it
+//!   keeps the pivots it chose while they suit, and checks every result.
 //!
-//! [`SolverKind`] chooses between them. By default it is the sparse one, which was
-//! never measured slower than the dense one, and is far faster on large circuits.
+//! [`SolverKind`] chooses between them. By default that is [`FixedPivotLu`] for AC
+//! analysis and [`SparseLu`] for the others; the sparse one was never measured slower
+//! than the dense one, and is far faster on large circuits.
 //!
 //! The solvers work on real numbers (DC and transient analyses) or on complex numbers
 //! (AC analysis): see [`Scalar`].
@@ -28,6 +31,8 @@ use faer::sparse::{SparseColMatRef, SymbolicSparseColMat};
 use faer::traits::ComplexField;
 use faer::{Conj, Mat, MatMut, Par};
 use num_complex::Complex64;
+
+pub use crate::fixed_pivot::FixedPivotLu;
 
 /// A number a [`LinearSolver`] works with: `f64` or [`Complex64`].
 pub trait Scalar: ComplexField + Copy + fmt::Debug + Send + 'static {
@@ -87,6 +92,12 @@ pub trait LinearSolver<T: Scalar = f64>: fmt::Debug + Send {
 
     /// Solves with the last factorization, replacing `rhs` by the solution.
     fn solve(&mut self, rhs: &mut [T]) -> Result<(), SolverError>;
+
+    /// How many times this solver handed a matrix to another one, because its own
+    /// method did not suit it. Zero for the solvers that never do.
+    fn fallbacks(&self) -> u64 {
+        0
+    }
 }
 
 /// Dense LU with partial pivoting, backed by `faer`, for real (`DenseLu`) or complex
@@ -182,7 +193,7 @@ impl<T: Scalar> LinearSolver<T> for DenseLu<T> {
 /// the pivot is rounding noise. Comparing per column keeps the test independent of each
 /// unknown's scale: in MNA, conductance columns can hold 1e10 while a branch-current
 /// column holds ±1.
-fn is_singular_pivot(pivot: f64, column_max: f64, size: usize) -> bool {
+pub(crate) fn is_singular_pivot(pivot: f64, column_max: f64, size: usize) -> bool {
     !pivot.is_finite() || pivot <= column_max * size as f64 * f64::EPSILON
 }
 
@@ -412,7 +423,8 @@ impl<T: Scalar> LinearSolver<T> for SparseLu<T> {
 /// Which linear solver factors a circuit's equations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SolverKind {
-    /// The engine's choice, the default: today [`SparseLu`] at every size. On the
+    /// The engine's choice, the default: today [`FixedPivotLu`] for AC analysis (see
+    /// [`create_ac`](Self::create_ac)), else [`SparseLu`] at every size. On the
     /// grid matrices of `simf-bench` it factors as fast as [`DenseLu`] from 9 to 36
     /// unknowns and faster at every other size; on the test circuits it is
     /// faster at every size (see `docs/src/performance.md`). A solver added later can
@@ -426,11 +438,20 @@ pub enum SolverKind {
 }
 
 impl SolverKind {
-    /// A new solver of this kind.
+    /// A new solver of this kind, for matrices with nothing in common but their pattern.
     pub fn create<T: Scalar>(self) -> Box<dyn LinearSolver<T>> {
         match self {
             SolverKind::Auto | SolverKind::Sparse => Box::new(SparseLu::<T>::new()),
             SolverKind::Dense => Box::new(DenseLu::<T>::new()),
+        }
+    }
+
+    /// A new solver of this kind for the matrices of an AC sweep, which change little
+    /// from one frequency to the next.
+    pub fn create_ac(self) -> Box<dyn LinearSolver<Complex64>> {
+        match self {
+            SolverKind::Auto => Box::new(FixedPivotLu::new()),
+            SolverKind::Dense | SolverKind::Sparse => self.create(),
         }
     }
 }
@@ -733,11 +754,15 @@ mod tests {
     }
 
     #[test]
-    fn auto_chooses_the_sparse_solver() {
+    fn auto_chooses_the_sparse_solver_and_fixed_pivots_for_ac() {
         let name = |kind: SolverKind| format!("{:?}", kind.create::<f64>());
         assert!(name(SolverKind::Auto).starts_with("SparseLu"));
         assert!(name(SolverKind::Dense).starts_with("DenseLu"));
         assert!(name(SolverKind::Sparse).starts_with("SparseLu"));
+        let ac = |kind: SolverKind| format!("{:?}", kind.create_ac());
+        assert!(ac(SolverKind::Auto).starts_with("FixedPivotLu"));
+        assert!(ac(SolverKind::Dense).starts_with("DenseLu"));
+        assert!(ac(SolverKind::Sparse).starts_with("SparseLu"));
         assert_eq!("Sparse".parse(), Ok(SolverKind::Sparse));
         assert!(
             "klu"

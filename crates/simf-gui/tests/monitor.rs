@@ -392,17 +392,12 @@ fn a_part_s_monitor_settings_are_saved_with_it_and_are_no_undo_step() {
         netlist.contains("VUSB_XUNO usb_xuno 0 uart(\"\" baud=9600)\n"),
         "{netlist}"
     );
-    // A baud changed during the run says that the run keeps the old one.
-    let note = "This run types at 115200 Bd: the new baud is used from the next Play";
-    h.run();
-    assert_eq!(h.query_all_by_label(note).count(), 0);
+    // A baud changed during the run holds both ways at once: nothing to say about it.
     assert!(h.state_mut().set_serial_baud("XU1", 9600));
     h.run();
-    h.get_by_label(note);
+    assert_eq!(h.query_all_by_label_contains("next Play").count(), 0);
     h.state_mut().stop();
     h.state_mut().wait_for_live();
-    h.run();
-    assert_eq!(h.query_all_by_label(note).count(), 0);
 }
 
 #[test]
@@ -462,14 +457,14 @@ fn settings_that_cannot_be_read_are_listed_in_messages() {
     let path = two_chips("unread", ".tran 0 1", |_| String::new());
     let text = std::fs::read_to_string(&path).unwrap().replace(
         "component = \"atmega328p\"\nat = [40, 0]\n",
-        "component = \"atmega328p\"\nat = [40, 0]\nsettings = { \"serial.baud\" = \"250000\" }\n",
+        "component = \"atmega328p\"\nat = [40, 0]\nsettings = { \"serial.baud\" = \"250001\" }\n",
     );
     std::fs::write(&path, text).unwrap();
     let (mut h, _clock) = window(&path);
     let warnings = h.state().monitor_warnings();
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert!(
-        warnings[0].starts_with("XU1: `serial.baud` is `250000`: it is one of 300,"),
+        warnings[0].starts_with("XU1: `serial.baud` is `250001`: it is one of 300,"),
         "{}",
         warnings[0]
     );
@@ -578,7 +573,8 @@ fn a_bare_chip_s_live_netlist_runs_as_the_command_line_runs_it() {
         .filter(|e| e.what.contains("USART0") && e.time <= 8e-3)
         .map(|e| (e.time, e.what.clone()))
         .collect();
-    assert_eq!(live.len(), 6, "{live:?}");
+    // Three bytes received and sent back, and how the chip sends.
+    assert_eq!(live.len(), 7, "{live:?}");
     assert_eq!(live, batch);
 }
 

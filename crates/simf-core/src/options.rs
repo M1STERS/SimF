@@ -28,7 +28,7 @@ pub struct SimOptions {
     /// (ngspice's `rshunt`). Off by default; it gives a DC solution to circuits with
     /// nodes that only capacitors connect.
     pub rshunt: Option<f64>,
-    /// The linear solver. It changes the speed, not the results: both solvers give the
+    /// The linear solver. It changes the speed, not the results: they all give the
     /// same solution to rounding.
     pub solver: SolverKind,
 }

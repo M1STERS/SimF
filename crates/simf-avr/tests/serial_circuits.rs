@@ -167,11 +167,19 @@ fn two_chips_talk_over_usart0_both_ways() {
     let all = ahead_and_lockstep(build, 200e-6, 0.0);
     assert_eq!(
         words(&all, "U1"),
-        ["U1 USART0 received 0x42 'B'", "U1 USART0 sent 0x41 'A'"]
+        [
+            "U1 USART0 received 0x42 'B'",
+            "U1 USART0 sends at 117647 baud, 8N1",
+            "U1 USART0 sent 0x41 'A'"
+        ]
     );
     assert_eq!(
         words(&all, "U2"),
-        ["U2 USART0 received 0x41 'A'", "U2 USART0 sent 0x42 'B'"]
+        [
+            "U2 USART0 received 0x41 'A'",
+            "U2 USART0 sends at 117647 baud, 8N1",
+            "U2 USART0 sent 0x42 'B'"
+        ]
     );
 }
 

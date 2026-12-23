@@ -852,11 +852,16 @@ $ simf run echo.cir --events
 Events
   3.009 ms  X1:chip USART0 received 0x68 'h'
   4.049 ms  X1:chip USART0 received 0x69 'i'
+  4.127 ms  X1:chip USART0 sends at 9615 baud, 8N1
   4.127 ms  X1:chip USART0 sent 0x68 'h'
   5.089 ms  X1:chip USART0 received 0x0a '\n'
   5.167 ms  X1:chip USART0 sent 0x69 'i'
   6.207 ms  X1:chip USART0 sent 0x0a '\n'
 ```
+
+Before the first byte, and again whenever it changes, an event says how the line sends:
+the baud its clock and UBRR0 really make (9615 for `Serial.begin(9600)`), the data bits,
+the parity (`N`, `E` or `O`) and the stop bits.
 
 Two chips in one netlist talk over wires between their pins: TXD to RXD, SPI's four
 lines, or TWI's two with pull-ups. Running ahead of the solver (the default), each
@@ -988,7 +993,9 @@ tag with the published crates, work in circuits. What works:
   times after the one before, if no character comes in those POST_IDLE_NUM bit times;
   the characters stay in the FIFO (the rulings where the TRM says nothing are in
   `crates/simf-esp32c3/src/peripherals/uart.rs`). Each byte sent or received is an event ("UART1 sent 0x48
-  'H'", at its start bit; "UART1 received 0x68 'h'", at its stop bit's middle). Flow
+  'H'", at its start bit; "UART1 received 0x68 'h'", at its stop bit's middle), and so
+  is how a UART sends, before its first byte and at each change ("UART1 sends at 115200
+  baud, 8N1"). Flow
   control, IrDA, RS485, the loopback mode, autobaud and the RX glitch filter are not
   modeled: a program that enables them is warned.
 - **The LED PWM** (TRM chapter 32): the four timers and six channels, on any pin through
@@ -1149,11 +1156,11 @@ tag with the published crates, work in circuits. What works:
   `X1:chip: the program used N registers SimF does not model, the first at t = …`, then
   how many of each peripheral).
   A ROM function SimF does not have stops the run, naming it.
-- **Speed**: esp-hal's hello world runs about 2.8 times slower than real time at 80 MHz
-  (28 million instructions a second), on a laptop on its adaptor. A program that waits
-  in embassy's timers and interrupts sleeps (WFI) between them, which costs nearly
-  nothing: the start page's example plays at real time (1.00×), while a blinky that
-  waits with esp-hal's busy `Delay` runs at 0.08× ([Performance](performance.md)).
+- **Speed**: at 80 MHz, esp-hal's default, a program that never sleeps, such as a blinky
+  that waits with the busy `Delay`, plays at real time (1.00×) on a laptop on its adaptor;
+  at 160 MHz it runs at about 0.65×. A program that waits in embassy's timers and
+  interrupts sleeps (WFI) between them, which costs nearly nothing
+  ([Performance](performance.md#microcontrollers-at-real-time-phase-13)).
 - **In the window** ([Live runs](gui-live.md)): the chip has a symbol (a labeled box,
   each pin with its main role), and the `esp32c3_devkit` is a
   [DevKit board](components.md#esp32c3_devkit-esp32-c3-devkit-board) with its RST and

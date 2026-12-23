@@ -520,6 +520,9 @@ between changes when nothing analog moves, would remove both; neither is done ye
 
 ## The microcontroller (Phase 7h)
 
+These are the times before [Phase 13](#microcontrollers-at-real-time-phase-13), which made
+the chip several times faster.
+
 Three of the sketches of `tests/sketches`, run longer: blink for 10 s,
 fade for 1 s, and sleep for 10 s with its sketch changed so that it never stops waking
 (each one's `circuit.cir` with a longer `.tran`). Each was run with
@@ -556,10 +559,13 @@ Where the time goes:
   ([Microcontrollers](microcontrollers.md#the-firmware)).
 
 The target was real time for a sketch whose pins are quiet; SimF runs at about a third
-of it (a half in the laptop's fast runs). Making the chip faster is left for after the
-MVP.
+of it (a half in the laptop's fast runs).
+[Phase 13](#microcontrollers-at-real-time-phase-13) reached it.
 
 ## Live runs (Phase 8g)
+
+The Uno's speed here is from before [Phase 13](#microcontrollers-at-real-time-phase-13),
+which brought it to real time.
 
 Two schematics run [live](gui-live.md) on the wall clock, with the window drawn about
 60 times a second at 1920×1080 and the viewer following up to three voltages:
@@ -595,6 +601,9 @@ Faster does not happen beyond one time step, or 50 ms after a slow stretch (see
 
 ## The ESP32-C3 live (Phase 10f)
 
+These are the figures of Phase 10; for today's see
+[Phase 13](#microcontrollers-at-real-time-phase-13).
+
 The same bench, once, on the adaptor, for 20 s, with a bare `esp32c3` wired as the
 DevKit wires it (`usb=0`, EN's 10 kΩ and 1 µF, a push button on GPIO9, 330 Ω and an
 LED on GPIO4; the viewer following three voltages), running two programs:
@@ -608,12 +617,12 @@ LED on GPIO4; the viewer following three voltages), running two programs:
   the emulator skips to the next event, so the solver's quiet steps are nearly all the
   work.
 - **The `Delay` blinky runs at 0.08 of real time:** the CPU executes its polling loop
-  instruction by instruction, about 12 times slower than the chip does. Making a
-  busy wait cheap (seeing the loop and jumping over it) is on the
-  [after-MVP list](roadmap.md).
+  instruction by instruction, about 12 times slower than the chip does.
 - "Started in" counts reading the schematic and cargo finding the build up to date.
 
 ## The ESP32-C3 in batch runs
+
+These too are from before [Phase 13](#microcontrollers-at-real-time-phase-13).
 
 `simf run <netlist> --quiet --stats` from one release build, on the adaptor, in a
 console of its own: five programs on a bare `esp32c3` (`usb=0`, 330 Ω and an LED on
@@ -630,8 +639,8 @@ beforehand, so no cargo runs in them.
 | `embassy_hello_world` (esp-hal's example) | WFI | 43–79 ms | 25–47 | 2,193 |
 
 - **A program that never waits** runs at about 0.1 of real time: SimF counts one cycle
-  for each instruction at 160 MHz, so `busy` executes 15 to 17 million instructions a
-  wall second. A busy wait costs as much (a little more here): `Delay` and `Instant`
+  for each instruction, and these programs run at 80 MHz, so `busy` executes about 8
+  million instructions a wall second. A busy wait costs as much (a little more here): `Delay` and `Instant`
   read SYSTIMER in a loop, instruction by instruction.
 - **A program that waits in WFI** costs almost nothing while it waits: the emulator
   skips to the next event, and 2 s take 34 to 79 ms.
@@ -639,8 +648,62 @@ beforehand, so no cargo runs in them.
   ones that wait in a busy loop take the longest: `hello_world`'s 11 s about 150 s.
 
 The [live run](#the-esp32-c3-live-phase-10f) of a `Delay` blinky ran at 0.08 of real
-time, as here. Making a busy wait cheap (seeing the loop and jumping over it) stays on
-the [after-MVP list](roadmap.md).
+time, as here.
+
+## Microcontrollers at real time (Phase 13)
+
+Phase 13 gave both chips a fast path, which runs plain instructions back to back while
+nothing but the CPU can act ([how it works](architecture.md#in-a-circuit)), and stopped the solver from
+starting its integration again at every instant a chip only looks at the circuit. The fast
+path changes no result: tests run each program with it and without it and compare the two
+chips. The second change leaves out time points, so a circuit's waveforms differ from
+earlier versions' within the solver's tolerances.
+
+**Live**, with the bench of the sections above, on the adaptor, 20 s, three runs each:
+
+| Schematic | Before | Now | Slowest second | Frames: median | 95 % | Worst |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `uno_pot_led.simf` | 0.44–0.46 | 1.00 | 0.97 | 1.49–1.53 ms | 2.60–2.61 ms | 78–81 ms |
+| the ESP32-C3 DevKit with the LED, running a blinky that waits with `Delay` | 0.08 | 1.00 | 0.96–0.97 | 1.32–1.38 ms | 2.08–2.28 ms | 3.7–5.2 ms |
+
+The run is held to real time, so 1.00 says that the chip keeps up, not how much faster
+it could go. The Uno's worst frame is still the one that thins the viewer's tables.
+Since then the thinning first leaves out the points the lines do not need (of the Uno's
+430,184, 223,998 stay the first time, at 11.8 s) and merges the oldest only when that is
+not enough (here from 21 s on); the worst frame stayed about the same, 85 ms in a run of 40 s.
+
+The solver has also learnt to damp the trapezoidal rule's ringing at rest since these
+tables were made (see [Transient analysis](architecture.md#transient-analysis)).
+12 s of the Uno's circuit take 1,074,236 Newton iterations with it and 1,277,139 without;
+a circuit that never rests takes 5 to 20 % more: the 31-stage ring oscillator 10,588 for
+10,118, one of 9 stages 3,852 for 3,206.
+
+**In batch runs** (`simf run <netlist> --quiet --stats`, "simulating ... in total"), the
+netlists of the sections above, three interleaved rounds:
+
+| Run | Simulated | Before | Now | Simulated per wall second now |
+| --- | ---: | ---: | ---: | ---: |
+| Uno, blink | 10 s | 17.6–34.0 s | 1.47–1.50 s | 6.7–6.8 |
+| Uno, fade | 1 s | 1.95–3.46 s | 0.31 s | 3.2 |
+| Uno, sleep | 10 s | 14.8–27.3 s | 8.0–8.3 s | 1.2 |
+| C3, `blinky` (`Delay`) | 2 s | 23.7–25.3 s | 1.49–1.59 s | 1.26–1.34 |
+| C3, `busy` | 2 s | 19.4–20.8 s | 1.19–1.57 s | 1.27–1.68 |
+| C3, `hello_world` | 2 s | 26.0–26.6 s | 1.52–1.54 s | 1.30–1.32 |
+| C3, `embassy` | 2 s | 34–41 ms | 16–19 ms | 106–122 |
+| C3, `embassy_hello_world` | 2 s | 43–79 ms | 27–31 ms | 65–73 |
+| C3, `blinky` with the CPU set to 160 MHz | 2 s | not measured | 2.93–3.08 s | 0.65–0.68 |
+
+- **A C3 set to 160 MHz** runs twice the instructions in a second and is still slower than
+  real time when its program never waits in WFI.
+- **Sleep gains least:** each printed bit and each pin change is a point the solver
+  steps to, and the chip runs in short pieces between them.
+- **Fewer time points.** A program that never waits stops now and then for the solver to
+  catch up, and each such stop used to cost several short steps: `blinky` took 2,925
+  points for its 2 s and takes 323, with or without the fast path.
+- **Lockstep** (one instruction at a time with the solver, which only SimF's tests use)
+  took about five time points an instruction and now takes one: for 5 ms of simulated time an ATmega's blink loop
+  went from 302,496 points to 61,635 (496 ms, now 97 ms), and a C3's busy loop from
+  1,072,052 to 214,415 (1.83 s, now 0.32 s).
 
 ## GPU compute, measured and dropped (Phase 11)
 
@@ -677,4 +740,29 @@ same netlist with one frequency).
   0.1 threshold, on one system) and replaying the same elimination for every
   frequency and run removes the work today's solver repeats per factorization. That
   method on the CPU is 3.4 to 4.7 times faster than SimF's LU here, and faster than the
-  GPU at both sizes. It is on the [roadmap](roadmap.md) for after the MVP.
+  GPU at both sizes. Phase 13 built it: see
+  [AC sweeps with fixed pivots](#ac-sweeps-with-fixed-pivots-phase-13a).
+
+## AC sweeps with fixed pivots (Phase 13a)
+
+An AC sweep now chooses its pivots at a run's first frequency and replays the same
+elimination at the others, for as long as the pivots suit (`FixedPivotLu`, see [Linear solvers](architecture.md#linear-solvers)).
+The table compares it with the solver used until then, which `--solver sparse` still
+selects. The times are `--stats`' "factoring" plus "solving", added up over the threads,
+and "simulating"; laptop on the adaptor, the two solvers in turn, medians of 21 runs (5
+for the Monte Carlo).
+
+| Circuit | Unknowns | Factor and solve, before | Now | Ratio | Whole simulation, before | Now |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `opamp_chain` 1 | 28 | 0.363 ms | 0.199 ms | 1.8 | 1.06 ms | 0.86 ms |
+| `opamp_chain` 20 | 484 | 6.84 ms | 2.76 ms | 2.5 | 12.8 ms | 8.2 ms |
+| `opamp_chain` 100 | 2,404 | 37.9 ms | 11.1 ms | 3.4 | 59 ms | 30 ms |
+| `monte_carlo_ac` 1000, 1 thread | 58 | 2.73 s | 0.80 s | 3.4 | 4.06 s | 2.06 s |
+| `monte_carlo_ac` 1000, 16 threads | 58 | 6.36 s | 1.76 s | 3.6 | 0.62 s | 0.32 s |
+
+- `monte_carlo_ac` is the circuit of the GPU measurement above, generated by
+  `cargo run -p simf-bench --example generate -- monte-carlo-ac 1000`.
+- A short sweep gains less: `opamp_chain` has 71 frequencies, and the times include the
+  operating point's own factorizations, which still use the sparse solver.
+- "Now" includes the check of every solution against its equations. No frequency of
+  these circuits needed the sparse solver.

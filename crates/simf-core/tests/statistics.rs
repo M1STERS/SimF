@@ -100,8 +100,9 @@ fn statistics_print_as_a_table() {
     assert!(text.contains("writing the matrix "), "{text}");
     // No transient yet: no line for time points.
     assert!(!text.contains("time points"), "{text}");
-    // Nothing refined: no line for refinements either.
+    // Nothing refined: no line for refinements either, nor for AC fallbacks.
     assert!(!text.contains("refine"), "{text}");
+    assert!(!text.contains("fallbacks"), "{text}");
 }
 
 /// The RC circuit is well conditioned: every solve already satisfies its equations to
@@ -128,6 +129,21 @@ fn refinements_are_counted_and_printed() {
     assert_eq!(total.refinements, 5);
     let text = total.to_string();
     assert!(text.contains("refinements        5"), "{text}");
+}
+
+#[test]
+fn ac_fallbacks_are_counted_and_printed() {
+    let mut total = Statistics {
+        ac_fallbacks: 2,
+        ..Statistics::default()
+    };
+    total += Statistics {
+        ac_fallbacks: 5,
+        ..Statistics::default()
+    };
+    assert_eq!(total.ac_fallbacks, 7);
+    let text = total.to_string();
+    assert!(text.contains("AC fallbacks       7"), "{text}");
 }
 
 #[test]

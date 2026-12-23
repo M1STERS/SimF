@@ -4,7 +4,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use simf_core::elements::{DigitalDriver, Resistor, VoltageSource};
+use simf_core::elements::{Capacitor, DigitalDriver, Resistor, VoltageSource};
 use simf_core::waveform::{PiecewiseLinear, SourceValue, Waveform};
 use simf_core::{
     AcSolution, Circuit, Complex64, Dataset, DcSweep, DriverOutput, NodeId, Segment, Settling,
@@ -621,7 +621,7 @@ struct Plan {
 
 /// A part that toggles its output at the times `toggles`, but finds each one only once
 /// it has looked ahead to it, as a processor finds its next pin change by running its
-/// program ahead.
+/// program ahead. It may also want time points where nothing changes.
 #[derive(Debug)]
 struct Planner {
     drivers: Vec<DriverOutput>,
@@ -631,6 +631,11 @@ struct Planner {
     value: bool,
     changes: Vec<(usize, Segment)>,
     plan: Arc<Mutex<Plan>>,
+    /// Where it wants a time point.
+    looks: Vec<f64>,
+    looked: usize,
+    /// Its toggles are not announced: it finds them only where it wanted a point.
+    silent: bool,
 }
 
 impl Subsystem for Planner {
@@ -649,6 +654,7 @@ impl Subsystem for Planner {
     fn reset(&mut self) {
         self.next = 0;
         self.seen = 0.0;
+        self.looked = 0;
         self.value = false;
         self.changes.clear();
     }
@@ -672,7 +678,10 @@ impl Subsystem for Planner {
         self.toggles
             .get(self.next)
             .copied()
-            .filter(|&at| at <= self.seen)
+            .filter(|&at| at <= self.seen && !self.silent)
+    }
+    fn next_look(&mut self) -> Option<f64> {
+        self.looks.get(self.looked).copied()
     }
     fn next_corner(&mut self, _time: f64) -> Option<f64> {
         None
@@ -680,6 +689,9 @@ impl Subsystem for Planner {
     fn advance(&mut self, time: f64) -> Result<bool, SimError> {
         let mut plan = self.plan.lock().unwrap();
         plan.advances.push(time);
+        while self.looks.get(self.looked).is_some_and(|&at| at <= time) {
+            self.looked += 1;
+        }
         if time > self.seen {
             plan.beyond.push(time);
         }
@@ -738,6 +750,9 @@ fn a_subsystem_looks_ahead_to_the_end_of_each_step() {
         value: false,
         changes: Vec::new(),
         plan: Arc::clone(&plan),
+        looks: Vec::new(),
+        looked: 0,
+        silent: false,
     }));
     let mut sim = Simulator::new(c).unwrap();
     let tran = sim.transient(&Transient::new(0.0, 1e-3)).unwrap();
@@ -795,6 +810,9 @@ fn a_look_ahead_covers_a_step_that_ends_on_a_corner_just_past_it() {
         value: false,
         changes: Vec::new(),
         plan: Arc::clone(&plan),
+        looks: Vec::new(),
+        looked: 0,
+        silent: false,
     }));
     let mut sim = Simulator::new(c).unwrap();
     let spec = Transient {
@@ -806,4 +824,155 @@ fn a_look_ahead_covers_a_step_that_ends_on_a_corner_just_past_it() {
     let plan = plan.lock().unwrap().clone();
     assert!(plan.beyond.is_empty(), "advanced beyond: {:?}", plan.beyond);
     assert_eq!(plan.made, [(toggle, toggle)]);
+}
+
+/// The multiples of `every` in 3 ms.
+fn multiples(every: f64) -> Vec<f64> {
+    (1..)
+        .map(|k| f64::from(k) * every)
+        .take_while(|&t| t < 3e-3)
+        .collect()
+}
+
+/// 1 V behind 1 kΩ charging 1 µF (τ = 1 ms) from 0 V for 3 ms, beside a planner that
+/// toggles its own output at `toggles` and wants a time point at each of `looks`.
+fn charging(toggles: Vec<f64>, looks: Vec<f64>, silent: bool) -> (Dataset, u64) {
+    let mut c = Circuit::new();
+    let (src, rc, out) = (c.node("src"), c.node("rc"), c.node("out"));
+    c.add_device(VoltageSource::new("V1", src, NodeId::GROUND, 1.0).unwrap())
+        .unwrap();
+    c.add_device(Resistor::new("R1", src, rc, 1e3).unwrap())
+        .unwrap();
+    c.add_device(Capacitor::new("C1", rc, NodeId::GROUND, 1e-6).unwrap())
+        .unwrap();
+    c.add_device(Resistor::new("R2", out, NodeId::GROUND, 1.0).unwrap())
+        .unwrap();
+    let mut driver = DigitalDriver::new("P1", NodeId::GROUND);
+    driver.add_output(out, 0.0).unwrap();
+    c.add_device(driver).unwrap();
+    c.add_subsystem(Box::new(Planner {
+        drivers: vec![DriverOutput {
+            device: "P1".into(),
+            output: 0,
+        }],
+        toggles,
+        next: 0,
+        seen: 0.0,
+        value: false,
+        changes: Vec::new(),
+        plan: Arc::default(),
+        looks,
+        looked: 0,
+        silent,
+    }));
+    let mut sim = Simulator::new(c).unwrap();
+    let tran = sim
+        .transient(&Transient {
+            uic: true,
+            ..Transient::new(0.0, 3e-3)
+        })
+        .unwrap();
+    (tran, sim.stats().rejected_steps)
+}
+
+/// The largest error of `V(rc)` against 1 − e^(−t/τ).
+fn charging_error(tran: &Dataset) -> f64 {
+    times(tran)
+        .iter()
+        .zip(values(tran, "V(rc)"))
+        .map(|(t, v)| (v - (1.0 - (-t / 1e-3).exp())).abs())
+        .fold(0.0, f64::max)
+}
+
+#[test]
+fn a_look_does_not_restart_the_integration() {
+    // The steps of the charging alone grow to 60 µs. With a point wanted every 10 µs,
+    // they soon span each interval in one: a corner there would restart the integration
+    // with a tenth of the step, several points in each.
+    let every = 10e-6;
+    let (alone, _) = charging(vec![], vec![], false);
+    let (looking, rejected) = charging(vec![], multiples(every), false);
+    let time = times(&looking);
+    for k in 1..300 {
+        let at = f64::from(k) * every;
+        assert!(time.contains(&at), "no point at {at}");
+    }
+    let late = time.iter().filter(|&&t| t > 1.0005e-3).count();
+    assert_eq!(
+        late, 200,
+        "a point at each look from 1.01 ms to 3 ms, and no other"
+    );
+    assert_eq!(rejected, 0);
+    let (few, many) = (charging_error(&alone), charging_error(&looking));
+    assert!(many <= few, "{many} V with the looks, {few} V without");
+}
+
+#[test]
+fn every_subsystem_gets_a_point_where_it_looks() {
+    // Three planners whose looks interleave, the later ones given both first and last.
+    let node = |k: usize| format!("out{k}");
+    let looks = |k: usize| -> Vec<f64> {
+        let first = [2e-4, 1e-4, 3e-4][k];
+        (0..3).map(|m| first + 3e-4 * f64::from(m)).collect()
+    };
+    let mut c = Circuit::new();
+    for k in 0..3 {
+        let out = c.node(&node(k));
+        c.add_device(Resistor::new(format!("R{k}"), out, NodeId::GROUND, 1.0).unwrap())
+            .unwrap();
+        let device = format!("P{k}");
+        let mut driver = DigitalDriver::new(device.clone(), NodeId::GROUND);
+        driver.add_output(out, 0.0).unwrap();
+        c.add_device(driver).unwrap();
+        c.add_subsystem(Box::new(Planner {
+            drivers: vec![DriverOutput { device, output: 0 }],
+            toggles: Vec::new(),
+            next: 0,
+            seen: 0.0,
+            value: false,
+            changes: Vec::new(),
+            plan: Arc::default(),
+            looks: looks(k),
+            looked: 0,
+            silent: false,
+        }));
+    }
+    let mut sim = Simulator::new(c).unwrap();
+    let tran = sim
+        .transient(&Transient {
+            tmax: Some(1e-3),
+            ..Transient::new(0.0, 1e-2)
+        })
+        .unwrap();
+    for at in (0..3).flat_map(looks) {
+        assert!(times(&tran).contains(&at), "no point at {at}");
+    }
+}
+
+#[test]
+fn after_a_look_the_steps_go_on_as_long_as_they_were() {
+    // Two points wanted a nanosecond apart at 2 ms: the step of a nanosecond between
+    // them does not make the next one short.
+    let (alone, _) = charging(vec![], vec![], false);
+    let (looking, _) = charging(vec![], vec![2e-3, 2e-3 + 1e-9], false);
+    let after = |ds: &Dataset| times(ds).iter().filter(|&&t| t > 2.000002e-3).count();
+    assert!(
+        after(&looking) <= after(&alone) + 1,
+        "{} points after the looks, {} without",
+        after(&looking),
+        after(&alone)
+    );
+}
+
+#[test]
+fn a_look_where_a_driver_changes_is_a_corner() {
+    // The output toggles at 500 µs, where a point is wanted too: announced as a change,
+    // or found only once the solver is there, the steps are the same.
+    let (announced, _) = charging(vec![500e-6], multiples(100e-6), false);
+    let (found, _) = charging(vec![500e-6], multiples(100e-6), true);
+    let (quiet, _) = charging(vec![], multiples(100e-6), false);
+    assert_eq!(times(&found), times(&announced));
+    assert_eq!(values(&found, "V(out)"), values(&announced, "V(out)"));
+    // A change restarts the integration; the look alone does not.
+    assert!(times(&quiet).len() < times(&found).len());
 }

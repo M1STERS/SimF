@@ -505,6 +505,7 @@ impl SimfApp {
         } else {
             Vec::new()
         };
+        let bauds = self.serial_bauds();
         let Some(live) = &mut self.live else {
             return;
         };
@@ -587,7 +588,11 @@ impl SimfApp {
                 live.started = true;
             }
         }
-        self.serial.terminal.feed(&output.events);
+        if !output.events.is_empty() {
+            self.serial.terminal.listen(bauds);
+            self.serial.terminal.feed(&output.events);
+        }
+        self.serial.terminal.settle(status.time);
         live.events.extend(output.events);
         // The newest only: a sketch that prints logs hundreds of events a second.
         if live.events.len() > LIVE_EVENTS {
@@ -610,6 +615,7 @@ impl SimfApp {
             self.problems_revision = Some(live.revision);
         }
         if let Some(end) = live.job.take_end() {
+            self.serial.terminal.settle(f64::INFINITY);
             let live = self.live.take().expect("checked");
             self.finish_live(end, *live, status);
         }

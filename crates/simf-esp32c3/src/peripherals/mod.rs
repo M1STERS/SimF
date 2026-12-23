@@ -174,6 +174,16 @@ pub(crate) struct Peripherals {
     pub(crate) pins_dirty: bool,
 }
 
+/// Whether an access to a peripheral changes nothing but what the program reads back
+/// there: a load from SYSTIMER, or a word stored in its UNITx_OP, which latches a count.
+/// `stored` is a store's width.
+pub(crate) fn keeps_quiet(address: u32, stored: Option<Width>) -> bool {
+    match stored {
+        None => address & !0xfff == systimer::BASE,
+        Some(width) => width == Width::Word && systimer::is_op(address),
+    }
+}
+
 /// Bits of `width` at the byte offset `shift` of a word.
 fn part(word: u32, address: u32, width: Width) -> u32 {
     let shift = 8 * (address & 3);
@@ -279,6 +289,9 @@ impl Timers {
             let fired = self.uart[n].fire(at, &self.gpio.rx_line(n));
             self.outputs_changed |= fired.output;
             let name = ["UART0", "UART1"][n];
+            if let Some(framing) = fired.framing {
+                self.log.push((at, framing.event(name)));
+            }
             for &byte in &fired.sent {
                 self.log
                     .push((at, format!("{name} sent {}", describe(byte))));
@@ -635,6 +648,11 @@ impl Peripherals {
         if word == RNG_DATA {
             return; // read only
         }
+        if keeps_quiet(address, Some(width)) {
+            // What a program polling the time does most: no source changes.
+            self.timers.systimer.write(now, word & 0xfff, value);
+            return;
+        }
         let Some(old) = self.read(now, word) else {
             let old = self.unmodeled.get(&word).copied().unwrap_or(0);
             self.unmodeled(now, word, Some(merge(old, address, width, value)));
@@ -931,6 +949,16 @@ impl Peripherals {
             (Some(w), Some(t)) => Some(w.min(t)),
             (w, t) => w.or(t),
         }
+    }
+
+    /// The next instant something happens by itself, if any.
+    pub(crate) fn next_event(&self) -> Option<Ticks> {
+        self.next_event
+    }
+
+    /// Whether an interrupt is deliverable, now or after the controller's latency.
+    pub(crate) fn interrupting(&self) -> bool {
+        self.intmtx.next_due(0).is_some()
     }
 
     /// Whether the chip is in light sleep: its core runs nothing.

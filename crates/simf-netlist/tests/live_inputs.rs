@@ -564,3 +564,81 @@ fn a_transient_with_live_parameters_needs_no_other_settings() {
     assert!(!spec.open_ended);
     assert_eq!(spec.tstop, 30e-3);
 }
+
+/// An LED with its junction's 20 pF, lit by a digital output: the step after the jump's
+/// short one is long again, so the LED's voltage rises all the way in it, and Newton gets
+/// the iterations that takes instead of failing until the step is a few nanoseconds.
+#[test]
+fn an_led_with_capacitance_is_lit_without_a_run_of_failed_steps() {
+    let netlist = "led\nV1 in 0 PULSE(0 5 100u 1n 1n 1 2)\nA1 in 0 0 0 0 0 pin 0 BUF Vhigh=5 Td=2m\nR1 pin k 220\nD1 k 0 LED\n.model LED D(IS=1e-20 N=2 CJO=20p)\n.tran 0 10m\n";
+    let dir = folder("led-cjo", &[], netlist);
+    let netlist = read(&dir, &[]).unwrap();
+    let (mut sim, mut run, mut points) = start(&netlist);
+    advance(&mut sim, &mut run, &mut points, 1.0);
+    let v = signal(&points, "V(k)");
+    assert!((1.7..2.3).contains(&v[v.len() - 1]), "{v:?}");
+    let rejected = sim.stats().rejected_steps;
+    let iterations = sim.stats().newton_iterations;
+    // (8 and 366 when the first long step after the jump gets the few iterations.)
+    assert!(
+        rejected <= 7 && iterations < 340,
+        "{rejected} steps rejected, {iterations} iterations"
+    );
+}
+
+/// An LED of 1.9 V with no capacitance, lit at once by a button pressed during the run
+/// or by a rule that fires: its voltage jumps however short the step is, and the point
+/// after the jump gets the iterations it needs. (R2 keeps it dark until then: the leak of
+/// an open switch alone would hold it at 1.4 V.)
+#[test]
+fn an_led_without_capacitance_is_lit_by_a_button_or_a_rule() {
+    const LED: &str =
+        "R1 b k 330\nR2 k 0 10k\nD1 k 0 LED\n.model LED D(IS=1e-20 N=2)\n.tran 0 3m\n";
+    let lit = |v: f64| (1.7..2.3).contains(&v);
+    let button = format!("button\nV1 a 0 3.3\nX1 a b tactile\n{LED}");
+    let dir = folder("button-led", &[("tactile.toml", BUTTON)], &button);
+    let netlist = read(&dir, &["x1.pressed"]).unwrap();
+    let (mut sim, mut run, mut points) = start(&netlist);
+    advance(&mut sim, &mut run, &mut points, 1e-3);
+    netlist
+        .live_parameter("x1.pressed")
+        .unwrap()
+        .set(&mut sim, &mut run, 1.0)
+        .unwrap();
+    advance(&mut sim, &mut run, &mut points, 1.0);
+    let v = signal(&points, "V(k)");
+    assert!(!lit(v[0]) && lit(v[v.len() - 1]), "{v:?}");
+
+    // The rule fires as a ramp crosses 0.5 V.
+    let latch = LATCH
+        .replace("pins = [\"a\", \"b\"]", "pins = [\"a\", \"b\", \"c\"]")
+        .replace("level > 0.5", "V(c) > 0.5")
+        .replace("1k / (1 + 999 * latched)", "1G / (1 + 999999999 * latched)");
+    let rule = format!("rule\nV1 a 0 3.3\nV2 c 0 PWL(0 0 2m 1)\nX1 a b c latch\n{LED}");
+    let dir = folder("rule-led", &[("latch.toml", &latch)], &rule);
+    let netlist = read(&dir, &[]).unwrap();
+    let (mut sim, mut run, mut points) = start(&netlist);
+    advance(&mut sim, &mut run, &mut points, 1.0);
+    let v = signal(&points, "V(k)");
+    assert!(!lit(v[0]) && lit(v[v.len() - 1]), "{v:?}");
+}
+
+#[test]
+fn a_line_typed_into_at_another_baud_has_bits_of_that_length() {
+    let netlist =
+        simf_netlist::parse("t\nV1 rx 0 uart(\"AB\" baud=9600)\nR1 rx 0 1k\n.tran 0 1m\n").unwrap();
+    let uart = netlist.uart("v1").unwrap();
+    // The source's own text ends after 20 bits at its own baud.
+    assert!((uart.text_end() - 20.0 / 9600.0).abs() < 1e-12);
+    let fast = uart.at_baud(2_000_000.0).unwrap();
+    let (points, end) = fast.frames(b"U", 5e-3);
+    // One frame of 10 bits of 0.5 µs; 0x55 changes at every one, its edges 10 ns long.
+    assert!((end - (5e-3 + 5e-6)).abs() < 1e-12, "{end}");
+    let falls = points.iter().filter(|p| p.1 == 0.0).count();
+    assert_eq!((points[0], falls), ((5e-3, 5.0), 10));
+    // A baud whose bit is shorter than the line's edge gets shorter edges.
+    assert!(uart.at_baud(200e6).is_ok());
+    for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        assert!(uart.at_baud(bad).unwrap_err().contains("baud"), "{bad}");
+    }
+}

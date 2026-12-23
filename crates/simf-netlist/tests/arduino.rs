@@ -682,6 +682,8 @@ fn a_sketch_prints_hello_on_usart0() {
     assert_eq!(
         with(&all, "USART0"),
         [
+            // 16 MHz / (8·17).
+            "X1:chip USART0 sends at 117647 baud, 8N1",
             "X1:chip USART0 sent 0x68 'h'",
             "X1:chip USART0 sent 0x65 'e'",
             "X1:chip USART0 sent 0x6c 'l'",

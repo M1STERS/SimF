@@ -2,6 +2,7 @@
 //! instruction at a time.
 
 use crate::bus::{Bus, Fault, Width};
+use crate::cache::DecodeCache;
 use crate::csr::{self, STATUS_MIE, STATUS_MPIE, STATUS_MPP, STATUS_MPRV, STATUS_TW};
 use crate::decode::{Alu, Cond, CsrOp, Load, MulDiv, Op, decode, expand};
 use crate::pmp::{Access, Pmp};
@@ -268,6 +269,21 @@ pub struct Step {
     pub class: Class,
 }
 
+/// What [`Hart::run_plain`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Plain<E> {
+    /// It ran the instruction, or took its exception: the hart is then at its trap
+    /// handler.
+    Ran {
+        /// Cycles it took.
+        cycles: u32,
+    },
+    /// Nothing: [`Hart::step`] must run this one.
+    Other,
+    /// The bus stopped the run ([`Fault::Stop`]).
+    Stopped(E),
+}
+
 /// Why an instruction did not complete.
 enum Flow<E> {
     Trap(Exception),
@@ -383,6 +399,7 @@ impl Hart {
     }
 
     /// The program counter.
+    #[inline]
     pub fn pc(&self) -> u32 {
         self.pc
     }
@@ -437,7 +454,7 @@ impl Hart {
     pub fn data_allowed(&self, address: u32, len: u32, write: bool) -> bool {
         let access = if write { Access::Write } else { Access::Read };
         u64::from(address) + u64::from(len) <= 1 << 32
-            && self.pmp.allows(self.data_mode(), address, len, access)
+            && self.pmp.decide(self.data_mode(), address, len, access)
     }
 
     /// Runs one step: takes a pending interrupt if it is enabled, otherwise runs the
@@ -475,13 +492,80 @@ impl Hart {
                 class: Class::default(),
             });
         }
-        match self.execute(bus) {
+        let ran = self.execute(bus);
+        self.finish(ran)
+    }
+
+    /// Whether [`Hart::run_plain`] may be called: the hart does not wait, no trigger
+    /// watches the instructions fetched in its mode, and it counts no cycles
+    /// ([`MachineCsrs::Standard`]). It holds until
+    /// [`Hart::step`] runs an instruction: an exception turns machine mode's triggers off.
+    pub fn runs_plain(&self) -> bool {
+        !self.waiting
+            && self.config.machine_csrs == MachineCsrs::Esp32c3
+            && !self.triggers.watch_execution(self.mode)
+    }
+
+    /// Runs the instruction at the program counter as [`Hart::step`] does, but only a
+    /// plain one, which touches nothing but the registers and, by a load or a store, the
+    /// bus, from memory whose words the bus gives ([`Bus::code`]). [`Plain::Other`], with
+    /// nothing done, for any other: `step` runs it. The caller knows that the bus presents no
+    /// interrupt, and that [`Hart::runs_plain`].
+    #[inline(always)]
+    pub fn run_plain<B: Bus>(&mut self, bus: &mut B, cache: &mut DecodeCache) -> Plain<B::Error> {
+        debug_assert!(self.runs_plain());
+        let pc = self.pc;
+        let Some(word) = bus.code(pc) else {
+            return Plain::Other;
+        };
+        let (bits, len) = if word & 3 == 3 {
+            (word, 4)
+        } else {
+            (word & 0xffff, 2)
+        };
+        // (A 4-byte instruction across two regions: `step` checks each half.)
+        if !self.pmp.allows(self.mode, pc, len, Access::Execute) {
+            return Plain::Other;
+        }
+        let Some(op) = cache.get(pc, bits) else {
+            return Plain::Other;
+        };
+        match self.run_op(bus, op, len, bits) {
+            Ok((done, hazard)) => Plain::Ran {
+                cycles: self.retire(&done, hazard),
+            },
+            Err(flow) => self.leave_plain(flow),
+        }
+    }
+
+    /// The end of a plain instruction that did not run to its end.
+    #[cold]
+    fn leave_plain<E>(&mut self, flow: Flow<E>) -> Plain<E> {
+        match self.finish(Err(flow)) {
+            Ok(step) => Plain::Ran {
+                cycles: step.cycles,
+            },
+            Err(e) => Plain::Stopped(e),
+        }
+    }
+
+    /// An instruction ran to its end: its cycles.
+    #[inline(always)]
+    fn retire(&mut self, done: &Done, hazard: bool) -> u32 {
+        let t = &self.config.timing;
+        let cycles = t.instruction + done.extra + if hazard { t.load_use } else { 0 };
+        self.pc = done.next;
+        self.last_load = done.loaded;
+        self.count(cycles, true);
+        cycles
+    }
+
+    /// The end of an instruction that ran, or its trap.
+    #[inline(always)]
+    fn finish<E>(&mut self, ran: Result<(Done, bool), Flow<E>>) -> Result<Step, E> {
+        match ran {
             Ok((done, hazard)) => {
-                let t = &self.config.timing;
-                let cycles = t.instruction + done.extra + if hazard { t.load_use } else { 0 };
-                self.pc = done.next;
-                self.last_load = done.loaded;
-                self.count(cycles, true);
+                let cycles = self.retire(&done, hazard);
                 Ok(Step {
                     cycles,
                     kind: StepKind::Retired,
@@ -504,6 +588,7 @@ impl Hart {
     /// Advances mcycle by `cycles` and, for a retired instruction, minstret by one, unless
     /// mcountinhibit stops them or the step wrote them. Nothing without
     /// [`MachineCsrs::Standard`].
+    #[inline]
     fn count(&mut self, cycles: u32, retired: bool) {
         if self.config.machine_csrs != MachineCsrs::Standard {
             return;
@@ -544,7 +629,7 @@ impl Hart {
         self.last_load = 0;
     }
 
-    fn fetch_parcel<B: Bus>(&self, bus: &mut B, address: u32) -> Result<u16, Flow<B::Error>> {
+    fn fetch_parcel<B: Bus>(&mut self, bus: &mut B, address: u32) -> Result<u16, Flow<B::Error>> {
         let refused = Flow::Trap(Exception::InstructionAccess { address });
         if !self.pmp.allows(self.mode, address, 2, Access::Execute) {
             return Err(refused);
@@ -560,9 +645,8 @@ impl Hart {
         let pc = self.pc;
         // A trigger on an instruction's address fires before it is fetched; a 4-byte
         // instruction matches on either half.
-        let breakpoint = Flow::Trap(Exception::Trigger);
         if self.triggers.fire(self.mode, Kind::Execute, pc, 2) {
-            return Err(breakpoint);
+            return Err(Flow::Trap(Exception::Trigger));
         }
         let low = self.fetch_parcel(bus, pc)?;
         let (op, len, bits) = if low & 3 == 3 {
@@ -578,9 +662,25 @@ impl Hart {
         } else {
             (expand(low), 2, u32::from(low))
         };
+        let op = op.ok_or(Flow::Trap(Exception::Illegal { bits }))?;
+        self.run_op(bus, op, len, bits)
+    }
+
+    /// Runs the decoded instruction `op` of `len` bytes at the program counter; also
+    /// whether it waited on a load.
+    #[inline(always)]
+    fn run_op<B: Bus>(
+        &mut self,
+        bus: &mut B,
+        op: Op,
+        len: u32,
+        bits: u32,
+    ) -> Result<(Done, bool), Flow<B::Error>> {
+        let pc = self.pc;
+        let breakpoint = Flow::Trap(Exception::Trigger);
         let illegal = Flow::Trap(Exception::Illegal { bits });
-        let op = op.ok_or_else(|| Flow::Trap(Exception::Illegal { bits }))?;
-        let hazard = self.last_load != 0 && op.reads(self.last_load);
+        let hazard =
+            self.config.timing.load_use != 0 && self.last_load != 0 && op.reads(self.last_load);
         let next = pc.wrapping_add(len);
         let t = self.config.timing;
         let mut done = Done {
@@ -591,8 +691,6 @@ impl Hart {
             },
             ..Done::default()
         };
-        let regs = self.x;
-        let x = |r: u8| regs[usize::from(r)];
         match op {
             Op::Lui { rd, imm } => self.set_x(rd.into(), imm),
             Op::Auipc { rd, imm } => self.set_x(rd.into(), pc.wrapping_add(imm)),
@@ -603,7 +701,7 @@ impl Hart {
                 self.set_x(rd.into(), next);
             }
             Op::Jalr { rd, rs1, offset } => {
-                done.next = x(rs1).wrapping_add(offset as u32) & !1;
+                done.next = self.x[usize::from(rs1)].wrapping_add(offset as u32) & !1;
                 done.extra = t.jump;
                 done.class.jump = true;
                 self.set_x(rd.into(), next);
@@ -614,7 +712,7 @@ impl Hart {
                 rs2,
                 offset,
             } => {
-                let (a, b) = (x(rs1), x(rs2));
+                let (a, b) = (self.x[usize::from(rs1)], self.x[usize::from(rs2)]);
                 let taken = match cond {
                     Cond::Eq => a == b,
                     Cond::Ne => a != b,
@@ -636,7 +734,7 @@ impl Hart {
                 rs1,
                 offset,
             } => {
-                let address = x(rs1).wrapping_add(offset as u32);
+                let address = self.x[usize::from(rs1)].wrapping_add(offset as u32);
                 // Before the access and its other exceptions (Privileged spec §3.7.1,
                 // exception priority).
                 if self
@@ -663,26 +761,26 @@ impl Hart {
                 rs2,
                 offset,
             } => {
-                let address = x(rs1).wrapping_add(offset as u32);
+                let address = self.x[usize::from(rs1)].wrapping_add(offset as u32);
                 if self
                     .triggers
                     .fire(self.mode, Kind::Store, address, width.bytes())
                 {
                     return Err(breakpoint);
                 }
-                self.store(bus, address, width, x(rs2))?;
+                self.store(bus, address, width, self.x[usize::from(rs2)])?;
                 done.class.store = true;
             }
             Op::Imm { op, rd, rs1, imm } => {
-                let v = alu(op, x(rs1), imm as u32);
+                let v = alu(op, self.x[usize::from(rs1)], imm as u32);
                 self.set_x(rd.into(), v);
             }
             Op::Reg { op, rd, rs1, rs2 } => {
-                let v = alu(op, x(rs1), x(rs2));
+                let v = alu(op, self.x[usize::from(rs1)], self.x[usize::from(rs2)]);
                 self.set_x(rd.into(), v);
             }
             Op::MulDiv { op, rd, rs1, rs2 } => {
-                let (v, division) = muldiv(op, x(rs1), x(rs2));
+                let (v, division) = muldiv(op, self.x[usize::from(rs1)], self.x[usize::from(rs2)]);
                 done.extra = if division { t.div } else { t.mul };
                 self.set_x(rd.into(), v);
             }
@@ -732,7 +830,11 @@ impl Hart {
                 imm,
                 csr: id,
             } => {
-                let operand = if imm { u32::from(src) } else { x(src) };
+                let operand = if imm {
+                    u32::from(src)
+                } else {
+                    self.x[usize::from(src)]
+                };
                 let writes = op == CsrOp::Write || src != 0;
                 if !csr::reachable(id, self.mode) || (writes && csr::read_only(id)) {
                     return Err(illegal);
@@ -770,6 +872,7 @@ impl Hart {
     /// The mode loads and stores are checked in: MPP's in machine mode with mstatus.MPRV
     /// set (the bit exists only with [`MachineCsrs::Standard`] and user mode), otherwise
     /// the current mode. Fetches always use the current mode.
+    #[inline]
     fn data_mode(&self) -> Mode {
         if self.mode == Mode::Machine
             && self.mstatus & STATUS_MPRV != 0
@@ -781,7 +884,13 @@ impl Hart {
         }
     }
 
-    fn load<B: Bus>(&self, bus: &mut B, address: u32, width: Width) -> Result<u32, Flow<B::Error>> {
+    #[inline]
+    fn load<B: Bus>(
+        &mut self,
+        bus: &mut B,
+        address: u32,
+        width: Width,
+    ) -> Result<u32, Flow<B::Error>> {
         let len = width.bytes();
         let fault = Flow::Trap(Exception::LoadAccess { address });
         if !address.is_multiple_of(len) && self.config.misaligned == Misaligned::Trap {
@@ -817,8 +926,9 @@ impl Hart {
         Ok(v)
     }
 
+    #[inline]
     fn store<B: Bus>(
-        &self,
+        &mut self,
         bus: &mut B,
         address: u32,
         width: Width,
@@ -860,6 +970,7 @@ impl Hart {
 }
 
 /// An OP or OP-IMM result; shifts use the low five bits of `b`.
+#[inline]
 fn alu(op: Alu, a: u32, b: u32) -> u32 {
     match op {
         Alu::Add => a.wrapping_add(b),
@@ -877,6 +988,7 @@ fn alu(op: Alu, a: u32, b: u32) -> u32 {
 
 /// An M result, and whether it was a division; division by zero and overflow as the M
 /// chapter's table gives them.
+#[inline]
 fn muldiv(op: MulDiv, a: u32, b: u32) -> (u32, bool) {
     let (sa, sb) = (i64::from(a as i32), i64::from(b as i32));
     let (ua, ub) = (u64::from(a), u64::from(b));

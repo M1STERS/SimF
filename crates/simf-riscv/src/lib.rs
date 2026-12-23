@@ -32,6 +32,7 @@
 #[cfg(feature = "asm")]
 pub mod asm;
 mod bus;
+mod cache;
 pub mod csr;
 pub mod decode;
 mod elf;
@@ -41,9 +42,10 @@ mod pmp;
 mod trigger;
 
 pub use bus::{Bus, Fault, Width};
+pub use cache::DecodeCache;
 pub use elf::{Elf, ElfError, Segment, Symbol, SymbolKind};
 pub use hart::{
-    Class, Config, Exception, Hart, Ids, MachineCsrs, Misaligned, Mode, Step, StepKind, Timing,
-    TrapVector,
+    Class, Config, Exception, Hart, Ids, MachineCsrs, Misaligned, Mode, Plain, Step, StepKind,
+    Timing, TrapVector,
 };
 pub use memory::Ram;

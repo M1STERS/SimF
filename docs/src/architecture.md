@@ -394,7 +394,12 @@ The viewer (`simf-gui/src/waves/`) keeps egui out of everything but its drawing:
   per run (galloping from one column to the next), and `Table::column` reads a column
   for any signal from it, so ten signals of a run cost one search. `Table::push` adds
   points (amortized O(1), the pyramid kept up to date), and a point budget thins the
-  oldest half when exceeded (see [Waveforms](waveforms.md#live-runs)).
+  old ones when exceeded (see [Waveforms](waveforms.md#live-runs)): `leave_out` drops
+  the points every signal's line passes within `THIN_TOLERANCE` of without them, in one
+  pass that keeps, per signal, the slopes still allowed from the last kept point; then
+  `merge` makes blocks of the oldest half into pairs of extremes, marked by each point's
+  `Kind`, so that `extremes` gives a touched block's whole height and the view draws
+  such a stretch by columns. `protect` spares the stretch in view.
 - `scale.rs`: linear and logarithmic axes, 1-2-5 and decade ticks, labels with SI
   prefixes (the CLI's rule), dB and phase.
 - `view.rs` (egui): panes, legends, axes, cursors, the picker. A run with more than two
@@ -545,9 +550,15 @@ simf-core is unchanged by it.
   the test harness, has no viewports).
 - **The Serial monitor** (`run/serial.rs`, `app/serial_pane.rs`): the chips' output is
   read from the run's events with `simf_avr::usart_sent` (and the RX lamp's times with
-  `usart_received`), and an ESP32-C3's with `simf_esp32c3::serial_event` (who, which
-  line, sent or received, the byte), the readers of the very texts the chips write
-  (kept beside the code that writes them). `Terminal` keeps, by part, chip in it and line
+  `usart_received`), an ESP32-C3's with `simf_esp32c3::serial_event` (who, which
+  line, sent or received, the byte), and how a line sends its frames with
+  `simf_mcu::Framing::read`, the readers of the very texts the chips write
+  (kept beside the code that writes them). The bytes shown are not the events' but what a
+  receiver at the monitor's baud reads (`run/listener.rs`): each frame is drawn as the
+  levels of a line, which an 8N1 receiver samples at its bits' middles. Where the bauds
+  agree within what those middles allow, about 5 %, the byte is taken as it is. A line
+  that has never said its framing (the C3's USB, a USART only ever synchronous) gives its
+  bytes. `Terminal` keeps, by part, chip in it and line
   (an ATmega's one `USART0`; a C3's `USB Serial/JTAG`, `UART0`, `UART1`, as `chip_lines`
   lists them for each of the component's `mcus`), each byte sent and its time, the last
   byte received, and what was typed (for Echo); `lines` splits a part's bytes after
@@ -558,7 +569,8 @@ simf-core is unchanged by it.
   settings (`MonitorSettings`, keys `serial.*`; a C3's per line, `serial.uart0.*`, with
   `serial.shown` for the pane; a second chip's, `serial.<path>:usart0.*`) are `Part::settings`, as a scope's are. A C3's pane
   shows the tab chosen, else the first line that sent, else its `[serial]`'s `channel`;
-  only that channel is typed into, at its `baud` until the pane's is set. Of several
+  only that channel is typed into, at its `baud` until the pane's is set, and at the
+  pane's as it is when the text is typed (`Uart::at_baud`). Of several
   chips, that is the one whose receive pin is on the `[serial]`'s pin (`mcu_pins`); its
   lines come first and keep the keys of a part of one chip.
   A part whose component has `[serial]` gets, in the live netlist only, a
@@ -792,8 +804,8 @@ Analyses only see the `LinearSolver` trait:
 - `factor(values)` runs whenever the values change.
 - `solve(rhs)` solves with the last factors.
 
-Two solvers implement it, both on top of faer and both generic over the `Scalar`
-trait (`f64` for DC and transient analyses, `Complex64` for AC analysis):
+Three solvers implement it. The first two are built on faer and generic over the
+`Scalar` trait (`f64` for DC and transient analyses, `Complex64` for AC analysis):
 
 - `DenseLu` stores the whole matrix and factors it with partial pivoting. Its cost
   grows with the cube of the size.
@@ -803,18 +815,36 @@ trait (`f64` for DC and transient analyses, `Complex64` for AC analysis):
   simplicial LU, choosing each pivot row by partial pivoting. It reuses the buffers
   of the previous factors. Circuit matrices have a few entries per row, so its cost
   grows roughly in proportion to the size.
+- `FixedPivotLu` is for the matrices of one AC sweep, `G + jω·C`, which differ only in
+  ω. It chooses its pivots at the first one, by Markowitz's rule: among the four columns
+  with the fewest entries, of the entries that are at least a tenth of the largest in
+  their column, the one that could fill in least. It keeps the elimination as a list of
+  operations, and later frequencies run that list on their own values.
+
+An order chosen at one frequency may not suit another, so `FixedPivotLu` checks itself:
+
+1. A pivot below 1/1000 of the largest entry left in its column, or one the singular
+   test refuses, makes it choose a new order from the matrix at hand.
+2. Each solution is put back into the equations. One that misses an equation by more than
+   1e-9 of that equation's own terms is corrected with the same factors, at most twice.
+3. If a new order fails as well, or two corrections are not enough, `SparseLu` solves that
+   frequency, and any error reported is its own. `--stats` shows how often, as
+   `AC fallbacks`.
+
+Every run of a `.step` chooses its own order, so the results do not depend on how the
+runs are shared among threads.
 
 `SimOptions::solver` chooses between them (`simf run --solver`). The default, `Auto`,
-is the engine's choice, which today is the sparse solver at every size. The dense
-solver is faster at no size:
+is the engine's choice: today `FixedPivotLu` for AC analysis and `SparseLu` for the
+others, at every size. The dense solver is faster than `SparseLu` at no size:
 
 - On the test circuits, the sparse solver factors 1.7 to 6.5 times faster,
   from 2 unknowns up.
 - On grid matrices the two are equal from 9 to 36 unknowns, and the sparse solver is
   39 times faster at 2,025 (see [Performance](performance.md)).
 
-The dense solver stays as the reference the sparse one is checked against. The two
-give the same results to rounding, and tests run circuits with each.
+The dense solver stays as the one the others are checked against: a test runs every
+circuit of `tests/circuits` with each (`crates/simf-netlist/tests/solvers.rs`).
 
 A pivot that is tiny compared to the largest entry of its column is reported as a
 singular matrix and names the unknown where it happened. The comparison is per column
@@ -893,7 +923,12 @@ tries, in order, as SPICE does:
 `Simulator::last_dc_strategy()` says which one worked. The other points of a DC sweep
 start from the previous point, and a transient step from the previous time point (with
 `itl4` iterations; on failure the point is solved once more with refined solves, see
-below, and if that fails too the step is cut by 8).
+below, and if that fails too the step is cut by 8). The points where something may have
+jumped (a run's first step, a source's corner and the point after it, the points after a
+digital output's jump, a rule or a live change) get `itl1` iterations if that is more: a node without
+capacitance follows the jump at once, so a shorter step does not make the change any
+smaller, and an LED's junction voltage may rise by only a few thermal voltages per
+iteration.
 
 In a nonlinear circuit, a numerically singular matrix ends one Newton attempt, not the
 analysis. Far from the solution, a linearization can be singular although the circuit
@@ -1050,6 +1085,28 @@ from every node to ground in every analysis.
    stops the trapezoidal rule from ringing after a corner: without it, a ramp applied
    across a capacitor leaves a current that alternates between ±C·dV/dt forever.
    
+
+   One damped step is not always enough. When a part of the circuit settles much faster
+   than the steps (an LED's 50 pF through its resistor), what is left of its error when
+   the steps have grown keeps its size and turns its sign at every step. So the solver
+   watches each unknown (`Ringing` in `transient.rs`): one that at two points in a row
+   took back its last change to within 5 %, by more than 1e-9 of its value, is ringing,
+   and the next step is taken with Backward Euler. A real oscillation small next to its
+   bias can also turn round at every point, as its truncation error allows steps of half
+   a period and more, but its changes differ in size, so an oscillator still starts. (Not surely
+   when it is under about 1e-4 of its bias and the largest step is two of its periods or
+   more: give `.tran` a `tmax` below the period.) A damped
+   step that would have to be shorter, since other parts of the circuit move, is taken
+   again with the trapezoidal rule, and the next one is tried later (after up to 16
+   points, and those it takes to see the ringing again): a circuit that never rests takes
+   up to some 10 % more points and 5 to 20 % more iterations. Not with a fixed step, nor with the other methods.
+
+   A subsystem may also want a point where nothing changes (`Subsystem::next_look`), such
+   as a converter's sampling instant. The step ends there too, but the integration goes
+   on as after any other point: it does not start again with Backward Euler, and the next
+   step may be at least as long as this one would have been without the cut, within the
+   truncation error. If something does change there, the point is a breakpoint after
+   all.
 5. **Output.** Every accepted point from `tstart` on is saved; nothing is
    interpolated onto `tstep`.
 
@@ -1813,7 +1870,7 @@ ATmega328P ([The chip](#the-chip)).
   at an instant it names (`Mcu::sample_needed`), such as an ADC's sample-and-hold.
   They are sampled with the supplies at every accepted time point (`Subsystem::sample`,
   paired with the time in `advance`) and kept as long as a snapshot may need them. An
-  instant the solver has not reached is a breakpoint (`next_event`), so a time point
+  instant the solver has not reached is a look (`next_look`), so a time point
   lands on it and the voltages there are exact; the processor stops before using them
   and goes on once given (`set_sample`). An instant already passed (lockstep reading an
   input late, a rollback within the last step) is read off the straight line between
@@ -1824,13 +1881,13 @@ ATmega328P ([The chip](#the-chip)).
   step's end at the latest, and stops at its first change of a pin, which becomes a
   breakpoint; the change is made when the solver reaches it, so the point there is
   solved with the drive before it, as for the digital parts. It runs at most a
-  horizon past the solver's time (2²⁰ clock cycles), whose end is then a breakpoint,
+  horizon past the solver's time (2²⁰ clock cycles), whose end is then a look,
   and takes a snapshot where each look-ahead starts and every 2¹⁶ cycles after it, so
   that a rollback replays about one step of the solver. While it waits (asleep, or held
   in reset: its next step is not now), running is cheap and so is running again: it
   goes to its known wake or to the step's end, with no horizon and no snapshots on the
   way, and the horizon counts from where it waited, so a long wait makes no
-  breakpoints. An input that changes at a tick it may already have read sends it back
+  time points. An input that changes at a tick it may already have read sends it back
   to the last snapshot that may still take it, with the inputs given since; it runs again from there, and does not make twice the changes
   up to the solver's time, which come out the same. Snapshots the solver has passed
   are dropped, but the last. Right after a change the solver's step is very short (see
@@ -1859,6 +1916,31 @@ ATmega328P ([The chip](#the-chip)).
   processor is held in reset: it does not run, and its pins drive what they drive at
   reset. A transient starts it at time 0, from what its inputs read at the operating
   point, or at the initial conditions with `uic`.
+- **The chips' fast paths** (`simf-avr/src/cpu/fast.rs`, `simf-esp32c3/src/fast.rs`).
+  Around each instruction a chip brings its peripherals up to date, looks for a reset
+  and an interrupt, and compares its pins; most of the time none of it can change
+  anything. `run` therefore finds the first instant at which something other than the CPU
+  may act (a peripheral's event, a reset by a pin or the supply, the ADC's sample, the
+  end of the run), and up to there runs *plain* instructions back to back: those that
+  touch only the registers, the memory and I/O that does nothing by being read. Any other
+  instruction, and any state in which an interrupt could be taken, goes through the
+  whole step. Each instruction has one implementation, which both ways call.
+  - The ATmega's stops short of the next event by its longest instruction, so that none
+    falls inside one. Reading most I/O registers stays in it (the peripheral read is
+    brought up to date there, the others by the next whole step); it leaves out the
+    serial interfaces' registers, whose reading has effects, and stores to any I/O
+    register but SREG and SP.
+  - The C3's keeps decoded instructions by address (`simf-riscv/src/cache.rs`), each
+    compared with the memory's bits when it is used, so that a program that writes code
+    needs no other care; and the PMP keeps the last two regions it allowed for each
+    kind of access, forgotten when an entry changes. It ends at the first access to a
+    peripheral but SYSTIMER's count, which programs that wait read over and over. Load
+    and store triggers are checked as ever (esp-hal guards its stack with one); an
+    execute trigger turns the fast path off.
+
+  `set_fast(false)` turns it off. The tests of each chip (`tests/fast.rs`) run the
+  test programs and random ones both ways in random slices and compare the two
+  chips after each.
 - **Warnings** (`Mcu::take_warnings`: a tick and a sentence, such as the ATmega328P's
   write to a register it does not model) are handled much as the pins' changes: one
   found ahead is given when the solver reaches its tick, and one found again after a

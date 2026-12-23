@@ -259,10 +259,22 @@ impl Scale {
     }
 }
 
+/// Values that differ by less than this part of the largest in view are drawn as a flat
+/// line: rounding would otherwise fill the plot with a shape that means nothing.
+const FLAT: f64 = 1e-7;
+/// The same, of the largest value outside the view too. Smaller, as a signal can be small
+/// for real after it was large: a sleeping chip's current.
+const FLAT_OF_ALL: f64 = 1e-9;
+
 /// The range to show for values from `lo` to `hi`: a margin of 5 % on each side, and a
-/// flat line given a height (±1 around 0, ±5 % of its size otherwise). On a
+/// flat line (see `FLAT`) given a height (±1 around 0, ±5 % of its size otherwise). On a
 /// logarithmic axis the margin is a ratio.
-pub fn padded(lo: f64, hi: f64, log: bool) -> (f64, f64) {
+///
+/// `size`, for signals, is their largest value outside the range too: a square wave's low
+/// part is flat although its rounding, some femtovolts, is all there is in view. `None`,
+/// for the x axis: only equal ends are flat (10 µs of a run, 20 s after its start, are
+/// not).
+pub fn padded(lo: f64, hi: f64, log: bool, size: Option<f64>) -> (f64, f64) {
     if !(lo.is_finite() && hi.is_finite()) {
         return (0.0, 1.0);
     }
@@ -271,8 +283,14 @@ pub fn padded(lo: f64, hi: f64, log: bool) -> (f64, f64) {
         let m = ((b - a) * 0.05).max(0.05);
         return (10f64.powf(a - m), 10f64.powf(b + m));
     }
-    if hi - lo <= f64::EPSILON * lo.abs().max(hi.abs()) {
-        let half = if lo == 0.0 { 1.0 } else { lo.abs() * 0.05 };
+    let here = lo.abs().max(hi.abs());
+    let all = size.unwrap_or(0.0).max(here);
+    let flat = match size {
+        Some(_) => (FLAT * here).max(FLAT_OF_ALL * all),
+        None => f64::EPSILON * here,
+    };
+    if hi - lo <= flat {
+        let half = if all == 0.0 { 1.0 } else { all * 0.05 };
         return (lo - half, hi + half);
     }
     let m = (hi - lo) * 0.05;
@@ -383,12 +401,32 @@ mod tests {
     }
 
     #[test]
+    fn rounding_is_drawn_flat_and_small_ripple_is_not() {
+        // 0.02 nV on 4.66 V: what a run leaves at rest.
+        let (lo, hi) = padded(4.66385491937, 4.66385491939, false, Some(0.0));
+        assert!(lo < 4.44 && hi > 4.89, "{lo} {hi}");
+        // 1 µV of ripple on 5 V fills the plot, and 0.4 µA of a sleeping chip after 1 A.
+        let (lo, hi) = padded(5.0, 5.000001, false, Some(0.0));
+        assert!(lo > 4.999999 && hi < 5.000002, "{lo} {hi}");
+        let (lo, hi) = padded(0.5e-6, 0.9e-6, false, Some(1.0));
+        assert!(lo > 0.4e-6 && hi < 1e-6, "{lo} {hi}");
+        // Around 0 any change shows, unless the signal is larger elsewhere.
+        let (lo, hi) = padded(-7e-15, 7e-15, false, Some(0.0));
+        assert!(hi - lo < 2e-14, "{lo} {hi}");
+        let (lo, hi) = padded(-7e-15, 7e-15, false, Some(4.66));
+        assert!(lo < -0.2 && hi > 0.2, "{lo} {hi}");
+        // An x axis: 10 µs, 20 s after the start.
+        let (lo, hi) = padded(20.0, 20.00001, false, None);
+        assert!(lo > 19.9999 && hi < 20.0001, "{lo} {hi}");
+    }
+
+    #[test]
     fn padding_gives_flat_lines_a_height() {
-        assert_eq!(padded(0.0, 10.0, false), (-0.5, 10.5));
-        assert_eq!(padded(0.0, 0.0, false), (-1.0, 1.0));
-        assert_eq!(padded(5.0, 5.0, false), (4.75, 5.25));
-        let (a, b) = padded(1.0, 100.0, true);
+        assert_eq!(padded(0.0, 10.0, false, Some(0.0)), (-0.5, 10.5));
+        assert_eq!(padded(0.0, 0.0, false, Some(0.0)), (-1.0, 1.0));
+        assert_eq!(padded(5.0, 5.0, false, Some(0.0)), (4.75, 5.25));
+        let (a, b) = padded(1.0, 100.0, true, Some(0.0));
         assert!((a - 10f64.powf(-0.1)).abs() < 1e-12 && (b - 10f64.powf(2.1)).abs() < 1e-9);
-        assert_eq!(padded(f64::NEG_INFINITY, 3.0, false), (0.0, 1.0));
+        assert_eq!(padded(f64::NEG_INFINITY, 3.0, false, Some(0.0)), (0.0, 1.0));
     }
 }

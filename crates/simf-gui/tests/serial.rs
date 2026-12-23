@@ -160,6 +160,66 @@ fn a_live_run_gives_a_board_its_usb_serial_line() {
 }
 
 #[test]
+fn a_monitor_at_another_baud_does_not_read_the_chips_text() {
+    // The Uno sends at 9600 Bd. The monitor's baud changed during the run holds from
+    // then on, for what it reads and for what it types.
+    let path = sheet("wrong-baud", &echo_board("40m"));
+    let (mut h, clock) = window(&path);
+    h.state_mut().play();
+    h.step();
+    until(&mut h, "the run starts", |app| {
+        app.live_status().is_some_and(|s| s.state == State::Running)
+    });
+    to(&mut h, &clock, 2e-3);
+    h.state_mut().send_serial("XUNO", "hi").unwrap();
+    to(&mut h, &clock, 10e-3);
+    assert_eq!(h.state().serial_output("XUNO"), "hi\n");
+    for (baud, at) in [(115_200, 20e-3), (1200, 40e-3)] {
+        assert!(h.state_mut().set_serial_baud("XUNO", baud));
+        h.state_mut().send_serial("XUNO", "hello").unwrap();
+        to(&mut h, &clock, at);
+        let text = h.state().serial_output("XUNO");
+        let read = text.strip_prefix("hi\n").unwrap();
+        assert!(!read.is_empty(), "at {baud} Bd it reads something");
+        assert!(
+            !read.contains('h') && !read.contains("ell"),
+            "{baud} Bd: {read:?}"
+        );
+    }
+    // Back at the chip's own, both understand each other again, in the same run.
+    assert!(h.state_mut().set_serial_baud("XUNO", 9600));
+    // (The six bytes typed at 1200 Bd take 50 ms to go out.)
+    to(&mut h, &clock, 80e-3);
+    h.state_mut().send_serial("XUNO", "hello").unwrap();
+    to(&mut h, &clock, 95e-3);
+    let text = h.state().serial_output("XUNO");
+    assert!(text.ends_with("hello\n"), "{text:?}");
+    h.state_mut().stop();
+    h.state_mut().wait_for_live();
+}
+
+#[test]
+fn a_baud_changed_during_the_run_is_the_one_typed_at() {
+    // Play with the monitor at a wrong baud, then set the right one: what is typed
+    // reaches the chip, without another Play.
+    let path = sheet("late-baud", &echo_board("40m"));
+    let (mut h, clock) = window(&path);
+    assert!(h.state_mut().set_serial_baud("XUNO", 115_200));
+    h.state_mut().play();
+    h.step();
+    until(&mut h, "the run starts", |app| {
+        app.live_status().is_some_and(|s| s.state == State::Running)
+    });
+    to(&mut h, &clock, 2e-3);
+    assert!(h.state_mut().set_serial_baud("XUNO", 9600));
+    h.state_mut().send_serial("XUNO", "hi").unwrap();
+    to(&mut h, &clock, 10e-3);
+    assert_eq!(h.state().serial_output("XUNO"), "hi\n");
+    h.state_mut().stop();
+    h.state_mut().wait_for_live();
+}
+
+#[test]
 fn typed_bytes_reach_the_chip_as_a_uart_source_s_would() {
     let path = sheet("echo", &echo_board("8m"));
     let (mut h, clock) = window(&path);
@@ -202,7 +262,8 @@ fn typed_bytes_reach_the_chip_as_a_uart_source_s_would() {
         .filter(|e| e.what.contains("USART0"))
         .map(|e| (e.time, e.what.clone()))
         .collect();
-    assert_eq!(live.len(), 6, "{live:?}");
+    // Three bytes received, how it sends, three sent.
+    assert_eq!(live.len(), 7, "{live:?}");
     assert_eq!(
         live.iter().map(|(_, w)| w).collect::<Vec<_>>(),
         batch.iter().map(|(_, w)| w).collect::<Vec<_>>()

@@ -141,7 +141,13 @@ fn a_frame_starts_at_the_first_transmit_clock_after_the_write_and_a_bit_lasts_d_
         );
         assert_eq!(
             events(&mut avr),
-            [(end, "USART0 sent 0x48 'H'".to_string())],
+            [
+                (
+                    end,
+                    format!("USART0 sends at {:.0} baud, 8N1", 16e6 / bit as f64)
+                ),
+                (end, "USART0 sent 0x48 'H'".to_string())
+            ],
             "UBRR0 = {ubrr}, U2X0 = {u2x}"
         );
     }
@@ -238,7 +244,9 @@ fn txc0_sets_at_the_end_of_the_last_stop_bit_and_a_waiting_byte_follows_with_no_
     assert_eq!(
         events(&mut avr),
         [
+            (b, "USART0 sends at 111111 baud, 8N1".to_string()),
             (b, "USART0 sent 0x41 'A'".to_string()),
+            // (Said once: the next byte goes the same way.)
             (end, "USART0 sent 0x42 'B'".to_string())
         ]
     );
@@ -307,10 +315,52 @@ fn the_chip_gives_its_events_to_the_scheduler_with_their_ticks() {
     chip.take_events(&mut out);
     assert_eq!(
         out,
-        [(FAST_START + 2 * 179, "USART0 sent 0x48 'H'".to_string())]
+        [
+            (
+                FAST_START + 2 * 179,
+                "USART0 sends at 1000000 baud, 8N1".to_string()
+            ),
+            (FAST_START + 2 * 179, "USART0 sent 0x48 'H'".to_string())
+        ]
     );
     chip.take_events(&mut out);
-    assert_eq!(out.len(), 1, "taken once");
+    assert_eq!(out.len(), 2, "taken once");
+}
+
+#[test]
+fn a_change_of_rate_is_said_before_the_first_byte_sent_so() {
+    use common::circuit::{CLKPR, FAST, FAST_START, MHZ16, powered, run_to};
+    use simf_mcu::Mcu;
+    // 'A' at UBRR0 = 0 (1 Mbaud), then U2X0 (2 Mbaud) for 'B' and 'C', then the CPU clock
+    // halved (CLKPR) for 'D'.
+    let words = [
+        stores(&[(UBRR0L, 0), (UCSR0B, TXEN0), (UDR0, b'A')]),
+        nops(200),
+        stores(&[(UCSR0A, U2X0), (UDR0, b'B')]),
+        nops(20),
+        stores(&[(UDR0, b'C')]),
+        nops(200),
+        stores(&[(CLKPR, 0x80), (CLKPR, 0x01), (UDR0, b'D')]),
+        vec![rjmp(-1)],
+    ]
+    .concat();
+    let mut chip = powered(&Program::from_words(&words), FAST, MHZ16);
+    run_to(&mut chip, FAST_START + 3000);
+    let mut out = Vec::new();
+    chip.take_events(&mut out);
+    let words: Vec<&str> = out.iter().map(|(_, w)| w.as_str()).collect();
+    assert_eq!(
+        words,
+        [
+            "USART0 sends at 1000000 baud, 8N1",
+            "USART0 sent 0x41 'A'",
+            "USART0 sends at 2000000 baud, 8N1",
+            "USART0 sent 0x42 'B'",
+            "USART0 sent 0x43 'C'",
+            "USART0 sends at 1000000 baud, 8N1",
+            "USART0 sent 0x44 'D'",
+        ]
+    );
 }
 
 // --- Frame formats ---
@@ -341,6 +391,7 @@ fn every_frame_format_is_sent_as_figure_20_4_draws_it() {
                 expected.extend(sent(147, 144, &levels));
                 let what = format!("{bits} bits, UPM0 {upm}, {stops} stop bits");
                 assert_eq!(changes(&mut avr, TXD, end + 200), expected, "{what}");
+                let letter = parity.map_or('N', |odd| if odd { 'O' } else { 'E' });
                 // A character is shown for 7- and 8-bit frames: 7 bits of 0xA5 are 0x25.
                 let shown = match bits {
                     9 => format!("0x{data:03x}"),
@@ -349,7 +400,13 @@ fn every_frame_format_is_sent_as_figure_20_4_draws_it() {
                 };
                 assert_eq!(
                     events(&mut avr),
-                    [(end, format!("USART0 sent {shown}"))],
+                    [
+                        (
+                            end,
+                            format!("USART0 sends at 111111 baud, {bits}{letter}{stops}")
+                        ),
+                        (end, format!("USART0 sent {shown}"))
+                    ],
                     "{what}"
                 );
             }
@@ -374,8 +431,8 @@ fn the_event_shows_a_printable_byte_and_the_common_escapes() {
         let mut avr = chip(&[(UBRR0L, 0), (UCSR0B, TXEN0), (UDR0, byte)], &[]);
         run_to(&mut avr, 200);
         let got = events(&mut avr);
-        assert_eq!(got.len(), 1, "{byte:#04x}");
-        assert_eq!(got[0].1, format!("USART0 sent {shown}"));
+        assert_eq!(got.len(), 2, "{byte:#04x}");
+        assert_eq!(got[1].1, format!("USART0 sent {shown}"));
     }
 }
 
@@ -452,7 +509,10 @@ fn udr0_written_while_the_buffer_is_full_is_ignored_with_a_warning() {
     run_to(&mut avr, 3000);
     assert_eq!(
         events(&mut avr),
-        [(1587, "USART0 sent 0x41 'A'".to_string())]
+        [
+            (1587, "USART0 sends at 111111 baud, 8N1".to_string()),
+            (1587, "USART0 sent 0x41 'A'".to_string())
+        ]
     );
     let got = warnings(&mut avr);
     assert_eq!(got.len(), 1, "{got:?}");

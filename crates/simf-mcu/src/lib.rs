@@ -28,10 +28,12 @@
 
 pub mod arduino;
 pub mod cargo;
+mod framing;
 mod mcu;
 mod system;
 mod wiring;
 
+pub use framing::Framing;
 pub use mcu::{Change, Drive, Mcu, Ticks};
 pub use system::{Activity, COMPARE_BAND, FLOATING, McuSystem, Speculation};
 pub use wiring::{Delay, Domain, Electrical, ElectricalAt, Input, Probe, SupplyRange, Wiring};

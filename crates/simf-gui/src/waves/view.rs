@@ -323,6 +323,11 @@ impl Viewer {
     /// Adds a live run's next points to the plot shown (see [`Waves::push`]), and moves
     /// the view on if it follows them.
     pub fn push(&mut self, more: &Dataset) -> Result<(), String> {
+        // What is on the screen keeps its points when the table is thinned.
+        let (lo, hi) = (self.x.lo.min(self.x.hi), self.x.lo.max(self.x.hi));
+        for run in self.waves.plots.iter_mut().flat_map(|plot| &mut plot.runs) {
+            run.table.protect(Some((lo, hi)));
+        }
         self.waves.push(more)?;
         self.live = true;
         if self.is_following() {
@@ -717,7 +722,7 @@ impl Viewer {
         let (lo, hi) = if lo < hi {
             (lo, hi)
         } else {
-            scale::padded(lo, hi, false)
+            scale::padded(lo, hi, false, None)
         };
         self.x = Scale {
             lo,
@@ -784,6 +789,8 @@ impl Viewer {
     fn autoscale_pane(&mut self, p: usize) {
         let mut ranges: Vec<(f64, f64)> =
             vec![(f64::INFINITY, f64::NEG_INFINITY); self.panes[p].axes.len()];
+        // The largest value of each axis's traces, in view or not.
+        let mut sizes = vec![0.0f64; ranges.len()];
         let plot = &self.waves.plots[self.plot];
         for trace in &self.panes[p].traces {
             for curve in self.curves(trace.signal) {
@@ -793,6 +800,17 @@ impl Viewer {
                 for (r, run) in plot.runs.iter().enumerate() {
                     if !self.shown_runs.get(r).copied().unwrap_or(true) {
                         continue;
+                    }
+                    if let Some(whole) = run
+                        .table
+                        .x_range()
+                        .and_then(|(from, to)| run.table.extremes(curve.column, from, to))
+                    {
+                        for v in [whole.min, whole.max] {
+                            if v.is_finite() {
+                                sizes[a] = sizes[a].max(v.abs());
+                            }
+                        }
                     }
                     if let Some(e) = run.table.extremes(curve.column, self.x.lo, self.x.hi) {
                         for v in [e.min, e.max] {
@@ -805,7 +823,7 @@ impl Viewer {
                 }
             }
         }
-        for (axis, (lo, hi)) in self.panes[p].axes.iter_mut().zip(ranges) {
+        for ((axis, (lo, hi)), size) in self.panes[p].axes.iter_mut().zip(ranges).zip(sizes) {
             // Nothing of it in view: the scale stays as it was (linear, if it cannot
             // be logarithmic).
             if lo > hi {
@@ -813,7 +831,7 @@ impl Viewer {
                 continue;
             }
             let log = axis.scale.log && lo > 0.0;
-            let (lo, hi) = scale::padded(lo, hi, log);
+            let (lo, hi) = scale::padded(lo, hi, log, Some(size));
             axis.scale = Scale { lo, hi, log };
         }
     }
@@ -881,13 +899,25 @@ impl Viewer {
                 format!(" ({run})")
             };
             let v = self.cursor_values(c);
-            let ys: Vec<String> = v.iter().map(|(y, u)| value_text(*y, u)).collect();
+            let table = &plot.runs[c.run].table;
+            let ys: Vec<String> = self
+                .curves(c.signal)
+                .iter()
+                .filter_map(|curve| reading(table, curve, c.x))
+                .collect();
             lines.push(format!(
                 "Cursor {}: {name}{run} at {} = {}",
                 k + 1,
                 value_text(c.x, x_unit),
                 ys.join(", ")
             ));
+            // No differences from a value that is no longer known.
+            let merged = |curve: &Curve| table.merged_range(curve.column, c.x);
+            let known = !self
+                .curves(c.signal)
+                .iter()
+                .any(|c| merged(c).is_some_and(|[min, max]| min < max));
+            let v = if known { v } else { Vec::new() };
             values.push(Some((c.x, v, c.signal)));
         }
         if let [Some((x1, v1, _)), Some((x2, v2, _))] = &values[..] {
@@ -1294,11 +1324,12 @@ impl Viewer {
         Some(Pos2::new(sx, sy))
     }
 
-    /// Whether a run has more points in view than `pixels` columns can show one by
-    /// one: then it is drawn by columns.
+    /// Whether a run is drawn by columns: it has more points in view than `pixels`
+    /// columns can show one by one, or some were merged as a live run's table was
+    /// thinned, and lines between those would show a shape that was never there.
     fn dense(&self, table: &Table, pixels: usize) -> bool {
         let (lo, hi) = (self.x.lo.min(self.x.hi), self.x.lo.max(self.x.hi));
-        table.indices(lo, hi).len() > 2 * pixels
+        table.indices(lo, hi).len() > 2 * pixels || table.has_merged(lo, hi)
     }
 
     /// The edges of `pixels` columns across the view, for [`Table::edges`].
@@ -1907,7 +1938,7 @@ impl Viewer {
             let values: Vec<String> = self
                 .curves(trace.signal)
                 .iter()
-                .filter_map(|c| Some(value_text(table.value_entering(c.column, x)?, &c.unit)))
+                .filter_map(|c| reading(table, c, x))
                 .collect();
             if values.is_empty() {
                 continue;
@@ -1930,6 +1961,20 @@ impl Viewer {
             }
         });
     }
+}
+
+/// What a curve reads at `x`, in words: its value, or where a live run's points were
+/// merged, the lowest and highest it had around there.
+fn reading(table: &Table, curve: &Curve, x: f64) -> Option<String> {
+    let value = table.value_entering(curve.column, x)?;
+    Some(match table.merged_range(curve.column, x) {
+        Some([min, max]) if min < max => format!(
+            "{} to {} (old points merged)",
+            value_text(min, &curve.unit),
+            value_text(max, &curve.unit)
+        ),
+        _ => value_text(value, &curve.unit),
+    })
 }
 
 /// The parts of a plot the drawing needs that are cheap to copy.
@@ -2008,6 +2053,96 @@ mod tests {
         // Outside the line: held at its end.
         v.set_cursor(1, 5.0);
         assert_eq!(v.cursor_x(1), Some(1e-3));
+    }
+
+    /// Points `from..to` of a square wave of 1 V, 40 points a period of 40 µs, high for
+    /// the first half: point `k` at `k` µs.
+    fn square(from: usize, to: usize) -> Dataset {
+        use simf_core::{AnalysisKind, Signal, SignalKind};
+        let mut time = Signal::new("time", SignalKind::Time);
+        time.values = (from..to).map(|k| k as f64 * 1e-6).collect();
+        let mut v = Signal::new("V(a)", SignalKind::Voltage);
+        v.values = (from..to)
+            .map(|k| f64::from(u8::from(k % 40 < 20)))
+            .collect();
+        Dataset {
+            analysis: AnalysisKind::Transient,
+            axis: Some(time),
+            signals: vec![v],
+            events: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_wave_being_looked_at_keeps_its_shape_as_the_run_goes_on() {
+        let mut v = Viewer::new(Waves::live(&square(0, 1), "x"));
+        let table = &mut v.waves.plots[0].runs[0].table;
+        *table = std::mem::replace(table, Table::empty(0)).with_budget(Some(2048));
+        v.add("V(a)").unwrap();
+        v.push(&square(1, 1000)).unwrap();
+        // Three periods, stopped there; then the run goes on for 5000 periods.
+        v.set_x(410e-6, 530e-6);
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 100.0));
+        let drawn = |v: &Viewer| {
+            let axis = Scale::linear(0.0, 1.0);
+            v.polyline(rect, &axis, &v.plot().runs[0].table, 0)
+        };
+        let before = drawn(&v);
+        assert!(!v.dense(&v.plot().runs[0].table, 400));
+        for k in (1000..200_000).step_by(500) {
+            v.push(&square(k, k + 500)).unwrap();
+            assert!(v.plot().runs[0].table.len() <= 2048);
+        }
+        assert_eq!(drawn(&v), before);
+        assert!(!v.dense(&v.plot().runs[0].table, 400));
+        assert!(v.set_cursor(0, 425e-6));
+        assert_eq!(v.readout(), ["Cursor 1: V(a) at 425 µs = 0 V"]);
+
+        // Elsewhere the blocks were merged: drawn by columns as the band from 0 to
+        // 1 V, not as lines that were never there, and read as such.
+        v.set_x(1410e-6, 1530e-6);
+        let table = &v.plot().runs[0].table;
+        assert!(v.dense(table, 400));
+        let edges = table.edges(&v.column_edges(400));
+        let bands = v.bands(rect, &Scale::linear(0.0, 1.0), table, 0, &edges);
+        assert_eq!(bands.len(), 400);
+        assert!(
+            bands
+                .iter()
+                .all(|&[_, top, bottom]| (top, bottom) == (0.0, 100.0))
+        );
+        assert!(v.set_cursor(0, 1425e-6));
+        assert!(v.set_cursor(1, 1430e-6));
+        assert_eq!(
+            v.readout(),
+            [
+                "Cursor 1: V(a) at 1.425 ms = 0 V to 1 V (old points merged)",
+                "Cursor 2: V(a) at 1.43 ms = 0 V to 1 V (old points merged)",
+                "Δx = 5 µs   1/Δx = 200 kHz",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_low_part_of_a_square_wave_is_drawn_flat() {
+        // 5 V, then 0 V but for rounding that changes sign at every point.
+        let mut waves = ramp();
+        let table = &mut waves.plots[0].runs[0].table;
+        let x: Vec<f64> = (0..100).map(f64::from).collect();
+        let y: Vec<f64> = (0..100)
+            .map(|k| match k {
+                0..50 => 5.0,
+                k if k % 2 == 0 => 7e-15,
+                _ => -7e-15,
+            })
+            .collect();
+        *table = Table::new(x, vec![y.clone(), y.clone(), y]).unwrap();
+        let mut v = Viewer::new(waves);
+        v.add("V(a)").unwrap();
+        v.set_x(60.0, 90.0);
+        v.autoscale_y();
+        let y = v.y_scales(0)[0];
+        assert!(y.lo < -0.2 && y.hi > 0.2, "{y:?}");
     }
 
     #[test]

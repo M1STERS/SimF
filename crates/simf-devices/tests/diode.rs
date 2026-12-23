@@ -1,7 +1,9 @@
 //! Diode circuits checked against the diode equation and closed-form solutions.
 
 use simf_core::elements::{Capacitor, Resistor, VoltageSource};
-use simf_core::waveform::{Pulse, SourceValue, Waveform};
+use simf_core::waveform::{
+    Function, FunctionSettings, PiecewiseLinear, Pulse, Shape, Sine, SourceValue, Waveform,
+};
 use simf_core::{Circuit, Dataset, DcStrategy, NodeId, SimError, SimOptions, Simulator, Transient};
 use simf_devices::constants::THERMAL_VOLTAGE;
 use simf_devices::{Diode, DiodeModel};
@@ -421,4 +423,148 @@ fn evaluating_the_diode_is_timed_apart_from_writing_the_matrix() {
         "{stats:?}"
     );
     assert!(stats.load_time > std::time::Duration::ZERO, "{stats:?}");
+}
+
+/// An LED (1.9 V when lit) through 330 Ω from a source of `wave`, no capacitance: its
+/// voltage follows the source at once, however short the step.
+fn led(wave: Waveform) -> Simulator {
+    let mut c = Circuit::new();
+    let (input, a) = (c.node("in"), c.node("a"));
+    c.add_device(VoltageSource::with_value("V1", input, GND, SourceValue::waveform(wave)).unwrap())
+        .unwrap();
+    c.add_device(Resistor::new("R1", input, a, 330.0).unwrap())
+        .unwrap();
+    let model = DiodeModel {
+        is: 1e-20,
+        n: 2.0,
+        ..DiodeModel::default()
+    };
+    c.add_device(Diode::new("D1", a, GND, model, 1.0).unwrap())
+        .unwrap();
+    Simulator::new(c).unwrap()
+}
+
+fn is_lit(ds: &Dataset, k: usize) -> bool {
+    (1.7..2.3).contains(&ds.signal("V(a)").unwrap().values[k])
+}
+
+fn steady(value: f64) -> Waveform {
+    Waveform::PiecewiseLinear(PiecewiseLinear {
+        points: vec![(0.0, value)],
+    })
+}
+
+fn square(offset: f64) -> FunctionSettings {
+    FunctionSettings {
+        shape: Shape::Square,
+        frequency: 1e3,
+        amplitude: 0.1,
+        offset,
+        duty: 0.5,
+        symmetry: 0.5,
+        rise: 0.0,
+    }
+}
+
+#[test]
+fn an_led_without_capacitance_follows_a_sources_jump() {
+    let pulse = Pulse {
+        v1: 0.0,
+        v2: 3.3,
+        delay: 10e-6,
+        rise: 0.0,
+        fall: 0.0,
+        width: f64::INFINITY,
+        period: f64::INFINITY,
+        cycles: None,
+    };
+    let pwl = PiecewiseLinear {
+        points: vec![(0.0, 0.0), (10e-6, 0.0), (10e-6, 3.3)],
+    };
+    // (A square from 0 V to 3.3 V, lit in its first half.)
+    let generator = FunctionSettings {
+        amplitude: 3.3,
+        frequency: 50e3,
+        ..square(1.65)
+    };
+    for (wave, until) in [
+        (Waveform::Pulse(pulse), 50e-6),
+        (Waveform::PiecewiseLinear(pwl), 50e-6),
+        (Waveform::Function(Function::new(generator)), 65e-6),
+    ] {
+        let mut sim = led(wave.clone());
+        let ds = sim
+            .transient(&Transient::new(0.0, until))
+            .unwrap_or_else(|e| panic!("{wave:?}: {e}"));
+        let points = ds.axis.as_ref().unwrap().values.len();
+        assert!(is_lit(&ds, points - 1), "{wave:?}");
+        assert!((0..points).any(|k| !is_lit(&ds, k)), "{wave:?}");
+        assert_eq!(sim.stats().rejected_steps, 0, "{wave:?}");
+    }
+}
+
+#[test]
+fn an_led_without_capacitance_is_lit_from_the_start_of_a_uic_run() {
+    let mut sim = led(steady(3.3));
+    let ds = sim
+        .transient(&Transient {
+            uic: true,
+            ..Transient::new(0.0, 1e-3)
+        })
+        .unwrap();
+    let points = ds.axis.as_ref().unwrap().values.len();
+    assert!(is_lit(&ds, points - 1));
+    assert_eq!(sim.stats().rejected_steps, 0);
+}
+
+#[test]
+fn an_led_without_capacitance_is_lit_by_a_live_change_of_its_source() {
+    // A generator's offset raised, and points added to a PWL that jump at once.
+    for retuned in [true, false] {
+        let mut sim = led(if retuned {
+            Waveform::Function(Function::new(square(0.0)))
+        } else {
+            steady(0.0)
+        });
+        let mut run = sim.begin_transient(&Transient::new(0.0, 5e-3)).unwrap();
+        // (Between two corners of the square.)
+        sim.advance(&mut run, 0.2e-3).unwrap();
+        assert!(!is_lit(&run.take_points(), 1));
+        if retuned {
+            sim.retune(&mut run, "V1", &square(3.3)).unwrap();
+        } else {
+            let at = run.time() + 1e-4;
+            sim.append_waveform(&mut run, "V1", &[(at, 0.0), (at, 3.3)])
+                .unwrap();
+        }
+        sim.advance(&mut run, 5e-3)
+            .unwrap_or_else(|e| panic!("retuned {retuned}: {e}"));
+        let ds = run.take_points();
+        let points = ds.axis.as_ref().unwrap().values.len();
+        assert!(is_lit(&ds, points - 1), "retuned {retuned}");
+        assert_eq!(sim.stats().rejected_steps, 0, "retuned {retuned}");
+    }
+}
+
+#[test]
+fn only_a_jump_gets_more_iterations() {
+    // Steps too long for a sine: Newton's few iterations do not reach the LED's
+    // voltage, and the step is cut, which does make the change smaller here.
+    let sine = Sine {
+        offset: 0.0,
+        amplitude: 3.3,
+        frequency: 1e3,
+        delay: 0.0,
+        damping: 0.0,
+        phase: 0.0,
+        cycles: None,
+    };
+    let mut sim = led(Waveform::Sine(sine));
+    sim.transient(&Transient {
+        tmax: Some(0.2e-3),
+        ..Transient::new(0.0, 10e-3)
+    })
+    .unwrap();
+    let rejected = sim.stats().rejected_steps;
+    assert!(rejected > 5, "{rejected}");
 }

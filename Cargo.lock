@@ -3757,6 +3757,7 @@ dependencies = [
  "simf-core",
  "simf-esp32c3",
  "simf-io",
+ "simf-mcu",
  "simf-netlist",
  "simf-schematic",
  "toml",

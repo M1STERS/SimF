@@ -178,6 +178,7 @@ fn running_in_steps_of_any_size_gives_what_running_at_once_gives() {
     let (mut ea, mut eb) = (Vec::new(), Vec::new());
     a.take_events(&mut ea);
     b.take_events(&mut eb);
-    assert_eq!(ea.len(), 3, "{ea:?}");
+    // Three bytes, and how they are sent.
+    assert_eq!(ea.len(), 4, "{ea:?}");
     assert_eq!(ea, eb);
 }

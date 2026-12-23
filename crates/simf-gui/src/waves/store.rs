@@ -14,6 +14,40 @@ pub const BLOCK: usize = 16;
 /// the x values): about two million points.
 pub const LIVE_BUDGET: usize = 1 << 21;
 
+/// How far a point left out when a table is thinned may lie from the line drawn
+/// without it, as a part of the signal's whole range so far: under half a pixel on a
+/// plot 1000 pixels high.
+pub const THIN_TOLERANCE: f64 = 5e-4;
+
+/// What a kept point stands for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// A point as it was pushed, with its neighbors still there.
+    Raw,
+    /// A point as it was pushed; points near it may have been left out, each within
+    /// [`THIN_TOLERANCE`] of the line without them.
+    Kept,
+    /// The start of a merged block: this value and the next are its extremes.
+    First,
+    /// The end of a merged block.
+    Second,
+}
+
+impl Kind {
+    fn merged(self) -> bool {
+        matches!(self, Kind::First | Kind::Second)
+    }
+}
+
+/// What becomes of the points when a table is thinned, in order.
+#[derive(Debug, Clone, Copy)]
+enum Piece {
+    /// The point stays, as this kind.
+    Point(usize, Kind),
+    /// The points of the range (two or more) become two: their extremes.
+    Block(usize, usize),
+}
+
 /// What the drawn line does over an x interval: its value where it enters and where it
 /// leaves the interval, and its smallest and largest value inside it.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -181,20 +215,30 @@ impl Column {
 /// The points of one run: x values in order, and each signal's values with its
 /// pyramid.
 ///
-/// A table fed by a live run has a point budget: past it, the oldest half is
-/// **thinned**. Each block of [`BLOCK`] points becomes two, at the block's first and
-/// last x, carrying each signal's smallest and largest value over the block in the
-/// order they came. So every point that was there stays within the band the kept
-/// line spans between the two kept points around its time: a column covering the
-/// block still shows its full height. The times of a block's extremes move to the
-/// block's ends. Thinning again later merges thinned blocks in the same way, so the
-/// oldest data is the coarsest, and a smaller peak sharing a block with a larger one
-/// is no longer drawn on its own.
+/// A table fed by a live run has a point budget. Past it, all but the newest points are
+/// **thinned**, in two ways:
+///
+/// - First, of the oldest three quarters, the points the lines do not need are left
+///   out: those within
+///   [`THIN_TOLERANCE`] of the line without them, for every signal. A square wave
+///   keeps its edges where they were.
+/// - Only when that leaves more than three quarters of the budget, blocks of [`BLOCK`]
+///   points of the oldest half are **merged**, the oldest first: each becomes two, at the block's first
+///   and last x, carrying each signal's smallest and largest value over the block in
+///   the order they came. The shape inside a block is lost, its extremes are not:
+///   [`extremes`](Table::extremes) over any part of it gives its whole height, and
+///   [`merged_range`](Table::merged_range) says that a place is inside one. Blocks
+///   already merged are merged again only when there is nothing else to merge.
+///
+/// The stretch given to [`protect`](Table::protect) (what is being looked at) is left
+/// alone.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Table {
     x: Vec<f64>,
+    kinds: Vec<Kind>,
     columns: Vec<Column>,
     budget: Option<usize>,
+    protected: Option<(f64, f64)>,
 }
 
 impl Table {
@@ -214,9 +258,11 @@ impl Table {
             return Err(TableError::Unsorted { at: at + 1 });
         }
         Ok(Self {
+            kinds: vec![Kind::Raw; x.len()],
             x,
             columns: signals.into_iter().map(Column::new).collect(),
             budget: None,
+            protected: None,
         })
     }
 
@@ -225,7 +271,7 @@ impl Table {
         Self::new(Vec::new(), vec![Vec::new(); signals]).expect("empty columns")
     }
 
-    /// Keeps at most `budget` points, thinning the oldest half when there would be more
+    /// Keeps at most `budget` points, thinning the older ones when there would be more
     /// (see the type's documentation). `None`: keep everything.
     ///
     /// # Panics
@@ -241,6 +287,13 @@ impl Table {
         self.budget = budget;
         self.thin_to_budget();
         self
+    }
+
+    /// Leaves the points over `a ≤ x ≤ b` (and the one on each side) as they are when
+    /// the table is thinned, as long as they are at most a quarter of the budget.
+    /// `None`: no stretch is spared.
+    pub fn protect(&mut self, stretch: Option<(f64, f64)>) {
+        self.protected = stretch;
     }
 
     /// Number of points.
@@ -286,6 +339,7 @@ impl Table {
             return Err(TableError::Unsorted { at: self.x.len() });
         }
         self.x.push(x);
+        self.kinds.push(Kind::Raw);
         for (column, &v) in self.columns.iter_mut().zip(values) {
             column.push(v);
         }
@@ -297,45 +351,244 @@ impl Table {
         let Some(budget) = self.budget else {
             return;
         };
+        if self.x.len() <= budget {
+            return;
+        }
+        let goal = budget / 4 * 3;
+        self.leave_out(self.x.len() / 4 * 3);
+        self.merge(self.x.len() / 2, goal, |kind| !kind.merged());
+        self.merge(self.x.len() / 2, goal, Kind::merged);
+        // Still too many (a budget of a few blocks): anything goes.
         while self.x.len() > budget {
-            self.thin_oldest_half();
+            let half = self.x.len() / 2 / BLOCK * BLOCK;
+            let blocks = (0..half).step_by(BLOCK);
+            let mut pieces: Vec<Piece> = blocks.map(|i| Piece::Block(i, i + BLOCK)).collect();
+            pieces.extend((half..self.x.len()).map(|i| Piece::Point(i, self.kinds[i])));
+            self.rewrite(&pieces);
         }
     }
 
-    /// Thins the oldest half (whole blocks) of the points.
-    fn thin_oldest_half(&mut self) {
-        let half = self.x.len() / 2 / BLOCK * BLOCK;
-        let mut x = Vec::with_capacity(half / BLOCK * 2 + self.x.len() - half);
-        for block in self.x[..half].as_chunks::<BLOCK>().0 {
-            x.extend([block[0], block[BLOCK - 1]]);
+    /// The points thinning leaves alone (see [`protect`](Self::protect)).
+    fn spared(&self) -> std::ops::Range<usize> {
+        let (Some((a, b)), Some(budget)) = (self.protected, self.budget) else {
+            return 0..0;
+        };
+        let inside = self.indices(a, b);
+        let spared = inside.start.saturating_sub(1)..(inside.end + 1).min(self.x.len());
+        if spared.len() > budget / 4 {
+            0..0
+        } else {
+            spared
         }
-        x.extend_from_slice(&self.x[half..]);
-        for column in &mut self.columns {
-            let mut y = Vec::with_capacity(x.len());
-            for block in column.y[..half].as_chunks::<BLOCK>().0 {
-                // From the first number: a NaN compares false with everything.
-                let first = block.iter().position(|v| !v.is_nan()).unwrap_or(0);
-                let mut lowest = first;
-                let mut highest = first;
-                for (i, &v) in block.iter().enumerate() {
-                    if v < block[lowest] {
-                        lowest = i;
-                    }
-                    if v > block[highest] {
-                        highest = i;
+    }
+
+    /// Leaves out the raw points before point `end` that no line needs (see the type's
+    /// documentation).
+    fn leave_out(&mut self, end: usize) {
+        // The signals that change, with how far off the line a point may be. Below a
+        // billionth of the largest value, or 1e-15, a change is rounding.
+        let signals: Vec<(&[f64], f64)> = self
+            .columns
+            .iter()
+            .filter_map(|column| {
+                let [min, max] = column.range(0, column.y.len());
+                let size = min.abs().max(max.abs());
+                let tolerance = ((max - min) * THIN_TOLERANCE).max(size * 1e-9).max(1e-15);
+                // Constant (a NaN is skipped by `range`, so it is looked for).
+                let constant = min == max && !column.y.iter().any(|v| v.is_nan());
+                (!constant).then_some((
+                    column.y.as_slice(),
+                    if tolerance.is_finite() {
+                        tolerance
+                    } else {
+                        0.0
+                    },
+                ))
+            })
+            .collect();
+        let spared = self.spared();
+        let mut pieces = Vec::with_capacity(self.x.len());
+        // Per signal, the slopes of the lines from the last kept point that pass within
+        // the tolerance of every point left out since.
+        let mut slopes = vec![(f64::NEG_INFINITY, f64::INFINITY); signals.len()];
+        let mut kept = 0;
+        for k in 0..self.x.len() {
+            let free = |i: usize| {
+                i < end && self.kinds[i] == Kind::Raw && !spared.contains(&i) && i + 1 < end
+            };
+            if !free(k) {
+                // The end of a line that points were left out of stays from now on: the
+                // next time, nothing would know of them.
+                let kind = match self.kinds[k] {
+                    Kind::Raw if k > kept + 1 => Kind::Kept,
+                    kind => kind,
+                };
+                pieces.push(Piece::Point(k, kind));
+                kept = k;
+                slopes.fill((f64::NEG_INFINITY, f64::INFINITY));
+                continue;
+            }
+            // Point k goes if the line from the last kept point to the next point
+            // passes near it and near those left out before it.
+            let dt = self.x[k] - self.x[kept];
+            let next = self.x[k + 1] - self.x[kept];
+            let goes = k > 0
+                && dt > 0.0
+                && next > dt
+                && signals
+                    .iter()
+                    .zip(&mut slopes)
+                    .all(|(&(y, tolerance), slope)| {
+                        let rise = y[k] - y[kept];
+                        if !rise.is_finite() {
+                            return false;
+                        }
+                        slope.0 = slope.0.max((rise - tolerance) / dt);
+                        slope.1 = slope.1.min((rise + tolerance) / dt);
+                        let to_next = (y[k + 1] - y[kept]) / next;
+                        slope.0 <= to_next && to_next <= slope.1
+                    });
+            if goes {
+                // So does the start of the line it hangs from.
+                if let Some(Piece::Point(_, kind @ Kind::Raw)) = pieces.last_mut() {
+                    *kind = Kind::Kept;
+                }
+            } else {
+                pieces.push(Piece::Point(k, Kind::Kept));
+                kept = k;
+                slopes.fill((f64::NEG_INFINITY, f64::INFINITY));
+            }
+        }
+        self.rewrite(&pieces);
+    }
+
+    /// Merges blocks of points before point `end` whose kinds are `which`, the oldest
+    /// first, until at most `goal` points are left.
+    fn merge(&mut self, end: usize, goal: usize, which: impl Fn(Kind) -> bool) {
+        let n = self.x.len();
+        if n <= goal {
+            return;
+        }
+        let spared = self.spared();
+        let mut left = n;
+        let mut pieces: Vec<Piece> = Vec::with_capacity(n);
+        let mut i = 0;
+        while i < n {
+            let block = i..i + BLOCK;
+            if left > goal
+                && block.end <= end
+                && (block.end <= spared.start || block.start >= spared.end)
+                && self.kinds[block.clone()].iter().all(|&kind| which(kind))
+            {
+                pieces.push(Piece::Block(block.start, block.end));
+                left -= BLOCK - 2;
+                i = block.end;
+            } else {
+                // A merged block's two points stay together.
+                let points = if self.kinds[i] == Kind::First { 2 } else { 1 };
+                for k in i..(i + points).min(n) {
+                    pieces.push(Piece::Point(k, self.kinds[k]));
+                }
+                i += points;
+            }
+        }
+        if left == n {
+            return;
+        }
+        self.rewrite(&pieces);
+    }
+
+    /// Makes the table what `pieces` say. In place: a point never moves to a later one.
+    fn rewrite(&mut self, pieces: &[Piece]) {
+        let mut n = 0;
+        for piece in pieces {
+            match *piece {
+                Piece::Point(i, kind) => {
+                    self.x[n] = self.x[i];
+                    self.kinds[n] = kind;
+                    n += 1;
+                }
+                Piece::Block(i, j) => {
+                    (self.x[n], self.x[n + 1]) = (self.x[i], self.x[j - 1]);
+                    (self.kinds[n], self.kinds[n + 1]) = (Kind::First, Kind::Second);
+                    n += 2;
+                }
+            }
+        }
+        self.x.truncate(n);
+        self.kinds.truncate(n);
+        let rewrite = |columns: &mut [Column]| {
+            for column in columns {
+                let mut n = 0;
+                for piece in pieces {
+                    match *piece {
+                        Piece::Point(i, _) => {
+                            column.y[n] = column.y[i];
+                            n += 1;
+                        }
+                        Piece::Block(i, j) => {
+                            [column.y[n], column.y[n + 1]] = ends(&column.y[i..j]);
+                            n += 2;
+                        }
                     }
                 }
-                let (a, b) = if lowest <= highest {
-                    (block[lowest], block[highest])
-                } else {
-                    (block[highest], block[lowest])
-                };
-                y.extend([a, b]);
+                column.y.truncate(n);
+                column.rebuild();
             }
-            y.extend_from_slice(&column.y[half..]);
-            *column = Column::new(y);
+        };
+        if n * self.columns.len() < 1 << 20 {
+            rewrite(&mut self.columns);
+        } else {
+            // Many values, within one frame of the window: a few threads share them.
+            let each = self.columns.len().div_ceil(4);
+            std::thread::scope(|scope| {
+                for columns in self.columns.chunks_mut(each) {
+                    scope.spawn(|| rewrite(columns));
+                }
+            });
         }
-        self.x = x;
+    }
+
+    /// The points around the segment from point `k − 1` to point `k` whose values bound
+    /// what the signals did over it, when it is inside or between merged blocks: the
+    /// original points are gone, and the line between the two is not what was there.
+    fn hidden(&self, k: usize) -> Option<std::ops::Range<usize>> {
+        if k == 0 || k >= self.x.len() {
+            return None;
+        }
+        match (self.kinds[k - 1], self.kinds[k]) {
+            (Kind::First, _) => Some(k - 1..k + 1),
+            // From a block's last point, or to one's first: they are no longer where
+            // the block's extremes say.
+            (Kind::Second, Kind::First) => Some(k - 2..(k + 2).min(self.x.len())),
+            (Kind::Second, _) => Some(k - 2..k + 1),
+            (_, Kind::First) => Some(k - 1..(k + 2).min(self.x.len())),
+            _ => None,
+        }
+    }
+
+    /// The smallest and largest value signal `s` had around x = `t`, if its points
+    /// there were merged (see the type's documentation): where in between it was at `t`
+    /// is no longer known.
+    pub fn merged_range(&self, s: usize, t: f64) -> Option<[f64; 2]> {
+        let k = self.x.partition_point(|&v| v < t);
+        // At a point itself: the block it bounds.
+        let k = if self.kinds.get(k) == Some(&Kind::First) && self.x[k] == t {
+            k + 1
+        } else {
+            k
+        };
+        self.hidden(k)
+            .map(|points| fold(&self.columns[s].y[points]))
+    }
+
+    /// Whether any point with `a ≤ x ≤ b`, or the one on each side, was merged.
+    pub fn has_merged(&self, a: f64, b: f64) -> bool {
+        let inside = self.indices(a, b);
+        let end = (inside.end + 1).min(self.x.len());
+        self.kinds[inside.start.saturating_sub(1).min(end)..end]
+            .iter()
+            .any(|kind| kind.merged())
     }
 
     /// The value of signal `s`'s line where it enters x = `t` (the first of several
@@ -390,7 +643,8 @@ impl Table {
 
     /// What signal `s`'s line does over `a ≤ x ≤ b` (clipped to where the line is):
     /// the points inside the interval and the line's values at both of its ends.
-    /// `None` if the line has no point in common with the interval.
+    /// Where points were merged, the lowest and highest are those of the whole blocks
+    /// the interval touches. `None` if the line has no point in common with the interval.
     pub fn extremes(&self, s: usize, a: f64, b: f64) -> Option<Extremes> {
         let (lo, hi) = self.x_range()?;
         if a.is_nan() || b.is_nan() || a > b || b < lo || a > hi {
@@ -408,10 +662,17 @@ impl Table {
         let y = &self.columns[s].y;
         let first = self.entering(y, i, a);
         let last = self.leaving(y, j, b);
-        let [min, max] = combine(
+        let [mut min, mut max] = combine(
             self.columns[s].range(i, j.max(i)),
             combine([first, first], [last, last]),
         );
+        // The segments the ends of the interval cut, where they stand for more than a
+        // line.
+        for k in [i, j] {
+            if let Some(points) = self.hidden(k) {
+                [min, max] = combine([min, max], fold(&y[points]));
+            }
+        }
         Extremes {
             first,
             last,
@@ -504,6 +765,23 @@ fn gallop(x: &[f64], start: usize, before: impl Fn(f64) -> bool) -> usize {
     };
     // Holds at lo, not at hi (or hi = n).
     lo + 1 + x[lo + 1..hi].partition_point(|&v| before(v))
+}
+
+/// The smallest and largest of `block`, in the order they came.
+fn ends(block: &[f64]) -> [f64; 2] {
+    // From the first number: a NaN compares false with everything.
+    let first = block.iter().position(|v| !v.is_nan()).unwrap_or(0);
+    let mut lowest = first;
+    let mut highest = first;
+    for (i, &v) in block.iter().enumerate() {
+        if v < block[lowest] {
+            lowest = i;
+        }
+        if v > block[highest] {
+            highest = i;
+        }
+    }
+    [block[lowest.min(highest)], block[lowest.max(highest)]]
 }
 
 /// Where the edges of a row of columns fall among a table's points
@@ -615,15 +893,43 @@ mod tests {
         for (i, &v) in y.iter().enumerate() {
             table.push(i as f64, &[v]).unwrap();
         }
-        // 65 points > 64: the oldest 32 points (2 blocks) became 4.
-        assert_eq!(table.len(), 4 + 33);
+        // 65 points > 64: of the oldest 48, the flat ones go and the peaks stay whole.
+        // That leaves few enough: nothing is merged.
+        assert_eq!(
+            &table.x()[..14],
+            &[
+                0.0, 2.0, 3.0, 4.0, 9.0, 10.0, 11.0, 17.0, 18.0, 19.0, 27.0, 28.0, 29.0, 47.0
+            ]
+        );
+        assert_eq!(table.y(0)[2], 9.0);
+        assert_eq!(table.y(0)[5], -2.0);
+        assert_eq!(table.len(), 14 + 17);
+        assert!(!table.has_merged(0.0, 100.0));
+        // Merged on request: the extremes, in the order they came.
+        let mut table = Table::new(table.x()[..0].to_vec(), vec![Vec::new()]).unwrap();
+        for (i, &v) in y.iter().enumerate() {
+            table.push(i as f64, &[v]).unwrap();
+        }
+        table.merge(32, 0, |kind| !kind.merged());
         assert_eq!(&table.x()[..5], &[0.0, 15.0, 16.0, 31.0, 32.0]);
         assert_eq!(&table.y(0)[..5], &[9.0, -2.0, -7.0, 4.0, 0.0]);
+        // Any part of a block shows its whole height; the place between the two blocks,
+        // both's; the raw points after them, their own.
+        assert_eq!(table.merged_range(0, 0.0), Some([-2.0, 9.0]));
+        assert_eq!(table.merged_range(0, 7.0), Some([-2.0, 9.0]));
+        assert_eq!(table.merged_range(0, 15.5), Some([-7.0, 9.0]));
+        assert_eq!(table.merged_range(0, 20.0), Some([-7.0, 4.0]));
+        assert_eq!(table.merged_range(0, 33.0), None);
+        let e = table.extremes(0, 7.0, 8.0).unwrap();
+        assert_eq!((e.min, e.max), (-2.0, 9.0));
+        let e = table.extremes(0, 40.0, 41.0).unwrap();
+        assert_eq!((e.min, e.max), (0.0, 0.0));
+        assert!(table.has_merged(31.5, 60.0) && !table.has_merged(34.0, 60.0));
     }
 
     #[test]
     fn thinning_a_block_that_starts_with_nan_keeps_its_real_extremes() {
-        let mut table = Table::empty(1).with_budget(Some(4 * BLOCK));
+        let mut table = Table::empty(1);
         let mut y = vec![0.0; 4 * BLOCK + 1];
         y[0] = f64::NAN; // a diverging live run
         y[5] = -3.0;
@@ -631,6 +937,13 @@ mod tests {
         for (i, &v) in y.iter().enumerate() {
             table.push(i as f64, &[v]).unwrap();
         }
+        let mut whole = table.clone().with_budget(Some(4 * BLOCK));
+        table.merge(32, 0, |kind| !kind.merged());
         assert_eq!(&table.y(0)[..2], &[-3.0, 6.0]);
+        // Leaving points out never leaves out a NaN, nor draws over one.
+        assert!(whole.y(0)[0].is_nan());
+        whole.push(1e3, &[f64::NAN]).unwrap();
+        whole.leave_out(whole.len());
+        assert!(whole.y(0).last().unwrap().is_nan());
     }
 }

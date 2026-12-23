@@ -265,7 +265,10 @@ fn prusart0_freezes_usart0_which_resumes_where_it_stopped() {
     assert_eq!(frozen(&mut avr), [(200, "UCSR0A", "USART0")]);
     assert_eq!(
         events(&mut avr),
-        [(1787, "USART0 sent 0x41 'A'".to_string())]
+        [
+            (1787, "USART0 sends at 111111 baud, 8N1".to_string()),
+            (1787, "USART0 sent 0x41 'A'".to_string())
+        ]
     );
     let txd: Vec<u64> = of(&avr.take_changes(), Pin::d(1))
         .into_iter()

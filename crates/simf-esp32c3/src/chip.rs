@@ -173,11 +173,11 @@ const PMP_NA4: u8 = 2 << 3;
 /// An ESP32-C3 running a program. A copy is a snapshot: memory is shared until written.
 #[derive(Debug, Clone)]
 pub struct Esp32c3 {
-    hart: Hart,
-    soc: Soc,
-    now: Ticks,
+    pub(crate) hart: Hart,
+    pub(crate) soc: Soc,
+    pub(crate) now: Ticks,
     /// Ticks a CPU cycle.
-    cycle: Ticks,
+    pub(crate) cycle: Ticks,
     /// The ROM's CPU ticks a microsecond (`ets_update_cpu_frequency`), which
     /// `ets_delay_us` counts.
     pub(crate) rom_ticks_per_us: u32,
@@ -193,10 +193,14 @@ pub struct Esp32c3 {
     mode: Option<BootMode>,
     /// Held in reset by EN or VDD: the reset that restarts it when both are up (a chip
     /// reset, from power-on on).
-    held: Option<Reset>,
+    pub(crate) held: Option<Reset>,
     /// Where EN's and VDD's resets are not looked for yet: the tick after the last step's
     /// start (one that came during an instruction acts at its end).
-    checked: Ticks,
+    pub(crate) checked: Ticks,
+    /// Whether [`Mcu::run`] uses the fast path ([`crate::fast`]), and how many
+    /// instructions ran there.
+    pub(crate) fast: bool,
+    pub(crate) fast_instructions: u64,
 }
 
 impl Esp32c3 {
@@ -251,6 +255,7 @@ impl Esp32c3 {
             csrs: Csrs::default(),
             pc: hart.pc(),
             now: 0,
+            touched: false,
         };
         Ok(Esp32c3 {
             hart,
@@ -266,6 +271,8 @@ impl Esp32c3 {
             mode: None,
             held: Some(Reset::CHIP),
             checked: 0,
+            fast: true,
+            fast_instructions: 0,
         })
     }
 
@@ -497,7 +504,7 @@ impl Esp32c3 {
         let (step, cycles) = if map::ROM_IBUS.contains(pc) {
             rom::call(self, pc)?
         } else {
-            let step = self.hart.step(&mut self.soc)?;
+            let step = self.hart.step(&mut self.soc).map_err(|e| *e)?;
             // After the bootloader, an interrupt while mtvec holds its reset value
             // would go where the ROM's and the bootloader's vector is on a board: SimF
             // has neither, so the run stops (10c2's R1).
@@ -515,6 +522,13 @@ impl Esp32c3 {
         };
         self.now = self.now.saturating_add(cycles.saturating_mul(self.cycle));
         self.soc.csrs.count_step(&step, cycles);
+        self.instruction_ended();
+        Ok(step)
+    }
+
+    /// What follows an instruction (or several that touched nothing but the core and
+    /// memory until the last), which ended now.
+    pub(crate) fn instruction_ended(&mut self) {
         // The events inside the instruction, at their ticks; then what a store or a CSR
         // write changes, at the instruction's end.
         self.advance(self.now.saturating_sub(1));
@@ -528,7 +542,12 @@ impl Esp32c3 {
             self.advance(self.now);
             self.soc.peripherals.clock_applied(self.now);
         }
-        Ok(step)
+    }
+
+    /// Whether the chip runs its program: its reset is done, and not into a download
+    /// mode.
+    pub(crate) fn running(&self) -> bool {
+        self.held.is_none() && self.mode.is_some() && !self.downloading()
     }
 
     /// Pushes the bytes `port` sent since the last call.
@@ -586,7 +605,7 @@ impl Esp32c3 {
     }
 
     /// The ADC's sample the circuit must give before the chip runs on past it.
-    fn sample_due(&self) -> Option<Ticks> {
+    pub(crate) fn sample_due(&self) -> Option<Ticks> {
         self.soc.peripherals.sample_needed()
     }
 
@@ -808,6 +827,12 @@ impl Mcu for Esp32c3 {
                 return Ok(());
             }
             let changes = self.changes.len();
+            if self.fast && self.run_fast(until)? {
+                if self.changes.len() > changes {
+                    return Ok(());
+                }
+                continue;
+            }
             let step = self.step()?;
             if self.changes.len() > changes {
                 return Ok(());

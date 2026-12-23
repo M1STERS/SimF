@@ -9,7 +9,7 @@ use simf_core::elements::{
 use simf_core::waveform::SourceValue;
 use simf_core::{
     AcScale, AcSweep, AnalysisKind, Circuit, Complex64, Dataset, NodeId, SignalKind, SimError,
-    SimOptions, Simulator,
+    SimOptions, Simulator, SolverKind,
 };
 
 const GND: NodeId = NodeId::GROUND;
@@ -403,4 +403,51 @@ fn ac_needs_an_operating_point_and_a_valid_sweep() {
 
     let error = sim.ac(&decades(10, 0.0, 1e3)).unwrap_err();
     assert!(matches!(error, SimError::InvalidSweep(_)), "{error}");
+}
+
+/// A lossless resonator driven at its resonance: no finite voltage carries the current.
+/// The default solver hands such a matrix to the sparse one, and reports its error.
+#[test]
+fn a_resonator_without_losses_is_singular_with_every_solver() {
+    // Solved twice, for the count to add up.
+    let solve = |solver: SolverKind, f: f64| {
+        let mut circuit = Circuit::new();
+        let a = circuit.node("a");
+        let l = 1.0 / TAU;
+        circuit
+            .add_device(
+                CurrentSource::with_value("I1", GND, a, SourceValue::dc(0.0).with_ac(1.0, 0.0))
+                    .unwrap(),
+            )
+            .unwrap();
+        circuit
+            .add_device(Inductor::new("L1", a, GND, l).unwrap())
+            .unwrap();
+        circuit
+            .add_device(Capacitor::new("C1", a, GND, l).unwrap())
+            .unwrap();
+        let options = SimOptions {
+            solver,
+            ..SimOptions::default()
+        };
+        let mut sim = Simulator::with_options(circuit, options).unwrap();
+        sim.ac(&at(f)).ok();
+        let result = sim.ac(&at(f)).map(|ds| phasor(&ds, "V(a)", 0));
+        (result, sim.stats().ac_fallbacks)
+    };
+    let kinds = [SolverKind::Auto, SolverKind::Dense, SolverKind::Sparse];
+    let errors = kinds.map(|kind| {
+        let (result, fallbacks) = solve(kind, 1.0);
+        let expected = if kind == SolverKind::Auto { 2 } else { 0 };
+        assert_eq!(fallbacks, expected, "{kind:?}");
+        result.unwrap_err().to_string()
+    });
+    assert!(errors[0].contains("singular"), "{}", errors[0]);
+    assert_eq!(errors[0], errors[2]);
+    // At twice the frequency: 1/(j·2 + 1/(j·2)) = 1/(j·1.5).
+    for kind in kinds {
+        let (result, fallbacks) = solve(kind, 2.0);
+        assert_close(result.unwrap(), 1.0 / (1.5 * J));
+        assert_eq!(fallbacks, 0);
+    }
 }

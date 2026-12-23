@@ -51,7 +51,9 @@ Enter: the signal becomes a trace in the active pane.
 | Right click | autoscale, fit, logarithmic x or y, add or remove a pane |
 
 A pane's y axis follows what is visible (it refits as you zoom x) until you zoom or
-pan it yourself; **Autoscale y** and F make it follow again. One-letter keys act on
+pan it yourself; **Autoscale y** and F make it follow again. Changes of less
+than 0.1 millionth of the values in view, or a thousand-millionth of the largest value
+of the axis's traces, are drawn as a flat line, so that rounding does not fill the plot. One-letter keys act on
 the viewer while the pointer is over it, and on the schematic otherwise.
 
 ## Cursors
@@ -109,13 +111,23 @@ viewer never draws more than the pixels can show:
 
 ## Live runs
 
-For the live runs to come, a trace's points can be added as the simulation makes
-them, and the memory a trace may use is bounded (about two million points per run).
-Past that, the oldest half is **thinned**: every block of 16 points becomes two, its
-lowest and its highest value in the order they came, at the block's first and last
-time. Every point that was there still lies within the band the thinned line spans
-between the two points around its time, so the envelope is kept, but the oldest part
-is coarser, and of two peaks in one block only the larger is drawn on its own.
+In a live run, a trace's points are added as the simulation makes them, and the memory
+they may use is bounded (about two million points per run, fewer with many signals).
+Past that, old points are **thinned**, in two steps:
+
+- **Points the lines do not need are left out:** those that, for every signal of the run,
+  lie within 0.05 % of the signal's range of the line drawn without them. A square wave
+  keeps its edges, where they were.
+- **When that is not enough, old points are merged,** the oldest first: 16 become two,
+  the lowest and the highest value of each signal among them. The shape in between is
+  gone, so such a stretch is drawn as a filled band from the lowest to the highest
+  value, and the pointer and the cursors read `0 V to 4.66 V (old points merged)` there.
+  In the Uno example with the potentiometer and the LED (a 490 Hz PWM) the first merging
+  comes after about 20 s of the run.
+
+What the graph shows is spared: from the moment a stretch is on the screen it keeps the
+points it has, however long the run goes on. A view of more than a quarter of all the
+points the table may hold is not.
 
 ## Not yet
 

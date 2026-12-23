@@ -104,8 +104,10 @@ newest value. A pin's current can be plotted while live if the run records it (a
 pin, or one with a probe); another pin's (by Alt+click) is recorded from the next run
 on. When the run stops, the tags go blank until the next run.
 
-To keep memory bounded, the viewer thins old points as new ones come, keeping each
-trace's shape (its extremes over each stretch); so a live run's points are not saved:
+To keep memory bounded, the viewer thins old points as new ones come: first those the
+lines do not need, and in a long run it merges the oldest into a band from their lowest
+to their highest value; the stretch on the screen keeps the points it has (see
+[Waveforms](waveforms.md#live-runs)). So a live run's points are not saved:
 **File → Save results as…** saves only a batch run's results.
 
 ## The oscilloscope while live
@@ -222,10 +224,16 @@ says:
   idle line holds PD0 high through 1 kΩ. A bare `esp32c3` is typed into the same way,
   through 1 kΩ to GPIO20 at 115200 Bd.
 
-**Baud** sets the rate of the chip's line from the next Play on (9600 at first,
-`Serial.begin(9600)`'s; 115200 for an ESP32-C3, esp-println's); each chip has its own.
-It is offered only on the line typed into. Changed during a run, the pane says
-that the run still types at the old one. The bytes reach the chip exactly as a
+**Baud** is the monitor's own rate, as in the Arduino IDE's monitor: set it to the one the
+program gives its line (9600 at first, `Serial.begin(9600)`'s; 115200 for an ESP32-C3,
+esp-println's). The monitor reads the chip's TX as a serial port at that rate does, 8 data
+bits, no parity, 1 stop bit. **At another rate than the chip's, its text comes out as
+garbage**, as on a real board: a C3 that prints at 115200 baud does not read at 9600. A
+difference of a few per cent does no harm (an ATmega328P at 16 MHz makes 117647 baud of
+115200). Every line has its own baud, 300 to 2000000, but the USB Serial/JTAG, which has
+none and always reads right. Changed during a run, the new baud
+holds at once, for what the chip sends and for what is typed (after what is still being
+sent at the old one). The bytes reach the chip exactly as a
 `uart()` source with that text and that `delay` would: the tests type into an Uno and
 into a bare chip, each echoing what it receives, and compare the events with a batch
 run of that source.
@@ -271,14 +279,14 @@ and which panes are popped out, are for the session only.
 panes: **Port** chooses a chip that sent (its output; an ESP32-C3's by its line,
 `X1 UART0`, `X1 USB Serial/JTAG`; when several chips of one part sent, each by its path
 in it, `X1 a:chip`) or a `uart()` source of the netlist (typing only),
-with the ending and Send as above.
+with the ending and Send as above. It has no baud there: a chip's bytes show as they were
+sent.
 
 What the monitor does not do yet: typing into an ESP32-C3's USB Serial/JTAG or UART1,
 USART1 and other chips with several USARTs, SoftwareSerial on
-other pins, a warning when two chips' baud rates differ (the monitor reads each chip's
-USART, not the wire, so a mismatch does not show as garbage in the sender's pane: the
-receiving chip gets wrong bytes or frame errors, listed in the run's events), times in
-each pane, and logging to a file.
+other pins, a warning when two chips' baud rates differ (the receiving chip gets wrong
+bytes or frame errors, listed in the run's events), times in each pane, and logging to
+a file.
 
 ## Firmware
 

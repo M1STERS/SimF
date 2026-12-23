@@ -16,6 +16,7 @@ pub mod command;
 pub mod generator;
 pub mod glow;
 pub mod lamp;
+mod listener;
 pub mod live;
 pub mod meter;
 pub mod scope;
@@ -30,7 +31,7 @@ pub use meter::{Reading, Window, over};
 pub use serial::{
     BAUDS, ChipLine, DEFAULT_BAUD, Ending, HEX_ROW_BYTES, LAMP_SECONDS, Line, Listening,
     MonitorSettings, TERMINAL_BYTES, TEXT_ROW_BYTES, Terminal, USART0, UsbLine, UsbLines, View,
-    add_usb_lines, chip_lines, hex, is_line, lamp, line_bytes, shown, stamp, typed_line,
+    add_usb_lines, chip_lines, has_baud, hex, is_line, lamp, line_bytes, shown, stamp, typed_line,
     typed_settings,
 };
 pub use sheet::{LabelKind, OpLabel, glow_pins, named_items, nearest, op_labels};

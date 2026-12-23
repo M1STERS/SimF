@@ -11,7 +11,7 @@ use crate::error::Esp32c3Error;
 use crate::firmware::Flash;
 use crate::map;
 use crate::memory::Paged;
-use crate::peripherals::Peripherals;
+use crate::peripherals::{Peripherals, keeps_quiet};
 
 #[derive(Debug, Clone)]
 pub(crate) struct Soc {
@@ -26,9 +26,13 @@ pub(crate) struct Soc {
     pub(crate) pc: u32,
     /// When it started, for events.
     pub(crate) now: Ticks,
+    /// The program reached a peripheral beyond what the fast path keeps to itself (see
+    /// [`crate::fast`]).
+    pub(crate) touched: bool,
 }
 
-type Result<T> = std::result::Result<T, Fault<Esp32c3Error>>;
+/// (The error is boxed so that each access's result fits two registers.)
+type Result<T> = std::result::Result<T, Fault<Box<Esp32c3Error>>>;
 
 /// A load from flash-mapped memory: beyond the image nothing is mapped (an access fault).
 fn flash(flash: &Flash, offset: u32, width: Width) -> Result<u32> {
@@ -47,19 +51,19 @@ impl Soc {
         if width == Width::Word {
             return Ok(());
         }
-        Err(Fault::Stop(Esp32c3Error::InstructionBus {
+        Err(Fault::Stop(Box::new(Esp32c3Error::InstructionBus {
             pc: self.pc,
             address,
             bytes: width.bytes(),
             write,
-        }))
+        })))
     }
 
-    fn rom_data(&self, address: u32) -> Fault<Esp32c3Error> {
-        Fault::Stop(Esp32c3Error::RomData {
+    fn rom_data(&self, address: u32) -> Fault<Box<Esp32c3Error>> {
+        Fault::Stop(Box::new(Esp32c3Error::RomData {
             pc: self.pc,
             address,
-        })
+        }))
     }
 
     /// A byte of memory as the program would read it, without side effects: SRAM1 on
@@ -103,7 +107,7 @@ impl Soc {
 }
 
 impl Bus for Soc {
-    type Error = Esp32c3Error;
+    type Error = Box<Esp32c3Error>;
 
     fn has_csr(&self, csr: u16) -> bool {
         Csrs::has(csr)
@@ -144,6 +148,18 @@ impl Bus for Soc {
         Err(Fault::Access)
     }
 
+    fn code(&self, address: u32) -> Option<u32> {
+        if let Some(o) = map::IROM.offset(address) {
+            let o = o as usize;
+            let bytes = self.irom.bytes.get(o..o + 4)?;
+            return Some(u32::from_le_bytes(bytes.try_into().ok()?));
+        }
+        if let Some(o) = map::SRAM1_IBUS.offset(address) {
+            return self.sram.code(o);
+        }
+        self.rtc.code(map::RTC_FAST.offset(address)?)
+    }
+
     fn load(&mut self, address: u32, width: Width) -> Result<u32> {
         if let Some(o) = map::SRAM1_DBUS.offset(address) {
             return Ok(self.sram.load(o, width));
@@ -168,6 +184,7 @@ impl Bus for Soc {
             return Err(self.rom_data(address));
         }
         if map::PERIPHERALS.contains(address) {
+            self.touched |= !keeps_quiet(address, None);
             return Ok(self.peripherals.load(self.now, address, width));
         }
         Err(Fault::Access)
@@ -188,6 +205,7 @@ impl Bus for Soc {
             return Ok(());
         }
         if map::PERIPHERALS.contains(address) {
+            self.touched |= !keeps_quiet(address, Some(width));
             self.peripherals.store(self.now, address, width, value);
             return Ok(());
         }

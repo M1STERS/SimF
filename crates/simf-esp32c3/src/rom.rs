@@ -119,7 +119,7 @@ impl Memory<'_> {
         match self.soc.load(address, Width::Byte) {
             Ok(v) => Ok(v as u8),
             Err(Fault::Access) => Err(self.fault(address, false)),
-            Err(Fault::Stop(e)) => Err(e),
+            Err(Fault::Stop(e)) => Err(*e),
         }
     }
 
@@ -134,7 +134,7 @@ impl Memory<'_> {
         match self.soc.store(address, Width::Byte, u32::from(value)) {
             Ok(()) => Ok(()),
             Err(Fault::Access) => Err(self.fault(address, true)),
-            Err(Fault::Stop(e)) => Err(e),
+            Err(Fault::Stop(e)) => Err(*e),
         }
     }
 

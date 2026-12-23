@@ -52,6 +52,7 @@ mod device;
 pub mod elements;
 mod error;
 pub mod events;
+mod fixed_pivot;
 mod integration;
 mod matrix;
 mod options;

@@ -9,7 +9,8 @@
 //!   circuit whose outputs' levels the subsystem sets, as waveforms of [`Segment`]s.
 //!
 //! The time of the subsystem's next change, and the corners of the signals it reports,
-//! are breakpoints of a transient, so the steps end exactly there. At a DC solution the
+//! are breakpoints of a transient, so the steps end exactly there. It may also ask for a
+//! time point where nothing changes ([`Subsystem::next_look`]). At a DC solution the
 //! subsystem settles with what its watches read; if a driver changes, the circuit is
 //! solved again, until nothing changes. The points of a DC sweep after the first are
 //! reached from the one before ([`Settling`]), so a clock that the sweep raises is an
@@ -214,6 +215,14 @@ pub trait Subsystem: fmt::Debug + Send + Sync {
 
     /// The time of the next change it has scheduled, if any.
     fn next_event(&mut self) -> Option<f64>;
+
+    /// A time where it wants a time point although nothing changes there, such as the
+    /// instant a converter samples a voltage. A step then ends there, but the integration
+    /// goes on across it, where a [`next_event`](Self::next_event) restarts it. If something does change at that
+    /// time, the point is a change's. None by default.
+    fn next_look(&mut self) -> Option<f64> {
+        None
+    }
 
     /// The first corner after `time` of the signals it reports, such as the end of a
     /// ramp, so that a time point can be put there.

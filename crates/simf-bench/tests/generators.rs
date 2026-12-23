@@ -1,8 +1,8 @@
 //! Each generated circuit, at a small size, against a property it must have.
 
 use simf_bench::{
-    VDD, behavioral_chain, digital_chain, diode_ladder, inverter_chain, opamp_chain, rc_ladder,
-    resistor_grid, ring_oscillator,
+    VDD, behavioral_chain, digital_chain, diode_ladder, inverter_chain, monte_carlo_ac,
+    opamp_chain, rc_ladder, resistor_grid, ring_oscillator,
 };
 use simf_core::{Dataset, SolverKind};
 use simf_netlist::RunSettings;
@@ -190,6 +190,14 @@ fn the_ring_oscillator_oscillates() {
 }
 
 #[test]
+fn damping_ringing_costs_a_circuit_that_never_rests_next_to_nothing() {
+    // Its fast parts ring by the trapezoidal rule all the time. It took some 440 points
+    // before the solver damped ringing; damped steps kept at any price make it 650.
+    let points = run(&ring_oscillator(15, 2)).axis.unwrap().values.len();
+    assert!(points < 540, "{points} points");
+}
+
+#[test]
 fn the_digital_chain_repeats_the_clock_its_delay_later() {
     // The clock is high from 5.05 ns to 15.05 ns of every 20 ns period; each of the n
     // inverters adds 1 ns. Away from the edges, the last net is the clock's value n ns
@@ -241,6 +249,63 @@ fn the_opamp_chain_has_unity_gain_at_low_frequency() {
     let at_1hz = out.complex(0);
     assert!((at_1hz.norm() - 1.0).abs() < 1e-3, "{at_1hz}");
     assert!(at_1hz.arg().abs() < 1e-3, "{at_1hz}");
+}
+
+/// The frequency where `gain` falls through 1/√2, between two points of the sweep.
+fn cutoff(frequencies: &[f64], gain: &[f64]) -> f64 {
+    let limit = std::f64::consts::FRAC_1_SQRT_2;
+    let i = gain.iter().position(|&g| g < limit).expect("falls");
+    let part = (gain[i - 1] - limit) / (gain[i - 1] - gain[i]);
+    frequencies[i - 1] * (frequencies[i] / frequencies[i - 1]).powf(part)
+}
+
+#[test]
+fn every_monte_carlo_filter_cuts_off_where_its_own_parts_say() {
+    let parsed = simf_netlist::parse(&monte_carlo_ac(5)).unwrap();
+    let simulation = simf_netlist::simulate(&parsed).unwrap();
+    assert_eq!(simulation.runs.len(), 5);
+    let mut cutoffs = Vec::new();
+    for run in &simulation.runs {
+        let ac = &run.datasets[0];
+        let frequencies = &ac.axis.as_ref().unwrap().values;
+        assert_eq!(frequencies.len(), 501);
+        let at = |name: &str, i: usize| ac.signal(name).unwrap().complex(i);
+        // Each part's value, from its voltage and current at 1 kHz.
+        let i = 200;
+        let omega = std::f64::consts::TAU * frequencies[i];
+        let admittance = |part: &str, from: &str, to: &str| {
+            let v = at(from, i) - if to == "0" { 0.0.into() } else { at(to, i) };
+            at(&format!("I({part})"), i) / v
+        };
+        let stages = [1, 2].map(|k| {
+            let (input, a) = (format!("V(o{})", k - 1), format!("V(a{k})"));
+            let (p, o) = (format!("V(p{k})"), format!("V(o{k})"));
+            [
+                1.0 / admittance(&format!("R{k}1"), &input, &a).re,
+                1.0 / admittance(&format!("R{k}2"), &a, &p).re,
+                admittance(&format!("C{k}1"), &a, &o).im / omega,
+                admittance(&format!("C{k}2"), &p, "0").im / omega,
+            ]
+        });
+        let formula = |f: f64| -> f64 {
+            let w = std::f64::consts::TAU * f;
+            stages
+                .iter()
+                .map(|[r1, r2, c1, c2]| {
+                    1.0 / (1.0 - w * w * r1 * r2 * c1 * c2).hypot(w * c2 * (r1 + r2))
+                })
+                .product()
+        };
+        let expected: Vec<f64> = frequencies.iter().map(|&f| formula(f)).collect();
+        let gain: Vec<f64> = (0..501).map(|i| at("V(o2)", i).norm()).collect();
+        let (is, should) = (cutoff(frequencies, &gain), cutoff(frequencies, &expected));
+        // The op-amps' own bandwidth, about 1 MHz, moves it a little.
+        assert!((is / should - 1.0).abs() < 5e-3, "{is} Hz, not {should} Hz");
+        assert!((is / 1e3 - 1.0).abs() < 0.12, "{is} Hz");
+        cutoffs.push(is);
+    }
+    cutoffs.sort_by(f64::total_cmp);
+    assert!(cutoffs.windows(2).all(|w| w[0] < w[1]), "{cutoffs:?}");
 }
 
 #[test]

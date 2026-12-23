@@ -3,7 +3,8 @@
 //! The loop follows SPICE: an initial operating point (or the initial conditions with
 //! `uic`), then steps whose size is set by the devices' local truncation error, ending
 //! exactly on every breakpoint. The first step after t = 0 and after every breakpoint
-//! uses Backward Euler, which stops the trapezoidal rule from ringing after a corner.
+//! uses Backward Euler, which stops the trapezoidal rule from ringing after a corner; so
+//! does the step after a value was seen to ring all the same (see `Ringing`).
 
 use super::{Driven, MAX_SETTLING_ROUNDS, Point, Simulator, WatchCrossing, load_context, sample};
 use crate::waveform::FunctionSettings;
@@ -32,6 +33,19 @@ const FIRST_POINT_CUT: f64 = 10.0;
 const EVENT_TOLERANCE: f64 = 1e-9;
 /// At most this many retakes locate one crossing; then the rule fires where it is.
 const MAX_EVENT_RETAKES: usize = 10;
+/// A change from one point to the next smaller than this part of the value (or than
+/// [`RINGING_FLOOR`]) is rounding, not ringing.
+const RINGING_TOLERANCE: f64 = 1e-9;
+/// See [`RINGING_TOLERANCE`]: in volts or amperes.
+const RINGING_FLOOR: f64 = 1e-12;
+/// A change that rings takes back the one before it to within this part. The trapezoidal
+/// rule turns the error of a part that settles `k` times faster than the step round by
+/// `(k/2 - 1)/(k/2 + 1)`: one that is not so close to 1 dies out by itself.
+const RINGING_MATCH: f64 = 0.05;
+/// A value that turned round so at this many points in a row rings.
+const RINGING_TURNS: u8 = 2;
+/// See [`Ringing::wait_longer`].
+const RINGING_LONGEST_WAIT: u32 = 16;
 /// After a driver's level or conductance jumps, or a signal a subsystem reports does,
 /// the next step is at most this fraction of the finest event tolerance: a node that
 /// jumps with the driver, such as one on a resistor, has jumped at its end, so a watch
@@ -186,6 +200,9 @@ pub struct TransientRun {
     /// where the history of every device is constant).
     steps: [f64; 3],
     order: usize,
+    ringing: Ringing,
+    /// The next step is with Backward Euler only because a value rings.
+    damping: bool,
     /// The next step wanted.
     h: f64,
     first_step: bool,
@@ -197,11 +214,79 @@ pub struct TransientRun {
     /// After a jump, the step that was due after it, taken once the short step that
     /// shows the change has been accepted.
     after_change: Option<f64>,
+    /// The last point ended with a jump, which the next one solves for: a driver's output
+    /// or a rule's state changed at once.
+    jumped: bool,
     /// The points accepted and not yet taken.
     points: Dataset,
     /// The events logged and not yet taken.
     events: Vec<Event>,
     finished: bool,
+}
+
+/// Finds the trapezoidal rule's ringing. The rule keeps the size of an error in a part of
+/// the circuit much faster than the step (an LED's capacitance through its resistor,
+/// once the steps have grown after an edge) and turns its sign at every step, so a value
+/// that should be at rest jumps up and down for ever, each time by as much as before. The
+/// next step is then taken with Backward Euler, which takes such an error out at once.
+///
+/// That it turns round is not enough to tell: an oscillation small next to its bias, such
+/// as an oscillator's start, has a truncation error small enough for steps of half a
+/// period and more, and damping it would keep the oscillator from starting. But its
+/// changes from point to point differ in size, up to steps of some two periods. (With longer
+/// ones, which only an oscillation under about 1e-4 of its bias allows, it can be damped;
+/// a largest step below the period avoids that.)
+#[derive(Debug, Clone, Default)]
+struct Ringing {
+    /// Each unknown's last change, and at how many points in a row it turned round.
+    changes: Vec<(f64, u8)>,
+    /// How many points are left before it looks again, and how many it waited last,
+    /// after damped steps that were no use.
+    left: u32,
+    waited: u32,
+}
+
+impl Ringing {
+    /// Takes the point `x` reached from `before` by a step of order `order`, and says
+    /// whether a value rings. Only steps of the trapezoidal rule itself count.
+    fn after(&mut self, before: &[f64], x: &[f64], order: usize) -> bool {
+        if order < 2 {
+            self.changes.clear();
+            return false;
+        }
+        if self.left > 0 {
+            self.left -= 1;
+            return false;
+        }
+        self.changes.resize(x.len(), (0.0, 0));
+        let mut rings = false;
+        for ((change, turns), (&from, &to)) in self.changes.iter_mut().zip(before.iter().zip(x)) {
+            let now = to - from;
+            let counts = now.abs() > RINGING_TOLERANCE * to.abs() + RINGING_FLOOR;
+            *turns = if counts && (now + *change).abs() <= RINGING_MATCH * now.abs() {
+                *turns + 1
+            } else {
+                0
+            };
+            *change = now;
+            rings |= *turns >= RINGING_TURNS;
+        }
+        if rings {
+            self.changes.clear();
+        }
+        rings
+    }
+}
+
+impl Ringing {
+    /// The damped step was no use, as other parts of the circuit move: in one where they
+    /// always do, it is tried less and less often, but at least every
+    /// [`RINGING_LONGEST_WAIT`] points and a few.
+    fn wait_longer(&mut self) {
+        self.changes.clear();
+        self.waited = (2 * self.waited).clamp(1, RINGING_LONGEST_WAIT);
+        self.left = self.waited;
+    }
 }
 
 impl TransientRun {
@@ -379,6 +464,8 @@ impl Simulator {
         let gap = self.next_breakpoint(t, &run.spec, run.hmin) - t;
         run.h = run.h.min(AFTER_BREAKPOINT * run.steps[0].min(gap));
         run.order = 1;
+        run.damping = false;
+        run.jumped = true;
         Ok(())
     }
 
@@ -460,6 +547,8 @@ impl Simulator {
         let gap = self.next_breakpoint(t, &run.spec, run.hmin) - t;
         run.h = run.h.min(AFTER_BREAKPOINT * run.steps[0].min(gap));
         run.order = 1;
+        run.damping = false;
+        run.jumped = true;
         Ok(())
     }
 
@@ -625,12 +714,16 @@ impl Simulator {
             next,
             steps: [tmax; 3],
             order: 1,
+            ringing: Ringing::default(),
+            damping: false,
             h,
             first_step: true,
             event_target: None,
             retakes: 0,
             watched: Vec::new(),
             after_change: None,
+            // A source may jump at 0, and from power-on everything does.
+            jumped: true,
             points,
             events,
             finished: false,
@@ -663,7 +756,10 @@ impl Simulator {
             // A crossing being located is a corner the steps must end on, like a
             // breakpoint, until it is reached.
             let target = run.event_target.filter(|&e| e < breakpoint - hmin);
-            let corner = target.unwrap_or(breakpoint);
+            // A subsystem may want a point before that, where nothing changes.
+            let end = target.unwrap_or(breakpoint);
+            let look = self.next_look(t, hmin).filter(|&at| at < end - hmin);
+            let corner = look.unwrap_or(end);
             let mut step = wanted;
             let mut at_corner = false;
             if t + step >= corner - hmin {
@@ -673,7 +769,8 @@ impl Simulator {
                 // Split the rest evenly instead of leaving a sliver before the corner.
                 step = 0.5 * (corner - t);
             }
-            let at_breakpoint = at_corner && target.is_none();
+            let at_look = at_corner && look.is_some();
+            let at_breakpoint = at_corner && !at_look && target.is_none();
             let new_t = if at_corner { corner } else { t + step };
 
             let integration = Integration::new(
@@ -688,10 +785,14 @@ impl Simulator {
                 integration: Some(&integration),
                 ..Point::DC
             };
-            if !self.solve_time_point(&mut run.next, &run.x, &point)? {
+            // A source with no rise time has jumped at its corner (PWL) or jumps just
+            // after it (PULSE).
+            let jumped = run.jumped || at_breakpoint;
+            if !self.solve_time_point(&mut run.next, &run.x, &point, jumped)? {
                 self.stats.rejected_steps += 1;
                 run.h = step / NEWTON_CUT;
                 run.order = 1;
+                run.damping = false;
                 if run.h < hmin {
                     return Err(SimError::TimestepTooSmall {
                         time: t,
@@ -706,6 +807,18 @@ impl Simulator {
             } else {
                 self.truncation_step(&run.next, &point)
             };
+            // A damped step may not cost a shorter one: where the rest of the circuit
+            // moves, it is taken again with the trapezoidal rule.
+            if std::mem::take(&mut run.damping) {
+                if lte < step {
+                    self.stats.rejected_steps += 1;
+                    run.ringing.wait_longer();
+                    // The step wanted (`run.h`) stays, so this one is as long as before.
+                    run.order = method.max_order();
+                    continue;
+                }
+                run.ringing.waited = 0;
+            }
             if !run.first_step && lte < REJECT_BELOW * step {
                 self.stats.rejected_steps += 1;
                 run.h = lte;
@@ -804,9 +917,19 @@ impl Simulator {
                     .min(AFTER_BREAKPOINT * wanted.min(gap));
                 run.order = 1;
             } else {
-                run.h = (MAX_GROWTH * step).min(lte);
-                run.order = method.max_order();
+                // A step cut short by a look says nothing of how long the next may be.
+                let grown = MAX_GROWTH * step;
+                let due = if at_look { grown.max(wanted) } else { grown };
+                run.h = due.min(lte);
+                // One damped step takes the ringing out (see `Ringing`).
+                let rings = method == IntegrationMethod::Trapezoidal
+                    && run.ringing.after(&run.next, &run.x, integration.order());
+                run.damping = rings;
+                run.order = if rings { 1 } else { method.max_order() };
             }
+            // (The step after a jump's short one is the first long enough for a node with
+            // some capacitance to follow it.)
+            run.jumped = at_breakpoint || fired || driven == Driven::Jumped || resumed.is_some();
             if driven == Driven::Jumped && !spec.fixed_step {
                 // A node that follows the driver at once has jumped at the end of a
                 // short step, where a watch reading it then crosses (see
@@ -832,13 +955,22 @@ impl Simulator {
     /// each iteration, so Newton cannot converge (see [`Simulator::refine`]), and every
     /// cut of the step makes it worse, down to "time step too small". Circuits that
     /// converge without it never get here, so their results do not change.
+    ///
+    /// A point gets few iterations because a shorter step is a smaller change, which
+    /// needs fewer. Not after a jump (`jumped`): a node with no capacitance follows it at
+    /// once, however short the step, and an LED's junction voltage may rise by only a few
+    /// thermal voltages per iteration. Such a point gets as many as a DC solution.
     fn solve_time_point(
         &mut self,
         x: &mut [f64],
         start: &[f64],
         point: &Point<'_>,
+        jumped: bool,
     ) -> Result<bool, SimError> {
-        let iterations = self.options.tran_max_iterations;
+        let mut iterations = self.options.tran_max_iterations;
+        if jumped {
+            iterations = iterations.max(self.options.dc_max_iterations);
+        }
         let first = self.badly_scaled;
         for refined in [first, true] {
             x.copy_from_slice(start);
@@ -926,6 +1058,17 @@ impl Simulator {
             }
         }
         Ok(())
+    }
+
+    /// The first time more than `hmin` after `t` where a subsystem wants a time point
+    /// although nothing changes there.
+    fn next_look(&mut self, t: f64, hmin: f64) -> Option<f64> {
+        self.circuit
+            .subsystems_mut()
+            .iter_mut()
+            .filter_map(|subsystem| subsystem.next_look())
+            .filter(|&at| at > t + hmin)
+            .min_by(f64::total_cmp)
     }
 
     /// The first breakpoint more than `hmin` after `t`: a device corner, the next change
@@ -1062,5 +1205,68 @@ impl Simulator {
             axis.values.push(t);
         }
         self.record(x, point, dataset);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Ringing;
+
+    /// Whether a value at `points`, all reached with order 2, is seen to ring, and at
+    /// which point first.
+    fn rings_at(points: &[f64]) -> Option<usize> {
+        let mut ringing = Ringing::default();
+        (1..points.len()).find(|&k| ringing.after(&points[k - 1..k], &points[k..=k], 2))
+    }
+
+    #[test]
+    fn a_value_that_takes_its_change_back_twice_rings() {
+        assert_eq!(rings_at(&[5.0, 5.1, 5.0, 5.1, 5.0]), Some(3));
+        // A little less each time, as the rule makes it.
+        assert_eq!(rings_at(&[5.0, 5.1, 5.003, 5.098]), Some(3));
+        // One that dies out by itself, one that turns once, one that goes on.
+        assert_eq!(rings_at(&[0.0, 1.0, 0.2, 0.84, 0.33, 0.74]), None);
+        assert_eq!(rings_at(&[0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0]), None);
+        assert_eq!(rings_at(&[0.0, 1.0, 2.0, 3.0]), None);
+        // Rounding.
+        assert_eq!(rings_at(&[5.0, 5.0 + 1e-9, 5.0, 5.0 + 1e-9, 5.0]), None);
+        // A sine at steps of 0.31 to 0.45 of its period turns at most points.
+        for degrees in (112..=162).step_by(5) {
+            let wave: Vec<f64> = (0..200)
+                .map(|k| 5.0 + 1e-3 * f64::from(k * degrees).to_radians().sin())
+                .collect();
+            assert_eq!(rings_at(&wave), None, "{degrees}° a step");
+        }
+    }
+
+    #[test]
+    fn after_a_damped_step_of_no_use_it_waits_longer_each_time() {
+        // It rings at every point; each damped step is of no use.
+        let mut ringing = Ringing::default();
+        let mut found = Vec::new();
+        for k in 0..120 {
+            let (a, b) = if k % 2 == 0 { (0.0, 1.0) } else { (1.0, 0.0) };
+            if ringing.after(&[a], &[b], 2) {
+                found.push(k);
+                ringing.wait_longer();
+            }
+        }
+        // Three points to find it, after waits of 1, 2, 4, 8, 16 and 16.
+        assert_eq!(found, [2, 6, 11, 18, 29, 48, 67, 86, 105]);
+    }
+
+    #[test]
+    fn a_step_of_order_1_starts_the_count_again() {
+        let mut ringing = Ringing::default();
+        assert!(!ringing.after(&[0.0], &[1.0], 2));
+        assert!(!ringing.after(&[1.0], &[0.0], 2));
+        assert!(!ringing.after(&[0.0], &[1.0], 1));
+        assert!(!ringing.after(&[1.0], &[0.0], 2));
+        assert!(!ringing.after(&[0.0], &[1.0], 2));
+        // Any unknown counts.
+        let mut ringing = Ringing::default();
+        assert!(!ringing.after(&[3.0, 0.0], &[3.0, 1.0], 2));
+        assert!(!ringing.after(&[3.0, 1.0], &[3.0, 0.0], 2));
+        assert!(ringing.after(&[3.0, 0.0], &[3.0, 1.0], 2));
     }
 }

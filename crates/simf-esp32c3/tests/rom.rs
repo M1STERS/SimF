@@ -563,7 +563,13 @@ fn uart_tx_one_char_sends_the_byte_on_uart0() {
     assert_eq!(bytes, b"H", "the low byte");
     let mut events = Vec::new();
     simf_mcu::Mcu::take_events(&mut chip, &mut events);
-    assert_eq!(events, vec![(at, "UART0 sent 0x48 'H'".to_string())]);
+    assert_eq!(
+        events,
+        vec![
+            (at, "UART0 sends at 28818 baud, 8N1".to_string()),
+            (at, "UART0 sent 0x48 'H'".to_string())
+        ]
+    );
 }
 
 #[test]

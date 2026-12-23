@@ -10,6 +10,8 @@
 //! they request. They count the CPU clock's edges, as the timers count the I/O clock's:
 //! a change of CLKPR moves the ticks of the edges, not the edges.
 
+use simf_mcu::Framing;
+
 use crate::port::{Override, Pin, Ticks};
 use crate::spi::{self, Spi};
 use crate::twi::{self, Twi};
@@ -116,6 +118,9 @@ pub(crate) enum Fault {
 pub(crate) struct SerialReport {
     pub(crate) pins: Vec<(u64, Pin, Override)>,
     pub(crate) events: Vec<(u64, String)>,
+    /// How USART0 sent the bytes of `events`, if it did, asynchronously: with its rate in
+    /// bits a CPU clock cycle.
+    pub(crate) framing: Option<Framing>,
     pub(crate) warnings: Vec<SerialWarning>,
     /// What a pin did from outside that the datasheet does not allow (a clock too
     /// fast), with the datasheet's words: the step returns it as an error.

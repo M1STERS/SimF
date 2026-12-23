@@ -70,6 +70,8 @@ pub(crate) struct Triggers {
     count: usize,
     select: usize,
     units: [Unit; MAX],
+    /// The units that may fire on something are among the first so many.
+    armed: usize,
     tcontrol: u32,
 }
 
@@ -80,6 +82,7 @@ impl Triggers {
             count,
             select: 0,
             units: [Unit::default(); MAX],
+            armed: 0,
             tcontrol: 0,
         }
     }
@@ -107,6 +110,11 @@ impl Triggers {
     pub(crate) fn set_tdata1(&mut self, v: u32) {
         let mode = (v >> MATCH_SHIFT & 0xf).min(1);
         self.units[self.select].control = v & WRITABLE | mode << MATCH_SHIFT;
+        self.armed = self
+            .units
+            .iter()
+            .rposition(|u| u.control & (EXECUTE | STORE | LOAD) != 0)
+            .map_or(0, |last| last + 1);
     }
 
     pub(crate) fn tdata2(&self) -> u32 {
@@ -140,9 +148,22 @@ impl Triggers {
         }
     }
 
+    /// Whether some trigger could fire on an instruction's address in `mode`.
+    pub(crate) fn watch_execution(&self, mode: Mode) -> bool {
+        let enabled = match mode {
+            Mode::Machine if self.tcontrol & MTE == 0 => return false,
+            Mode::Machine => M,
+            Mode::User => U,
+        };
+        self.units[..self.armed]
+            .iter()
+            .any(|u| u.control & enabled != 0 && u.control & EXECUTE != 0)
+    }
+
     /// Whether an access of `kind` to `[address, address + len)` in `mode` fires a
     /// trigger; the triggers that fire get their hit bit. In machine mode a trigger needs
     /// m and tcontrol.mte, in user mode u.
+    #[inline]
     pub(crate) fn fire(&mut self, mode: Mode, kind: Kind, address: u32, len: u32) -> bool {
         let enabled = match mode {
             Mode::Machine if self.tcontrol & MTE == 0 => return false,
@@ -155,7 +176,7 @@ impl Triggers {
             Kind::Store => STORE,
         };
         let mut fired = false;
-        for unit in &mut self.units[..self.count] {
+        for unit in &mut self.units[..self.armed] {
             if unit.control & enabled != 0 && unit.control & bit != 0 && unit.matches(address, len)
             {
                 unit.control |= HIT;

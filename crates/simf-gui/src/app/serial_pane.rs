@@ -13,7 +13,7 @@ use simf_schematic::ItemId;
 use super::SimfApp;
 use crate::run::{
     BAUDS, ChipLine, DEFAULT_BAUD, Ending, Line, Listening, MonitorSettings, Terminal, USART0,
-    UsbLine, UsbLines, View, chip_lines, is_line, lamp, line_bytes, stamp, typed_line,
+    UsbLine, UsbLines, View, chip_lines, has_baud, is_line, lamp, line_bytes, stamp, typed_line,
 };
 use crate::theme;
 
@@ -139,9 +139,11 @@ impl SerialPane {
         &mut self,
         simulation: &simf_netlist::Simulation,
         names: Vec<(String, String)>,
+        bauds: Vec<(String, String, u32)>,
     ) {
         self.terminal.clear();
         self.terminal.name_parts(names);
+        self.terminal.listen(bauds);
         self.usb.clear();
         self.listening.clear();
         self.sources.clear();
@@ -149,6 +151,7 @@ impl SerialPane {
         match dataset {
             Some(d) if d.analysis == simf_core::AnalysisKind::Transient => {
                 self.terminal.feed(&d.events);
+                self.terminal.settle(f64::INFINITY);
                 self.ran = Ran::Batch;
             }
             _ => self.ran = Ran::NotInTime,
@@ -298,6 +301,24 @@ impl SimfApp {
             .collect()
     }
 
+    /// The baud each line of each pane's chips is read at: its own setting, or its
+    /// component's. Not a USB line's, which has none.
+    pub(super) fn serial_bauds(&self) -> Vec<(String, String, u32)> {
+        let mut bauds = Vec::new();
+        for m in self.serial_monitors() {
+            let Some(part) = self.document.schematic().part(m.id) else {
+                continue;
+            };
+            for line in m.lines.iter().filter(|l| has_baud(&l.tab)) {
+                let baud = MonitorSettings::of_line(&part.settings, &line.key, m.baud)
+                    .0
+                    .baud;
+                bauds.push((m.part.clone(), line.tab.clone(), baud));
+            }
+        }
+        bauds
+    }
+
     /// The line part `part`'s pane shows, of its chips' `lines`: the one chosen on its
     /// tabs; else the first that sent in the last run; else the one its `[serial]`
     /// types into (`channel`); else the first.
@@ -399,7 +420,8 @@ impl SimfApp {
         true
     }
 
-    /// Sets the baud of the line part `part`'s pane shows, from the next live run on.
+    /// Sets the baud of the line part `part`'s pane shows: what the chip sends is read at
+    /// it, and what is typed sent at it, from now on.
     pub fn set_serial_baud(&mut self, part: &str, baud: u32) -> bool {
         let Some(monitor) = self.serial_monitor(part) else {
             return false;
@@ -621,14 +643,16 @@ impl SimfApp {
                 .ok_or_else(|| format!("`{}` only sends: nothing types into it", port.label))?;
             return live
                 .job
-                .type_bytes(source, &line_bytes(text, self.serial.ending));
+                .type_bytes(source, &line_bytes(text, self.serial.ending), None);
         }
         let monitor = self
             .serial_monitor(port)
             .ok_or_else(|| format!("`{port}` has no Serial monitor"))?;
         let source = self.serial_typing(&monitor.part)?;
         let bytes = line_bytes(text, monitor.settings.ending);
-        live.job.type_bytes(&source, &bytes)?;
+        // At the monitor's baud as it is now, as a serial port would.
+        live.job
+            .type_bytes(&source, &bytes, Some(monitor.settings.baud))?;
         let now = live.job.status().time;
         self.serial
             .terminal
@@ -759,24 +783,6 @@ impl SimfApp {
     fn pane_ui(&mut self, ui: &mut egui::Ui, m: &Monitor, popped: bool) {
         let mut set = m.settings;
         let (rx, tx) = self.serial_lamps(&m.part);
-        // The baud of the line the live run has, when it is not the one set.
-        let running_baud = self
-            .live
-            .as_ref()
-            .and_then(|_| {
-                self.serial
-                    .usb
-                    .iter()
-                    .find(|u| u.part.eq_ignore_ascii_case(&m.part))
-            })
-            .filter(|u| u.line.eq_ignore_ascii_case(&m.line.tab))
-            .map(|u| u.baud)
-            .filter(|&b| b != m.settings.baud);
-        // A line SimF types into has a baud; one that only listens shows bytes as they come.
-        let types = m.lines.len() == 1
-            || m.channel
-                .as_deref()
-                .is_some_and(|c| c.eq_ignore_ascii_case(&m.line.tab));
         let mut clear = false;
         let mut pop = None;
         let mut tab = None;
@@ -788,7 +794,7 @@ impl SimfApp {
                     egui::Label::new(RichText::new(format!("{} · {}", m.part, m.title)).strong())
                         .truncate(),
                 );
-                if types {
+                if has_baud(&m.line.tab) {
                     let label = ui.label(RichText::new("Baud").small().color(theme::WEAK));
                     egui::ComboBox::from_id_salt(("serial baud", m.id, popped))
                         .width(80.0)
@@ -800,11 +806,10 @@ impl SimfApp {
                         })
                         .response
                         .labelled_by(label.id)
-                        .on_hover_text(if self.live.is_some() {
-                            "The baud of the line typed in: from the next Play on"
-                        } else {
-                            "The baud of the line typed in"
-                        });
+                        .on_hover_text(
+                            "The monitor's baud: set it to the chip's own (its \
+                             Serial.begin), or its text comes out wrong",
+                        );
                 }
                 lamp_ui(ui, "RX", rx, "A byte came in to the chip's RX");
                 lamp_ui(ui, "TX", tx, "The chip sent a byte from its TX");
@@ -813,7 +818,7 @@ impl SimfApp {
             if m.lines.len() > 1 {
                 ui.horizontal(|ui| {
                     for l in &m.lines {
-                        let sent = !self.serial.terminal.bytes(&m.part, &l.tab).is_empty();
+                        let sent = self.serial.terminal.last_sent(&m.part, &l.tab).is_some();
                         let text = if sent {
                             RichText::new(&l.tab).strong()
                         } else {
@@ -832,15 +837,6 @@ impl SimfApp {
                         }
                     }
                 });
-            }
-            if let Some(baud) = running_baud {
-                ui.label(
-                    RichText::new(format!(
-                        "This run types at {baud} Bd: the new baud is used from the next Play"
-                    ))
-                    .small()
-                    .color(theme::WARN),
-                );
             }
             ui.horizontal(|ui| {
                 for view in View::ALL {

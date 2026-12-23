@@ -1,8 +1,12 @@
 //! The core: registers, data space, execution and interrupts (DS40002061B §7; the AVR
 //! Instruction Set Manual DS40002198C, AVRe+ with the AVRe timing).
 
+mod fast;
+
 use std::fmt;
 use std::sync::Arc;
+
+use simf_mcu::Framing;
 
 use crate::analog::{self, Adc, AdcReport, Comparator, Source as AdcSource, Volts};
 use crate::clock::Clock;
@@ -14,6 +18,7 @@ use crate::registers::{self, Warning};
 use crate::serial::{self, Fault, Inputs as SerialInputs, Serial, SerialReport, SerialWarning};
 use crate::timer::{self, Edges, Inputs, Output, Problem, Report, Timer, Which};
 use crate::tosc::{ExternalClock, TimerOscillator};
+use crate::usart::usart_sent;
 use crate::watchdog::{self, WDTCSR, Watchdog};
 use crate::{AvrError, ClockSource, FLASH_BYTES, Program};
 
@@ -460,6 +465,8 @@ pub struct Avr {
     /// What the peripherals did for the simulation's events, not taken yet: (tick,
     /// words), in the order they were found.
     events: Vec<(Ticks, String)>,
+    /// How USART0 sends its frames, as the last event that said so.
+    framing: Option<Framing>,
     /// The tick of the timers' next event (`Ticks::MAX` if none).
     timers_due: Ticks,
     /// Timer2's asynchronous side.
@@ -669,6 +676,7 @@ impl Avr {
             serial_inputs: [0; 3],
             serial_read: 0,
             events: Vec::new(),
+            framing: None,
             timers_due: Ticks::MAX,
             asynch: Async::default(),
             fault: None,
@@ -1836,7 +1844,11 @@ impl Avr {
 
     /// An ADC register as an instruction starting now reads it.
     fn read_adc(&mut self, address: u16) -> u8 {
-        self.catch_up_analog(self.now);
+        // (A program waits for a conversion by reading ADCSRA over and over: between
+        // events there is nothing to bring up to date.)
+        if self.now >= self.analog_due || self.adc.listens_to().is_some() {
+            self.catch_up_analog(self.now);
+        }
         let mut report = AdcReport::default();
         let value = self.adc.read(address, &mut report);
         self.take_adc_report(report);
@@ -2070,6 +2082,17 @@ impl Avr {
             }
         }
         self.show_serial_pins(report.pins);
+        if let Some(mut framing) = report.framing {
+            framing.baud *= self.clock_hz / f64::from(self.clock_division());
+            if self.framing != Some(framing) {
+                // Before the first byte sent so (the frames of one report are alike: a
+                // store brings the USART up to date before it changes them).
+                self.framing = Some(framing);
+                let first = report.events.iter().find(|(_, w)| usart_sent(w).is_some());
+                let at = first.map_or(self.now, |&(edge, _)| self.clock.edge(edge));
+                self.events.push((at, framing.event("USART0")));
+            }
+        }
         for (edge, words) in report.events {
             self.events.push((self.clock.edge(edge), words));
         }
@@ -3346,13 +3369,7 @@ impl Avr {
                 }
             }
         }
-        // "This flag is always cleared when INTn is configured as a level interrupt."
-        let eicra = self.data[EICRA as usize];
-        for n in 0..2 {
-            if eicra >> (2 * n) & 0b11 == 0 {
-                self.data[EIFR as usize] &= !(1 << n);
-            }
-        }
+        self.clear_level_flags();
     }
 
     /// The pins' changes up to `until` into the interrupt logic: through the synchronizer,

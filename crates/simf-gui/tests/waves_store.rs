@@ -1,8 +1,8 @@
 //! The decimation the viewer draws from: every pixel column's values must equal a
-//! brute-force scan of the raw points, and thinning must keep every point inside the
-//! band between the two kept points around it.
+//! brute-force scan of the raw points, and thinning must keep the shape of the line
+//! where it can and every point inside the band drawn where it cannot.
 
-use simf_gui::waves::{Extremes, Table};
+use simf_gui::waves::{Extremes, THIN_TOLERANCE, Table};
 
 /// A small seeded generator (SplitMix64), so the tests need no extra crate and fail the
 /// same way every time.
@@ -189,28 +189,24 @@ fn thinning_bounds_memory_and_keeps_every_point_inside_the_band() {
     }
     assert!(most <= budget, "held {most} points, budget {budget}");
     let x = table.x();
-    // Every original point lies within the band the kept line spans between the two
-    // kept points around its time: a thinned block keeps its lowest and highest value
-    // at its ends, so a column covering the block shows every point it had.
+    // Every original point lies within what a column as narrow as the point draws, or
+    // the tolerance beside it: a merged block shows its lowest and highest value over
+    // its whole width.
     for (s, sign) in [(0, 1.0), (1, -1.0)] {
         let y = table.y(s);
-        let inside = |k: usize, t: f64, v: f64| {
-            k + 1 < x.len()
-                && x[k] <= t
-                && t <= x[k + 1]
-                && y[k].min(y[k + 1]) <= v
-                && v <= y[k].max(y[k + 1])
-        };
+        let values = || original.iter().map(|p| p.1);
+        let range =
+            values().fold(f64::NEG_INFINITY, f64::max) - values().fold(f64::INFINITY, f64::min);
+        let tolerance = THIN_TOLERANCE * range * 1.001;
         for &(t, v) in &original {
             let v = v * sign;
-            let k = x.partition_point(|&xv| xv <= t) - 1;
-            let kept = x[k] == t && y[k] == v;
+            let e = table.extremes(s, t, t).unwrap();
             assert!(
-                kept || inside(k, t, v) || (k > 0 && inside(k - 1, t, v)),
-                "point ({t}, {v}) of signal {s} is outside the kept line's band"
+                e.min - tolerance <= v && v <= e.max + tolerance,
+                "point ({t}, {v}) of signal {s} is outside the band {e:?}"
             );
         }
-        // So the highest and lowest points of all survive exactly.
+        // The highest and lowest points of all survive.
         let highest = original
             .iter()
             .map(|p| p.1 * sign)
@@ -219,8 +215,10 @@ fn thinning_bounds_memory_and_keeps_every_point_inside_the_band() {
             .iter()
             .map(|p| p.1 * sign)
             .fold(f64::INFINITY, f64::min);
-        assert_eq!(y.iter().copied().fold(f64::NEG_INFINITY, f64::max), highest);
-        assert_eq!(y.iter().copied().fold(f64::INFINITY, f64::min), lowest);
+        let kept_highest = y.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let kept_lowest = y.iter().copied().fold(f64::INFINITY, f64::min);
+        assert!((kept_highest - highest).abs() <= tolerance);
+        assert!((kept_lowest - lowest).abs() <= tolerance);
     }
     // The newest points were never thinned: exactly the last ones pushed.
     let n = x.len();
@@ -229,13 +227,167 @@ fn thinning_bounds_memory_and_keeps_every_point_inside_the_band() {
         let (t, v) = original[total - newest + k];
         assert_eq!((x[n - newest + k], table.y(0)[n - newest + k]), (t, v));
     }
-    // The pyramid follows thinning: columns still match a scan of what is kept.
+    // The pyramid follows thinning: columns still hold a scan of what is kept, and
+    // equal it where nothing was merged.
+    let mut plain = 0;
     let (lo, hi) = table.x_range().unwrap();
     for c in 0..500 {
         let ca = lo + (hi - lo) * c as f64 / 500.0;
         let cb = lo + (hi - lo) * (c + 1) as f64 / 500.0;
-        assert_eq!(table.extremes(0, ca, cb), brute(x, table.y(0), ca, cb));
+        let (have, scan) = (
+            table.extremes(0, ca, cb).unwrap(),
+            brute(x, table.y(0), ca, cb).unwrap(),
+        );
+        assert!(have.min <= scan.min && scan.max <= have.max);
+        if !table.has_merged(ca, cb) {
+            assert_eq!(have, scan);
+            plain += 1;
+        }
     }
+    let (a, b) = (x[n - newest], x[n - 1]);
+    assert_eq!(table.extremes(0, a, b), brute(x, table.y(0), a, b));
+    assert!(plain < 500);
+}
+
+/// A chip's PWM at 490 Hz as a run gives it: a point every 112 µs, and after each edge
+/// (4 ns wide) points at doubling distances.
+fn pwm(periods: std::ops::Range<usize>) -> Vec<(f64, f64)> {
+    let mut points = Vec::new();
+    for half in periods.start * 2..periods.end * 2 {
+        let (t0, high) = (half as f64 * 1.02e-3, half % 2 == 0);
+        let v = if high { 4.66 } else { 0.0 };
+        let mut dt = 4e-9;
+        points.push((t0, 4.66 - v));
+        while dt < 1.02e-3 {
+            points.push((t0 + dt, v));
+            dt += dt.min(112e-6);
+        }
+        points.push((t0 + 1.02e-3 - 1e-9, v));
+    }
+    points
+}
+
+#[test]
+fn a_square_wave_stays_square_long_after_the_table_first_fills() {
+    // As the Arduino pot example's V(d9): a stretch shown at 2 s turned into triangles
+    // once the table had been thinned twice.
+    let budget = 1 << 14;
+    let mut table = Table::empty(2).with_budget(Some(budget));
+    let points = pwm(0..1200);
+    assert!(points.len() > 3 * budget, "{}", points.len());
+    for &(t, v) in &points {
+        table.push(t, &[v, 5.0]).unwrap();
+    }
+    assert!(table.len() <= budget);
+    let mut worst: f64 = 0.0;
+    for &(t, v) in &points {
+        worst = worst.max((table.value_leaving(0, t).unwrap() - v).abs());
+    }
+    assert!(worst <= 4.66 * THIN_TOLERANCE, "{worst} V off");
+}
+
+#[test]
+fn a_slow_curve_stays_within_the_tolerance_of_every_point_left_out() {
+    // Between two points a sine of 5000 points a period is a straight line: the error
+    // of leaving out one after the other must not add up.
+    let budget = 1 << 12;
+    let mut table = Table::empty(1).with_budget(Some(budget));
+    let wave = |k: usize| (k as f64 * std::f64::consts::TAU / 5000.0).sin();
+    for k in 0..50_000 {
+        table.push(k as f64, &[wave(k)]).unwrap();
+    }
+    assert!(table.len() <= budget && !table.has_merged(0.0, 5e4));
+    for k in 0..50_000 {
+        let off = (table.value_entering(0, k as f64).unwrap() - wave(k)).abs();
+        assert!(off <= 2.0 * THIN_TOLERANCE * 1.001, "{off} at {k}");
+    }
+}
+
+#[test]
+fn a_view_that_moves_back_leaves_no_larger_error_behind() {
+    // The points at the ends of the spared stretch have lines hanging from them.
+    let budget = 1 << 12;
+    let mut table = Table::empty(1).with_budget(Some(budget));
+    let wave = |k: usize| (k as f64 * std::f64::consts::TAU / 5000.0).sin();
+    let (mut last, mut at) = (0, 1200.0);
+    for k in 0..30_000 {
+        table.protect(Some((at, at + 100.0)));
+        table.push(k as f64, &[wave(k)]).unwrap();
+        if table.len() < last {
+            at -= 12.0;
+        }
+        last = table.len();
+    }
+    assert!(!table.has_merged(0.0, 3e4));
+    for k in 0..30_000 {
+        let off = (table.value_entering(0, k as f64).unwrap() - wave(k)).abs();
+        assert!(off <= 2.0 * THIN_TOLERANCE * 1.001, "{off} at {k}");
+    }
+}
+
+#[test]
+fn small_ripple_on_a_large_value_keeps_its_shape() {
+    let budget = 1 << 12;
+    let mut table = Table::empty(1).with_budget(Some(budget));
+    let wave = |k: usize| 5.0 + 4e-6 * (k as f64 * std::f64::consts::TAU / 5000.0).sin();
+    for k in 0..30_000 {
+        table.push(k as f64, &[wave(k)]).unwrap();
+    }
+    assert!(!table.has_merged(0.0, 3e4));
+    for k in 0..30_000 {
+        let off = (table.value_entering(0, k as f64).unwrap() - wave(k)).abs();
+        assert!(off <= 8e-6 * THIN_TOLERANCE * 1.3, "{off} at {k}");
+    }
+}
+
+#[test]
+fn values_that_are_not_numbers_are_never_left_out() {
+    let budget = 256;
+    let mut table = Table::empty(1).with_budget(Some(budget));
+    for k in 0..=budget {
+        let v = match k {
+            50 => f64::NAN,
+            90 => f64::INFINITY,
+            _ => 1.0,
+        };
+        table.push(k as f64, &[v]).unwrap();
+    }
+    assert!(table.len() < budget && !table.has_merged(0.0, 1e3));
+    let at = |t: f64| {
+        table
+            .x()
+            .iter()
+            .position(|&x| x == t)
+            .map(|k| table.y(0)[k])
+    };
+    assert!(at(50.0).unwrap().is_nan());
+    assert_eq!(at(90.0), Some(f64::INFINITY));
+}
+
+#[test]
+fn the_protected_stretch_keeps_every_point() {
+    let budget = 1 << 12;
+    let mut table = Table::empty(1).with_budget(Some(budget));
+    let mut r = Random(5);
+    let points: Vec<(f64, f64)> = (0..100_000).map(|k| (k as f64, r.unit())).collect();
+    // Noise: everything that is not protected has to be merged.
+    table.protect(Some((1000.0, 1500.0)));
+    for &(t, v) in &points {
+        table.push(t, &[v]).unwrap();
+        assert!(table.len() <= budget);
+    }
+    let inside = table.indices(1000.0, 1500.0);
+    let kept: Vec<(f64, f64)> = inside.map(|k| (table.x()[k], table.y(0)[k])).collect();
+    assert_eq!(kept, points[1000..=1500]);
+    assert!(!table.has_merged(1000.0, 1500.0));
+    assert!(table.has_merged(0.0, 900.0) && table.has_merged(1600.0, 2000.0));
+    // More than a quarter of the budget cannot be spared.
+    table.protect(Some((0.0, 1e9)));
+    for k in 100_000..120_000 {
+        table.push(k as f64, &[r.unit()]).unwrap();
+        assert!(table.len() <= budget);
+    }
+    assert!(table.has_merged(1000.0, 1500.0));
 }
 
 #[test]

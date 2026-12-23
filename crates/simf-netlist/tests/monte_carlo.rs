@@ -108,6 +108,24 @@ fn the_runs_do_not_depend_on_the_number_of_threads() {
 }
 
 #[test]
+fn the_runs_of_an_ac_analysis_do_not_depend_on_the_number_of_threads() {
+    // Each run chooses its own pivots, whichever run its thread did before.
+    let source = "mc\nV1 a 0 AC 1\nR1 a b {mc(1k,0.5)}\nL1 b c {mc(1m,0.5)}\nC1 c 0 {mc(1u,0.5)}\nR2 c 0 {mc(1k,0.5)}\nE1 d 0 c 0 {mc(100,0.5)}\nR3 d c 1Meg\n.step param run 1 50 1\n.ac dec 5 1 100Meg\n";
+    let netlist = parse(source).unwrap();
+    let with = |jobs| {
+        let settings = RunSettings {
+            jobs: Some(jobs),
+            ..RunSettings::default()
+        };
+        simf_netlist::simulate_with(&netlist, &settings).unwrap()
+    };
+    let one = with(1);
+    assert_eq!(one.runs.len(), 50);
+    assert_ne!(one.runs[0].datasets, one.runs[1].datasets);
+    assert_eq!(with(16).runs, one.runs);
+}
+
+#[test]
 fn stepping_only_a_source_still_draws_new_values_in_each_run() {
     let simulation = simulate("mc\nV1 a 0 1\nR1 a 0 {mc(1k,0.1)}\n.step V1 list 1 2 3 4\n.op\n");
     let r: Vec<f64> = op(&simulation, "V(a)")

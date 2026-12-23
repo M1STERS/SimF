@@ -19,7 +19,7 @@ microcontrollers depend on it.
 | 10 | ESP32-C3 (RISC-V) emulator | esp-hal examples run | **Done** (an RV32IMC core with the C3's CSRs, interrupts and PMP; the chip booting an ELF as the ROM and ESP-IDF's bootloader leave it, with SYSTIMER, the timer groups, the watchdogs, the interrupt matrix, its pins in the circuit, UART0/1, the USB Serial/JTAG, the LED PWM, ADC1, I2C0, SPI2 and light sleep; esp-hal programs built from a Cargo project; the DevKit board in the window with its Serial monitor tabs and lamps. The exit check: 8 of esp-hal 1.2.3's own examples, built from its tag with the published crates, work in circuits; and the start page's example plays in the window, its LED, IO4, UART0, BOOT and RST as they should be) |
 | 11 | Optional GPU compute for batched simulations | Measured speedup with automatic CPU fallback | **Dropped** (2026-12-22, after a measurement: see [GPU compute, measured and dropped](performance.md#gpu-compute-measured-and-dropped-phase-11). The GPU solved a Monte Carlo `.ac`'s complex systems 2.0 times faster than the CPU, but a GPU's start-up of about 0.3 s ate the gain at 1000 runs, and the same fixed-pivot method on the CPU was faster than the GPU at every size. That CPU method moves to the phases after the MVP) |
 | 12 | Fixes: the wrong behavior and bugs the earlier phases found and left (see [Phase 12](#phase-12-fixes)) | Each known problem has a test that failed before its fix | **Done** |
-| 13 | Speed: AC sweeps with fixed pivots, microcontrollers at real time in live runs | Measured against Phase 10's numbers | |
+| 13 | Speed: AC sweeps with fixed pivots, microcontrollers at real time in live runs | Measured against Phase 10's numbers | **Done** (on a laptop on its adaptor: an Uno that reads a pot and dims an LED plays live at 1.00 of real time, from 0.44–0.46, and an ESP32-C3 blinky with esp-hal's busy `Delay` at 1.00, from 0.08; `simf run` does 10 s of a blink sketch in 1.5 s; a 1000-run Monte Carlo `.ac` factors and solves 3.4 times faster; lockstep takes one time point an instruction; see [Performance](performance.md#microcontrollers-at-real-time-phase-13)) |
 | 14 | A code editor in the window, with libraries | A sketch and a Cargo project written, given a library and run without leaving SimF | |
 | 15 | The ESP32-C3 completed: RMT, typing into every Serial port, GDMA, an I2C slave, ADC2 | The DevKit's RGB LED lights; the three esp-hal examples that cannot run today pass | |
 | 16 | Wi-Fi and Bluetooth, with a web view of the chip's page (starts with a measurement, as Phase 11 did) | A simulated chip serves a web page that the user works while the circuit runs | |
@@ -48,8 +48,7 @@ did not hold up the path to the MVP:
   saving to the recent list has a test.
 - **Two things Phase 10d1 left in the ESP32-C3.** Done (12c): the edge a store to the IO
   MUX makes by turning a pad's input or filter on or off is at the store's end, where
-  every other pad change is. Left to Phase 13: the speed of a microcontroller run in
-  lockstep.
+  every other pad change is. The speed of a microcontroller run in lockstep: Phase 13.
 - **What Phase 10d2 left in the ESP32-C3.** Done (12c): a supply outside the datasheet's
   3.0 to 3.6 V is warned of once; the brown-out detector's interrupt is raised; a reset
   by EN, VDD or a watchdog during the ROM's `ets_delay_us` ends the delay there.
@@ -64,9 +63,8 @@ did not hold up the path to the MVP:
   into the USB Serial/JTAG or UART1 (they only listen). The RMT is not modeled, so
   esp-hal's driver for the DevKit's RGB LED sends nothing and its lamp stays dark; the
   lamp's SK68XX timings are the SK6812MINI's, the board's SK68XXMINI-HS datasheet not
-  found. A program that waits with esp-hal's busy `Delay` runs at 0.08 of real time
-  (the loop is executed instruction by instruction; one waiting on embassy's timers
-  runs at real time): Phase 13. Done (12d): Folder… picks a Cargo project's folder; the
+  found. A program that waits with esp-hal's busy `Delay` ran at 0.08 of real time:
+  Phase 13. Done (12d): Folder… picks a Cargo project's folder; the
   "first build downloads its crates" is told from the folder cargo really builds into;
   and rebuild on save watches the workspace's manifest and lock, and the config and
   toolchain files of the folders above.
@@ -80,19 +78,29 @@ did not hold up the path to the MVP:
 
 ### Phase 13: speed
 
-- **Faster `.ac` sweeps with fixed pivots on the CPU.** The Phase 11 measurement found
-  that factoring every frequency of an AC sweep with one pivot order, chosen once and
-  checked for each system (as KLU's refactorization does), is 3.4 to 4.7 times faster
-  than today's solver on a Monte Carlo `.ac`. A system whose pivots fail the check is
-  solved as today.
-- **Microcontrollers at real time in live runs.** A program that waits with esp-hal's
-  busy `Delay` runs at 0.08 of real time, and an Arduino sketch at about a third (see
-  [Performance](performance.md#the-microcontroller-phase-7h)). A loop that only polls a
-  timer can be recognized and jumped to its end.
-- **Lockstep microcontroller runs** (`Speculation::Off`): a solver time point at each
-  instruction of a program that never waits, about 1300 times slower than real time
-  for the C3 (66 s for 50 ms of a blink loop). The tests compare such a program with
-  the chip run alone instead.
+- **Faster `.ac` sweeps with fixed pivots on the CPU.** Done (13a): one pivot order,
+  chosen at a run's first frequency and replayed at the others, each solution checked
+  against its equations; a system that fails the check goes to the sparse solver.
+  Factoring and solving take 3.4 times less on a Monte Carlo `.ac`.
+- **Microcontrollers at real time in live runs.** Done (13c, 13d): plain instructions run
+  back to back up to the next moment anything but the CPU can act. No loop is recognized
+  or skipped: every instruction still runs. An ESP32-C3 set to 160 MHz whose program
+  never sleeps still runs at about 0.65 of real time.
+- **Lockstep microcontroller runs** (`Speculation::Off`). Done (13b): one solver time point
+  an instruction, where there were up to five. It stays far slower than real time, as it
+  must solve the circuit at each instruction.
+- **An LED that stopped a run.** Done (13b): a model with a very small saturation
+  current driven by a chip's pin ended in "time step too small"; the point after a jump
+  now gets the iterations of an operating point.
+- **The Serial monitor's baud.** Done (13e): it reads a chip's line at its own baud, so a
+  wrong one shows garbage, as on a board; changed during a run, it holds at once both ways.
+- **A live graph that lost its shape.** Done (after 13e): a PWM looked at while the run
+  went on turned into triangles once the viewer's table had been thinned twice. Old
+  points are now left out only where the lines do not need them, the stretch on the
+  screen is spared, and what must be merged in a long run is drawn as a band.
+- **Values that jumped up and down at rest.** Done (after 13e): the trapezoidal rule rang by
+  some millivolts after an LED was lit, at every step for as long as nothing changed, and
+  a graph of a steady voltage showed triangles. A step with Backward Euler takes it out.
 
 ### Phase 14: a code editor in the window
 

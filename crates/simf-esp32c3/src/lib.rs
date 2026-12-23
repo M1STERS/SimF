@@ -50,6 +50,7 @@ mod chip;
 mod csrs;
 pub mod electrical;
 mod error;
+mod fast;
 mod firmware;
 pub mod map;
 mod memory;

@@ -268,8 +268,10 @@ fn a_byte_written_to_uart0s_fifo_is_sent_at_once() {
     retire(&mut chip, 4);
     let mut events = Vec::new();
     simf_mcu::Mcu::take_events(&mut chip, &mut events);
-    assert_eq!(events.len(), 1);
-    assert_eq!(events[0].1, "UART0 sent 0x48 'H'");
+    assert_eq!(events.len(), 2);
+    // (The reset baud from the 40 MHz crystal: 40 MHz / 1388.)
+    assert_eq!(events[0].1, "UART0 sends at 28818 baud, 8N1");
+    assert_eq!(events[1].1, "UART0 sent 0x48 'H'");
     // Bare start: the CPU runs from the crystal divided by 2 (20 MHz, TRM §6.2.4.1), 24
     // ticks a cycle; the store is
     // the fourth instruction, starting after three.

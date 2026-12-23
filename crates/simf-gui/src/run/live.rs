@@ -111,6 +111,8 @@ pub enum Command {
     Type {
         /// The source's name.
         source: String,
+        /// The baud to send them at; `None`: the source's own.
+        baud: Option<u32>,
         /// What to send.
         bytes: Vec<u8>,
     },
@@ -311,10 +313,12 @@ impl LiveJob {
         })
     }
 
-    /// Types `bytes` into the `uart()` source `source`.
-    pub fn type_bytes(&self, source: &str, bytes: &[u8]) -> Result<(), String> {
+    /// Types `bytes` into the `uart()` source `source`, at `baud` or, with `None`, at
+    /// the source's own.
+    pub fn type_bytes(&self, source: &str, bytes: &[u8], baud: Option<u32>) -> Result<(), String> {
         self.send(Command::Type {
             source: source.to_string(),
+            baud,
             bytes: bytes.to_vec(),
         })
     }
@@ -697,14 +701,30 @@ impl Worker<'_> {
                         notices.push(error.to_string());
                     }
                 }
-                Command::Type { source, bytes } => {
+                Command::Type {
+                    source,
+                    baud,
+                    bytes,
+                } => {
                     let Some(uart) = netlist.uart(&source) else {
                         notices.push(format!("`{source}` is not a uart() source of this run"));
                         continue;
                     };
                     let key = source.to_ascii_lowercase();
                     let after = typed.get(&key).copied().unwrap_or(0.0);
-                    let (points, end) = uart.frames(&bytes, after.max(run.time()));
+                    // Not before the netlist's own text has ended, at its own baud.
+                    let start = after.max(run.time()).max(uart.text_end());
+                    let line = match baud {
+                        Some(baud) => uart.at_baud(f64::from(baud)),
+                        None => Ok(uart.clone()),
+                    };
+                    let (points, end) = match line {
+                        Ok(line) => line.frames(&bytes, start),
+                        Err(why) => {
+                            notices.push(why);
+                            continue;
+                        }
+                    };
                     match sim.append_waveform(run, &source, &points) {
                         Ok(()) => {
                             typed.insert(key, end);
@@ -1009,6 +1029,38 @@ mod tests {
     }
 
     #[test]
+    fn bytes_typed_at_another_baud_wait_for_the_netlist_s_own_text() {
+        // `A` (0x41) takes 1 ms at 10 kBd; `U` typed at once at 100 kBd goes after it.
+        let text = "line\nV1 rx 0 uart(\"A\" baud=10k)\nR1 rx 0 1k\n.tran 0 2m\n";
+        let clock = manual();
+        let job = LiveJob::start(request(text, &[]), clock.clone());
+        until(&job, |s| s.state == State::Running);
+        job.type_bytes("V1", b"U", Some(100_000)).unwrap();
+        settle();
+        clock.set(2e-3);
+        until(&job, |s| s.time >= 2e-3);
+        job.stop();
+        until(&job, |s| s.state == State::Ended);
+        let output = job.take();
+        assert_eq!(output.notices, Vec::<String>::new());
+        let points = output.points.unwrap();
+        let times = &points.axis.as_ref().unwrap().values;
+        let v = &points.signal("V(rx)").unwrap().values;
+        let falls: Vec<f64> = (1..v.len())
+            .filter(|&k| v[k - 1] > 2.5 && v[k] <= 2.5)
+            .map(|k| times[k])
+            .collect();
+        // `A`: its start bit, and after its bits 0 and 6. `U`: five, 20 µs apart.
+        let want = [
+            0.0, 0.2e-3, 0.8e-3, 1e-3, 1.02e-3, 1.04e-3, 1.06e-3, 1.08e-3,
+        ];
+        assert_eq!(falls.len(), want.len(), "{falls:?}");
+        for (have, want) in falls.iter().zip(want) {
+            assert!((have - want).abs() < 1e-6, "{falls:?}");
+        }
+    }
+
+    #[test]
     fn after_the_end_commands_are_refused_and_the_points_stay() {
         let clock = manual();
         let job = LiveJob::start(request(DIVIDER, &[]), clock.clone());
@@ -1021,7 +1073,7 @@ mod tests {
         assert!(job.take_end().is_none());
         let left = job.take();
         assert!(left.len() > 2, "{}", left.len());
-        assert!(job.type_bytes("v1", b"x").is_err());
+        assert!(job.type_bytes("v1", b"x", None).is_err());
         assert!(job.set("x1.position", 0.5).is_err());
     }
 

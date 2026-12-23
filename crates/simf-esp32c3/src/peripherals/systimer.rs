@@ -72,6 +72,11 @@ const BEHIND: u64 = (1 << 51) - 1;
 /// Ticks of 480 MHz an XTAL_CLK cycle.
 const XTAL_TICKS: Ticks = 12;
 
+/// Whether `address` is UNIT0_OP or UNIT1_OP.
+pub(crate) fn is_op(address: u32) -> bool {
+    OP.iter().any(|o| BASE + o == address)
+}
+
 /// CNT_CLK's edges by `now`: two in every 5 XTAL_CLK cycles, after the 3rd and the 5th.
 fn edges(now: Ticks) -> u64 {
     let x = now / XTAL_TICKS;

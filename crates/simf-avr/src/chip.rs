@@ -153,6 +153,10 @@ pub struct Atmega328p {
     /// The time-out in ticks, and the clock cycles after it.
     time_out: Ticks,
     start_cycles: Ticks,
+    /// Whether it runs plain instructions back to back ([`Atmega328p::set_fast`]), and
+    /// the CPU cycles it ran so.
+    fast: bool,
+    fast_cycles: u64,
 }
 
 impl Atmega328p {
@@ -215,7 +219,22 @@ impl Atmega328p {
             checked: 0,
             time_out: ticks_of(setup.start_up.time_out, tick),
             start_cycles: Ticks::from(setup.start_up.clock_cycles),
+            fast: true,
+            fast_cycles: 0,
         })
+    }
+
+    /// Whether it runs plain instructions back to back while nothing but the CPU can act
+    /// (as it does unless told not to). It changes only the time a run takes: off, a run
+    /// can be compared with one that has it on.
+    pub fn set_fast(&mut self, on: bool) {
+        self.fast = on;
+    }
+
+    /// The CPU cycles run back to back ([`Atmega328p::set_fast`]) since it was made: next
+    /// to [`Avr::cycle`], how much of a program goes the fast way.
+    pub fn fast_cycles(&self) -> u64 {
+        self.fast_cycles
     }
 
     /// Its core: registers, memories, ports.
@@ -606,6 +625,23 @@ impl Mcu for Atmega328p {
                 }
             } else if now >= until {
                 return Ok(());
+            }
+            if self.fast {
+                let reset = self
+                    .reset
+                    .next_activation(self.checked, self.core.bod_off())
+                    .map_or(Ticks::MAX, |(t, _)| t);
+                let before = self.core.cycle();
+                let last = self.core.run_fast(until, reset)?;
+                if let Some(last) = last {
+                    // As after a step: no reset is due by now.
+                    self.fast_cycles += self.core.cycle() - before;
+                    self.checked = last + 1;
+                    if self.core.has_changes() {
+                        return Ok(());
+                    }
+                    continue;
+                }
             }
             let start = self.core.ticks();
             if self.core.step()? == Step::Reset {

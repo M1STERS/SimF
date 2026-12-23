@@ -1034,7 +1034,7 @@ impl<M: Mcu> Subsystem for McuSystem<M> {
     fn look_ahead(&mut self, until: f64) -> Result<(), SimError> {
         match self.speculation {
             // Only what starts by the solver's time: at the start of a transient, the
-            // instruction at tick 0, whose end is then the first breakpoint.
+            // instruction at tick 0, whose end is then the first time point.
             Speculation::Off => self.run_in_step(self.committed),
             Speculation::Ahead { .. } => self.run_ahead(self.ticks(until, true), true),
         }
@@ -1047,19 +1047,27 @@ impl<M: Mcu> Subsystem for McuSystem<M> {
 
     fn next_event(&mut self) -> Option<f64> {
         // An error found ahead is not one: it stands once the solver reaches its time.
-        let at = match self.pending.front() {
-            Some(change) => Some(change.ticks),
-            None => match self.speculation {
+        self.pending
+            .front()
+            .map(|change| self.seconds(change.ticks))
+    }
+
+    fn next_look(&mut self) -> Option<f64> {
+        // With a change to make first, where it runs on from is not known yet.
+        let stop = if self.pending.is_empty() {
+            match self.speculation {
                 Speculation::Off => self.mcu.next_step(),
                 Speculation::Ahead { .. } => self.horizon_stop.map(|_| self.mcu.now()),
-            },
+            }
+        } else {
+            None
         };
         // A sample the solver has not reached: a time point there, the sample's own.
         let sample = self
             .mcu
             .sample_needed()
             .filter(|&s| self.sampled_to().is_none_or(|last| s > last));
-        let at = match (at, sample) {
+        let at = match (stop, sample) {
             (Some(a), Some(s)) => Some(a.min(s)),
             (a, s) => a.or(s),
         };

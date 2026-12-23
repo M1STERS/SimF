@@ -247,7 +247,10 @@ fn a_byte_goes_out_on_gpio21_lsb_first_at_the_reset_baud() {
     assert_eq!(bytes, [0x4B]);
     assert_eq!(
         events(&mut p.chip),
-        [(s, "UART0 sent 0x4b 'K'".to_string())]
+        [
+            (s, "UART0 sends at 28818 baud, 8N1".to_string()),
+            (s, "UART0 sent 0x4b 'K'".to_string())
+        ]
     );
 }
 

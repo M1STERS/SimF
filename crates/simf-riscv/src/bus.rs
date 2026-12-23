@@ -13,6 +13,7 @@ pub enum Width {
 
 impl Width {
     /// Its size in bytes.
+    #[inline]
     pub fn bytes(self) -> u32 {
         match self {
             Width::Byte => 1,
@@ -42,6 +43,14 @@ pub trait Bus {
 
     /// Fetches the 16-bit parcel of an instruction at an even address.
     fn fetch(&mut self, address: u32) -> Result<u16, Fault<Self::Error>>;
+
+    /// The four bytes at an even address of memory a program runs from, as two fetches
+    /// would give them, for [`Hart::run_plain`](crate::Hart::run_plain); `None` where
+    /// fetching could do more than read, or fail.
+    fn code(&self, address: u32) -> Option<u32> {
+        let _ = address;
+        None
+    }
 
     /// Loads `width` bits from `address`.
     fn load(&mut self, address: u32, width: Width) -> Result<u32, Fault<Self::Error>>;

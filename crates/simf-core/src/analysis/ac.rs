@@ -153,7 +153,8 @@ impl Simulator {
         }
         self.stats.load_time += started.elapsed();
 
-        let mut solver = self.options.solver.create::<Complex64>();
+        let fallbacks = self.stats.ac_fallbacks;
+        let mut solver = self.options.solver.create_ac();
         solver
             .analyze(size, &self.system.pattern)
             .map_err(|e| SimError::Solver(e.to_string()))?;
@@ -190,12 +191,14 @@ impl Simulator {
             let factored = solver.factor(&matrix);
             self.stats.factor_time += started.elapsed();
             self.stats.factorizations += 1;
+            self.stats.ac_fallbacks = fallbacks + solver.fallbacks();
             factored.map_err(|e| self.solver_error(e))?;
             x.copy_from_slice(&stimulus);
             let started = Instant::now();
             let solved = solver.solve(&mut x);
             self.stats.solve_time += started.elapsed();
             self.stats.solves += 1;
+            self.stats.ac_fallbacks = fallbacks + solver.fallbacks();
             solved.map_err(|e| self.solver_error(e))?;
 
             if let Some(axis) = dataset.axis.as_mut() {

@@ -185,6 +185,23 @@ impl Uart {
         (points, end)
     }
 
+    /// The same line typed into at `baud` from now on: what [`frames`](Self::frames)
+    /// makes then has bits of that length. The netlist's own text keeps its rate, so
+    /// [`text_end`](Self::text_end) must have passed (`frames` of the line as it was
+    /// written waits for it).
+    pub fn at_baud(&self, baud: f64) -> Result<Self, String> {
+        let mut uart = self.clone();
+        uart.bytes.clear();
+        uart.baud = baud;
+        // An edge no longer than a tenth of a bit, for a rate the written one is too
+        // slow for.
+        if baud > 0.0 {
+            uart.rise = uart.rise.min(0.1 / baud);
+        }
+        uart.check()?;
+        Ok(uart)
+    }
+
     /// When the last frame of the netlist's text ends (its last stop bit), or 0 for
     /// an empty text.
     pub fn text_end(&self) -> f64 {

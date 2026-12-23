@@ -96,6 +96,13 @@ impl Clock {
         }
     }
 
+    /// Its period, if no edge from the rising edge `t` on is known to break it: not
+    /// stopped, no change of division ahead.
+    pub(crate) fn steady_from(&self, t: Ticks) -> Option<Ticks> {
+        let last = self.stretches.last()?;
+        (last.start <= t && last.period != 0).then_some(last.period)
+    }
+
     /// The clock stops at its rising edge `at` (the SLEEP into Power-down or Power-save
     /// ends there): no edge after it until [`Clock::restart`].
     pub(crate) fn stop(&mut self, at: Ticks) {
@@ -323,6 +330,19 @@ mod tests {
         assert_eq!(c.falling_before(40), Some(32));
         assert_eq!(c.falling_from(30), 32);
         assert_eq!(c.falling_from(33), 48);
+    }
+
+    #[test]
+    fn a_clock_is_steady_past_its_last_change() {
+        let mut c = Clock::new(0, 1);
+        assert_eq!(c.steady_from(0), Some(2));
+        c.divide(16, 8);
+        assert_eq!((c.steady_from(16), c.steady_from(18)), (None, None));
+        assert_eq!(c.steady_from(48), Some(16));
+        c.stop(64);
+        assert_eq!(c.steady_from(64), None);
+        c.restart(100, 1);
+        assert_eq!(c.steady_from(100), Some(2));
     }
 
     #[test]

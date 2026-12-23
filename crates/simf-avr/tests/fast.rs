@@ -1,0 +1,628 @@
+//! The chip's fast path: plain instructions run back to back while nothing but the CPU
+//! can act. It must change nothing but the time a run takes, so each test here runs the
+//! same program twice, with it and without it, and compares the two chips as they go:
+//! registers, memory, I/O registers, clock, pins, warnings, serial events and errors.
+
+mod common;
+
+use common::circuit::*;
+use common::*;
+use simf_avr::{Atmega328p, Fuses, POR_INPUT, Pin, Program};
+use simf_mcu::{Change, Mcu, Ticks};
+
+/// A small generator of repeatable random numbers (xorshift64*).
+struct Rng(u64);
+
+impl Rng {
+    fn new(seed: u64) -> Self {
+        Self(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1)
+    }
+
+    /// Below `n`.
+    fn below(&mut self, n: u64) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        (self.0.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 33) % n
+    }
+
+    fn byte(&mut self) -> u8 {
+        self.below(256) as u8
+    }
+
+    fn pick<T: Copy>(&mut self, from: &[T]) -> T {
+        from[self.below(from.len() as u64) as usize]
+    }
+
+    fn one_in(&mut self, n: u64) -> bool {
+        self.below(n) == 0
+    }
+}
+
+/// What a chip showed the scheduler, and the error that stopped it.
+#[derive(Debug, Default, PartialEq)]
+struct Shown {
+    changes: Vec<Change>,
+    warnings: Vec<(Ticks, String)>,
+    events: Vec<(Ticks, String)>,
+    error: Option<String>,
+}
+
+/// Runs `chip` to `until` as a scheduler does: taking its changes at each stop, giving
+/// the ADC's samples `volts`.
+fn advance(chip: &mut Atmega328p, until: Ticks, volts: f64) -> Shown {
+    let mut shown = Shown::default();
+    loop {
+        let result = chip.run(until);
+        chip.take_changes(&mut shown.changes);
+        chip.take_warnings(&mut shown.warnings);
+        chip.take_events(&mut shown.events);
+        if let Err(e) = result {
+            shown.error = Some(e.to_string());
+            return shown;
+        }
+        if chip.now() >= until {
+            return shown;
+        }
+        if let Some(at) = chip.sample_needed()
+            && at <= chip.now()
+        {
+            let mut v = [volts; 8];
+            v[6] = 5.0;
+            v[7] = 5.0;
+            chip.set_sample(at, &v);
+        }
+    }
+}
+
+/// The two chips are in the same state (`all`: SRAM too).
+fn same(fast: &Atmega328p, slow: &Atmega328p, all: bool, what: &str) {
+    let (f, s) = (fast.core(), slow.core());
+    let clock = |c: &Atmega328p| {
+        let core = c.core();
+        (c.now(), core.cycle(), core.pc(), core.is_sleeping())
+    };
+    assert_eq!(clock(fast), clock(slow), "{what}: ticks, cycle, PC, asleep");
+    assert_eq!(
+        fast.earliest_input(),
+        slow.earliest_input(),
+        "{what}: the first input it takes"
+    );
+    assert_eq!(fast.next_step(), slow.next_step(), "{what}: the next step");
+    let end = if all { 0x900 } else { 0x100 };
+    for a in 0..end {
+        assert_eq!(f.data(a), s.data(a), "{what}: data address {a:#05x}");
+    }
+}
+
+/// `program` on a chip whose pins read high where a sketch's circuit pulls them up.
+fn chip(program: &Program, fuses: Fuses) -> Atmega328p {
+    let mut chip = powered(program, fuses, MHZ16);
+    for pin in [Pin::c(4), Pin::c(5), Pin::d(0), Pin::d(2)] {
+        chip.set_initial_input(index(pin), true);
+    }
+    chip
+}
+
+/// The chip's inputs, the comparison of AIN0 with AIN1 among them.
+const INPUTS: usize = 39;
+const COMPARE: usize = 25;
+
+/// How a pair of chips is driven.
+struct Drive<'a> {
+    /// Where it ends.
+    until: Ticks,
+    /// The longest slice.
+    slice: Ticks,
+    /// The inputs changed at random, one about every so many slices.
+    inputs: &'a [usize],
+    every: u64,
+}
+
+/// Runs `chip` with and without the fast path in the same random slices, with the same
+/// random inputs, comparing them after each; returns the fast one.
+fn compare(chip: &Atmega328p, seed: u64, drive: &Drive<'_>, what: &str) -> Atmega328p {
+    let mut fast = chip.clone();
+    let mut slow = chip.clone();
+    slow.set_fast(false);
+    let mut rng = Rng::new(seed);
+    let mut levels = [true; INPUTS];
+    let mut slices = 0;
+    while fast.now() < drive.until {
+        let until = fast.now() + 1 + rng.below(drive.slice);
+        let volts = 5.0 * rng.below(1000) as f64 / 1000.0;
+        if !drive.inputs.is_empty() && rng.one_in(drive.every) {
+            let input = rng.pick(drive.inputs);
+            // From the first tick it still takes one to some way ahead.
+            let first = fast.earliest_input();
+            let at = first + rng.below(until + 40 - first.min(until));
+            levels[input] = !levels[input];
+            fast.set_input(input, levels[input], at);
+            slow.set_input(input, levels[input], at);
+        }
+        let f = advance(&mut fast, until, volts);
+        let s = advance(&mut slow, until, volts);
+        let place = format!("{what}, seed {seed}, slice {slices} to tick {until}");
+        assert_eq!(f, s, "{place}");
+        if f.error.is_some() {
+            break;
+        }
+        slices += 1;
+        same(&fast, &slow, slices % 16 == 0, &place);
+    }
+    same(&fast, &slow, true, what);
+    assert_eq!(slow.fast_cycles(), 0);
+    fast
+}
+
+fn sketch(path: &str) -> Program {
+    let path = format!("{}/../../tests/sketches/{path}", env!("CARGO_MANIFEST_DIR"));
+    Program::from_hex(&std::fs::read_to_string(&path).unwrap()).unwrap()
+}
+
+const SKETCHES: [&str; 8] = [
+    "analog/analog.hex",
+    "blink/blink.hex",
+    "button/button.hex",
+    "echo/echo.hex",
+    "fade/fade.hex",
+    "sleep/sleep.hex",
+    "twi/master.hex",
+    "twi/slave.hex",
+];
+
+/// 1 ms in ticks at 16 MHz.
+const MS: Ticks = 32_000;
+
+#[test]
+fn every_sketch_runs_the_same() {
+    for (k, path) in SKETCHES.into_iter().enumerate() {
+        let chip = chip(&sketch(path), FAST);
+        compare(
+            &chip,
+            k as u64 + 1,
+            &Drive {
+                until: 200 * MS,
+                slice: 5000,
+                inputs: &[],
+                every: 1,
+            },
+            path,
+        );
+    }
+}
+
+/// The I/O registers the random programs read and write.
+const REGISTERS: [u16; 58] = [
+    0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2a, 0x2b, // the ports
+    0x35, 0x36, 0x37, 0x3b, 0x3c, 0x3d, // TIFRn, PCIFR, EIFR, EIMSK
+    0x3e, 0x3f, 0x40, 0x41, 0x42, // GPIOR0, EECR, EEDR, EEARL, EEARH
+    0x43, 0x44, 0x45, 0x46, 0x47, 0x48, // GTCCR, Timer0
+    0x4c, 0x4d, 0x4e, 0x50, // SPI, ACSR
+    0x54, 0x5f, 0x64, // MCUSR, SREG, PRR
+    0x68, 0x69, 0x6b, 0x6c, 0x6d, 0x6e, 0x6f, 0x70, // interrupt masks
+    0x78, 0x79, 0x7a, 0x7b, 0x7c, // the ADC
+    0x80, 0x81, 0x84, 0x85, 0x86, 0x88, 0x89, // Timer1
+    0xb0, 0xb1, 0xb2, 0xb3, // Timer2
+    0xc1, // UCSR0B
+];
+
+/// One random instruction (or a few that belong together) that leaves the program
+/// running: forward skips and branches only, calls to the routine at `routine`.
+fn random_instruction(rng: &mut Rng, words: &mut Vec<u16>, routine: u32) {
+    let (d, r) = (rng.below(26) as u8, rng.below(32) as u8);
+    let high = 16 + rng.below(10) as u8;
+    let k = rng.byte();
+    let bit = rng.below(8) as u8;
+    let low_io = rng.pick(&[3u8, 5, 6, 9, 0x0b, 0x15, 0x16, 0x17, 0x1b, 0x1c, 0x1e, 0x1f]);
+    match rng.below(44) {
+        0 => words.push(add(d, r)),
+        1 => words.push(adc(d, r)),
+        2 => words.push(sub(d, r)),
+        3 => words.push(sbc(d, r)),
+        4 => words.push(and(d, r)),
+        5 => words.push(eor(d, r)),
+        6 => words.push(cp(d, r)),
+        7 => words.push(cpc(d, r)),
+        8 => words.push(mul(d, r)),
+        9 => words.push(subi(high, k)),
+        10 | 11 => words.push(ldi(high, k)),
+        12 => words.push(cpi(high, k)),
+        13 => words.push(adiw(24, k & 63)),
+        14 => words.push(com(d)),
+        15 => words.push(ror(d)),
+        16 => words.push(dec(d)),
+        17 => words.push(bst(d, bit)),
+        18 => words.push(bld(d, bit)),
+        // A skip over an instruction of one word or of two.
+        19 => words.push(cpse(d, r)),
+        20 => words.push(sbrc(r, bit)),
+        21 => words.push(sbrs(r, bit)),
+        22 => words.extend([brbs(bit & 7, 2), nop(), inc(d)]),
+        23 => words.extend([brbc(bit & 7, 1), inc(d)]),
+        24 => words.extend([push(r), pop(d)]),
+        25 => words.extend(call(routine)),
+        26 => words.extend([ldi(30, k), ldi(31, k & 0x3f), lpm_z(d, true)]),
+        27 => words.extend(lds(d, 0x100 + 8 * u16::from(k))),
+        28 => words.extend(sts(0x100 + 8 * u16::from(k), r)),
+        29 => words.push(ld(d, P::X, rng_mode(k))),
+        30 => words.push(st(P::X, rng_mode(k), r)),
+        31 => words.push(ldd(d, P::Y, k & 63)),
+        32 => words.push(std(P::Y, k & 63, r)),
+        // X or Y somewhere else, the I/O registers' space and SRAM's end among it.
+        33 => {
+            let (low, page) = (k, rng.pick(&[0u8, 1, 2, 5, 7]));
+            let low = if page == 0 { 0x20 + (low & 0x1f) } else { low };
+            let at = rng.pick(&[26, 28]);
+            // (A pointer to the ports only: a store elsewhere could stop the program.)
+            let low = if page == 0 { 0x23 + low % 9 } else { low };
+            words.extend([ldi(at, low), ldi(at + 1, page)]);
+        }
+        34 => words.push(sbic(low_io, bit)),
+        35 => words.push(sbis(low_io, bit)),
+        36 => words.push(rng.pick(&[sbi(low_io, bit), cbi(low_io, bit)])),
+        37 | 38 => words.extend(lds(d, rng.pick(&REGISTERS))),
+        39 => words.extend(sts(rng.pick(&REGISTERS), r)),
+        40 => words.push(rng.pick(&[sei(), sei(), cli()])),
+        41 => words.push(in_(d, rng.pick(&[0x3f, 0x3d, 0x3e, 0x15, 0x26]))),
+        // SREG written, as the end of every critical section of the Arduino library.
+        42 => words.extend([ldi(high, k | 0x80), out(0x3f, high)]),
+        _ => words.push(nop()),
+    }
+}
+
+fn rng_mode(k: u8) -> M {
+    match k % 3 {
+        0 => M::Plain,
+        1 => M::Inc,
+        _ => M::Dec,
+    }
+}
+
+/// A random program: the timers' interrupts on, a loop of random instructions, handlers
+/// that count.
+fn random_program(rng: &mut Rng) -> Program {
+    random_program_with(rng, &[], &[])
+}
+
+/// [`random_program`] that starts with `first` and does `each` in every round.
+fn random_program_with(rng: &mut Rng, first: &[u16], each: &[u16]) -> Program {
+    let mut main = first.to_vec();
+    // Timer0 as millis(), Timer1 and Timer2 quick, at random prescalers.
+    for (address, value) in [
+        (0x6e, rng.byte() & 7),
+        (0x6f, rng.byte() & 0x27),
+        (0x70, rng.byte() & 7),
+        (0x47, rng.byte()),
+        (0x88, 40 + rng.byte() / 2),
+        (0xb3, rng.byte()),
+        (0x44, rng.pick(&[0x03, 0x00, 0xa3, 0x42])),
+        (0x45, rng.pick(&[1, 2, 3, 4])),
+        (0x81, rng.pick(&[0x09, 0x0a, 0x0b, 0x01, 0xc2])),
+        (0xb0, rng.pick(&[0x03, 0x00, 0x42])),
+        (0xb1, rng.pick(&[1, 2, 3, 4])),
+        (0x24, rng.byte()),
+        (0x2a, rng.byte() & 0xfa),
+    ] {
+        main.extend(store(address, value));
+    }
+    main.extend([ldi(26, 0), ldi(27, 2), ldi(28, 0), ldi(29, 3)]);
+    main.push(if rng.one_in(6) { cli() } else { sei() });
+    // The routine the calls reach, jumped over.
+    main.extend([rjmp(3), inc(20), push(20), pop(21)]);
+    main.push(ret());
+    let routine = 0x40 + main.len() as u32 - 4;
+    // (`rjmp 3` lands on RET: one more word over it.)
+    let at = main.len() - 5;
+    main[at] = rjmp(4);
+    let top = main.len();
+    // The stack back near SRAM's end, the pointers in its middle.
+    main.extend([ldi(18, 0xf0), ldi(19, 8), out(0x3d, 18), out(0x3e, 19)]);
+    main.extend([ldi(27, 2), ldi(29, 3)]);
+    for _ in 0..rng.below(120) + 10 {
+        random_instruction(rng, &mut main, routine);
+    }
+    // (After a last skip.)
+    main.extend([nop(), nop()]);
+    main.extend(each);
+    // Two NOPs for a last skip to land on.
+    main.extend([nop(), nop()]);
+    main.extend(jmp(0x40 + top as u32));
+    // The timers' vectors have two words each: they jump to a handler after `main`.
+    let handler = 0x40 + main.len() as u32;
+    main.extend([
+        push(16),
+        in_(16, 0x3f),
+        push(16),
+        lds(16, 0x7f0)[0],
+        0x7f0,
+        inc(16),
+        sts(0x7f0, 16)[0],
+        0x7f0,
+        pop(16),
+        out(0x3f, 16),
+        pop(16),
+        reti(),
+    ]);
+    let jump = jmp(handler);
+    let handlers: Vec<(usize, &[u16])> = (1..26).map(|v| (v, &jump[..])).collect();
+    layout(&main, &handlers)
+}
+
+#[test]
+fn random_programs_run_the_same() {
+    let mut cycles = 0;
+    let mut fast = 0;
+    for seed in 1..=300 {
+        let program = random_program(&mut Rng::new(seed));
+        let ran = compare(
+            &chip(&program, FAST),
+            seed,
+            &Drive {
+                until: 60_000,
+                slice: if seed % 3 == 0 { 20 } else { 2000 },
+                inputs: &[],
+                every: 1,
+            },
+            "random program",
+        );
+        cycles += ran.core().cycle();
+        fast += ran.fast_cycles();
+    }
+    // (Else they compare nothing.)
+    assert!(cycles > 300 * 15_000, "only {cycles} cycles ran");
+    assert!(fast * 4 > cycles, "{fast} of {cycles} cycles were fast");
+}
+
+#[test]
+fn divided_clocks_and_timer2_on_its_own_clock_run_the_same() {
+    const CLKPR: u16 = 0x61;
+    const ASSR: u16 = 0xb6;
+    let divide = |by: u8| [store(CLKPR, 0x80), store(CLKPR, by)].concat();
+    let mut fast = 0;
+    for seed in 1..=120 {
+        let mut rng = Rng::new(1000 + seed);
+        // CKDIV8 programmed; the clock changed in each round; Timer2 on TOSC1's crystal
+        // or clock.
+        let fuses = Fuses {
+            low: if seed % 3 == 0 { 0x40 } else { 0xC0 },
+            ..FAST
+        };
+        let first = store(ASSR, rng.pick(&[0, 0x20, 0x20, 0x60]));
+        let each = if seed % 2 == 0 {
+            [divide(rng.pick(&[0, 1, 2])), divide(rng.pick(&[1, 3]))].concat()
+        } else {
+            Vec::new()
+        };
+        let program = random_program_with(&mut rng, &first, &each);
+        let ran = compare(
+            &chip(&program, fuses),
+            seed,
+            &Drive {
+                until: 300_000,
+                slice: if seed % 5 == 0 { 100 } else { 9000 },
+                inputs: &[index(Pin::b(6))],
+                every: 2,
+            },
+            "clocks",
+        );
+        fast += ran.fast_cycles();
+    }
+    assert!(fast > 120 * 5000, "{fast} fast cycles");
+}
+
+/// A program that has everything listen to the pins: INT0 on each change, INT1 on its low
+/// level, pin changes, Timer0 and Timer1 counting T0 and ICP1's captures, USART0
+/// receiving; its loop computes and reads PIND.
+fn listening(rng: &mut Rng) -> Program {
+    let mut main = Vec::new();
+    for (address, value) in [
+        (0x69, rng.pick(&[0x01, 0x02, 0x03, 0x05, 0x00])), // EICRA
+        (0x3d, rng.byte() & 3),                            // EIMSK
+        (0x68, rng.byte() & 7),                            // PCICR
+        (0x6b, 0x01),                                      // PCMSK0: PB0
+        (0x6d, 0x35),                                      // PCMSK2
+        (0x45, rng.pick(&[1, 3, 6, 7])),                   // TCCR0B: T0 counts
+        (0x81, rng.pick(&[0x41, 0xc1, 0x82, 0x01, 0x07])), // TCCR1B: captures, T1
+        (0x6f, rng.byte() & 0x21),
+        (0x6e, rng.byte() & 1),
+        (0xc4, 0),
+        (0xc1, rng.pick(&[0x98, 0x18, 0x00])), // UCSR0B
+        (0x50, rng.pick(&[0x00, 0x04, 0x08, 0x0c, 0x80])), // ACSR
+    ] {
+        main.extend(store(address, value));
+    }
+    main.push(sei());
+    let top = main.len();
+    for _ in 0..rng.below(40) + 4 {
+        main.push(rng.pick(&[
+            nop(),
+            inc(20),
+            add(21, 20),
+            in_(22, PIND),
+            in_(23, 0x15),
+            in_(23, 0x26),
+            mul(20, 21),
+            sbic(PINB, 0),
+            sbis(PIND, 2),
+            in_(24, EIFR),
+        ]));
+        if rng.one_in(8) {
+            // (Not after a skip, which would leave the POP alone.)
+            main.extend([nop(), push(20), pop(20)]);
+        }
+        if rng.one_in(12) {
+            // INT0 and INT1 turned to a level or an edge, their flags read at once.
+            main.extend(store(0x69, rng.pick(&[0, 1, 4, 5])));
+            main.push(in_(24, EIFR));
+        }
+        if rng.one_in(12) {
+            main.extend(lds(24, rng.pick(&[0xc0, 0xc6, 0x86, 0x7a])));
+        }
+    }
+    main.extend([nop(), nop()]);
+    main.extend(jmp(0x40 + top as u32));
+    let handler = 0x40 + main.len() as u32;
+    // Reading UDR0 clears RXC0, else its interrupt never ends.
+    let [a, b] = lds(25, 0xc6);
+    main.extend([in_(17, 0x3f), a, b, inc(15), out(0x3f, 17), reti()]);
+    let jump = jmp(handler);
+    let handlers: Vec<(usize, &[u16])> = (1..26).map(|v| (v, &jump[..])).collect();
+    layout(&main, &handlers)
+}
+
+#[test]
+fn inputs_at_random_ticks_give_the_same_run() {
+    // The pins, and the comparator's comparison of AIN0 with AIN1.
+    let mut inputs = [
+        Pin::b(0),
+        Pin::d(0),
+        Pin::d(2),
+        Pin::d(3),
+        Pin::d(4),
+        Pin::d(5),
+    ]
+    .map(index)
+    .to_vec();
+    inputs.push(COMPARE);
+    let mut whole = 0;
+    for seed in 1..=100 {
+        let program = listening(&mut Rng::new(seed));
+        let ran = compare(
+            &chip(&program, FAST),
+            seed,
+            &Drive {
+                until: 60_000,
+                slice: if seed % 2 == 0 { 60 } else { 600 },
+                inputs: &inputs,
+                every: 2,
+            },
+            "listening program",
+        );
+        whole += u32::from(ran.now() >= 60_000);
+    }
+    assert!(whole > 95, "only {whole} programs ran to their end");
+    // And a sketch's pins, its serial line among them.
+    for (k, path) in ["echo/echo.hex", "button/button.hex", "sleep/sleep.hex"]
+        .into_iter()
+        .enumerate()
+    {
+        compare(
+            &chip(&sketch(path), FAST),
+            k as u64 + 50,
+            &Drive {
+                until: 60 * MS,
+                slice: 3000,
+                inputs: &[Pin::d(0), Pin::d(2), Pin::d(3)].map(index),
+                every: 3,
+            },
+            path,
+        );
+    }
+}
+
+#[test]
+fn the_end_of_an_eeprom_write_interrupts_the_same() {
+    // EE_READY enabled, a byte written (3.4 ms), then a loop that never touches the I/O.
+    let mut main = Vec::new();
+    main.extend(put(0x20, 0x42)); // EEDR
+    main.extend([ldi(17, 0x0c), ldi(18, 0x0a)]);
+    main.extend([out(0x1f, 17), out(0x1f, 18)]); // EEMPE and EERIE, then EEPE
+    main.push(sei());
+    main.extend([inc(20), add(21, 20), rjmp(-3)]);
+    // The handler turns EERIE off.
+    let handler = [inc(25), ldi(17, 0), out(0x1f, 17), reti()];
+    let [a, b] = jmp(0x40 + main.len() as u32);
+    main.extend(handler);
+    let program = layout(&main, &[(22, &[a, b])]);
+    for seed in 1..=4 {
+        let ran = compare(
+            &chip(&program, FAST),
+            seed,
+            &Drive {
+                until: 200_000,
+                slice: 10_000,
+                inputs: &[],
+                every: 1,
+            },
+            "EEPROM",
+        );
+        assert_eq!(ran.core().register(25), 1);
+        assert_eq!(ran.core().eeprom()[0], 0x42);
+    }
+}
+
+#[test]
+fn a_snapshot_taken_anywhere_goes_on_the_same() {
+    for seed in 1..=40 {
+        let mut rng = Rng::new(seed);
+        let program = random_program(&mut rng);
+        let start = chip(&program, FAST);
+        let mut run = start.clone();
+        let mut reference = start.clone();
+        reference.set_fast(false);
+        if advance(&mut reference, 40_000, 1.0).error.is_some() {
+            continue;
+        }
+        for _ in 0..20 {
+            // A copy goes ahead, is dropped, and the original goes on.
+            let ahead = run.now() + 1 + rng.below(4000);
+            let mut copy = run.clone();
+            advance(&mut copy, ahead, 1.0);
+            let to = (run.now() + 1 + rng.below(3000)).min(40_000);
+            advance(&mut run, to, 1.0);
+        }
+        advance(&mut run, 40_000, 1.0);
+        same(&run, &reference, true, &format!("snapshots, seed {seed}"));
+    }
+}
+
+#[test]
+fn a_sleeping_or_reset_chip_runs_the_same() {
+    // The watchdog's reset, the supply going and the RESET pin, while it computes; and
+    // sleeping between Timer0's interrupts.
+    let mut busy = Vec::new();
+    busy.extend(store(0x60, 0x18));
+    busy.extend(store(0x60, 0x08)); // 16 ms
+    busy.extend([inc(20), add(21, 20), brbc(3, -3), inc(22), rjmp(-5)]);
+    let busy = layout(&busy, &[]);
+    let mut idle = Vec::new();
+    idle.extend(store(0x6e, 1));
+    idle.extend(store(0x45, 2));
+    idle.push(sei());
+    idle.extend(put(SMCR, 1));
+    idle.extend([inc(20), add(21, 20), sleep(), rjmp(-4)]);
+    let idle = layout(&idle, &[(16, &[inc(25), reti()])]);
+    for (program, seed) in [(&busy, 1), (&busy, 2), (&idle, 3), (&idle, 4)] {
+        let mut start = chip(program, FAST);
+        // A reset by the pin (it must last 80 ticks), then the supply.
+        let pin = index(Pin::c(6));
+        start.set_input(pin, false, 90_001);
+        start.set_input(pin, true, 90_400);
+        start.set_input(POR_INPUT, false, 150_003);
+        start.set_input(POR_INPUT, true, 151_000);
+        let ran = compare(
+            &start,
+            seed,
+            &Drive {
+                until: 1_500_000,
+                slice: 3000,
+                inputs: &[],
+                every: 1,
+            },
+            "resets",
+        );
+        assert!(ran.fast_cycles() > 0);
+    }
+}
+
+#[test]
+fn a_blink_sketch_is_mostly_fast() {
+    let mut chip = chip(&sketch("blink/blink.hex"), FAST);
+    run_to(&mut chip, 100 * MS);
+    let (fast, all) = (chip.fast_cycles(), chip.core().cycle());
+    assert!(
+        fast as f64 > 0.95 * all as f64,
+        "{fast} of {all} cycles were fast"
+    );
+}

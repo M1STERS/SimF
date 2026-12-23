@@ -1164,7 +1164,9 @@ impl SimfApp {
                     .as_ref()
                     .map(|o| crate::run::sheet::renamed_parts(o.schematic))
                     .unwrap_or_default();
-                self.serial.after_batch(&finished.simulation, names.clone());
+                let bauds = self.serial_bauds();
+                self.serial
+                    .after_batch(&finished.simulation, names.clone(), bauds);
                 let waves = Waves::from_simulation(&finished.simulation, source);
                 match &mut self.waves {
                     Some(viewer) => viewer.replace_waves(waves),

@@ -75,7 +75,7 @@ opt-level = 3
 opt-level = 3
 
 [profile.dev.package.simf-riscv]
-# The same for the RISC-V core: an ESP32-C3 runs 160 million instructions a simulated
+# The same for the RISC-V core: an ESP32-C3 runs 80 to 160 million instructions a simulated
 # second. Comment this out to step through simf-riscv in a debugger.
 opt-level = 3
 

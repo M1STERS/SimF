@@ -62,7 +62,9 @@
 
 use std::collections::VecDeque;
 
-use simf_mcu::Ticks;
+use simf_mcu::{Framing, Ticks};
+
+use crate::chip::TICK_HZ;
 
 /// UART0's and UART1's bases (Table 3.3-3).
 pub(crate) const BASE: [u32; 2] = [0x6000_0000, 0x6001_0000];
@@ -312,6 +314,8 @@ pub(crate) struct Uart {
     /// What was left of a pending RX timeout when the chip went to sleep.
     slept_timeout: Option<Ticks>,
     at_cmd: AtCmd,
+    /// How the last frame was sent.
+    announced: Option<(Timing, Format)>,
 }
 
 /// What a write asks of the peripherals around the UART.
@@ -329,6 +333,8 @@ pub(crate) struct Fired {
     pub(crate) output: bool,
     /// The bytes that started out, and those received.
     pub(crate) sent: Vec<u8>,
+    /// How they are sent, if the last ones were not sent so.
+    pub(crate) framing: Option<Framing>,
     pub(crate) received: Vec<u8>,
 }
 
@@ -358,6 +364,7 @@ impl Uart {
             asleep: None,
             slept_timeout: None,
             at_cmd: AtCmd::new(now),
+            announced: None,
         }
     }
 
@@ -778,6 +785,18 @@ impl Uart {
         let end = at + timing.at(2 * format.before_stop() + format.stop);
         self.tx = Tx::Frame { edges, end };
         fired.sent.push(byte);
+        if self.announced != Some((timing, format)) {
+            self.announced = Some((timing, format));
+            // Over many bits, as a bit's ticks are whole numbers.
+            const BITS: u64 = 1 << 10;
+            let seconds = timing.at(2 * BITS) as f64 / TICK_HZ as f64;
+            fired.framing = Some(Framing {
+                baud: BITS as f64 / seconds,
+                data: format.data as u8,
+                parity: format.parity,
+                half_stops: format.stop as u8,
+            });
+        }
     }
 
     /// A frame ended at `at`: the next one, or the end of the transfer.

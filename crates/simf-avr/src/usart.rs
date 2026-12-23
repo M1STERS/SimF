@@ -50,6 +50,8 @@
 
 use std::collections::VecDeque;
 
+use simf_mcu::Framing;
+
 use crate::port::{Override, Pin, Ticks};
 use crate::serial::{Fault, Inputs, SerialReport, SerialWarning, USART_RX, USART_TX, USART_UDRE};
 
@@ -400,6 +402,17 @@ impl Usart {
     fn frame_bits(&self) -> u32 {
         let stops = if self.c & USBS0 != 0 { 2 } else { 1 };
         1 + self.data_bits() + u32::from(self.parity().is_some()) + stops
+    }
+
+    /// The frames it sends, their rate in bits a CPU clock cycle.
+    fn framing(&self) -> Framing {
+        let cycles = (u64::from(self.ubrr) + 1) * self.tx_division();
+        Framing {
+            baud: 1.0 / cycles as f64,
+            data: self.data_bits() as u8,
+            parity: self.parity(),
+            half_stops: if self.c & USBS0 != 0 { 4 } else { 2 },
+        }
     }
 
     /// The level of bit `bit` of a frame of `data` (Figure 20-4), with the format of
@@ -1098,6 +1111,9 @@ impl Usart {
             let data = data & ((1 << bits) - 1);
             out.events
                 .push((e, format!("USART0 sent {}", data_text(data, bits))));
+            if self.mode() == Mode::Async {
+                out.framing = Some(self.framing());
+            }
         }
         if self.tx.shift.is_none() {
             if let Some(byte) = self.tx.buffer.take() {

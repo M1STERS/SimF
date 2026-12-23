@@ -662,12 +662,21 @@ fn by_hand(speculation: Speculation) -> McuSystem<Toy> {
     system
 }
 
+/// Where the solver must put its next time point: the next change, or where the system
+/// wants to look.
+fn next_point(system: &mut McuSystem<Toy>) -> Option<f64> {
+    match (system.next_event(), system.next_look()) {
+        (Some(event), Some(look)) => Some(event.min(look)),
+        (event, look) => event.or(look),
+    }
+}
+
 /// Drives `system` as a transient's solver does, by hand: it looks ahead to `until`
-/// ticks, makes its next change if it has one by then, and accepts a point at `until`.
+/// ticks, stops at its next change or look if it has one by then, and accepts a point at `until`.
 fn step_to(system: &mut McuSystem<Toy>, until: u64) {
     let time = until as f64 * TICK;
     system.look_ahead(time).unwrap();
-    while let Some(at) = system.next_event().filter(|&at| at <= time) {
+    while let Some(at) = next_point(system).filter(|&at| at <= time) {
         system.advance(at).unwrap();
         system.look_ahead(time).unwrap();
     }
@@ -771,9 +780,9 @@ fn sampling_the_supply_sets_the_watches_thresholds() {
 }
 
 #[test]
-fn the_horizon_is_a_breakpoint() {
+fn the_horizon_is_a_time_point() {
     // At most 32 cycles ahead of the solver, whose steps would be longer (up to 100 µs):
-    // each stop is a breakpoint, so the change at 1001 µs is found before the solver
+    // each stop is a time point, so the change at 1001 µs is found before the solver
     // passes it, and made on its time.
     let program = vec![
         Op::Wait(1000),
@@ -950,10 +959,12 @@ fn a_stop_at_the_horizon_counts_once() {
     system.reset();
     system.settle(&[], Settling::FromScratch).unwrap();
     system.look_ahead(100.0 * TICK).unwrap();
-    assert_eq!(system.next_event(), Some(2000.0 * TICK));
+    assert_eq!(system.next_look(), Some(2000.0 * TICK));
+    assert_eq!(system.next_event(), None);
     system.advance(0.4 * TICK).unwrap();
     system.look_ahead(100.0 * TICK).unwrap();
-    assert_eq!(system.next_event(), Some(2000.0 * TICK));
+    assert_eq!(system.next_look(), Some(2000.0 * TICK));
+    assert_eq!(system.next_event(), None);
     assert_eq!(snapshot_of(&system.activity()).horizon_stops, 1);
 }
 
@@ -1620,7 +1631,7 @@ fn square(t: f64) -> f64 {
 fn sample_step_to(system: &mut McuSystem<Toy>, until: u64) {
     let time = until as f64 * TICK;
     system.look_ahead(time).unwrap();
-    while let Some(at) = system.next_event().filter(|&at| at <= time) {
+    while let Some(at) = next_point(system).filter(|&at| at <= time) {
         system.sample(&[0.0, square(at)]);
         system.advance(at).unwrap();
         system.look_ahead(time).unwrap();
@@ -1631,12 +1642,13 @@ fn sample_step_to(system: &mut McuSystem<Toy>, until: u64) {
 
 #[test]
 fn a_processor_waiting_for_a_sample_asks_for_a_time_point_at_its_instant() {
-    // Ahead, the toy runs to its Take at tick 20 and waits there: the next breakpoint
-    // is the sample's instant, tick 14, not a change. Both ways, the sample is the
+    // Ahead, the toy runs to its Take at tick 20 and waits there: the next time point
+    // it wants is the sample's instant, tick 14, not a change. Both ways, the sample is the
     // node's voltage there: (7 µs / 1 µs)² = 49 V.
     let mut system = sampling_by_hand(sample_then_take(3), Speculation::default_for(2));
     system.look_ahead(100.0 * TICK).unwrap();
-    assert_eq!(system.next_event(), Some(14.0 * TICK));
+    assert_eq!(system.next_look(), Some(14.0 * TICK));
+    assert_eq!(system.next_event(), None);
     for speculation in [Speculation::default_for(2), Speculation::Off] {
         let mut system = sampling_by_hand(sample_then_take(3), speculation);
         sample_step_to(&mut system, 100);
@@ -1677,7 +1689,8 @@ fn a_rollback_to_before_a_sample_gives_it_again_from_the_points_kept() {
     ];
     let mut system = sampling_by_hand(program, Speculation::default_for(2));
     system.look_ahead(100.0 * TICK).unwrap();
-    assert_eq!(system.next_event(), Some(14.0 * TICK));
+    assert_eq!(system.next_look(), Some(14.0 * TICK));
+    assert_eq!(system.next_event(), None);
     system.sample(&[0.0, square(14.0 * TICK)]);
     system.advance(14.0 * TICK).unwrap();
     system.input_changed(0, true, 16.0 * TICK);
@@ -2142,4 +2155,25 @@ fn a_pads_high_side_follows_the_supply() {
     );
     let up = 1.0 / (1.0 / 120.0 + 1.0 / 1e3);
     assert!((v - at_3v(up, PINS.pull_down)).abs() < 1e-9, "{v}");
+}
+
+#[test]
+fn lockstep_takes_one_point_an_instruction() {
+    // 1000 instructions of 1 µs that change nothing, beside a load with a capacitor: the
+    // solver puts a time point at the start of each, and no other once its steps have
+    // grown to 1 µs (it starts at a thousandth of the run's step).
+    let mut program = vec![Op::Wait(1); 1000];
+    program.push(Op::Wait(100_000));
+    let Bench { mut sim, activity } = bench(
+        Toy::new(program, MHZ, 1, 1),
+        &[Load::Resistor(1e3)],
+        &[0],
+        Some(Speculation::Off),
+    );
+    let tran = sim.transient(&Transient::new(0.0, 900e-6)).unwrap();
+    let time = times(&tran);
+    let late = time.iter().filter(|&&t| t > 100.2e-6).count();
+    assert_eq!(late, 800, "of {} points", time.len());
+    let a = snapshot_of(&activity);
+    assert_eq!((a.late_inputs, a.late_changes, a.late_samples), (0, 0, 0));
 }

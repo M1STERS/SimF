@@ -89,6 +89,11 @@ impl Csrs {
         }
     }
 
+    /// Whether the performance counter counts some event.
+    pub(crate) fn counting(&self) -> bool {
+        self.mpcer != 0
+    }
+
     /// `cpu_gpio_out` and `cpu_gpio_oen`.
     pub(crate) fn gpio(&self) -> (u32, u32) {
         (self.gpio_out, self.gpio_oen)

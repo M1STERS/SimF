@@ -7,9 +7,12 @@ use std::collections::{BTreeMap, HashSet};
 
 use simf_components::{ComponentDef, InstrumentKind};
 use simf_core::Event;
+use simf_mcu::Framing;
 use simf_schematic::{
     Catalog, Generated, ItemId, LineSource, Net, Part, PartKind, PinRef, Schematic, SymbolPin,
 };
+
+use super::listener::Listener;
 
 /// What follows a line typed into the monitor: the choices of Arduino's Serial Monitor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -54,7 +57,10 @@ pub fn line_bytes(text: &str, ending: Ending) -> Vec<u8> {
 }
 
 /// The baud rates the monitor offers (Arduino's Serial Monitor's common ones).
-pub const BAUDS: [u32; 9] = [300, 1200, 2400, 4800, 9600, 19200, 38400, 57600, 115_200];
+pub const BAUDS: [u32; 15] = [
+    300, 1200, 2400, 4800, 9600, 19200, 38400, 57600, 74880, 115_200, 230_400, 250_000, 500_000,
+    1_000_000, 2_000_000,
+];
 
 /// The baud rate a serial line starts at, `Serial.begin(9600)`'s.
 pub const DEFAULT_BAUD: u32 = 9600;
@@ -69,11 +75,16 @@ pub const DEFAULT_BAUD: u32 = 9600;
 /// The methods take a line by its name alone (`USART0`: of a part of one chip, or of the
 /// first chip of several to use it), or after its chip's (`helper:chip USART0`), as
 /// [`ChipLine::tab`] has it.
+///
+/// The bytes are those a receiver at the monitor's baud reads on the chip's TX line
+/// ([`Terminal::listen`]), which are the chip's own when the bauds agree.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Terminal {
     ports: Vec<Port>,
     /// Each part's netlist name and the name the window shows (`XUno1`, `Uno1`).
     names: Vec<(String, String)>,
+    /// The baud the monitor reads each line at: a part, its line's tab and the baud.
+    bauds: Vec<(String, String, u32)>,
 }
 
 /// The ATmega328P's serial line, as its events name it.
@@ -87,10 +98,15 @@ struct Port {
     /// it did anything).
     chip: String,
     line: String,
-    /// The bytes the chip sent, the newest [`TERMINAL_BYTES`].
+    /// The bytes read from the chip, the newest [`TERMINAL_BYTES`].
     sent: Vec<u8>,
     /// When each of `sent` was sent (the run's time, in seconds).
     times: Vec<f64>,
+    /// When the chip last sent a byte, read right or not.
+    last_sent: Option<f64>,
+    /// How the chip sends its frames, once it has said so.
+    framing: Option<Framing>,
+    listener: Listener,
     /// When the chip last received a byte.
     received: Option<f64>,
     /// The lines typed into it, each with the run's time it was sent at.
@@ -98,6 +114,14 @@ struct Port {
 }
 
 impl Port {
+    /// Keeps the bytes `read`, each with its time.
+    fn take(&mut self, read: Vec<(u8, f64)>) {
+        for (byte, time) in read {
+            self.sent.push(byte);
+            self.times.push(time);
+        }
+    }
+
     /// Whether it is `part`'s `line`, by its name alone or after its chip's (names in any
     /// case).
     fn is(&self, part: &str, line: &str) -> bool {
@@ -217,6 +241,12 @@ pub fn typed_line<'a>(def: &ComponentDef, lines: &'a [ChipLine]) -> Option<&'a C
 /// into a part is kept to as many bytes.
 pub const TERMINAL_BYTES: usize = 64 * 1024;
 
+/// Whether the line `tab` ([`ChipLine::tab`]) has a baud: every one but an ESP32-C3's USB
+/// Serial/JTAG, which sends its bytes over USB.
+pub fn has_baud(tab: &str) -> bool {
+    !tab.ends_with(simf_esp32c3::SERIAL_LINES[0])
+}
+
 /// How long a monitor's RX or TX lamp stays lit after a byte, in the run's seconds.
 pub const LAMP_SECONDS: f64 = 0.1;
 
@@ -326,22 +356,86 @@ impl Terminal {
     pub fn feed(&mut self, events: &[Event]) {
         for event in events {
             if let Some((who, data)) = simf_avr::usart_sent(&event.what) {
-                let port = self.port_mut(who, USART0);
-                // A 9-bit frame's ninth bit is not a byte's: the monitor shows the low eight.
-                port.sent.push((data & 0xff) as u8);
-                port.times.push(event.time);
+                // Its event is at the frame's end.
+                self.sent(who, USART0, data, event.time, true);
             } else if let Some((who, _)) = simf_avr::usart_received(&event.what) {
                 self.port_mut(who, USART0).received = Some(event.time);
             } else if let Some(e) = simf_esp32c3::serial_event(&event.what) {
-                let port = self.port_mut(e.who, e.line);
                 if e.sent {
-                    port.sent.push(e.byte);
-                    port.times.push(event.time);
+                    // Its event is at the frame's start.
+                    self.sent(e.who, e.line, u16::from(e.byte), event.time, false);
                 } else {
-                    port.received = Some(event.time);
+                    self.port_mut(e.who, e.line).received = Some(event.time);
                 }
+            } else if let Some((who, line, framing)) =
+                Framing::read(&event.what, &[USART0, "UART0", "UART1"])
+            {
+                self.port_mut(who, line).framing = Some(framing);
             }
         }
+        self.trim();
+    }
+
+    /// The bauds the monitor reads the lines at from the next bytes on: a part's name, a
+    /// line of its chips' and its baud. A line not named, and one with no baud (an
+    /// ESP32-C3's USB Serial/JTAG), gives its bytes as the chip sent them.
+    pub fn listen(&mut self, bauds: Vec<(String, String, u32)>) {
+        self.bauds = bauds;
+    }
+
+    /// The baud the monitor reads `port` at.
+    fn baud_of(&self, port: &Port) -> Option<f64> {
+        self.bauds
+            .iter()
+            .find(|(part, line, _)| port.is(part, line))
+            .map(|&(.., baud)| f64::from(baud))
+    }
+
+    /// `who`'s `line` sent `data`, its event at `time`, the frame's end or its start.
+    fn sent(&mut self, who: &str, line: &str, data: u16, time: f64, at_end: bool) {
+        let k = self.port_index(who, line);
+        let baud = self.baud_of(&self.ports[k]);
+        let port = &mut self.ports[k];
+        port.last_sent = Some(time);
+        let mut read = Vec::new();
+        match (port.framing, baud) {
+            (Some(framing), Some(baud)) => {
+                let start = if at_end {
+                    time - framing.bits() / framing.baud
+                } else {
+                    time
+                };
+                port.listener
+                    .frame((start, time), data, &framing, baud, &mut read);
+            }
+            // A 9-bit frame's ninth bit is not a byte's: the monitor shows the low eight.
+            _ => read.push(((data & 0xff) as u8, time)),
+        }
+        port.take(read);
+    }
+
+    /// The run has come to `now` (infinite: it has ended), and [`Terminal::feed`] has its
+    /// events up to there: the monitor reads the lines on, idle since their last frames.
+    pub fn settle(&mut self, now: f64) {
+        for k in 0..self.ports.len() {
+            let Some(baud) = self.baud_of(&self.ports[k]) else {
+                continue;
+            };
+            let port = &mut self.ports[k];
+            let Some(framing) = port.framing else {
+                continue;
+            };
+            // A frame that ends after `now` may not have its event yet.
+            let known = now - framing.bits() / framing.baud;
+            let mut read = Vec::new();
+            port.listener.settle(known, baud, &mut read);
+            port.take(read);
+        }
+        self.trim();
+    }
+
+    /// Keeps the newest [`TERMINAL_BYTES`] of each line.
+    fn trim(&mut self) {
         for port in &mut self.ports {
             if port.sent.len() > TERMINAL_BYTES {
                 let over = port.sent.len() - TERMINAL_BYTES;
@@ -390,6 +484,12 @@ impl Terminal {
 
     /// The port of `who` (`X1:chip` or `X1`) on `line`, added if it is new.
     fn port_mut(&mut self, who: &str, line: &str) -> &mut Port {
+        let k = self.port_index(who, line);
+        &mut self.ports[k]
+    }
+
+    /// The index of [`Terminal::port_mut`].
+    fn port_index(&mut self, who: &str, line: &str) -> usize {
         let (part, chip) = who.split_once(':').unwrap_or((who, ""));
         let part = self
             .names
@@ -402,7 +502,7 @@ impl Terminal {
                 && p.line.eq_ignore_ascii_case(line)
                 && (p.chip.is_empty() || p.chip.eq_ignore_ascii_case(chip))
         };
-        let k = match self.ports.iter().position(same) {
+        match self.ports.iter().position(same) {
             Some(k) => {
                 self.ports[k].chip = chip.to_string();
                 k
@@ -416,8 +516,7 @@ impl Terminal {
                 });
                 self.ports.len() - 1
             }
-        };
-        &mut self.ports[k]
+        }
     }
 
     fn port(&self, part: &str, line: &str) -> Option<&Port> {
@@ -429,7 +528,7 @@ impl Terminal {
     pub fn ports(&self) -> impl Iterator<Item = (&str, &str, &str)> {
         self.ports
             .iter()
-            .filter(|p| !p.sent.is_empty())
+            .filter(|p| p.last_sent.is_some())
             .map(|p| (p.part.as_str(), p.chip.as_str(), p.line.as_str()))
     }
 
@@ -437,7 +536,7 @@ impl Terminal {
     pub fn first_sent<'a>(&self, part: &str, lines: &'a [ChipLine]) -> Option<&'a ChipLine> {
         self.ports
             .iter()
-            .filter(|p| !p.sent.is_empty())
+            .filter(|p| p.last_sent.is_some())
             .find_map(|p| lines.iter().find(|l| p.is(part, &l.tab)))
     }
 
@@ -452,7 +551,7 @@ impl Terminal {
         seen.into_iter()
     }
 
-    /// The bytes `part` sent on `line` (none if it sent none).
+    /// The bytes read from `part`'s `line` (none if it sent none).
     pub fn bytes(&self, part: &str, line: &str) -> &[u8] {
         self.port(part, line).map_or(&[], |p| p.sent.as_slice())
     }
@@ -464,7 +563,7 @@ impl Terminal {
 
     /// The run's time of the last byte `part` sent on `line`: its TX lamp.
     pub fn last_sent(&self, part: &str, line: &str) -> Option<f64> {
-        self.port(part, line).and_then(|p| p.times.last().copied())
+        self.port(part, line).and_then(|p| p.last_sent)
     }
 
     /// The run's time of the last byte `part` received on `line`, from whatever drives
@@ -561,6 +660,7 @@ impl Terminal {
         if let Some(port) = self.ports.iter_mut().find(|p| p.is(part, line)) {
             port.sent.clear();
             port.times.clear();
+            port.last_sent = None;
             port.typed.clear();
         }
     }
@@ -1126,6 +1226,93 @@ mod tests {
             .collect()
     }
 
+    /// `text` sent on `line` at 9600 baud, back to back from 1 ms: an ATmega's events are
+    /// at its frames' ends, an ESP32-C3's at their starts.
+    fn at_9600(line: &str, text: &[u8]) -> Vec<Event> {
+        let frame = 10.0 / 9600.0;
+        let first = if line == USART0 { 1e-3 + frame } else { 1e-3 };
+        let mut events = vec![at(
+            first,
+            &format!("XU1:chip {line} sends at 9600 baud, 8N1"),
+        )];
+        events.extend(text.iter().enumerate().map(|(k, b)| {
+            let time = first + k as f64 * frame;
+            at(time, &format!("XU1:chip {line} sent 0x{b:02x}"))
+        }));
+        events
+    }
+
+    #[test]
+    fn what_a_wrong_baud_reads_does_not_depend_on_when_the_window_looks() {
+        for line in [USART0, "UART0"] {
+            let events = at_9600(line, b"hello world");
+            for baud in [4800, 19200, 115_200] {
+                let listening = || {
+                    let mut terminal = Terminal::default();
+                    terminal.listen(vec![("XU1".into(), line.into(), baud)]);
+                    terminal
+                };
+                // Then, after a pause, at 1200 baud.
+                let mut events = events.clone();
+                let frame = 10.0 / 1200.0;
+                let first = if line == USART0 { 20e-3 + frame } else { 20e-3 };
+                events.push(at(
+                    first,
+                    &format!("XU1:chip {line} sends at 1200 baud, 8N1"),
+                ));
+                events.extend((0..3).map(|k| {
+                    let time = first + f64::from(k) * frame;
+                    at(time, &format!("XU1:chip {line} sent 0x{:02x}", 0x35 + k))
+                }));
+                let mut whole = listening();
+                whole.feed(&events);
+                whole.settle(f64::INFINITY);
+                let mut live = listening();
+                let mut fed = 0;
+                for k in 0..500 {
+                    let now = f64::from(k) * 1e-4;
+                    let due = events.iter().take_while(|e| e.time <= now).count();
+                    live.feed(&events[fed..due]);
+                    live.settle(now);
+                    fed = due;
+                }
+                live.settle(f64::INFINITY);
+                assert!(!whole.bytes("XU1", line).is_empty());
+                assert_eq!(
+                    (&whole.ports[0].sent, &whole.ports[0].times),
+                    (&live.ports[0].sent, &live.ports[0].times),
+                    "{line} at {baud}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_byte_read_wrong_is_timed_inside_the_chips_frame() {
+        // 0x00 is low for 9 bits: at twice the baud, a byte is read in half the frame.
+        for line in [USART0, "UART0"] {
+            let mut terminal = Terminal::default();
+            terminal.listen(vec![("XU1".into(), line.into(), 19200)]);
+            terminal.feed(&at_9600(line, &[0]));
+            terminal.settle(f64::INFINITY);
+            let time = terminal.lines("XU1", line, false)[0].time;
+            assert!(
+                (time - (1e-3 + 9.5 / 19200.0)).abs() < 1e-9,
+                "{line}: {time}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_line_but_usb_has_a_baud() {
+        let with_baud = |name: &str| -> Vec<String> {
+            let lines = of(name).into_iter().map(|l| l.tab);
+            lines.filter(|tab| has_baud(tab)).collect()
+        };
+        assert_eq!(with_baud("arduino_uno"), [USART0]);
+        assert_eq!(with_baud("esp32c3_devkit"), ["UART0", "UART1"]);
+    }
+
     #[test]
     fn a_chip_s_bytes_are_kept_under_its_part_s_shown_name() {
         let mut terminal = Terminal::default();
@@ -1403,7 +1590,7 @@ mod tests {
     #[test]
     fn monitor_settings_that_cannot_be_read_keep_their_defaults() {
         let map: BTreeMap<String, String> = [
-            ("serial.baud", "250000"),
+            ("serial.baud", "250001"),
             ("serial.echo", "yes"),
             ("serial.ending", "\\n"),
             ("serial.view", "HEX"),
@@ -1422,7 +1609,7 @@ mod tests {
         );
         assert_eq!(problems.len(), 4, "{problems:?}");
         assert!(
-            problems[0].contains("`serial.baud` is `250000`"),
+            problems[0].contains("`serial.baud` is `250001`"),
             "{}",
             problems[0]
         );

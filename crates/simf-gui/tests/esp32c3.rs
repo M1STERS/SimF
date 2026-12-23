@@ -727,9 +727,13 @@ fn a_baud_picked_on_the_devkits_uart0_is_the_one_the_run_types_at() {
     );
     assert!(!settings.contains_key("serial.baud"), "{settings:?}");
     start(&mut h);
-    to(&mut h, &clock, 5e-3);
+    to(&mut h, &clock, 30e-3);
     let text = h.state().live_netlist().unwrap().to_string();
     assert!(text.contains("uart(\"\" baud=9600)"), "{text}");
+    // The program greets at 115200 Bd: at 9600 the monitor reads something else.
+    let read = h.state().serial_output("XDevKit1");
+    assert!(!read.is_empty() && !read.contains("Hello"), "{read:?}");
+    assert!(!read.contains("ESP32"), "{read:?}");
     h.state_mut().stop();
     h.state_mut().wait_for_live();
 }

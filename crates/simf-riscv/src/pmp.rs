@@ -34,7 +34,41 @@ pub(crate) struct Pmp {
     entries: usize,
     cfg: [u8; 16],
     addr: [u32; 16],
+    seen: Seen,
 }
+
+/// The bytes `[start, end)` where every access of one kind in one mode is allowed.
+#[derive(Debug, Clone, Copy)]
+struct Allowed {
+    mode: Mode,
+    start: u64,
+    end: u64,
+}
+
+/// The last two such regions found, for reads, writes and fetches: a program's accesses
+/// go to few regions, and walking the entries costs more than the access. It follows
+/// from the entries, so it is no part of the state compared.
+#[derive(Debug, Clone, Copy)]
+struct Seen([[Allowed; 2]; 3]);
+
+impl Default for Seen {
+    fn default() -> Self {
+        let none = Allowed {
+            mode: Mode::User,
+            start: 0,
+            end: 0,
+        };
+        Seen([[none; 2]; 3])
+    }
+}
+
+impl PartialEq for Seen {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for Seen {}
 
 impl Pmp {
     pub(crate) fn new(entries: usize) -> Self {
@@ -43,6 +77,7 @@ impl Pmp {
             entries,
             cfg: [0; 16],
             addr: [0; 16],
+            seen: Seen::default(),
         }
     }
 
@@ -57,6 +92,7 @@ impl Pmp {
     }
 
     pub(crate) fn set_cfg_word(&mut self, i: usize, value: u32) {
+        self.seen = Seen::default();
         for (k, byte) in value.to_le_bytes().into_iter().enumerate() {
             let n = 4 * i + k;
             if n < self.entries && self.cfg[n] & LOCK == 0 {
@@ -86,6 +122,7 @@ impl Pmp {
             return;
         }
         self.addr[n] = value;
+        self.seen = Seen::default();
     }
 
     /// The bytes entry `n` covers, `[lo, hi)` in 34-bit physical addresses, if enabled.
@@ -114,7 +151,52 @@ impl Pmp {
     }
 
     /// Whether `mode` may make this access of `len` bytes at `address`.
-    pub(crate) fn allows(&self, mode: Mode, address: u32, len: u32, access: Access) -> bool {
+    #[inline(always)]
+    pub(crate) fn allows(&mut self, mode: Mode, address: u32, len: u32, access: Access) -> bool {
+        let lo = u64::from(address);
+        let hi = lo + u64::from(len);
+        let seen = &self.seen.0[access as usize];
+        if seen
+            .iter()
+            .any(|s| s.start <= lo && hi <= s.end && s.mode == mode)
+        {
+            return true;
+        }
+        self.look(mode, address, len, access)
+    }
+
+    /// [`Pmp::allows`] from the entries; an access allowed is remembered with the bytes
+    /// around it that the same entry decides.
+    #[cold]
+    fn look(&mut self, mode: Mode, address: u32, len: u32, access: Access) -> bool {
+        if !self.decide(mode, address, len, access) {
+            return false;
+        }
+        let lo = u64::from(address);
+        let hi = lo + u64::from(len);
+        let (mut start, mut end) = (0, u64::MAX);
+        for n in 0..self.entries {
+            let Some((a, b)) = self.range(n) else {
+                continue;
+            };
+            if a <= lo && hi <= b {
+                // The entry that decides, up to where an earlier one does.
+                (start, end) = (start.max(a), end.min(b));
+                break;
+            }
+            if b <= lo {
+                start = start.max(b);
+            } else {
+                end = end.min(a);
+            }
+        }
+        let seen = &mut self.seen.0[access as usize];
+        *seen = [Allowed { mode, start, end }, seen[0]];
+        true
+    }
+
+    /// [`Pmp::allows`], from the entries alone.
+    pub(crate) fn decide(&self, mode: Mode, address: u32, len: u32, access: Access) -> bool {
         let lo = u64::from(address);
         let hi = lo + u64::from(len);
         for n in 0..self.entries {
@@ -140,5 +222,53 @@ impl Pmp {
             return cfg & need != 0;
         }
         mode == Mode::Machine || self.entries == 0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_is_remembered_agrees_with_the_entries() {
+        // Random entries over 256 bytes, many of them overlapping, changed as it goes.
+        let mut x = 0x9E37_79B9_7F4A_7C15u64;
+        let mut random = |n: u64| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x >> 20) % n
+        };
+        let mut allowed = 0;
+        for _ in 0..200 {
+            let mut pmp = Pmp::new(16);
+            for _ in 0..2000 {
+                match random(40) {
+                    0 => {
+                        // Locked now and then: it stays for this PMP's life.
+                        let lock = if random(20) == 0 { 0x80 } else { 0 };
+                        let byte = random(32) as u32 | lock;
+                        let k = random(4) as u32;
+                        let i = random(4) as usize;
+                        let old = pmp.cfg_word(i) & !(0xff << (8 * k));
+                        pmp.set_cfg_word(i, old | byte << (8 * k));
+                    }
+                    1 => pmp.set_addr(random(16) as usize, random(64) as u32),
+                    _ => {}
+                }
+                let mode = if random(2) == 0 {
+                    Mode::Machine
+                } else {
+                    Mode::User
+                };
+                let access = [Access::Read, Access::Write, Access::Execute][random(3) as usize];
+                let len = [1, 2, 4][random(3) as usize];
+                let address = random(260) as u32;
+                let got = pmp.allows(mode, address, len, access);
+                assert_eq!(got, pmp.decide(mode, address, len, access));
+                allowed += u32::from(got);
+            }
+        }
+        assert!((100_000..350_000).contains(&allowed), "{allowed} allowed");
     }
 }

@@ -594,3 +594,25 @@ fn parts_inside_a_subcircuit_are_renamed() {
     assert_eq!(second.q_bar.as_deref(), Some("q"));
     assert_eq!(second.com, "0");
 }
+
+/// A digital output drives an LED (`IS=1e-20 N=2`, about 1.9 V when lit) through 330 Ω,
+/// with no capacitance anywhere: the LED's voltage jumps with the output, by as much
+/// however short the time step is, and Newton needs more iterations for the jump than a
+/// time point usually gets. The LED's current is then the resistor's.
+#[test]
+fn an_led_without_capacitance_follows_a_jump() {
+    let ds = run(
+        "led\nV1 in 0 PULSE(0 5 10u 1n 1n 20u 100u)\nA1 in 0 0 0 0 0 pin 0 BUF Vhigh=3.3 Td=1u\nR1 pin a 330\nD1 a 0 LED\n.model LED D(IS=1e-20 N=2)\n.tran 0 50u\n.end\n",
+    );
+    let lit = at(&ds, "V(a)", 20e-6);
+    assert!((1.7..2.3).contains(&lit), "{lit} V");
+    let current = (at(&ds, "V(pin)", 20e-6) - lit) / 330.0;
+    let vt = 1.380649e-23 * 300.15 / 1.602176634e-19;
+    let diode = 1e-20 * (lit / (2.0 * vt)).exp();
+    assert!(
+        (diode / current - 1.0).abs() < 1e-2,
+        "{diode} A, {current} A"
+    );
+    assert!(at(&ds, "V(a)", 5e-6).abs() < 1e-3);
+    assert!(at(&ds, "V(a)", 45e-6).abs() < 1e-3);
+}

@@ -15,6 +15,7 @@
 //! | [`inverter_chain`] | `.tran` | MOSFETs switching one after another |
 //! | [`ring_oscillator`] | `.tran` | MOSFETs switching all the time |
 //! | [`opamp_chain`] | `.ac` | Subcircuits and `POLY` sources, complex solves |
+//! | [`monte_carlo_ac`] | `.ac` | Many runs of a small circuit, 501 frequencies each |
 //! | [`digital_chain`] | `.tran` | The digital engine: events, with almost no analog circuit |
 //!
 //! Every generator is tested at a small size against a property its circuit must have,
@@ -204,6 +205,33 @@ pub fn opamp_chain(n: usize) -> String {
     let _ = writeln!(s, "RL b{n} 0 10k");
     s.push_str(OPAMP_BOYLE);
     s.push_str("\n.ac dec 10 1 10Meg\n.end\n");
+    s
+}
+
+/// `runs` runs of a 4th-order low-pass filter whose parts have a tolerance of 5 %
+/// (`.ac`, 10 Hz to 1 MHz, 501 frequencies): two unity-gain Sallen-Key stages with
+/// SimF's Boyle-type op-amp on ±5 V, designed as a Butterworth filter of 1 kHz. 58
+/// unknowns.
+///
+/// Stage `k` has `R{k}1` from its input to `a{k}`, `R{k}2` on to `p{k}`, `C{k}1` from
+/// `a{k}` to its output `o{k}`, and `C{k}2` from `p{k}` to ground. With an ideal op-amp
+/// its gain is `1 / (1 + s·C2·(R1 + R2) + s²·R1·R2·C1·C2)`.
+pub fn monte_carlo_ac(runs: usize) -> String {
+    assert!(runs >= 1);
+    let mut s = String::from(
+        "* Monte Carlo of a 4th-order Sallen-Key low-pass filter\nVCC vcc 0 5\nVEE vee 0 -5\nVIN o0 0 DC 0 AC 1\n",
+    );
+    // C = 1/(2π·1 kHz·10 kΩ); C1 = 2Q·C and C2 = C/2Q, with Q = 0.5412 and 1.3066.
+    for (k, c1, c2) in [(1, "17.227n", "14.704n"), (2, "41.588n", "6.0906n")] {
+        let _ = writeln!(s, "R{k}1 o{} a{k} {{mc(10k,0.05)}}", k - 1);
+        let _ = writeln!(s, "R{k}2 a{k} p{k} {{mc(10k,0.05)}}");
+        let _ = writeln!(s, "C{k}1 a{k} o{k} {{mc({c1},0.05)}}");
+        let _ = writeln!(s, "C{k}2 p{k} 0 {{mc({c2},0.05)}}");
+        let _ = writeln!(s, "X{k} p{k} o{k} vcc vee o{k} OPAMP_BOYLE");
+    }
+    s.push_str(OPAMP_BOYLE);
+    let _ = writeln!(s, "\n.step param run 1 {runs} 1\n.ac dec 100 10 1Meg");
+    s.push_str(".end\n");
     s
 }
 
