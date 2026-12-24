@@ -5,23 +5,45 @@ Thanks for helping. This file covers the workflow; the design is described in
 
 ## Before you open a pull request
 
-Run the same checks as CI:
+One command runs every check:
 
 ```sh
-cargo fmt --all --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+cargo xtask check
 ```
 
-`cargo test` also checks that every relative link of the Markdown files leads to a
-file and a heading that exist (`cargo xtask check-docs` runs that check alone). CI
-also builds the workspace with the oldest Rust it supports, the `rust-version` of
-`Cargo.toml` (1.88), apart from the GUI: `cargo +1.88 check --workspace --exclude
-simf-gui --all-targets --locked`; and the GUI with its own, 1.95 (eframe 0.37 needs it):
-`cargo +1.95 check -p simf-gui --all-targets --locked`.
+It first looks at your change: secrets, vendor or compiled files, tests switched off. Then
+it runs the formatter, clippy, the documentation, every test (they also check that every
+relative link of the Markdown files leads somewhere), and the oldest Rust versions it
+supports: the `rust-version` of `Cargo.toml` (1.88), and 1.95 for the window, which eframe
+0.37 needs. It says what it could not check. `cargo xtask check --quick` leaves out the
+tests and the old versions, for while you work.
+
+If your change touches what a build executes (`build.rs`, `Cargo.toml`, `Cargo.lock`,
+`.cargo/`, `rust-toolchain`), the command stops before the checks. Read those changes, and
+then run it again with `--reviewed`.
+
+**On somebody else's branch, read the whole change first** (`git diff`), before any cargo
+command, this one included. Building and testing a change runs its code, and
+`cargo xtask check` cannot protect you from that: cargo builds `xtask` from that same branch
+before the look begins.
 
 `simf-core` is optimized even in debug builds (see `Cargo.toml`), which makes the
 tests about 15 times faster; comment that out to step through it in a debugger.
+
+## Using AI
+
+SimF itself is [made with AI](README.md#made-with-ai), and you may use AI to contribute:
+
+- **Say so** in the pull request, with the tool and what you used it for.
+- **You are the author.** Read every line, understand it, and be able to explain it. A pull
+  request that its sender cannot explain is closed.
+- **Your agent follows [AGENTS.md](AGENTS.md)**: what it may do, what it must ask you first,
+  and what it must never do. Many tools read that file by themselves; Claude Code does
+  through `CLAUDE.md`.
+- **Check before you commit.** In Claude Code, ask for the `contribution-check` agent: it
+  reads your change, runs `cargo xtask check` and reports, and it is told to change nothing.
+  With other tools, run the command yourself.
+- Issues and reviews may use AI too, but check that what they say is true first.
 
 ## Ground rules
 

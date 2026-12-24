@@ -11,3 +11,12 @@
 *.raw
 !/crates/simf-io/tests/fixtures/*.raw
 *.log
+
+# Of the agents of Claude Code, only the one for contributors is shared.
+/.claude/*
+!/.claude/agents/
+/.claude/agents/*
+!/.claude/agents/contribution-check.md
+
+# The original artwork of the icon (crates/simf-gui/assets has what is built in).
+/Icons/

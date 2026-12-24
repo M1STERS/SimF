@@ -1,13 +1,14 @@
-//! The pictures of the beginner's guide (`docs/src/gui.md`) and of the Code tab's page, drawn offscreen with the
+//! The pictures of the README, of the beginner's guide (`docs/src/gui.md`) and of the Code tab's page, drawn offscreen with the
 //! window's own renderer (no screen capture), so that they can be made again after any
 //! change to the look:
 //!
 //! ```text
-//! cargo run -p simf-gui --example guide_shots [-- <folder>]
+//! cargo run -p simf-gui --example guide_shots [-- <folder> [<name>...]]
 //! ```
 //!
-//! They go to `docs/src/images/` unless a folder is given. The Serial monitor's picture
-//! builds a sketch: it needs arduino-cli, as the window does; the ESP32-C3's builds a
+//! They go to `docs/src/images/` unless a folder is given; names (`playing`) draw only
+//! those pictures. The Serial monitor's picture
+//! and the README's Arduino build a sketch: they need arduino-cli, as the window does; the ESP32-C3's builds a
 //! Cargo project: it needs cargo and the Rust target `riscv32imc-unknown-none-elf`; the
 //! Code tab's needs arduino-cli and clangd.
 
@@ -114,14 +115,34 @@ fn main() {
     let work = std::env::temp_dir().join(format!("simf-guide-shots-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&work);
     std::fs::create_dir_all(&work).expect("a work folder");
-    start_page(&out);
+    let names: Vec<String> = std::env::args().skip(2).collect();
+    let wanted = |name: &str| names.is_empty() || names.iter().any(|n| n == name);
     let first = work.join("first_circuit.simf");
     std::fs::write(&first, FIRST_CIRCUIT).expect("the first circuit");
-    built(&out, &first);
-    playing(&out, &first);
-    serial_monitor(&out, &work.join("uno"));
-    devkit(&out, &work.join("c3"));
-    code_tab(&out, &work.join("code"));
+    if wanted("start-page") {
+        start_page(&out);
+    }
+    if wanted("first-circuit") {
+        built(&out, &first);
+    }
+    if wanted("playing") {
+        playing(&out, &first);
+    }
+    if wanted("waveforms") {
+        waveforms(&out, &work);
+    }
+    if wanted("serial-monitor") {
+        serial_monitor(&out, &work.join("uno"));
+    }
+    if wanted("arduino-live") {
+        arduino_live(&out, &work.join("live"));
+    }
+    if wanted("esp32c3-devkit") {
+        devkit(&out, &work.join("c3"));
+    }
+    if wanted("code-tab") {
+        code_tab(&out, &work.join("code"));
+    }
 }
 
 fn harness(app: SimfApp) -> Harness<'static, SimfApp> {
@@ -239,6 +260,56 @@ fn serial_monitor(out: &Path, folder: &Path) {
     save(&mut h, &out.join("serial-monitor.png"));
 }
 
+/// A series RLC's resonance in the waveform viewer, in decibels and degrees.
+fn waveforms(out: &Path, folder: &Path) {
+    let circuit = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/circuits/ac_rlc_bandpass/circuit.cir");
+    let netlist = simf_netlist::parse_file(circuit).expect("the circuit");
+    let simulation = simf_netlist::simulate(&netlist).expect("simulated");
+    let plot = simf_netlist::raw_plot(&simulation, 0, "Series RLC").expect("a plot");
+    let raw = folder.join("resonance.raw");
+    simf_io::write_raw_file(&plot, &raw).expect("written");
+    let mut h = harness(SimfApp::from_path(&raw, Vec::new()).expect("opened"));
+    let viewer = h.state_mut().waves_mut().expect("the viewer");
+    for name in ["V(b)", "V(a)"] {
+        viewer.add(name).expect("the signal");
+    }
+    save(&mut h, &out.join("waveforms.png"));
+}
+
+/// The Uno example playing with the scope on the LED's pin and on the knob's.
+fn arduino_live(out: &Path, folder: &Path) {
+    let uno = EXAMPLES
+        .iter()
+        .find(|e| e.file() == "uno_pot_led.simf")
+        .expect("the Uno example");
+    let path = uno.copy_to(folder).expect("copied");
+    let mut text = std::fs::read_to_string(&path).expect("the example");
+    text.push_str(
+        "\n[[part]]\nname = \"Scope1\"\ncomponent = \"oscilloscope\"\nat = [32, 2]\n\
+         mirror = true\n\n[[label]]\nname = \"d9\"\nat = [32, 3]\n\n\
+         [[label]]\nname = \"a0\"\nat = [32, 4]\n",
+    );
+    std::fs::write(&path, text).expect("written");
+    let clock = Arc::new(ManualClock::new());
+    let mut app = SimfApp::from_path(&path, Vec::new()).expect("opened");
+    app.set_live_clock(clock.clone());
+    let mut h = sized(app, Vec2::new(SIZE.x, 1000.0));
+    play_to(&mut h, &clock, 0.1);
+    h.state_mut()
+        .set_live_value("XPOT", "position", 0.7)
+        .expect("the knob");
+    play_to(&mut h, &clock, 0.2);
+    h.state_mut().show_drawer(Drawer::Instruments);
+    h.run_steps(2);
+    h.state_mut()
+        .press_scope("Scope1", "autoset")
+        .expect("the scope");
+    h.key_press(Key::F);
+    play_to(&mut h, &clock, 0.3);
+    save(&mut h, &out.join("arduino-live.png"));
+}
+
 /// The Uno example's sketch in the Code tab, with a line begun and what clangd offers.
 fn code_tab(out: &Path, folder: &Path) {
     let uno = EXAMPLES
@@ -300,11 +371,13 @@ fn devkit(out: &Path, folder: &Path) {
     let mut h = harness(app);
     // cargo builds the program first: minutes the first time in a new folder.
     play_to(&mut h, &clock, 0.7);
-    for (pressed, t) in [(1.0, 0.73), (0.0, 0.8)] {
+    for pressed in [1.0, 0.0] {
         h.state_mut()
             .set_live_value("XDevKit1", "boot", pressed)
             .expect("BOOT");
-        play_to(&mut h, &clock, t);
+        // From where the run is: it may be ahead of the clock.
+        let now = h.state().live_status().map_or(0.0, |s| s.time);
+        play_to(&mut h, &clock, now + 0.05);
     }
     h.state_mut().show_drawer(Drawer::Serial);
     h.key_press(eframe::egui::Key::F);

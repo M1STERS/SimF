@@ -14,6 +14,7 @@ use std::path::{Component, Path, PathBuf};
 const FILES: &[&str] = &[
     "README.md",
     "CONTRIBUTING.md",
+    "AGENTS.md",
     "library/third-party/README.md",
 ];
 
@@ -110,7 +111,8 @@ fn normalize(path: &Path) -> PathBuf {
     out
 }
 
-/// The targets of the relative links `[text](target)` in `text`, with their lines,
+/// The targets of the relative links `[text](target)` and `href="target"`, and of the
+/// pictures `src="target"`, in `text`, with their lines,
 /// outside code blocks and code spans.
 fn links(text: &str) -> Vec<(usize, String)> {
     let mut found = Vec::new();
@@ -134,6 +136,16 @@ fn links(text: &str) -> Vec<(usize, String)> {
                 found.push((index + 1, target.to_string()));
             }
             rest = &after[end..];
+        }
+        // The README's links and pictures in HTML.
+        for attribute in ["href=\"", "src=\""] {
+            for after in line.split(attribute).skip(1) {
+                let target = after.split('"').next().unwrap_or("").trim();
+                let external = target.contains("://") || target.starts_with("mailto:");
+                if !target.is_empty() && !external {
+                    found.push((index + 1, target.to_string()));
+                }
+            }
         }
     }
     found
@@ -272,6 +284,16 @@ mod tests {
                 (6, "#g".to_string()),
                 (6, "h.md".to_string())
             ]
+        );
+    }
+
+    /// The front page is partly HTML, because Markdown cannot centre or size a picture.
+    #[test]
+    fn links_in_html_are_found() {
+        let text = "<a href=\"a.md\"><img src=\"i.png\" width=\"9\"></a>\n`<a href=\"b.md\">`\n";
+        assert_eq!(
+            links(text),
+            [(1, "a.md".to_string()), (1, "i.png".to_string())]
         );
     }
 

@@ -1,6 +1,8 @@
 //! Developer tasks. Run with `cargo xtask <task>`.
 //!
 //! - `bench [criterion options]`: run the benchmarks and print a Markdown table.
+//! - `check [--quick] [--reviewed] [--base <ref>]`: everything a change must pass before
+//!   it is committed.
 //! - `check-docs`: check that every relative link of the Markdown files leads to a
 //!   file and a heading that exist (also a test, so `cargo test` checks it).
 //! - `regen-arduino`: record arduino-cli's outputs on our sketches, in the Docker image
@@ -15,14 +17,20 @@ use anyhow::{Context, Result};
 
 mod arduino;
 mod bench;
+mod check;
 mod docs;
 
 const USAGE: &str =
-    "usage: cargo xtask <bench [options] | check-docs | regen-arduino | test-arduino>
+    "usage: cargo xtask <bench [options] | check [options] | check-docs | regen-arduino | test-arduino>
 
   bench            run the benchmarks of simf-bench (criterion's output on stderr) and
                    print a Markdown table of the results on stdout; options go to
                    criterion, such as --quick or a name filter
+  check            look at the change, then run every check it must pass before a commit:
+                   format, lint, documentation, tests, the oldest Rust versions
+                   --quick       without the tests and the oldest Rust versions
+                   --reviewed    a person has read the files that a build executes
+                   --base <ref>  compare with this branch or commit, not origin/main
   check-docs       check the links of the Markdown files: files and headings
   regen-arduino    record arduino-cli's outputs on the sketches of
                    crates/simf-mcu/tests/arduino, in tools/arduino's Docker image
@@ -33,6 +41,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
         Some("bench") => bench::run(&workspace_root(), &args[1..]),
+        Some("check") => check::run(&workspace_root(), &args[1..]),
         Some("check-docs") => check_docs(),
         Some("regen-arduino") if args.len() == 1 => arduino::regen(&workspace_root()),
         Some("test-arduino") if args.len() == 1 => arduino::test(&workspace_root()),
