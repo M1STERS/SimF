@@ -975,6 +975,78 @@ fn a_c3_reads_a_register_of_an_atmega328p_with_a_repeated_start() {
 }
 
 #[test]
+fn a_c3s_async_i2c_slave_serves_another_c3() {
+    if built().is_none() {
+        return;
+    }
+    // `i2c_master` writes 1, 32 and 60 bytes to 0x55, reads 21, 5 and 24, writes to
+    // 0x50 (nobody) and writes again; `i2c_slave_async` answers each read 3 ms late with
+    // 13 bytes, and past them esp-hal gives 0xff.
+    let project = project().display().to_string();
+    let main = format!(
+        "* i2c\nV1 vdd 0 3.3\nRSDA sda vdd 4.7k\nRSCL scl vdd 4.7k\n{}{}.tran 0 0.45\n.end\n",
+        c3_line(
+            "X1",
+            "a_",
+            &[("gpio2", "sda"), ("gpio3", "scl")],
+            &format!("firmware=\"{project}\" bin=i2c_slave_async")
+        ),
+        c3_line(
+            "X2",
+            "b_",
+            &[("gpio4", "sda"), ("gpio5", "scl")],
+            &format!("firmware=\"{project}\" bin=i2c_master")
+        ),
+    );
+    let netlist = parse_in("i2c_async", &[], &main).unwrap_or_else(|e| panic!("{e}"));
+    let ds = dataset(&netlist);
+    let by = |chip: &str| {
+        let mut one = ds.clone();
+        one.events.retain(|e| e.what.starts_with(chip));
+        printed(&one)
+    };
+    let written: Vec<u8> = (1..=60).collect();
+    let hello = b"Hello from C3";
+    let answer = |n: usize| -> Vec<u8> {
+        let all = hello.iter().copied().chain(std::iter::repeat(0xff));
+        all.take(n).collect()
+    };
+    assert_eq!(
+        by("X2:chip"),
+        format!(
+            "write 1: Ok(())\nwrite 32: Ok(())\nwrite 60: Ok(())\nread 21: Ok(()) {:02x?}\n\
+             read 5: Ok(()) {:02x?}\nread 24: Ok(()) {:02x?}\n\
+             0x50: Err(AcknowledgeCheckFailed(Unknown))\nwrite 1: Ok(())\n",
+            answer(21),
+            answer(5),
+            answer(24)
+        )
+    );
+    let slave = by("X1:chip");
+    let lines: Vec<&str> = slave.lines().collect();
+    assert_eq!(
+        lines[..4],
+        [
+            "listening".to_string(),
+            format!("written {:02x?}", &written[..1]),
+            format!("written {:02x?}", &written[..32]),
+            format!("written {:02x?}", &written[..]),
+        ]
+    );
+    assert!(
+        lines[4..7].iter().all(|l| l.starts_with("read Ok(")),
+        "{lines:?}"
+    );
+    assert_eq!(lines[7..], ["written [09]"]);
+    // SCL is held for the slave's 3 ms, three times.
+    let held = crossings(&ds, "V(scl)", 1.65)
+        .windows(2)
+        .filter(|w| !w[0].1 && w[1].0 - w[0].0 > 2.9e-3)
+        .count();
+    assert_eq!(held, 3);
+}
+
+#[test]
 fn a_c3s_spi_master_exchanges_bytes_with_an_atmega328p_slave_in_all_four_modes() {
     if built().is_none() {
         return;
@@ -1276,4 +1348,69 @@ fn bytes_typed_during_a_live_run_reach_the_c3s_uart0() {
         .map(|e| char::from(e.byte))
         .collect();
     assert_eq!(sent, "Ready\nHI\n", "{events:#?}");
+}
+
+/// 200 bytes typed at once into the USB Serial/JTAG come back in order, in upper case,
+/// while the chip runs ahead of the circuit's solver; the same typing gives the same run
+/// twice; and what refuses typing says why.
+#[test]
+fn bytes_typed_into_the_c3s_usb_port_come_back() {
+    if built().is_none() {
+        return;
+    }
+    const USB: &str = "USB Serial/JTAG";
+    let project = project().display().to_string();
+    let text: Vec<u8> = (0..200u8).map(|k| b'a' + k % 26).collect();
+    let run = |usb: u8| {
+        let main = format!(
+            "* typing\nV1 vdd 0 3.3\n{}.tran 0 1\n.end\n",
+            c3_line(
+                "X1",
+                "",
+                &[],
+                &format!("firmware=\"{project}\" bin=usb_echo usb={usb}")
+            ),
+        );
+        let netlist = parse_in("typing_usb", &[], &main).unwrap_or_else(|e| panic!("{e}"));
+        let mut sim =
+            simf_netlist::prepare(&netlist, &simf_netlist::RunSettings::default()).unwrap();
+        let spec = netlist.transient().unwrap();
+        let mut run = sim.begin_transient(&spec).unwrap();
+        sim.advance(&mut run, 5.3e-3).unwrap();
+        let why = sim
+            .send_bytes(&run, "X9", USB, b"a")
+            .unwrap_err()
+            .to_string();
+        assert!(why.contains("no part of that name"), "{why}");
+        let why = sim
+            .send_bytes(&run, "X1:chip", "UART0", b"a")
+            .unwrap_err()
+            .to_string();
+        assert!(why.contains("UART0 receives by its pin"), "{why}");
+        if usb == 0 {
+            let why = sim.send_bytes(&run, "X1:chip", USB, b"a").unwrap_err();
+            assert_eq!(
+                why.to_string(),
+                "cannot change `X1:chip` during the run: no computer is connected to its USB port"
+            );
+            return Vec::new();
+        }
+        sim.send_bytes(&run, "x1:CHIP", USB, &text).unwrap();
+        sim.advance(&mut run, 20e-3).unwrap();
+        run.take_events()
+    };
+    let events = run(1);
+    let bytes = |sent: bool| -> Vec<u8> {
+        events
+            .iter()
+            .filter_map(|e| simf_esp32c3::serial_event(&e.what))
+            .filter(|e| e.sent == sent && e.line == USB)
+            .map(|e| e.byte)
+            .collect()
+    };
+    assert_eq!(bytes(false), text);
+    let expected = [b"Ready\n".to_vec(), text.to_ascii_uppercase()].concat();
+    assert_eq!(bytes(true), expected);
+    assert_eq!(run(1), events, "the same typing, the same run");
+    run(0);
 }

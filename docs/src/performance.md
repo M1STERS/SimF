@@ -705,6 +705,25 @@ netlists of the sections above, three interleaved rounds:
   went from 302,496 points to 61,635 (496 ms, now 97 ms), and a C3's busy loop from
   1,072,052 to 214,415 (1.83 s, now 0.32 s).
 
+## The ESP32-C3's new peripherals (Phase 15)
+
+The RMT, the GDMA, the I2C slave and ADC2 add work to the chip's event loop. Measured live
+with the bench of the sections above, on the adaptor, 20 s a run, before and after
+interleaved, four rounds just after a restart of the computer with nothing else running:
+
+| The DevKit with its LED, running | Before | Now | Slowest second now | Frames now: median | 95 % | Worst |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| a blinky that waits with `Delay` | 1.00 | 1.00 | 0.96–0.98 | 0.93–1.02 ms | 1.35–1.73 ms | 3.5–31 ms |
+| a program that redraws the RGB LED 50 times a second (`led.write`, then `delay_millis(20)`) | – | 1.00 | 0.96–0.98 | 0.91–1.16 ms | 1.35–1.97 ms | 12.6–17.5 ms |
+
+- **The margin is small.** The bench takes 61 to 64 % of one core for the blinky, before and
+  after, and 67 to 72 % for the RGB LED. Before the restart two of four runs of the RGB
+  LED came to 0.95 and 0.96 of real time, their frames slower too; what slowed the
+  computer then was not found. With a game running beside it the blinky, before and
+  after alike, came to 0.85 and the RGB LED to 0.75.
+- **`embassy_spi`** (esp-hal's example, a DMA transfer of 1024 bytes at 100 kHz and back,
+  twice): 6.2 s simulated in 6.8 to 8.9 s, 0.7 to 0.9 of real time. It has no target.
+
 ## GPU compute, measured and dropped (Phase 11)
 
 Phase 11 was to solve batched simulations on the GPU. Before any of it was built, a

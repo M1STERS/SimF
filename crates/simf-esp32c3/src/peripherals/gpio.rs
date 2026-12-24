@@ -776,6 +776,13 @@ impl Gpio {
         InputLine { gpio: self, from }
     }
 
+    /// The pad UART `n`'s RXD comes from through the matrix, if one.
+    pub(crate) fn rx_pad(&self, n: usize) -> Option<usize> {
+        let cfg = self.in_sel[super::uart::SIGNAL[n]];
+        let pad = usize::from(cfg & 0x1F);
+        (cfg & IN_MATRIX != 0 && pad < GPIOS).then_some(pad)
+    }
+
     /// Input signal `y` through the matrix as IN_SEL says; `default`, its value in
     /// Table 5.11-1, while IN_SEL takes it from the IO MUX, whose direct pins SimF does
     /// not model for it.

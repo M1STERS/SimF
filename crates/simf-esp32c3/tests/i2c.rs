@@ -613,10 +613,9 @@ fn its_interrupt_reaches_source_29() {
 }
 
 #[test]
-fn slave_mode_and_the_unmodeled_options_are_warned_of() {
+fn the_unmodeled_options_and_a_clock_off_are_warned_of() {
     let mut ops = pads();
     ops.extend([
-        Op::Write(CTR, 3 | TRANS_START_BIT),
         Op::Write(SP_CONF, 3 << 6),
         Op::Write(CTR, MASTER | CONF_UPGATE),
         Op::Write(CLK_CONF, 0),
@@ -624,7 +623,6 @@ fn slave_mode_and_the_unmodeled_options_are_warned_of() {
     ]);
     let mut bus = bus(&ops, &Slave::default(), 0);
     let w = warnings(&mut bus.chip);
-    assert!(w.iter().any(|w| w.contains("slave mode")), "{w:?}");
     assert!(w.iter().any(|w| w.contains("SCL_PD_EN")), "{w:?}");
     assert!(w.iter().any(|w| w.contains("SCLK_ACTIVE")), "{w:?}");
     assert!(bus.scl.is_empty() && bus.sda.is_empty());

@@ -2,25 +2,24 @@
 //! lit while it is high (a board's power LED), or the colour an SK68XX addressable
 //! LED's data sets (a board's RGB LED).
 //!
-//! **The SK68XX's data** (the DevKitM-1's LED is an SK68XXMINI-HS, whose datasheet
-//! could not be found; the values are the SK6812MINI's, Opsco's "SK6812MINI
-//! Specification" Rev. 01, 2015-07-22, p. 5–6): each bit is a high pulse, a 0 of
-//! 0.3 µs and a 1 of 0.6 µs (each ±0.15 µs), in a period of 1.25 µs; 24 bits make a
-//! colour, green, red then blue, most significant bit first; a low of 80 µs or more is
-//! the reset that ends a frame. The LED keeps the first 24 bits of a frame (it passes
-//! the rest on to the next LED) and shows them at the reset.
+//! **The SK68XX's data** (the DevKitM-1's LED is an SK68XXMINI-HS; Shenzhen Normand
+//! Electronic, "SK68XXMINI-HS", SPC/SK68XX MINI-HS Rev. 04, p. 6, §12): each bit is a
+//! high pulse, a 0 of 0.2 to 0.4 µs and a 1 of 0.62 to 1.0 µs, in a period of 1.20 µs or
+//! more; 24 bits make a colour, green, red then blue, most significant bit first; a low
+//! of more than 80 µs is the reset that ends a frame. The LED keeps the first 24 bits of
+//! a frame (it passes the rest on to the next LED) and shows them at the reset.
 //!
 //! The decoder's rules (SimF's reading of those numbers): a high shorter than
-//! [`ONE_FROM`] (0.45 µs, where the 0's and the 1's tolerances meet) is a 0, one up to
-//! [`ONE_UNTIL`] (0.75 µs) a 1; a longer high spoils the frame, which is then ignored
+//! [`ONE_FROM`] (0.51 µs, halfway between the longest 0 and the shortest 1, between which
+//! the datasheet says nothing) is a 0, one up to [`ONE_UNTIL`] (1.0 µs) a 1; a longer high spoils the frame, which is then ignored
 //! up to the next reset, unless it comes before the frame's first bit (the line idling
 //! high, as the DevKit's pull-up holds IO8 until the program drives it). Edges are where
 //! the voltage crosses the lamp's level, between the points of the run.
 
 /// A high shorter than this is a 0, in seconds.
-pub const ONE_FROM: f64 = 0.45e-6;
+pub const ONE_FROM: f64 = 0.51e-6;
 /// A high up to this is a 1; a longer one spoils the frame, in seconds.
-pub const ONE_UNTIL: f64 = 0.75e-6;
+pub const ONE_UNTIL: f64 = 1.0e-6;
 /// A low at least this long is a reset, in seconds.
 pub const RESET: f64 = 80e-6;
 
@@ -197,7 +196,8 @@ mod tests {
 
     #[test]
     fn the_boundaries_of_a_bit_and_of_a_reset() {
-        // A high of 0.44 µs is a 0, 0.46 µs a 1; 0.74 µs a 1, 0.76 µs spoils.
+        // The datasheet's longest 0 and its shortest and longest 1; then the decoder's
+        // own boundary, and a high past the longest 1, which spoils.
         let pulse = |high: f64| {
             let mut points = Vec::new();
             for k in 0..24 {
@@ -207,10 +207,13 @@ mod tests {
             points.push((200e-6, 0.0));
             decoded(&points)
         };
-        assert_eq!(pulse(0.44e-6), Some([0, 0, 0]));
-        assert_eq!(pulse(0.46e-6), Some([0xFF, 0xFF, 0xFF]));
-        assert_eq!(pulse(0.74e-6), Some([0xFF, 0xFF, 0xFF]));
-        assert_eq!(pulse(0.76e-6), None);
+        for zero in [0.2e-6, 0.4e-6, 0.50e-6] {
+            assert_eq!(pulse(zero), Some([0, 0, 0]), "{zero}");
+        }
+        for one in [0.52e-6, 0.62e-6, 0.99e-6] {
+            assert_eq!(pulse(one), Some([0xFF, 0xFF, 0xFF]), "{one}");
+        }
+        assert_eq!(pulse(1.01e-6), None);
         // A low of 79 µs between two halves is no reset: the 48 bits are one frame.
         let mut points = frame(0.0, &bits_of(1, 1, 1)[..12], 15e-6 + 79e-6);
         points.extend(frame(15e-6 + 79e-6, &bits_of(1, 1, 1)[12..], 0.0));
@@ -223,15 +226,15 @@ mod tests {
     #[test]
     fn the_edges_are_where_the_line_crosses_the_level() {
         // Slow edges: 0.3 µs between points from 0 to 3.3 V; crossing 1.65 V halfway.
-        // Each high is 0.5 µs between the crossings: a 1.
+        // Each high is 0.6 µs between the crossings: a 1.
         let mut points = Vec::new();
         for k in 0..24 {
             let t = k as f64 * 1.25e-6;
             points.extend([
                 (t, 0.0),
                 (t + 0.3e-6, 3.3),
-                (t + 0.5e-6, 3.3),
-                (t + 0.8e-6, 0.0),
+                (t + 0.6e-6, 3.3),
+                (t + 0.9e-6, 0.0),
             ]);
         }
         points.push((200e-6, 0.0));
@@ -240,17 +243,17 @@ mod tests {
 
     #[test]
     fn a_crossing_is_read_between_the_points_whatever_the_slopes() {
-        // Each bit rises in 10 ns and falls over 0.6 µs: high from 5 ns to 0.5 µs
-        // between the crossings, 0.495 µs, a 1 (from point to point it would be
-        // 0.2 µs, a 0, or 0.79 µs, spoiling the frame).
+        // Each bit rises in 10 ns and falls over 0.8 µs: high from 5 ns to 0.7 µs
+        // between the crossings, 0.695 µs, a 1 (from point to point it would be
+        // 0.29 µs, a 0, or 1.09 µs, spoiling the frame).
         let mut points = Vec::new();
         for k in 0..24 {
             let t = k as f64 * 1.25e-6;
             points.extend([
                 (t, 0.0),
                 (t + 10e-9, 3.3),
-                (t + 0.2e-6, 3.3),
-                (t + 0.8e-6, 0.0),
+                (t + 0.3e-6, 3.3),
+                (t + 1.1e-6, 0.0),
             ]);
         }
         points.push((200e-6, 0.0));

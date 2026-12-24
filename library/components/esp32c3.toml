@@ -14,18 +14,23 @@
 # - the CPU clock and SYSTEM's clock registers; SYSTIMER; the timer groups' timers and
 #   watchdogs and the RTC watchdog; the resets and their causes; the interrupt matrix
 #   and the CPU's interrupt controller; eFuse (its MAC address from `mac`); the RNG;
-# - the USB-Serial-JTAG's output (bytes as events; with `usb=1` a USB host is
-#   connected, as a DevKit plugged into a PC);
+# - the USB-Serial-JTAG's serial side (bytes as events; with `usb=1` a USB host is
+#   connected, as a DevKit plugged into a PC, and the window's Serial monitor types there);
 # - UART0 and UART1: frames sent and received on the pins at their baud rates, the
 #   FIFOs, parity, stop bits, breaks and the receive errors and timeout (bytes as
 #   events); UART0 on GPIO21/GPIO20, either through the GPIO matrix on any pin;
 # - the LED PWM: four timers and six channels on any pin, fractional dividers, dither,
 #   fades, the overflow counter and the interrupts;
-# - ADC1's one-shot conversions on GPIO0-GPIO4 (an ideal 12-bit converter on 1.1 V,
-#   with the four attenuations), with the calibration switches esp-hal uses;
+# - the RMT: two transmitters and two receivers on any pin, wrap and continuous modes,
+#   the carrier and the filter;
+# - one-shot conversions of ADC1 on GPIO0-GPIO4 and of ADC2 on GPIO5 (an ideal 12-bit
+#   converter on 1.1 V, with the four attenuations), with the calibration switches
+#   esp-hal uses. ADC2 does not work properly in the real chip: its use is warned of;
 # - the I2C controller as a master (its command list, FIFOs, timing registers, ACK
-#   check, clock stretching by slaves, timeouts) and SPI2 as a master (CPU transfers in
+#   check, clock stretching by slaves, timeouts) and as a slave with a 7-bit address
+#   (FIFOs, clock stretching), and SPI2 as a master (by the CPU or by DMA, in
 #   the four modes, CMD/ADDR/DUMMY/data phases, CS timing), on any pins;
+# - the DMA controller: three channels, for SPI2 and from memory to memory;
 # - light sleep: the RTC timer and its alarm, the clocks from the crystal and the PLL
 #   stopped while the chip sleeps, wake-ups by the alarm, a pin's level and a UART's
 #   RX edges, and the rejection of a sleep;
@@ -46,8 +51,8 @@
 # high and 17.7 Ω low at the strongest drive (40 mA) and 2, 4 and 8 times those at
 # 20, 10 and 5 mA, pulls of 45 kΩ.
 #
-# Not modeled yet: ADC2 and ADC1's scanning modes, filters and channels 5-15, the I2C
-# and SPI slave modes and SPI's DMA and dual/quad modes, the UARTs' flow
+# Not modeled yet: the ADCs' scanning modes and filters, the SPI slave mode and SPI's
+# dual/quad modes, DMA for the ADC, I2S and the accelerators, the UARTs' flow
 # control, IrDA, RS485 and glitch filter, Wi-Fi and Bluetooth LE, deep sleep, the flash's traffic on
 # GPIO12–17 (a program that takes one of those pins is warned of), and the crystal: the
 # clocks are ideal. A register not modeled keeps what the program writes, warned of
@@ -80,10 +85,11 @@ mac = { type = "text", default = "02:00:00:00:00:01", description = "The MAC add
 # The serial line, for a schematic editor's Serial monitor (the simulation ignores it):
 # in a live run, SimF's window types into UART0's RX (GPIO20, U0RXD) through 1 kΩ at
 # 115200 Bd (the ROM's and esp-println's), as a USB-serial adapter clipped onto the
-# chip would, but only while nothing else is wired to GPIO20.
+# 3.3 V chip would, but only while nothing else is wired to GPIO20.
 [serial]
 pin = "gpio20"
 r = "1k"
+v = "3.3"
 only_if_free = true
 channel = "UART0"
 baud = 115200

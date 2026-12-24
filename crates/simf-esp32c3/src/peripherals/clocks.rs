@@ -11,10 +11,28 @@
 //!
 //! The PLL's analog setting (the regi2c registers, through the ROM) does not change the
 //! rate: these registers do.
+//!
+//! SYSTEM's PERIP_RST_EN0 and PERIP_RST_EN1 (Registers 16.5, 16.6) are kept here too: a
+//! peripheral whose bit is 1 is held in reset, for the peripherals named by the
+//! constants below; the other bits read back and do nothing.
 
 pub(crate) const BASE: u32 = 0x600C_0000;
 const CPU_PER_CONF: u32 = 0x08;
 const SYSCLK_CONF: u32 = 0x58;
+pub(crate) const PERIP_RST_EN0: u32 = 0x18;
+pub(crate) const PERIP_RST_EN1: u32 = 0x1C;
+/// A peripheral's reset bit: in PERIP_RST_EN0 or 1, and which.
+pub(crate) type ResetBit = (usize, u32);
+pub(crate) const SPI2_RST: ResetBit = (0, 1 << 6);
+pub(crate) const I2C_RST: ResetBit = (0, 1 << 7);
+pub(crate) const RMT_RST: ResetBit = (0, 1 << 9);
+pub(crate) const SARADC_RST: ResetBit = (0, 1 << 28);
+/// Set from reset, as the cryptographic accelerators' are.
+pub(crate) const DMA_RST: ResetBit = (1, 1 << 6);
+/// PERIP_RST_EN1's reset, and its bits: the cryptographic accelerators, the GDMA and
+/// the temperature sensor.
+const PERIP_RST_EN1_RESET: u32 = 0x1FE;
+const PERIP_RST_EN1_BITS: u32 = 0x5FE;
 
 /// The registers' resets: CPUPERIOD_SEL 0, PLL_FREQ_SEL 1 (480 MHz), WAIT_MODE_FORCE_ON
 /// 1; PRE_DIV_CNT 1, SOC_CLK_SEL 0 (XTAL_CLK), CLK_XTAL_FREQ 0 as the TRM shows it.
@@ -48,6 +66,7 @@ pub(crate) enum Rate {
 pub(crate) struct Clocks {
     cpu_per_conf: u32,
     sysclk_conf: u32,
+    perip_rst: [u32; 2],
     /// Ticks a CPU cycle, as last applied.
     cycle: u64,
     /// Ticks an APB_CLK cycle, as last applied.
@@ -60,6 +79,7 @@ impl Clocks {
         Clocks {
             cpu_per_conf: CPU_PER_CONF_RESET,
             sysclk_conf: SYSCLK_CONF_RESET,
+            perip_rst: [0, PERIP_RST_EN1_RESET],
             cycle: 2 * XTAL_TICKS,
             apb: 2 * XTAL_TICKS,
         }
@@ -72,8 +92,18 @@ impl Clocks {
         Clocks {
             cpu_per_conf: CPU_PER_CONF_RESET,
             sysclk_conf: 0x000A_8401,
+            perip_rst: [0, PERIP_RST_EN1_RESET],
             cycle: 6,
             apb: PLL_APB_TICKS,
+        }
+    }
+
+    /// The clocks after a CPU reset and the bootloader; the peripherals' reset bits stay
+    /// as they were, as the peripherals do.
+    pub(crate) fn booted_again(&self) -> Self {
+        Clocks {
+            perip_rst: self.perip_rst,
+            ..Clocks::bootloader()
         }
     }
 
@@ -98,10 +128,17 @@ impl Clocks {
         };
     }
 
+    /// Whether a peripheral's bit holds it in reset.
+    pub(crate) fn in_reset(&self, (register, bit): ResetBit) -> bool {
+        self.perip_rst[register] & bit != 0
+    }
+
     pub(crate) fn read(&self, offset: u32) -> Option<u32> {
         match offset {
             CPU_PER_CONF => Some(self.cpu_per_conf),
             SYSCLK_CONF => Some(self.sysclk_conf),
+            PERIP_RST_EN0 => Some(self.perip_rst[0]),
+            PERIP_RST_EN1 => Some(self.perip_rst[1]),
             _ => None,
         }
     }
@@ -112,6 +149,14 @@ impl Clocks {
             CPU_PER_CONF => self.cpu_per_conf = value & CPU_PER_CONF_BITS,
             SYSCLK_CONF => {
                 self.sysclk_conf = self.sysclk_conf & READ_ONLY_BITS | value & SYSCLK_CONF_BITS;
+            }
+            PERIP_RST_EN0 => {
+                self.perip_rst[0] = value;
+                return false;
+            }
+            PERIP_RST_EN1 => {
+                self.perip_rst[1] = value & PERIP_RST_EN1_BITS;
+                return false;
             }
             _ => return false,
         }

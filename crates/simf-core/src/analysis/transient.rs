@@ -496,6 +496,32 @@ impl Simulator {
         independent.append_waveform(run.t, points).map_err(fail)
     }
 
+    /// Sends `bytes` at the run's time to the port `port` of the subsystem named `part`
+    /// (in any case), as a computer connected to it would: `X1:chip`'s `USB Serial/JTAG`,
+    /// say (see [`Subsystem::send_bytes`](crate::Subsystem::send_bytes)). What is already
+    /// simulated does not change, nor does the circuit: only what the subsystem does with
+    /// the bytes.
+    pub fn send_bytes(
+        &mut self,
+        run: &TransientRun,
+        part: &str,
+        port: &str,
+        bytes: &[u8],
+    ) -> Result<(), SimError> {
+        let fail = |reason: String| SimError::LiveInput {
+            what: part.to_string(),
+            reason,
+        };
+        self.check_live(run).map_err(fail)?;
+        self.circuit
+            .subsystems_mut()
+            .iter_mut()
+            .find(|s| s.name().eq_ignore_ascii_case(part))
+            .ok_or_else(|| fail("there is no part of that name that runs a program".into()))?
+            .send_bytes(port, bytes, run.t)
+            .map_err(fail)
+    }
+
     /// Sets the function generator of the independent source `source` (named in any
     /// case) to `settings` at the run's time, as turning a real generator's knob would
     /// (see [`Function::retune`](crate::waveform::Function::retune)): what is already

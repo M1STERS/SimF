@@ -31,8 +31,8 @@ pub use meter::{Reading, Window, over};
 pub use serial::{
     BAUDS, ChipLine, DEFAULT_BAUD, Ending, HEX_ROW_BYTES, LAMP_SECONDS, Line, Listening,
     MonitorSettings, TERMINAL_BYTES, TEXT_ROW_BYTES, Terminal, USART0, UsbLine, UsbLines, View,
-    add_usb_lines, chip_lines, has_baud, hex, is_line, lamp, line_bytes, shown, stamp, typed_line,
-    typed_settings,
+    add_usb_lines, chip_gpios, chip_lines, has_baud, hex, is_line, is_uart1, lamp, line_bytes,
+    shown, stamp, typed_line, typed_settings,
 };
 pub use sheet::{LabelKind, OpLabel, glow_pins, named_items, nearest, op_labels};
 pub use worker::{Finished, Job, Outcome, Progress, Request};

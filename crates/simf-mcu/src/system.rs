@@ -114,6 +114,24 @@ pub struct Activity {
     pub late_samples: usize,
 }
 
+/// What a processor is given from outside, kept to give it again after a rollback.
+#[derive(Debug, Clone)]
+enum Given {
+    /// An input's level.
+    Level(usize, bool),
+    /// Bytes sent to a port.
+    Bytes(String, Vec<u8>),
+}
+
+impl Given {
+    fn give(&self, mcu: &mut impl Mcu, at: Ticks) {
+        match self {
+            Given::Level(input, high) => mcu.set_input(*input, *high, at),
+            Given::Bytes(port, bytes) => mcu.send_bytes(port, bytes, at),
+        }
+    }
+}
+
 /// A domain and what its supply now sets.
 struct DomainState {
     /// The index of its supply in the sampled voltages.
@@ -181,8 +199,8 @@ pub struct McuSystem<M: Mcu> {
     /// Snapshots of the processor, oldest first, each with how many of `given` it had
     /// and how many events it had found: the first is at or before the solver's time.
     snapshots: Vec<(M, usize, u64)>,
-    /// The inputs given since the first snapshot: tick, input, level.
-    given: Vec<(Ticks, usize, bool)>,
+    /// What it was given since the first snapshot, and from which tick.
+    given: Vec<(Ticks, Given)>,
     /// The changes found ahead and not made yet, in time order.
     pending: VecDeque<Change>,
     /// The solver's time, in ticks: the changes up to it are made.
@@ -896,8 +914,8 @@ impl<M: Mcu> McuSystem<M> {
         // Where it waited, as far as the snapshot knows.
         self.woke = self.woke.min(snapshot.now());
         self.mcu = snapshot.clone();
-        for &(tick, input, high) in &self.given[*seen..] {
-            self.mcu.set_input(input, high, tick);
+        for (tick, given) in &self.given[*seen..] {
+            given.give(&mut self.mcu, *tick);
         }
         // Every change and error found ahead came after the snapshot: they stop running
         // ahead, so no snapshot is taken past one. A warning does not: one found before
@@ -916,6 +934,35 @@ impl<M: Mcu> McuSystem<M> {
         } else {
             activity.rollbacks_to_snapshot += 1;
         }
+    }
+
+    /// Gives the processor `given` from the first tick at or after `time` that still can
+    /// take it, going back to a snapshot if it has run past it: that tick.
+    fn give(&mut self, given: Given, time: f64) -> Ticks {
+        let mut at = self.ticks(time, true);
+        // A crossing comes after the solver's last time, where everything is made: one
+        // before it (located less finely than the time resolution asks) is read late,
+        // from the earliest tick that still can.
+        let floor = match self.speculation {
+            Speculation::Off => self.mcu.earliest_input(),
+            Speculation::Ahead { .. } => self.committed,
+        };
+        if at < floor {
+            self.activity.lock().unwrap().late_inputs += 1;
+            at = floor;
+        }
+        if let Speculation::Ahead { .. } = self.speculation {
+            if at < self.mcu.earliest_input() {
+                self.roll_back(at);
+            } else {
+                self.activity.lock().unwrap().inputs_ahead += 1;
+            }
+        }
+        given.give(&mut self.mcu, at);
+        if let Speculation::Ahead { .. } = self.speculation {
+            self.given.push((at, given));
+        }
+        at
     }
 
     /// Takes the supply voltages `values`: each domain's electrical values, and its
@@ -1003,32 +1050,21 @@ impl<M: Mcu> Subsystem for McuSystem<M> {
         // A comparator's output follows its inputs' crossing after its delay, at the
         // supply's voltage now.
         let delay = self.watch_delays[watch].map_or(0.0, |d| d.at(self.domains[d.domain].volts));
-        let mut at = self.ticks(time + delay, true);
-        // A crossing comes after the solver's last time, where everything is made: one
-        // before it (located less finely than the time resolution asks) is read late,
-        // from the earliest tick that still can.
-        let floor = match self.speculation {
-            Speculation::Off => self.mcu.earliest_input(),
-            Speculation::Ahead { .. } => self.committed,
-        };
-        if at < floor {
-            self.activity.lock().unwrap().late_inputs += 1;
-            at = floor;
-        }
-        if let Speculation::Ahead { .. } = self.speculation {
-            if at < self.mcu.earliest_input() {
-                self.roll_back(at);
-            } else {
-                self.activity.lock().unwrap().inputs_ahead += 1;
-            }
-            self.given.push((at, input, value));
-        }
+        let at = self.give(Given::Level(input, value), time + delay);
         let mut activity = self.activity.lock().unwrap();
         if activity.record {
             activity.inputs.push((at, input, value));
         }
-        drop(activity);
-        self.mcu.set_input(input, value, at);
+    }
+
+    fn takes_bytes(&self, port: &str) -> Result<(), String> {
+        self.mcu.takes_bytes(port)
+    }
+
+    fn send_bytes(&mut self, port: &str, bytes: &[u8], time: f64) -> Result<(), String> {
+        self.mcu.takes_bytes(port)?;
+        self.give(Given::Bytes(port.to_string(), bytes.to_vec()), time);
+        Ok(())
     }
 
     fn look_ahead(&mut self, until: f64) -> Result<(), SimError> {

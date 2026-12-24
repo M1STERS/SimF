@@ -418,10 +418,13 @@ fn simfs_esp32c3_firmware_builds() {
             "embassy",
             "hello",
             "i2c",
+            "i2c_master",
             "i2c_restart",
+            "i2c_slave_async",
             "interrupts",
             "pins",
             "pwm",
+            "rgb",
             "rom_missing",
             "rwdt",
             "rwdt_boot",
@@ -429,6 +432,7 @@ fn simfs_esp32c3_firmware_builds() {
             "spi",
             "timers",
             "uart_async",
+            "usb_echo",
             "watchdog"
         ]
     );

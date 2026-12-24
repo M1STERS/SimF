@@ -1015,3 +1015,37 @@ fn a_glitch_after_the_run_is_no_character_and_the_detection_still_comes() {
         );
     }
 }
+
+#[test]
+fn uart1_says_which_pin_it_receives_on() {
+    // FUNC9_IN_SEL (U1RXD): GPIO5, the same again, a constant level twice, then GPIO6; UART0's
+    // (signal 6) says nothing.
+    const IN_SEL: u32 = 0x6000_4154;
+    let ops = [
+        Op::Write(IN_SEL + 4 * 9, 1 << 6 | 5),
+        Op::Write(IN_SEL + 4 * 9, 1 << 6 | 5),
+        Op::Write(IN_SEL + 4 * 9, 1 << 6 | 0x1E),
+        Op::Write(IN_SEL + 4 * 9, 1 << 6 | 0x1F),
+        Op::Write(IN_SEL + 4 * 9, 1 << 6 | 6),
+        Op::Write(IN_SEL + 4 * 6, 1 << 6 | 7),
+    ];
+    let mut e = exec(&ops, simf_esp32c3::Boot::Bare);
+    let told: Vec<String> = events(&mut e.chip).into_iter().map(|(_, w)| w).collect();
+    assert_eq!(
+        told,
+        [
+            "UART1 receives on GPIO5",
+            "UART1 receives on no pin",
+            "UART1 receives on GPIO6"
+        ]
+    );
+    assert_eq!(simf_esp32c3::uart1_receives(&told[0]), Some(("", Some(5))));
+    let none = "XU1:chip UART1 receives on no pin";
+    assert_eq!(simf_esp32c3::uart1_receives(none), Some(("XU1:chip", None)));
+    let who = "XU1:chip UART1 receives on GPIO21";
+    assert_eq!(
+        simf_esp32c3::uart1_receives(who),
+        Some(("XU1:chip", Some(21)))
+    );
+    assert_eq!(simf_esp32c3::uart1_receives("X1 UART1 received 0x05"), None);
+}

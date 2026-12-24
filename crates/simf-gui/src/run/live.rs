@@ -118,6 +118,13 @@ pub enum Command {
         /// What to send.
         bytes: Vec<u8>,
     },
+    /// Sends `bytes` from the computer on the USB port of the chip `chip`.
+    TypeUsb {
+        /// The chip (`XU1:chip`).
+        chip: String,
+        /// What to send.
+        bytes: Vec<u8>,
+    },
     /// Sets a function generator's source to `settings` at the run's time, its phase
     /// going on ([`Simulator::retune`]).
     Retune {
@@ -235,6 +242,7 @@ struct Shared {
     /// The netlist's live parameters and `uart()` sources, once it is read.
     live: Vec<LiveParameter>,
     uarts: Vec<String>,
+    usb_chips: Vec<String>,
     notes: Vec<String>,
     libraries: Vec<(PathBuf, Vec<Used>)>,
     /// The simulator's warnings so far, such as a start from power-on.
@@ -268,6 +276,7 @@ impl LiveJob {
             end: None,
             live: Vec::new(),
             uarts: Vec::new(),
+            usb_chips: Vec::new(),
             notes: Vec::new(),
             libraries: Vec::new(),
             warnings: Vec::new(),
@@ -327,6 +336,15 @@ impl LiveJob {
         })
     }
 
+    /// Sends `bytes` from the computer on the USB Serial/JTAG of the chip `chip`
+    /// (`XU1:chip`), one of [`LiveJob::usb_chips`].
+    pub fn type_usb(&self, chip: &str, bytes: &[u8]) -> Result<(), String> {
+        self.send(Command::TypeUsb {
+            chip: chip.to_string(),
+            bytes: bytes.to_vec(),
+        })
+    }
+
     /// Sets the function generator's source `source` (`X2:out`) to `settings` at the
     /// run's time.
     pub fn retune(&self, source: &str, settings: &FunctionSettings) -> Result<(), String> {
@@ -379,6 +397,12 @@ impl LiveJob {
     /// The names of the netlist's `uart()` sources, once it is read.
     pub fn uart_sources(&self) -> Vec<String> {
         lock(&self.shared).uarts.clone()
+    }
+
+    /// The chips with a computer on their USB Serial/JTAG (`XU1:chip`), once the circuit is
+    /// built.
+    pub fn usb_chips(&self) -> Vec<String> {
+        lock(&self.shared).usb_chips.clone()
     }
 
     /// The netlist's notes (what compiled the firmware), once it is read.
@@ -453,6 +477,9 @@ pub fn refusal(netlist: &Netlist) -> Option<String> {
     }
     None
 }
+
+/// An ESP32-C3's port a computer types into.
+const USB_PORT: &str = simf_esp32c3::SERIAL_LINES[0];
 
 /// The names of `netlist`'s `uart()` sources.
 fn uart_sources(netlist: &Netlist) -> Vec<String> {
@@ -573,6 +600,10 @@ impl Worker<'_> {
             Ok(sim) => sim,
             Err(error) => return End::Run(error),
         };
+        lock(self.shared).usb_chips = (sim.circuit().subsystems().iter())
+            .filter(|s| s.takes_bytes(USB_PORT).is_ok())
+            .map(|s| s.name().to_string())
+            .collect();
         let line = netlist.analyses[0].line;
         let failed = |error| RunError::Analysis { line, error };
         let mut spec = netlist.transient().expect("checked: one .tran");
@@ -709,6 +740,11 @@ impl Worker<'_> {
                         if run.is_finished() {
                             return Next::Ended(error);
                         }
+                        notices.push(error.to_string());
+                    }
+                }
+                Command::TypeUsb { chip, bytes } => {
+                    if let Err(error) = sim.send_bytes(run, &chip, USB_PORT, &bytes) {
                         notices.push(error.to_string());
                     }
                 }

@@ -1,5 +1,5 @@
-//! GP-SPI2 as a master, its transfers controlled by the CPU (TRM v1.4 chapter 27,
-//! `0x6002_4000`): FSPICLK, FSPID (MOSI), FSPIQ (MISO) and FSPICS0–5 through the GPIO
+//! GP-SPI2 as a master, its transfers controlled by the CPU or the GDMA (TRM v1.4 chapter
+//! 27, `0x6002_4000`): FSPICLK, FSPID (MOSI), FSPIQ (MISO) and FSPICS0–5 through the GPIO
 //! matrix (output signals 63, 65, 68–73; input 64).
 //!
 //! - **The clock** (§27.7, Registers 27.12, 27.13): the module clock is PLL_F80M_CLK
@@ -29,15 +29,25 @@
 //!   differs). CS_KEEP_ACTIVE keeps it low; CSx_DIS leaves CSx high; MASTER_CS_POL
 //!   inverts it. USR clears and TRANS_DONE (DMA_INT_RAW bit 12) sets when CS rises,
 //!   or would. MOSI keeps its last bit after a transfer (low before the first).
-//! - Not modeled, warned of when a transfer starts with them: slave mode, DMA, the
-//!   dual, quad and QPI modes, the 3-line mode (SIO), the input and output delays
-//!   (DIN_MODE, DOUT_MODE), and half duplex with both MOSI and MISO (SimF does both at
-//!   once). Q_POL, D_POL, HOLD_POL and WP_POL are stored only.
+//! - **DMA** (§27.5.8.2): with DMA_TX_ENA the bytes sent come from the GDMA, each taken
+//!   when its first bit is shifted out, and with DMA_RX_ENA those received go to it, each
+//!   at its last bit's latch edge; each way on its own, the other through W0–W15. The
+//!   frame ends with TRANS_DONE. With no byte there the last one repeats (0 before the
+//!   first) and OUTFIFO_EMPTY_ERR is set; a byte the GDMA has no room for is lost and
+//!   INFIFO_FULL_ERR set. The AFIFO reset bits do nothing: SPI2 keeps no byte of its own
+//!   here. So a transfer started before the channel's first bytes are read (3
+//!   APB_CLK cycles after its START, more while other sides are at the memory) finds it empty.
+//! - Not modeled, warned of when a transfer starts with them: slave mode, the DMA's
+//!   configurable segmented transfers (USR_CONF), the dual, quad and QPI modes, the 3-line
+//!   mode (SIO), the input and output delays (DIN_MODE, DOUT_MODE), and half duplex with
+//!   both MOSI and MISO (SimF does both at once). Q_POL, D_POL, HOLD_POL and WP_POL are
+//!   stored only.
 
 use std::collections::VecDeque;
 
 use simf_mcu::Ticks;
 
+use super::gdma::{self, Gdma};
 use super::uart::Line;
 
 pub(crate) const BASE: u32 = 0x6002_4000;
@@ -92,7 +102,19 @@ const STORED: [(u32, u32); 15] = [
 ];
 
 const USR: u32 = 1 << 24;
+// DMA_INT_RAW's bits.
+const INFIFO_FULL_ERR: u32 = 1 << 0;
+const OUTFIFO_EMPTY_ERR: u32 = 1 << 1;
 const TRANS_DONE: u32 = 1 << 12;
+// DMA_CONF's.
+const DMA_RX_ENA: u32 = 1 << 27;
+const DMA_TX_ENA: u32 = 1 << 28;
+// SLAVE's.
+const SLAVE_MODE: u32 = 1 << 26;
+const USR_CONF: u32 = 1 << 27;
+/// How many of a transfer's bytes its event shows, of more than [`SHOWN_WHOLE`].
+const SHOWN: usize = 16;
+const SHOWN_WHOLE: usize = 64;
 
 // USER's bits.
 const DOUTDIN: u32 = 1 << 0;
@@ -132,10 +154,69 @@ enum Action {
     Mosi(bool),
     /// MISO read for data bit `k`.
     Sample(u32),
+    /// Data byte `k` starts: its edges are planned.
+    Byte(u32),
     /// The transfer's end: USR clears and TRANS_DONE sets.
     Done,
     /// MISC changed CS's or the clock's idle level at a store.
     Refresh,
+}
+
+/// A transfer's shape, from the registers when USR was set.
+#[derive(Debug, Clone, Copy, Default)]
+struct Shape {
+    start: Ticks,
+    first_latch: Ticks,
+    /// SPI_CLK's period, and from a cycle's leading edge to its trailing one.
+    period: Ticks,
+    trail: Ticks,
+    /// From the last latch edge to the end.
+    hold: Ticks,
+    /// The clock's idle level (CPOL), and CPHA.
+    idle: bool,
+    cpha: bool,
+    /// Whether SPI_CLK is on its pad (CK_DIS clear).
+    clocked: bool,
+    lsb_out: bool,
+    miso: bool,
+    /// Whether the GDMA gives the bytes to send, and takes those received.
+    tx_dma: bool,
+    rx_dma: bool,
+    /// The SPI_CLK cycles before the data, and the data's bits.
+    header: u64,
+    bits: u32,
+    /// Whether CS rises at the end.
+    releases: bool,
+}
+
+impl Shape {
+    /// Cycle `i`'s latch edge.
+    fn latch(&self, i: u64) -> Ticks {
+        self.first_latch + self.period * i
+    }
+
+    /// Cycle `i`'s leading edge: the latch edge, or with CPHA 1 the one before it.
+    fn lead(&self, i: u64) -> Ticks {
+        self.latch(i) - if self.cpha { self.trail } else { 0 }
+    }
+
+    /// When cycle `i`'s bit is shifted out. CPHA 0: the first when CS falls, the others
+    /// on the trailing edge before them; CPHA 1: on the leading edge.
+    fn shift(&self, i: u64) -> Ticks {
+        if self.cpha {
+            self.lead(i)
+        } else if i == 0 {
+            self.start
+        } else {
+            self.lead(i) - (self.period - self.trail)
+        }
+    }
+}
+
+/// Bit `i` of a stream in `byte`, the one it falls in.
+fn bit(byte: u8, i: u32, lsb_first: bool) -> bool {
+    let k = if lsb_first { i % 8 } else { 7 - i % 8 };
+    byte >> k & 1 != 0
 }
 
 #[derive(Debug, Clone)]
@@ -145,10 +226,14 @@ pub(crate) struct Spi2 {
     raw: u32,
     usr: bool,
     plan: VecDeque<(Ticks, Action)>,
-    /// The data bits the transfer sends, and how many it takes in.
+    shape: Shape,
+    /// The data the transfer sends and has taken in: of the DMA's the first bytes only,
+    /// for its event.
     sent: Vec<u8>,
     received: Vec<u8>,
-    bits: u32,
+    /// The last byte sent by the DMA, and the one being received.
+    last: u8,
+    incoming: u8,
     clk: bool,
     mosi: bool,
     cs_active: bool,
@@ -180,9 +265,11 @@ impl Spi2 {
             raw: 0,
             usr: false,
             plan: VecDeque::new(),
+            shape: Shape::default(),
             sent: Vec::new(),
             received: Vec::new(),
-            bits: 0,
+            last: 0,
+            incoming: 0,
             clk: false,
             mosi: false,
             cs_active: false,
@@ -238,12 +325,18 @@ impl Spi2 {
     }
 
     /// A store at `now`: the warnings it gives.
-    pub(crate) fn write(&mut self, now: Ticks, offset: u32, value: u32) -> Vec<String> {
+    pub(crate) fn write(
+        &mut self,
+        now: Ticks,
+        offset: u32,
+        value: u32,
+        gdma: &Gdma,
+    ) -> Vec<String> {
         match offset {
             CMD => {
                 self.regs[CMD as usize / 4] = value & 0x3_FFFF;
                 if value & USR != 0 {
-                    return self.start(now);
+                    return self.start(now, gdma);
                 }
             }
             DMA_INT_CLR | DMA_INT_RAW => self.raw &= !value,
@@ -282,7 +375,7 @@ impl Spi2 {
     }
 
     /// SPI_USR set at `now`: plans the transfer.
-    fn start(&mut self, now: Ticks) -> Vec<String> {
+    fn start(&mut self, now: Ticks, gdma: &Gdma) -> Vec<String> {
         let mut warnings = Vec::new();
         if self.usr {
             warnings.push(
@@ -308,12 +401,14 @@ impl Spi2 {
             );
             return warnings;
         }
-        if self.reg(SLAVE) & 1 << 26 != 0 {
+        if self.reg(SLAVE) & SLAVE_MODE != 0 {
             warnings.push(unmodeled("slave mode"));
             return warnings;
         }
-        if self.reg(DMA_CONF) & (3 << 27) != 0 {
-            warnings.push(unmodeled("DMA mode"));
+        if self.reg(SLAVE) & USR_CONF != 0 {
+            warnings.push(unmodeled(
+                "the DMA's configurable segmented mode (USR_CONF)",
+            ));
         }
         if ctrl & F_DUAL_QUAD != 0 || user & (FWRITE | QPI_MODE) != 0 {
             warnings.push(unmodeled("a dual, quad or QPI mode"));
@@ -336,6 +431,16 @@ impl Spi2 {
             );
         }
 
+        let tx_dma = mosi && self.reg(DMA_CONF) & DMA_TX_ENA != 0;
+        let rx_dma = miso && self.reg(DMA_CONF) & DMA_RX_ENA != 0;
+        if tx_dma && !gdma.serves(gdma::SPI2, true) || rx_dma && !gdma.serves(gdma::SPI2, false) {
+            warnings.push(
+                "the program started an SPI2 transfer by DMA with no GDMA channel for SPI2 \
+                 (PERI_SEL): it sends zeros, and loses what it receives"
+                    .to_string(),
+            );
+        }
+
         // The clock.
         let module = if gate & MST_CLK_SEL != 0 { 6 } else { 12 };
         let clock = self.reg(CLOCK);
@@ -351,17 +456,15 @@ impl Spi2 {
         let cpha = (user & CK_OUT_EDGE != 0) != idle;
         let clocked = misc & CK_DIS == 0;
 
-        // The bits: (level out, if any; whether the clock runs; data bit sampled).
+        // The phases before the data, whole: (level out, if any; whether the clock runs).
         let lsb_out = ctrl & WR_BIT_ORDER != 0;
-        let mut cycles: Vec<(Option<bool>, bool, Option<u32>)> = Vec::new();
+        let mut header: Vec<(Option<bool>, bool)> = Vec::new();
         if user & USR_COMMAND != 0 {
             let len = (self.reg(USER2) >> 28 & 0xF) + 1;
             let value = self.reg(USER2) & 0xFFFF;
             let bytes = [value as u8, (value >> 8) as u8];
             for i in 0..len {
-                let b = bytes[(i / 8) as usize];
-                let k = if lsb_out { i % 8 } else { 7 - i % 8 };
-                cycles.push((Some(b >> k & 1 != 0), true, None));
+                header.push((Some(bit(bytes[(i / 8) as usize], i, lsb_out)), true));
             }
         }
         if user & USR_ADDR != 0 {
@@ -369,39 +472,28 @@ impl Spi2 {
             let value = self.reg(ADDR);
             for i in 0..len {
                 let b = (value >> (24 - 8 * (i / 8))) as u8;
-                let k = if lsb_out { i % 8 } else { 7 - i % 8 };
-                cycles.push((Some(b >> k & 1 != 0), true, None));
+                header.push((Some(bit(b, i, lsb_out)), true));
             }
         }
         if user & USR_DUMMY != 0 {
             let len = (self.reg(USER1) & 0xFF) + 1;
             for _ in 0..len {
-                cycles.push((None, user & DUMMY_IDLE == 0, None));
+                header.push((None, user & DUMMY_IDLE == 0));
             }
         }
-        self.bits = 0;
+        let bits = if mosi || miso {
+            (self.reg(MS_DLEN) & 0x3_FFFF) + 1
+        } else {
+            0
+        };
         self.sent.clear();
         self.received.clear();
-        if mosi || miso {
-            let len = (self.reg(MS_DLEN) & 0x3_FFFF) + 1;
+        self.last = 0;
+        if mosi && !tx_dma {
             let highpart = user & MOSI_HIGHPART != 0;
-            for k in 0..len {
-                let out = mosi.then(|| {
-                    let b = self.byte(highpart, (k / 8) as usize);
-                    let j = if lsb_out { k % 8 } else { 7 - k % 8 };
-                    b >> j & 1 != 0
-                });
-                cycles.push((out, true, miso.then_some(k)));
-            }
-            if mosi {
-                self.sent = (0..len.div_ceil(8))
-                    .map(|i| self.byte(highpart, i as usize))
-                    .collect();
-            }
-            if miso {
-                self.bits = len;
-                self.received = vec![0; len.div_ceil(8) as usize];
-            }
+            self.sent = (0..bits.div_ceil(8))
+                .map(|i| self.byte(highpart, i as usize))
+                .collect();
         }
 
         // Their edges: the first latch edge after CS's setup, then one a period.
@@ -417,47 +509,109 @@ impl Spi2 {
         } else {
             half
         };
-        let mut plan = vec![(now, Action::Cs(true))];
-        let first_latch = now + setup;
-        for (i, &(out, runs, sample)) in cycles.iter().enumerate() {
-            let latch = first_latch + period * i as u64;
-            let (lead, trailing) = if cpha {
-                (latch - trail, latch)
-            } else {
-                (latch, latch + trail)
-            };
-            if let Some(level) = out {
-                // CPHA 0: the first bit before the first edge, the others on the
-                // trailing edge before them; CPHA 1: on the leading edge.
-                let at = if cpha {
-                    lead
-                } else if i == 0 {
-                    now
-                } else {
-                    lead - (period - trail)
-                };
-                plan.push((at, Action::Mosi(level)));
-            }
-            if runs && clocked {
-                plan.push((lead, Action::Clk(!idle)));
-                plan.push((trailing, Action::Clk(idle)));
-            }
-            if let Some(k) = sample {
-                plan.push((latch, Action::Sample(k)));
-            }
+        self.shape = Shape {
+            start: now,
+            first_latch: now + setup,
+            period,
+            trail,
+            hold,
+            idle,
+            cpha,
+            clocked,
+            lsb_out,
+            miso,
+            tx_dma,
+            rx_dma,
+            header: header.len() as u64,
+            bits,
+            releases: misc & CS_KEEP_ACTIVE == 0,
+        };
+        self.plan.clear();
+        self.put(now, Action::Cs(true));
+        for (i, &(out, runs)) in header.iter().enumerate() {
+            self.put_cycle(i as u64, out, runs, None);
         }
-        let last_latch = first_latch + period * (cycles.len().max(1) as u64 - 1);
-        let end = last_latch + hold;
-        if misc & CS_KEEP_ACTIVE == 0 {
-            plan.push((end, Action::Cs(false)));
+        if bits == 0 {
+            self.put_end();
+        } else {
+            self.put(self.shape.shift(self.shape.header), Action::Byte(0));
         }
-        plan.push((end, Action::Done));
-        // In time order; on one tick, as planned.
-        plan.sort_by_key(|p| p.0);
-        self.plan = plan.into();
         self.usr = true;
         self.clk = idle;
         warnings
+    }
+
+    /// Plans `action` at `t`, after what is already planned there.
+    fn put(&mut self, t: Ticks, action: Action) {
+        let at = self.plan.partition_point(|p| p.0 <= t);
+        self.plan.insert(at, (t, action));
+    }
+
+    /// Plans SPI_CLK cycle `i`: its level out, if any, its clock, if it runs, and the
+    /// data bit sampled.
+    fn put_cycle(&mut self, i: u64, out: Option<bool>, runs: bool, sample: Option<u32>) {
+        let shape = self.shape;
+        let latch = shape.latch(i);
+        let lead = shape.lead(i);
+        if let Some(level) = out {
+            self.put(shape.shift(i), Action::Mosi(level));
+        }
+        if runs && shape.clocked {
+            self.put(lead, Action::Clk(!shape.idle));
+            self.put(lead + shape.trail, Action::Clk(shape.idle));
+        }
+        if let Some(k) = sample {
+            self.put(latch, Action::Sample(k));
+        }
+    }
+
+    /// Plans data byte `k`, at its first edge, and what follows it: the next byte, or the
+    /// transfer's end. Sent by DMA, the byte is taken from `gdma` at `at`.
+    fn put_byte(&mut self, k: u32, at: Ticks, gdma: &mut Gdma) {
+        let shape = self.shape;
+        let byte = if shape.tx_dma {
+            match gdma.take(gdma::SPI2, at) {
+                Some(byte) => self.last = byte,
+                None => self.raw |= OUTFIFO_EMPTY_ERR,
+            }
+            if self.sent.len() < SHOWN_WHOLE {
+                self.sent.push(self.last);
+            }
+            Some(self.last)
+        } else {
+            self.sent.get(k as usize).copied()
+        };
+        let last = shape.bits.min(8 * k + 8);
+        for j in 8 * k..last {
+            let out = byte.map(|b| bit(b, j, shape.lsb_out));
+            let sample = shape.miso.then_some(j);
+            self.put_cycle(shape.header + u64::from(j), out, true, sample);
+        }
+        if last < shape.bits {
+            let next = shape.shift(shape.header + u64::from(last));
+            self.put(next, Action::Byte(k + 1));
+        } else {
+            self.put_end();
+        }
+    }
+
+    /// Plans the transfer's end, CS's hold after the last latch edge.
+    fn put_end(&mut self) {
+        let shape = self.shape;
+        let cycles = shape.header + u64::from(shape.bits);
+        let end = shape.latch(cycles.max(1) - 1) + shape.hold;
+        if shape.releases {
+            self.put(end, Action::Cs(false));
+        }
+        self.put(end, Action::Done);
+    }
+
+    /// SYSTEM's reset of the module at `now`: its lines go back to their idle levels.
+    pub(crate) fn system_reset(&mut self, now: Ticks) {
+        let shown = self.shown;
+        *self = Spi2::reset();
+        self.shown = shown;
+        self.put(now, Action::Refresh);
     }
 
     pub(crate) fn next_event(&self) -> Option<Ticks> {
@@ -465,7 +619,7 @@ impl Spi2 {
     }
 
     /// Runs what is due at `at`, reading MISO from `miso`.
-    pub(crate) fn fire(&mut self, at: Ticks, miso: &impl Line) -> Fired {
+    pub(crate) fn fire(&mut self, at: Ticks, miso: &impl Line, gdma: &mut Gdma) -> Fired {
         let mut fired = Fired::default();
         let rd_lsb = self.reg(CTRL) & RD_BIT_ORDER != 0;
         let highpart = self.reg(USER) & MISO_HIGHPART != 0;
@@ -480,15 +634,29 @@ impl Spi2 {
                 Action::Mosi(level) => self.mosi = level,
                 Action::Sample(k) => {
                     let j = if rd_lsb { k % 8 } else { 7 - k % 8 };
-                    let i = (k / 8) as usize;
-                    self.received[i] |= u8::from(miso.level(t)) << j;
-                    if k % 8 == 7 || k + 1 == self.bits {
-                        self.set_byte(highpart, i, self.received[i]);
+                    if k % 8 == 0 {
+                        self.incoming = 0;
+                    }
+                    self.incoming |= u8::from(miso.level(t)) << j;
+                    if k % 8 == 7 || k + 1 == self.shape.bits {
+                        let byte = self.incoming;
+                        if !self.shape.rx_dma {
+                            self.set_byte(highpart, (k / 8) as usize, byte);
+                        } else if !gdma.give(gdma::SPI2, byte, t) {
+                            self.raw |= INFIFO_FULL_ERR;
+                        }
+                        if self.received.len() < SHOWN_WHOLE {
+                            self.received.push(byte);
+                        }
                     }
                 }
+                Action::Byte(k) => self.put_byte(k, t, gdma),
                 Action::Done => {
                     self.usr = false;
                     self.raw |= TRANS_DONE;
+                    if self.shape.rx_dma && !gdma.end(gdma::SPI2, t) {
+                        self.raw |= INFIFO_FULL_ERR;
+                    }
                     fired.log.push(self.describe());
                 }
                 Action::Refresh => {}
@@ -513,12 +681,19 @@ impl Spi2 {
 
     /// The transfer's event: what it sent and received.
     fn describe(&self) -> String {
+        let all = self.shape.bits.div_ceil(8) as usize;
         let hex = |bytes: &[u8]| {
-            bytes
+            let shown = if all > SHOWN_WHOLE { SHOWN } else { all };
+            let mut text = bytes
                 .iter()
+                .take(shown)
                 .map(|b| format!("{b:02x}"))
                 .collect::<Vec<_>>()
-                .join(" ")
+                .join(" ");
+            if shown < all {
+                text += &format!(" ... ({all} bytes)");
+            }
+            text
         };
         match (self.sent.is_empty(), self.received.is_empty()) {
             (false, false) => format!(

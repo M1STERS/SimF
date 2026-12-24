@@ -533,6 +533,7 @@ impl SimfApp {
             }
             live.initial = true;
             self.serial.sources = live.job.uart_sources();
+            self.serial.usb_chips = live.job.usb_chips();
             self.library_pane.built(live.job.libraries());
             // Unless a notice has taken its place, the status line no longer says the
             // run is starting.

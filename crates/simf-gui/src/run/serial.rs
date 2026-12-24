@@ -109,6 +109,8 @@ struct Port {
     listener: Listener,
     /// When the chip last received a byte.
     received: Option<f64>,
+    /// The GPIO the program receives on, once an ESP32-C3's UART1 has said so.
+    receives_on: Option<u8>,
     /// The lines typed into it, each with the run's time it was sent at.
     typed: Vec<(f64, Vec<u8>)>,
 }
@@ -144,6 +146,10 @@ pub struct ChipLine {
     /// those of a part of one, and another's start with its path:
     /// `serial.helper:chip:usart0.view`.
     pub key: String,
+    /// The chip's path inside the part (`chip`, `c3:chip`).
+    pub chip: String,
+    /// Its name in the chip's events (`UART0`).
+    pub line: String,
     /// Its name on its tab: as in the chip's events (`UART0`), after the chip's path in
     /// a part of several (`helper:chip USART0`).
     pub tab: String,
@@ -176,6 +182,8 @@ pub fn chip_lines(def: &ComponentDef) -> Vec<ChipLine> {
     for (k, (path, model)) in mcus.iter().enumerate() {
         for (key, line) in model_lines(model) {
             lines.push(ChipLine {
+                chip: path.clone(),
+                line: line.to_string(),
                 key: if k == 0 {
                     key.to_string()
                 } else {
@@ -191,6 +199,40 @@ pub fn chip_lines(def: &ComponentDef) -> Vec<ChipLine> {
         }
     }
     lines
+}
+
+/// The GPIOs of the ESP32-C3 at `chip` (a path) that are on pins of `def`'s parts, each
+/// with its pin's name, in order: those UART1 can be typed into on. Not GPIO12–17, the
+/// flash's.
+pub fn chip_gpios(def: &ComponentDef, chip: &str) -> Vec<(u8, String)> {
+    let mut found: Vec<(u8, String)> = Vec::new();
+    for pin in &def.pins {
+        for on in def.mcu_pins(pin) {
+            let gpio = gpio_of(&on.pin).filter(|n| !(12..=17).contains(n));
+            if let Some(n) = gpio.filter(|_| on.path == chip)
+                && !found.iter().any(|(m, _)| *m == n)
+            {
+                found.push((n, pin.clone()));
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// The number of the ESP32-C3's pin `pin` (`gpio5`, in any case).
+fn gpio_of(pin: &str) -> Option<u8> {
+    let n: u8 = pin
+        .to_ascii_lowercase()
+        .strip_prefix("gpio")?
+        .parse()
+        .ok()?;
+    (usize::from(n) < simf_esp32c3::GPIOS).then_some(n)
+}
+
+/// Whether `line` is an ESP32-C3's UART1, which has no pin of its own.
+pub fn is_uart1(line: &ChipLine) -> bool {
+    line.line == simf_esp32c3::SERIAL_LINES[2]
 }
 
 /// The path of the chip `def`'s `[serial]` types into: of those that have its `channel`,
@@ -371,6 +413,9 @@ impl Terminal {
                 Framing::read(&event.what, &[USART0, "UART0", "UART1"])
             {
                 self.port_mut(who, line).framing = Some(framing);
+            } else if let Some((who, pad)) = simf_esp32c3::uart1_receives(&event.what) {
+                self.port_mut(who, simf_esp32c3::SERIAL_LINES[2])
+                    .receives_on = pad.and_then(|p| u8::try_from(p).ok());
             }
         }
         self.trim();
@@ -572,6 +617,12 @@ impl Terminal {
         self.port(part, line).and_then(|p| p.received)
     }
 
+    /// The GPIO `part`'s program receives on with `line`, an ESP32-C3's UART1, once it has
+    /// set it up.
+    pub fn receives_on(&self, part: &str, line: &str) -> Option<u8> {
+        self.port(part, line).and_then(|p| p.receives_on)
+    }
+
     /// `part`'s lines of text on `line` in time order: what it sent, split after each
     /// `\n`, and with `echo` what was typed into it, a line for each send. A line's time
     /// is its first byte's (of the bytes kept); the line still being received is the
@@ -702,6 +753,9 @@ pub struct MonitorSettings {
     pub baud: u32,
     /// Whether the part's pane is shown (`serial.shown`: `true`, `false`).
     pub shown: bool,
+    /// The GPIO an ESP32-C3's UART1 is typed into on (`serial.uart1.rx`: `gpio5`), from the
+    /// next live run on; none at first. Of no other line.
+    pub rx: Option<u8>,
 }
 
 impl Default for MonitorSettings {
@@ -712,6 +766,7 @@ impl Default for MonitorSettings {
             ending: Ending::Newline,
             baud: DEFAULT_BAUD,
             shown: true,
+            rx: None,
         }
     }
 }
@@ -764,6 +819,7 @@ impl MonitorSettings {
     /// every line.
     pub fn of_line(map: &BTreeMap<String, String>, key: &str, baud: u32) -> (Self, Vec<String>) {
         let mut s = MonitorSettings::default_at(baud);
+        let uart1 = key.rsplit(':').next() == Some(LINE_KEYS[2]);
         let mut problems = Vec::new();
         for (name, value) in map {
             let Some(field) = name.strip_prefix(PREFIX) else {
@@ -821,9 +877,14 @@ impl MonitorSettings {
                         let bauds: Vec<String> = BAUDS.iter().map(u32::to_string).collect();
                         format!("one of {}", bauds.join(", "))
                     }),
+                "rx" if uart1 => gpio_of(v)
+                    .map(|n| s.rx = Some(n))
+                    .ok_or("one of the chip's pins, such as `gpio5`".into()),
                 _ => {
                     let fields = if key.is_empty() {
                         "view, echo, ending, baud, shown"
+                    } else if uart1 {
+                        "view, echo, ending, baud, rx"
                     } else {
                         "view, echo, ending, baud"
                     };
@@ -889,6 +950,9 @@ impl MonitorSettings {
         }
         if self.baud != base.baud {
             put("baud", self.baud.to_string());
+        }
+        if let Some(n) = self.rx {
+            put("rx", format!("gpio{n}"));
         }
         if self.shown != base.shown {
             map.insert(format!("{PREFIX}shown"), self.shown.to_string());
@@ -961,16 +1025,19 @@ pub struct UsbLine {
     pub source: String,
     /// Its baud.
     pub baud: u32,
+    /// The ESP32-C3s' GPIOs its pin is, each after its chip's path ([`ChipLine::chip`]).
+    pub on: Vec<(String, u8)>,
 }
 
-/// A part whose serial line a live run leaves out, its receive pin being wired to
-/// something else: its monitor only listens.
+/// A pin a monitor cannot type into, being wired to something else.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Listening {
     /// The part's name.
     pub part: String,
-    /// Its receive pin, as its symbol labels it (`pd0`).
+    /// Its pin, as its symbol labels it (`pd0`).
     pub pin: String,
+    /// The ESP32-C3s' GPIOs it is, each after its chip's path ([`ChipLine::chip`]).
+    pub on: Vec<(String, u8)>,
     /// What else is on the pin's net: other parts' pins (`X2's pd1`), and `ground`.
     pub wired_to: Vec<String>,
 }
@@ -999,6 +1066,8 @@ pub struct UsbLines {
     pub lines: Vec<UsbLine>,
     /// The parts whose line was left out (`only_if_free`, with the pin wired).
     pub listening: Vec<Listening>,
+    /// The pins of ESP32-C3s that are wired: their UART1s cannot be typed into there.
+    pub busy: Vec<Listening>,
 }
 
 /// Whether the parts of a component only read the voltages of their pins (a voltmeter,
@@ -1012,13 +1081,93 @@ fn only_reads(def: &simf_components::ComponentDef) -> bool {
     })
 }
 
+/// A serial line a part asks for in a live run.
+struct Wanted {
+    /// The part's pin it goes to.
+    pin: String,
+    /// The resistance it goes through.
+    r: String,
+    only_if_free: bool,
+    baud: u32,
+    /// The line's tab ([`ChipLine::tab`]).
+    line: String,
+    /// Whether it is the component's own (`[serial]`), not a UART1's.
+    own: bool,
+    /// Its high level, in volts.
+    v: String,
+    /// What its comment calls it, and what its elements' names start with.
+    what: &'static str,
+    name: &'static str,
+}
+
+/// The ESP32-C3s' GPIOs that `def`'s pin `pin` is, each after its chip's path.
+fn gpios_on(def: &ComponentDef, pin: &str) -> Vec<(String, u8)> {
+    def.mcu_pins(pin)
+        .iter()
+        .filter_map(|p| Some((p.path.clone(), gpio_of(&p.pin)?)))
+        .collect()
+}
+
+/// The serial lines part `part`, of the component `def`, asks for: its `[serial]`'s, at
+/// `baud`; then each ESP32-C3's UART1's, on the pin its setting names.
+fn wanted_lines(part: &Part, def: &ComponentDef, baud: u32) -> Vec<Wanted> {
+    let chips = chip_lines(def);
+    let mut wanted = Vec::new();
+    if let Some(serial) = &def.serial {
+        let typed = typed_line(def, &chips);
+        wanted.push(Wanted {
+            pin: serial.pin.clone(),
+            r: serial.r.to_string(),
+            only_if_free: serial.only_if_free,
+            baud,
+            line: typed.map_or_else(|| serial.channel.clone(), |l| l.tab.clone()),
+            own: true,
+            what: "serial line",
+            name: "USB",
+            v: serial.v.clone(),
+        });
+    }
+    let base = def.serial.as_ref().map_or(DEFAULT_BAUD, |s| s.baud);
+    for line in chips.iter().filter(|l| is_uart1(l)) {
+        let settings = MonitorSettings::of_line(&part.settings, &line.key, base).0;
+        let Some(gpio) = settings.rx else {
+            continue;
+        };
+        let Some((_, pin)) = chip_gpios(def, &line.chip)
+            .into_iter()
+            .find(|(n, _)| *n == gpio)
+        else {
+            continue;
+        };
+        // Never two lines on one pin.
+        if wanted.iter().any(|w| w.pin.eq_ignore_ascii_case(&pin)) {
+            continue;
+        }
+        wanted.push(Wanted {
+            pin,
+            r: "1k".to_string(),
+            only_if_free: true,
+            baud: settings.baud,
+            line: line.tab.clone(),
+            own: false,
+            what: "UART1 line",
+            name: "RX1",
+            v: "3.3".to_string(),
+        });
+    }
+    wanted
+}
+
 /// Adds to `generated`, before its `.end`, the serial line of each part whose component
 /// has one (`[serial]`): a `uart()` source with no text at the part's baud (`baud`),
 /// behind the component's resistance to its pin, which the Serial monitor types into.
 /// A line that is there only if its pin is free (`only_if_free`, a bare chip's adapter)
 /// is left out when anything else is on the pin's net (another part's pin, or ground;
 /// a voltmeter's or an oscilloscope's pins do not count, as they only read), and the
-/// part is listed as only listening. The lines name the part as where they come from,
+/// part is listed as only listening. An ESP32-C3's UART1 gets one too on the pin its
+/// setting names ([`MonitorSettings::rx`]), as an adapter clipped onto it would: 1 kΩ at
+/// 3.3 V, only if the pin is free, and none where the component's own line already is.
+/// The lines name the part as where they come from,
 /// so that an error on them points at it. Names that the schematic uses already get a
 /// number after them.
 pub fn add_usb_lines(
@@ -1056,6 +1205,7 @@ pub fn add_usb_lines(
     let mut added: Vec<(ItemId, String)> = Vec::new();
     let mut lines = Vec::new();
     let mut listening = Vec::new();
+    let mut busy: Vec<Listening> = Vec::new();
     for part in &schematic.parts {
         let PartKind::Component(component) = &part.kind else {
             continue;
@@ -1063,56 +1213,80 @@ pub fn add_usb_lines(
         let Ok(def) = catalog.component(component) else {
             continue;
         };
-        let Some(serial) = &def.serial else {
-            continue;
-        };
         let Ok(pins) = catalog.pins(part) else {
             continue;
         };
-        let Some(k) = pins
-            .iter()
-            .position(|p| p.name.eq_ignore_ascii_case(&serial.pin))
-        else {
-            continue;
-        };
-        let Some(net) = generated.connectivity.pin_net((part.id, k)) else {
-            continue;
-        };
-        if serial.only_if_free {
+        // What else is on the net of the pin `name`, if it is one.
+        let wiring = |name: &str| {
+            let k = pins
+                .iter()
+                .position(|p| p.name.eq_ignore_ascii_case(name))?;
+            let net = generated.connectivity.pin_net((part.id, k))?;
             let wired_to = wired_to(schematic, catalog, net, (part.id, k));
-            if !wired_to.is_empty() {
-                listening.push(Listening {
-                    part: part.name.clone(),
-                    pin: pin_label(&pins[k]),
-                    wired_to,
-                });
-                continue;
+            let found = Listening {
+                part: part.name.clone(),
+                pin: pin_label(&pins[k]),
+                on: gpios_on(&def, name),
+                wired_to,
+            };
+            Some((net.name.clone(), found))
+        };
+        for line in chip_lines(&def).iter().filter(|l| is_uart1(l)) {
+            for (_, pin) in chip_gpios(&def, &line.chip) {
+                if let Some((_, l)) = wiring(&pin).filter(|(_, l)| !l.wired_to.is_empty()) {
+                    busy.push(l);
+                }
             }
         }
-        let net = net.name.clone();
-        let baud = baud(part);
-        let source = fresh(format!("VUSB_{}", part.name));
-        let resistor = fresh(format!("RUSB_{}", part.name));
-        let node = fresh(format!("usb_{}", part.name.to_ascii_lowercase()));
-        added.push((
-            part.id,
-            format!(
-                "* {}'s serial line (live runs only): the Serial monitor types into {} through {}",
-                part.name, serial.pin, serial.r
-            ),
-        ));
-        added.push((part.id, format!("{source} {node} 0 uart(\"\" baud={baud})")));
-        added.push((part.id, format!("{resistor} {node} {net} {}", serial.r)));
-        lines.push(UsbLine {
-            part: part.name.clone(),
-            line: typed_line(&def, &chip_lines(&def))
-                .map_or_else(|| serial.channel.clone(), |l| l.tab.clone()),
-            source,
-            baud,
-        });
+        for wanted in wanted_lines(part, &def, baud(part)) {
+            let Some((net, found)) = wiring(&wanted.pin) else {
+                continue;
+            };
+            if wanted.only_if_free && !found.wired_to.is_empty() {
+                // UART1's is among the busy pins.
+                if wanted.own {
+                    listening.push(found);
+                }
+                continue;
+            }
+            let name = wanted.name;
+            let source = fresh(format!("V{name}_{}", part.name));
+            let resistor = fresh(format!("R{name}_{}", part.name));
+            let node = fresh(format!("{name}_{}", part.name).to_ascii_lowercase());
+            let (pin, r, baud) = (&wanted.pin, &wanted.r, wanted.baud);
+            added.push((
+                part.id,
+                format!(
+                    "* {}'s {} (live runs only): the Serial monitor types into {pin} through {r}",
+                    part.name, wanted.what
+                ),
+            ));
+            // 5 V is uart()'s own.
+            let options = match wanted.v.as_str() {
+                "5" => String::new(),
+                v => format!(" v={v}"),
+            };
+            added.push((
+                part.id,
+                format!("{source} {node} 0 uart(\"\" baud={baud}{options})"),
+            ));
+            added.push((part.id, format!("{resistor} {node} {net} {r}")));
+            lines.push(UsbLine {
+                part: part.name.clone(),
+                line: wanted.line,
+                source,
+                baud,
+                on: found.on,
+            });
+        }
     }
+    let all = UsbLines {
+        lines,
+        listening,
+        busy,
+    };
     if added.is_empty() {
-        return UsbLines { lines, listening };
+        return all;
     }
     // Before `.end`, the last line.
     let end = generated
@@ -1137,7 +1311,7 @@ pub fn add_usb_lines(
             }
         }),
     );
-    UsbLines { lines, listening }
+    all
 }
 
 /// A pin's name as its symbol labels it.
@@ -1565,6 +1739,7 @@ mod tests {
             ending: Ending::Both,
             baud: 115_200,
             shown: false,
+            rx: None,
         };
         let written = set.written(&other);
         assert_eq!(
@@ -1632,6 +1807,7 @@ mod tests {
         let listening = |wired: &[&str]| Listening {
             part: "X1".into(),
             pin: "pd0".into(),
+            on: Vec::new(),
             wired_to: wired.iter().map(|w| w.to_string()).collect(),
         };
         let tail = ": this monitor only listens";
@@ -1756,6 +1932,37 @@ mod tests {
     }
 
     #[test]
+    fn uart1s_pin_is_a_setting_of_its_line_alone() {
+        let set = MonitorSettings {
+            rx: Some(5),
+            ..MonitorSettings::default_at(115_200)
+        };
+        for key in ["uart1", "b:chip:uart1"] {
+            let written = set.written_line(&BTreeMap::new(), key, 115_200);
+            assert_eq!(written[&format!("serial.{key}.rx")], "gpio5");
+            let read = MonitorSettings::of_line(&written, key, 115_200);
+            assert_eq!(read, (set, vec![]));
+        }
+    }
+
+    #[test]
+    fn a_boards_gpios_are_those_on_its_pins_but_the_flashs() {
+        let library = simf_components::Library::new(Vec::new());
+        let gpios = |name: &str, chip: &str| -> Vec<u8> {
+            let def = library.load(name).unwrap().unwrap();
+            let found = chip_gpios(&def, chip);
+            found.into_iter().map(|(n, _)| n).collect()
+        };
+        let bare: Vec<u8> = (0..=11).chain(18..=21).collect();
+        assert_eq!(gpios("esp32c3", "chip"), bare);
+        let board: Vec<u8> = (0..=10).chain(18..=21).collect();
+        assert_eq!(gpios("esp32c3_devkit", "c3:chip"), board);
+        let def = library.load("esp32c3_devkit").unwrap().unwrap();
+        assert!(chip_gpios(&def, "c3:chip").contains(&(20, "rx".into())));
+        assert_eq!(gpios("arduino_uno", "chip"), Vec::<u8>::new());
+    }
+
+    #[test]
     fn a_setting_of_a_chip_the_part_has_not_is_named() {
         let map: BTreeMap<String, String> = [
             ("serial.view", "hex"),
@@ -1768,6 +1975,8 @@ mod tests {
         assert_eq!(MonitorSettings::from_map(&map).1, Vec::<String>::new());
         let line = |key: &str| ChipLine {
             key: key.into(),
+            chip: String::new(),
+            line: String::new(),
             tab: String::new(),
         };
         assert_eq!(

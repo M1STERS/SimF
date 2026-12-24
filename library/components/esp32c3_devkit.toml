@@ -26,9 +26,8 @@
 # - The power LED (D5, red, on 5 V) and the addressable RGB LED on GPIO8 (D6,
 #   SK68XXMINI-HS) are lamps on the symbol (`[[lamp]]`), drawn by the window and not
 #   simulated: the power lamp is lit while 5V is above 4 V; the RGB lamp shows the
-#   colour the SK68XX data on IO8 sets, decoded from the voltage (the SK6812MINI's
-#   timing, see the window's run/lamp.rs; esp-hal drives it with the RMT, which the
-#   chip's model does not have, so with esp-hal's driver it stays dark).
+#   colour the SK68XX data on IO8 sets, decoded from the voltage (the
+#   SK68XXMINI-HS's timing, see the window's run/lamp.rs).
 # - The serial line (`[serial]`): the window's Serial monitor types into UART0's RX
 #   (GPIO20) as the bridge does, through 100 Ω: the bridge (CP2102N, datasheet Rev.
 #   1.5, Table 3.7) drives its TXD high to at least VIO − 0.7 V at 7 mA and low to at
@@ -113,10 +112,11 @@ parameters = { firmware = "firmware", bin = "bin", mac = "mac", usb = "0" }
 
 # The USB-to-UART bridge's line into RX, for a schematic editor's Serial monitor (the
 # simulation ignores it): in a live run, SimF's window types into it through 100 Ω at
-# 115200 Bd.
+# 115200 Bd, high at the 3.3 V its VIO is.
 [serial]
 pin = "rx"
 r = "100"
+v = "3.3"
 channel = "UART0"
 baud = 115200
 
@@ -184,8 +184,7 @@ value = { at = [1, -1.6] }
 # The board's LEDs, as lamps on the symbol (for the window; the simulation ignores
 # them): the power LED (D5, red, on 5 V through 5.1 kΩ) lit while 5V is up, and the RGB
 # LED (D6) showing the colour its data on GPIO8 sets. The SK68XX's data is read at half
-# of 3.3 V. Without the RMT peripheral (not modeled), esp-hal's driver for it sends
-# nothing: only a program that drives GPIO8 itself lights it.
+# of 3.3 V.
 [[lamp]]
 name = "power"
 at = [4.2, 2]

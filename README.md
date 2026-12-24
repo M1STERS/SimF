@@ -43,7 +43,8 @@ viewer. Every model follows its published equations.
     TWI, ADC, comparator, EEPROM, watchdog and sleep modes. It runs Arduino sketches,
     which SimF compiles with arduino-cli, or `.hex` files.
   - **ESP32-C3**: an RV32IMC core, booting esp-hal programs that SimF builds from a Cargo project. Its GPIO, UARTs, USB Serial/JTAG, LED PWM,
-    ADC1, I2C, SPI, timers, watchdogs and light sleep are modeled.
+    RMT, ADC, I2C (master and slave), SPI, DMA, timers, watchdogs and light sleep are
+    modeled.
 - **A window for beginners and engineers.** A schematic editor, one **Play** button
   that runs any circuit live, probes on the sheet, voltmeters and ammeters, an
   oscilloscope with a lab scope's front panel, a signal generator, a Serial monitor per
@@ -110,6 +111,21 @@ R2 out 0 {mc(1k, 0.01)}
 
 The runs give the same values every time; `.options seed=N` draws another set.
 
+## Tests
+
+`cargo test` checks the results of
+linear and diode circuits against their closed-form solutions, the shipped components
+against their equations and datasheets, and the microcontrollers against their
+datasheets, on their own and in circuits. Eight circuits need a vendor model that is not
+in the repository; they are skipped until you
+[download it](library/third-party/README.md). The Arduino and ESP32-C3 tests need
+arduino-cli and Rust's `riscv32imc-unknown-none-elf` target.
+
+```sh
+cargo test --workspace
+cargo xtask bench --quick     # the benchmarks, about 40 seconds
+```
+
 ## Component libraries
 
 1. **Built-in**: the engine's devices.
@@ -138,7 +154,7 @@ The runs give the same values every time; `.options seed=N` draws another set.
 | `crates/simf-cli` | The `simf` command |
 | `crates/simf-io` | `.raw` and CSV files |
 | `crates/simf-bench` | Generated circuits and the benchmarks |
-| `xtask` | Developer tasks: `bench`, `check-docs`, `regen-arduino`, `test-arduino` |
+| `xtask` | Developer tasks (`cargo xtask --help`) |
 | `tests/` | The circuits, sketches, models and ESP32-C3 programs the crates' tests run |
 | `tools/` | The Docker image for arduino-cli, and the icons' script |
 | `docs/` | The design documentation (mdBook) |

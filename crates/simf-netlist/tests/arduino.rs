@@ -920,6 +920,100 @@ fn a_wire_master_sketch_writes_to_and_reads_from_a_slave_sketch() {
     assert!(with(&all, "(data 0x79)").len() >= 2, "{all:#?}");
 }
 
+const WIRE_TO_C3: &str = "\
+// Writes 1 and 32 bytes to 0x55, reads 13, 5 and 20, and asks 0x50, where nobody is;
+// prints each result.
+#include <Wire.h>
+
+void send(int address, int count) {
+  Wire.beginTransmission(address);
+  for (int k = 1; k <= count; k++) {
+    Wire.write(k);
+  }
+  Serial.print(\"w\");
+  Serial.println(Wire.endTransmission());
+}
+
+void ask(int count) {
+  Serial.print(Wire.requestFrom(0x55, count));
+  Serial.print(\":\");
+  while (Wire.available()) {
+    int c = Wire.read();
+    Serial.print(c == 255 ? '?' : (char)c);
+  }
+  Serial.println();
+}
+
+void setup() {
+  Serial.begin(115200);
+  Wire.begin();
+  delay(30);
+  send(0x55, 1);
+  delay(10);
+  send(0x55, 32);
+  delay(20);
+  ask(13);
+  delay(10);
+  ask(5);
+  delay(10);
+  ask(20);
+  delay(10);
+  send(0x50, 1);
+  send(0x55, 2);
+}
+
+void loop() {}
+";
+
+/// An Uno's ATmega328P (at 3.3 V, as the C3) with the Wire library as the master of an
+/// ESP32-C3 whose async driver answers 3 ms late with 13 bytes.
+#[test]
+fn a_wire_master_sketch_talks_to_an_esp32c3_slave() {
+    let name = "a_wire_master_sketch_talks_to_an_esp32c3_slave";
+    if !installed(name) {
+        return;
+    }
+    let firmware = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/firmware/esp32c3");
+    let c3: Vec<String> = (0..22)
+        .map(|k| match k {
+            2 => "a_pc4".to_string(),
+            3 => "a_pc5".to_string(),
+            k => format!("g{k}"),
+        })
+        .collect();
+    let extra = format!(
+        "RPSDA a_pc4 vcc 4.7k\nRPSCL a_pc5 vcc 4.7k\n\
+         XC3 {} vcc vcc 0 esp32c3 firmware=\"{}\" bin=i2c_slave_async\n",
+        c3.join(" "),
+        firmware.display()
+    );
+    let main = chips_netlist(&[("a_", "firmware=master lfuse=0xC0")], &extra, "150m")
+        .replace("VCC vcc 0 5\n", "VCC vcc 0 3.3\n");
+    let n = match parse(
+        &folder("wire_c3"),
+        &[("master/master.ino", WIRE_TO_C3)],
+        &main,
+    ) {
+        Err(e) if e.to_string().contains("rustup target add") => {
+            eprintln!("skipped {name}: {e}");
+            return;
+        }
+        n => n.unwrap_or_else(|e| panic!("{e}")),
+    };
+    let (ds, _) = run(&n);
+    assert_eq!(
+        String::from_utf8(sent(&ds)).unwrap(),
+        "w0\r\nw0\r\n13:Hello from C3\r\n5:Hello\r\n20:Hello from C3???????\r\nw2\r\nw0\r\n"
+    );
+    let got: Vec<u8> = events(&ds)
+        .iter()
+        .filter_map(|(_, w)| w.split("I2C slave received 0x").nth(1))
+        .map(|w| u8::from_str_radix(&w[..2], 16).unwrap())
+        .collect();
+    let expected: Vec<u8> = (1..=1).chain(1..=32).chain(1..=2).collect();
+    assert_eq!(got, expected);
+}
+
 // --- The ADC and the analog comparator (7g1) ---
 
 /// The bytes USART0 sent, in order, from the events of `ds`.

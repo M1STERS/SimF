@@ -121,8 +121,9 @@ pub enum SimError {
     #[error("invalid transient analysis: {0}")]
     InvalidTransient(String),
     /// An input could not be changed while a transient runs in pieces (see
-    /// [`Simulator::set_state`](crate::Simulator::set_state) and
-    /// [`Simulator::append_waveform`](crate::Simulator::append_waveform)).
+    /// [`Simulator::set_state`](crate::Simulator::set_state),
+    /// [`Simulator::append_waveform`](crate::Simulator::append_waveform) and
+    /// [`Simulator::send_bytes`](crate::Simulator::send_bytes)).
     #[error("cannot change `{what}` during the run: {reason}")]
     LiveInput {
         /// The state, parameter or source.

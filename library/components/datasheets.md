@@ -289,8 +289,8 @@ thresholds as fractions of it. CIN (2 pF) is not modeled.
 Espressif's *ESP32-C3-DevKitM-1* user guide (esp-dev-kits documentation, "latest",
 read 2026-12-21) and its schematic *SCH_ESP32-C3-DEVKITM-1_V1_20200915A* (Rev. V1.0),
 both on espressif.com; Silicon Labs' *CP2102N Data Sheet* Rev. 1.5 (the USB-to-UART
-bridge); Opsco's *SK6812MINI Specification* Rev. 01 (2015-07-22), standing in for the
-board's SK68XXMINI-HS, whose datasheet could not be found. File: `esp32c3_devkit.toml`.
+bridge); Shenzhen Normand Electronic's *SK68XXMINI-HS* datasheet, SPC/SK68XX MINI-HS
+Rev. 04 (the board's RGB LED). File: `esp32c3_devkit.toml`.
 
 | Value | Where | How SimF uses it |
 | --- | --- | --- |
@@ -300,7 +300,7 @@ board's SK68XXMINI-HS, whose datasheet could not be found. File: `esp32c3_devkit
 | GPIO8: R20 10 kΩ to 3V3, and the RGB LED's data input | Schematic | The resistor; the RGB lamp |
 | Power LED D5 (red) on 5 V | Schematic | The power lamp, lit above 4 V |
 | TXD drives VOH ≥ VIO − 0.7 V at −7 mA, VOL ≤ 0.6 V at 13.5 mA (High Drive) | CP2102N, Table 3.7 | `[serial]` types into RX through 100 Ω, about what those give |
-| T0H 0.3 µs, T1H 0.6 µs (±0.15 µs), 1.25 µs a bit, reset ≥ 80 µs, GRB, MSB first | SK6812MINI, pp. 5–6 | The RGB lamp's decoder (`crates/simf-gui/src/run/lamp.rs`) |
+| T0H 0.2 to 0.4 µs, T1H 0.62 to 1.0 µs, 1.20 µs a bit or more, reset > 80 µs, GRB, MSB first | SK68XXMINI-HS, p. 6, §12 | The RGB lamp's decoder (`crates/simf-gui/src/run/lamp.rs`) |
 
 ## The red LED
 

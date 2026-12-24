@@ -3,8 +3,9 @@
 //! exactly 100, 75, 50 and 25 % (Q2), rounded and clipped to 12 bits; ADC1_DONE 25
 //! SAR_CLK cycles after ONETIME_START, the input sampled then (an assumption); the
 //! calibration switches ENCAL_GND (0 V, Q3) and ENCAL_REF (1100 mV) of the analog
-//! register esp-hal reaches through `rom_i2c_writeReg`; ADC2 and the unmodeled modes
-//! warned of; source 43; and in a circuit the sample's instant asked of the scheduler.
+//! register esp-hal reaches through `rom_i2c_writeReg`; ADC2 the same on GPIO5, warned
+//! of once; both selected; SYSTEM's reset bit; the unmodeled modes warned of; source 43;
+//! and in a circuit the sample's instant asked of the scheduler.
 
 mod common;
 
@@ -34,6 +35,7 @@ const CALI: u32 = ADC + 0x60;
 const DATE: u32 = ADC + 0x3FC;
 
 const ADC1_DONE: u32 = 1 << 31;
+const ADC2_DONE: u32 = 1 << 30;
 const ADC1: u32 = 1 << 31;
 const ADC2: u32 = 1 << 30;
 const START: u32 = 1 << 29;
@@ -139,8 +141,8 @@ fn run(
     }
 }
 
-/// [`run`] alone, GPIO0–4 at `volts` throughout.
-fn alone(parts: &[Part], volts: [f64; 5]) -> Run {
+/// [`run`] alone, GPIO0–5 at `volts` throughout.
+fn alone(parts: &[Part], volts: [f64; 6]) -> Run {
     run(
         parts,
         |c| c.set_analog_source(move |_| volts),
@@ -183,7 +185,7 @@ fn the_registers_reset_as_the_trm_says() {
         DATE,
     ];
     let parts: Vec<Part> = regs.iter().map(|&r| Part::Read(r)).collect();
-    let r = alone(&parts, [0.0; 5]);
+    let r = alone(&parts, [0.0; 6]);
     let values: Vec<u32> = r.reads.iter().map(|r| r.1).collect();
     assert_eq!(
         values,
@@ -214,7 +216,7 @@ fn the_registers_reset_as_the_trm_says() {
 fn a_conversion_gives_the_trm_formulas_code_at_each_attenuation() {
     for atten in 0..4 {
         for v in [0.0, 0.05, 0.5, 0.9, 1.05, 2.0, 3.3] {
-            let r = alone(&convert(2, atten), [0.0, 0.0, v, 0.0, 0.0]);
+            let r = alone(&convert(2, atten), [0.0, 0.0, v, 0.0, 0.0, 0.0]);
             assert_eq!(r.reads[0].1 & ADC1_DONE, ADC1_DONE);
             assert_eq!(
                 r.reads[1].1,
@@ -225,12 +227,12 @@ fn a_conversion_gives_the_trm_formulas_code_at_each_attenuation() {
     }
     // Each channel is its own GPIO; below 0 V reads 0.
     for ch in 0..5u32 {
-        let mut volts = [-0.2; 5];
+        let mut volts = [-0.2; 6];
         volts[ch as usize] = 0.3 + 0.1 * f64::from(ch);
         let r = alone(&convert(ch, 0), volts);
         assert_eq!(r.reads[1].1, code(volts[ch as usize], 0), "channel {ch}");
     }
-    let r = alone(&convert(1, 0), [0.0, -0.2, 0.0, 0.0, 0.0]);
+    let r = alone(&convert(1, 0), [0.0, -0.2, 0.0, 0.0, 0.0, 0.0]);
     assert_eq!(r.reads[1].1, 0);
 }
 
@@ -244,7 +246,7 @@ fn adc1_done_comes_25_sar_clk_cycles_after_start() {
         parts.push(Part::Read(INT_RAW));
         parts.push(Part::Nop(40));
     }
-    let r = alone(&parts, [0.4; 5]);
+    let r = alone(&parts, [0.4; 6]);
     let start = r.stores[1];
     for &(t, v) in &r.reads {
         assert_eq!(
@@ -270,7 +272,7 @@ fn adc1_done_comes_25_sar_clk_cycles_after_start() {
         parts.push(Part::Read(INT_RAW));
         parts.push(Part::Nop(5));
     }
-    let r = alone(&parts, [0.4; 5]);
+    let r = alone(&parts, [0.4; 6]);
     let start = r.stores[3];
     for &(t, v) in &r.reads {
         assert_eq!(
@@ -291,7 +293,7 @@ fn the_input_is_sampled_when_the_conversion_ends() {
         |c| {
             c.set_analog_source(|t| {
                 let v = if t < 7_000 { 0.2 } else { 0.6 };
-                [v; 5]
+                [v; 6]
             })
         },
         |_, _| panic!("alone"),
@@ -312,7 +314,7 @@ fn done_clears_with_int_clr_and_drives_source_43_when_enabled() {
         Part::Read(INT_RAW),
         Part::Read(INTR_STATUS_1),
     ]);
-    let r = alone(&parts, [0.4; 5]);
+    let r = alone(&parts, [0.4; 6]);
     let v: Vec<u32> = r.reads.iter().map(|r| r.1).collect();
     assert_eq!(v[2], ADC1_DONE);
     assert_eq!(v[3] >> (ADC_SOURCE - 32) & 1, 1);
@@ -328,7 +330,7 @@ fn encal_gnd_reads_0_v_and_encal_ref_1100_mv() {
         for atten in 0..4 {
             let mut parts = vec![Part::Analog(0x69, 0, 7, bit)];
             parts.extend(convert(15, atten));
-            let mut r = alone(&parts, [1.0; 5]);
+            let mut r = alone(&parts, [1.0; 6]);
             assert_eq!(r.reads[1].1, code(volts, atten as usize), "bit {bit:#x}");
             assert!(warnings(&mut r.chip).is_empty());
         }
@@ -336,34 +338,178 @@ fn encal_gnd_reads_0_v_and_encal_ref_1100_mv() {
     // Cleared again, a GPIO reads its voltage.
     let mut parts = vec![Part::Analog(0x69, 0, 7, 0x20), Part::Analog(0x69, 0, 7, 0)];
     parts.extend(convert(1, 0));
-    let r = alone(&parts, [0.7; 5]);
+    let r = alone(&parts, [0.7; 6]);
     assert_eq!(r.reads[1].1, code(0.7, 0));
 }
 
 #[test]
 fn a_channel_with_no_pad_reads_0_v_and_is_warned_of() {
-    let mut r = alone(&convert(9, 0), [1.0; 5]);
+    let mut r = alone(&convert(9, 0), [1.0; 6]);
     assert_eq!(r.reads[1].1, 0);
     let w = warnings(&mut r.chip);
     assert!(w.iter().any(|w| w.contains("channel 9")), "{w:?}");
 }
 
-#[test]
-fn adc2_is_warned_of_and_never_done() {
-    let parts = [
-        Part::Write(ONETIME, onetime(ADC2, 0, 0)),
-        Part::Write(ONETIME, onetime(ADC2, 0, 0) | START),
+/// The same as [`convert`], on ADC2, whose data are read last.
+fn convert2(channel: u32, atten: u32) -> Vec<Part> {
+    vec![
+        Part::Write(ONETIME, onetime(ADC2, channel, atten)),
+        Part::Write(ONETIME, onetime(ADC2, channel, atten) | START),
         Part::Nop(450),
         Part::Read(INT_RAW),
+        Part::Read(DATA2),
+    ]
+}
+
+#[test]
+fn adc2_converts_gpio5_at_each_attenuation() {
+    for atten in 0..4 {
+        for v in [0.05, 0.9, 2.0, 3.3] {
+            let mut parts = convert2(0, atten);
+            parts.push(Part::Read(DATA1));
+            let r = alone(&parts, [1.0, 1.0, 1.0, 1.0, 1.0, v]);
+            assert_eq!(r.reads[0].1, ADC2_DONE, "its own flag alone");
+            assert_eq!(r.reads[1].1, code(v, atten as usize), "{v} V at {atten}");
+            assert_eq!(r.reads[2].1, 0, "ADC1's data are its own");
+        }
+    }
+}
+
+#[test]
+fn adc2_takes_25_sar_clk_cycles_too() {
+    let mut parts = vec![
+        Part::Write(ONETIME, onetime(ADC2, 0, 0)),
+        Part::Write(ONETIME, onetime(ADC2, 0, 0) | START),
     ];
-    let mut r = alone(&parts, [1.0; 5]);
-    assert_eq!(r.reads[0].1, 0);
+    for _ in 0..12 {
+        parts.push(Part::Read(INT_RAW));
+        parts.push(Part::Nop(40));
+    }
+    let r = alone(&parts, [0.4; 6]);
+    let start = r.stores[1];
+    for &(t, v) in &r.reads {
+        assert_eq!(v == ADC2_DONE, t >= start + CONVERSION, "at {}", t - start);
+    }
+    assert!(r.reads.iter().any(|&(t, _)| t < start + CONVERSION));
+    assert!(r.reads.iter().any(|&(t, _)| t >= start + CONVERSION));
+}
+
+#[test]
+fn adc2s_use_is_warned_of_once() {
+    let mut parts = convert2(0, 0);
+    parts.extend(convert2(0, 1));
+    parts.extend(convert2(0, 0));
+    let mut r = alone(&parts, [1.0; 6]);
     let w = warnings(&mut r.chip);
-    assert!(
-        w.iter()
-            .any(|w| w.contains("ADC2") && w.contains("does not work")),
-        "{w:?}"
-    );
+    assert_eq!(w.len(), 1, "{w:?}");
+    assert!(w[0].contains("ADC2") && w[0].contains("does not work properly"));
+    // ADC1 alone is not.
+    let mut r = alone(&convert(0, 0), [1.0; 6]);
+    assert!(warnings(&mut r.chip).is_empty());
+}
+
+#[test]
+fn adc2_has_one_channel() {
+    let mut r = alone(&convert2(1, 0), [1.0; 6]);
+    assert_eq!(r.reads[0].1, ADC2_DONE);
+    assert_eq!(r.reads[1].1, 0);
+    let w = warnings(&mut r.chip);
+    assert!(w.iter().any(|w| w.contains("ADC2 channel 1")), "{w:?}");
+}
+
+#[test]
+fn the_two_adcs_in_turn_share_the_interrupt_and_keep_their_own_flags() {
+    let volts = [0.0, 0.0, 0.0, 0.0, 0.3, 0.8];
+    let mut parts = vec![Part::Write(INT_ENA, ADC2_DONE)];
+    parts.extend(convert(4, 0)); // 0, 1
+    parts.push(Part::Read(INTR_STATUS_1)); // 2: ADC1's is not enabled
+    parts.push(Part::Write(INT_CLR, ADC1_DONE));
+    parts.extend(convert2(0, 0)); // 3, 4
+    parts.push(Part::Read(INT_ST)); // 5
+    parts.push(Part::Read(INTR_STATUS_1)); // 6
+    parts.push(Part::Read(DATA1)); // 7: kept
+    parts.push(Part::Write(INT_CLR, ADC1_DONE));
+    parts.push(Part::Read(INT_RAW)); // 8: the other's clear leaves it
+    parts.push(Part::Write(INT_CLR, ADC2_DONE));
+    parts.push(Part::Read(INTR_STATUS_1)); // 9
+    let r = alone(&parts, volts);
+    let v: Vec<u32> = r.reads.iter().map(|r| r.1).collect();
+    let source = |v: u32| v >> (ADC_SOURCE - 32) & 1;
+    assert_eq!((v[0], v[1], source(v[2])), (ADC1_DONE, code(0.3, 0), 0));
+    assert_eq!((v[3], v[4]), (ADC2_DONE, code(0.8, 0)));
+    assert_eq!((v[5], source(v[6])), (ADC2_DONE, 1));
+    assert_eq!(v[7], code(0.3, 0));
+    assert_eq!((v[8], source(v[9])), (ADC2_DONE, 0));
+}
+
+/// esp-hal sets an ADC's select bit and never clears the other's: a program that reads
+/// both ADCs in turn has both set from ADC2's first reading.
+#[test]
+fn with_both_selected_both_convert_the_same_channel_number() {
+    let parts = [
+        Part::Write(ONETIME, onetime(ADC1 | ADC2, 0, 1)),
+        Part::Write(ONETIME, onetime(ADC1 | ADC2, 0, 1) | START),
+        Part::Nop(450),
+        Part::Read(INT_RAW),
+        Part::Read(DATA1),
+        Part::Read(DATA2),
+    ];
+    let mut r = alone(&parts, [0.5, 0.0, 0.0, 0.0, 0.0, 0.9]);
+    let v: Vec<u32> = r.reads.iter().map(|r| r.1).collect();
+    assert_eq!(v, [ADC1_DONE | ADC2_DONE, code(0.5, 1), code(0.9, 1)]);
+    let w = warnings(&mut r.chip);
+    assert!(w.iter().any(|w| w.contains("both ADCs")), "{w:?}");
+    // Channel 4 is GPIO4 on ADC1 and no pad on ADC2, which the same warning covers.
+    let mut parts = parts;
+    parts[0] = Part::Write(ONETIME, onetime(ADC1 | ADC2, 4, 1));
+    parts[1] = Part::Write(ONETIME, onetime(ADC1 | ADC2, 4, 1) | START);
+    let mut r = alone(&parts, [0.5, 0.0, 0.0, 0.0, 0.7, 0.9]);
+    let v: Vec<u32> = r.reads.iter().map(|r| r.1).collect();
+    assert_eq!(v, [ADC1_DONE | ADC2_DONE, code(0.7, 1), 0]);
+    let w = warnings(&mut r.chip);
+    assert!(!w.iter().any(|w| w.contains("no pad")), "{w:?}");
+}
+
+#[test]
+fn each_adc_has_its_own_calibration_switches() {
+    // Bits 7 and 6: ADC2 to ground and to the reference. ADC1's (5 and 4) leave it.
+    for (bits, volts) in [(0x80, 0.0), (0x40, 1.1), (0x20, 0.7), (0x10, 0.7)] {
+        let mut parts = vec![Part::Analog(0x69, 0, 7, bits)];
+        parts.extend(convert2(0, 1));
+        let r = alone(&parts, [0.3, 0.3, 0.3, 0.3, 0.3, 0.7]);
+        assert_eq!(r.reads[1].1, code(volts, 1), "bits {bits:#x} on ADC2");
+    }
+    for bits in [0x80, 0x40] {
+        let mut parts = vec![Part::Analog(0x69, 0, 7, bits)];
+        parts.extend(convert(1, 1));
+        let r = alone(&parts, [0.3; 6]);
+        assert_eq!(r.reads[1].1, code(0.3, 1), "bits {bits:#x} on ADC1");
+    }
+}
+
+#[test]
+fn systems_reset_bit_resets_it_and_holds_it() {
+    const PERIP_RST_EN0: u32 = 0x600C_0018;
+    const SARADC_RST: u32 = 1 << 28;
+    let mut parts = convert(0, 0); // 0, 1
+    parts.extend([
+        Part::Write(ONETIME, onetime(ADC1, 0, 0)),
+        Part::Write(ONETIME, onetime(ADC1, 0, 0) | START),
+        Part::Write(PERIP_RST_EN0, SARADC_RST), // a conversion under way
+        Part::Write(INT_ENA, ADC1_DONE),        // held: not written
+        Part::Read(INT_ENA),                    // 2
+        Part::Read(DATA1),                      // 3
+        Part::Write(PERIP_RST_EN0, 0),
+        Part::Read(ONETIME), // 4
+        Part::Nop(450),
+        Part::Read(INT_RAW), // 5: the conversion was dropped
+    ]);
+    parts.extend(convert(0, 0)); // 6, 7: and the pads are still read
+    let r = alone(&parts, [0.4; 6]);
+    let v: Vec<u32> = r.reads.iter().map(|r| r.1).collect();
+    assert_eq!(v[1], code(0.4, 0));
+    assert_eq!(v[2..6], [0, 0, 0x1a00_0000, 0]);
+    assert_eq!(v[6..], [ADC1_DONE, code(0.4, 0)]);
 }
 
 #[test]
@@ -374,7 +520,7 @@ fn the_modes_simf_does_not_model_are_warned_of() {
         Part::Write(ADC + 0x3C, 1 << 31),
         Part::Write(DMA_CONF, 0xff | 1 << 31),
     ];
-    let mut r = alone(&parts, [0.0; 5]);
+    let mut r = alone(&parts, [0.0; 6]);
     let w = warnings(&mut r.chip).join("\n");
     for what in ["timer", "filter", "threshold", "DMA"] {
         assert!(w.contains(what), "{what}: {w}");
@@ -394,11 +540,19 @@ fn in_a_circuit_the_chip_waits_at_the_sample_for_its_voltages() {
             let before = c.now();
             c.run(s + 1_000_000).unwrap();
             assert_eq!(c.now(), before, "it runs nothing before the sample");
-            // GPIO0–4, then the chip's ground, which the voltages are taken from.
-            c.set_sample(s, &[0.0, 0.0, 1.3, 0.0, 0.0, 0.1]);
+            // GPIO0–5, then the chip's ground, which the voltages are taken from.
+            c.set_sample(s, &[0.0, 0.0, 1.3, 0.0, 0.0, 0.0, 0.1]);
         },
     );
     let start = r.stores[1];
     assert_eq!(asked, [start + CONVERSION]);
     assert_eq!(r.reads[1].1, code(1.2, 1));
+
+    // ADC2's is GPIO5, the sixth, asked for in the same way.
+    let r = run(
+        &convert2(0, 1),
+        |c| c.sample_from_circuit(),
+        |c, s| c.set_sample(s, &[0.0, 0.0, 0.0, 0.0, 0.0, 0.8, 0.1]),
+    );
+    assert_eq!(r.reads[1].1, code(0.7, 1));
 }

@@ -13,7 +13,8 @@ use simf_schematic::ItemId;
 use super::SimfApp;
 use crate::run::{
     BAUDS, ChipLine, DEFAULT_BAUD, Ending, Line, Listening, MonitorSettings, Terminal, USART0,
-    UsbLine, UsbLines, View, chip_lines, has_baud, is_line, lamp, line_bytes, stamp, typed_line,
+    UsbLine, UsbLines, View, chip_gpios, chip_lines, has_baud, is_line, is_uart1, lamp, line_bytes,
+    stamp, typed_line,
 };
 use crate::theme;
 
@@ -50,8 +51,12 @@ pub(super) struct SerialPane {
     pub(super) usb: Vec<UsbLine>,
     /// The parts of the last live run whose RX was wired to something else.
     listening: Vec<Listening>,
+    /// The ESP32-C3s' pins that were.
+    busy: Vec<Listening>,
     /// The `uart()` sources of the last live run (the serial lines' too).
     pub(super) sources: Vec<String>,
+    /// Its chips with a computer on their USB Serial/JTAG (`XU1:chip`).
+    pub(super) usb_chips: Vec<String>,
     /// What the text comes from.
     ran: Ran,
     /// Each pane's state that is not saved, by part.
@@ -77,6 +82,17 @@ pub struct SerialPort {
     pub line: String,
     /// The source it types into.
     pub source: Option<String>,
+    /// The chip (`X1:chip`) whose USB Serial/JTAG it types into.
+    pub usb: Option<String>,
+}
+
+/// Where a line's typed bytes go.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Way {
+    /// A `uart()` source.
+    Source(String),
+    /// The computer on a chip's USB port.
+    Usb(String),
 }
 
 /// A pane of the monitor: a part that holds a microcontroller.
@@ -99,6 +115,21 @@ pub struct Monitor {
     pub channel: Option<String>,
     /// The baud that line starts at (its `[serial]`'s `baud`).
     pub baud: u32,
+    /// The GPIOs the line shown can be typed into on, for an ESP32-C3's UART1; else none.
+    pub gpios: Vec<u8>,
+    /// The chip shown, as a run names it (`XU1:chip`).
+    chip: String,
+    /// Whether the part is a board, whose USB connector goes to a USB-to-UART chip.
+    board: bool,
+}
+
+impl Monitor {
+    /// Whether part `part`'s pin, which is the GPIOs `on` of its chips, is GPIO`pin` of
+    /// the chip shown.
+    fn is_on(&self, part: &str, on: &[(String, u8)], pin: u8) -> bool {
+        part.eq_ignore_ascii_case(&self.part)
+            && on.iter().any(|(c, n)| *n == pin && *c == self.line.chip)
+    }
 }
 
 /// What a pane says after a run that is not in time.
@@ -129,7 +160,9 @@ impl SerialPane {
         self.terminal.name_parts(names);
         self.usb = lines.lines;
         self.listening = lines.listening;
+        self.busy = lines.busy;
         self.sources.clear();
+        self.usb_chips.clear();
         self.ran = Ran::Live;
     }
 
@@ -146,7 +179,9 @@ impl SerialPane {
         self.terminal.listen(bauds);
         self.usb.clear();
         self.listening.clear();
+        self.busy.clear();
         self.sources.clear();
+        self.usb_chips.clear();
         let dataset = simulation.runs.first().and_then(|r| r.datasets.first());
         match dataset {
             Some(d) if d.analysis == simf_core::AnalysisKind::Transient => {
@@ -159,7 +194,8 @@ impl SerialPane {
     }
 
     /// The ports of a netlist open as text: each chip with a serial line, then each
-    /// other chip that sent, then each other `uart()` source.
+    /// other chip that sent or has a computer on its USB port, then each other `uart()`
+    /// source.
     pub(super) fn ports(&self) -> Vec<SerialPort> {
         let mut ports: Vec<SerialPort> = self
             .usb
@@ -169,13 +205,24 @@ impl SerialPane {
                 part: Some(u.part.clone()),
                 line: u.line.clone(),
                 source: Some(u.source.clone()),
+                usb: None,
             })
             .collect();
-        for (part, chip, line) in self.terminal.ports() {
+        const USB: &str = simf_esp32c3::SERIAL_LINES[0];
+        let mut chips: Vec<(&str, &str, &str)> = self.terminal.ports().collect();
+        for who in &self.usb_chips {
+            let (part, chip) = who.split_once(':').unwrap_or((who, ""));
+            let known = chips.iter().any(|(p, c, l)| {
+                p.eq_ignore_ascii_case(part) && c.eq_ignore_ascii_case(chip) && *l == USB
+            });
+            if !known {
+                chips.push((part, chip, USB));
+            }
+        }
+        for &(part, chip, line) in &chips {
             // A part of several chips that sent: each is named, by its path in it.
-            let several = self
-                .terminal
-                .ports()
+            let several = chips
+                .iter()
                 .any(|(p, c, _)| p.eq_ignore_ascii_case(part) && !c.eq_ignore_ascii_case(chip));
             let of = if several {
                 format!("{part} {chip}")
@@ -194,6 +241,11 @@ impl SerialPane {
                     part: Some(part.to_string()),
                     line: format!("{chip} {line}"),
                     source: None,
+                    usb: self
+                        .usb_chips
+                        .iter()
+                        .find(|w| line == USB && w.eq_ignore_ascii_case(&format!("{part}:{chip}")))
+                        .cloned(),
                 });
             }
         }
@@ -208,6 +260,7 @@ impl SerialPane {
                     part: None,
                     line: String::new(),
                     source: Some(source.clone()),
+                    usb: None,
                 });
             }
         }
@@ -292,6 +345,14 @@ impl SimfApp {
                     part: part.name.clone(),
                     title: def.title.clone(),
                     settings: MonitorSettings::of_line(&part.settings, &line.key, baud).0,
+                    gpios: if is_uart1(&line) {
+                        let gpios = chip_gpios(&def, &line.chip);
+                        gpios.into_iter().map(|(n, _)| n).collect()
+                    } else {
+                        Vec::new()
+                    },
+                    chip: format!("{}:{}", part.netlist_name(), line.chip),
+                    board: def.serial.as_ref().is_some_and(|s| !s.only_if_free),
                     lines,
                     line,
                     channel,
@@ -393,6 +454,7 @@ impl SimfApp {
                 problems.extend(MonitorSettings::of_line(&part.settings, &line.key, m.baud).1);
             }
             problems.extend(crate::run::serial::unused_keys(&part.settings, &m.lines));
+            problems.extend(self.rx_problems(part, &m));
             found.extend(
                 problems
                     .into_iter()
@@ -400,6 +462,30 @@ impl SimfApp {
             );
         }
         found
+    }
+
+    /// The UART1 pins in part `part`'s settings that are on none of its pins.
+    fn rx_problems(&self, part: &simf_schematic::Part, m: &Monitor) -> Vec<String> {
+        let simf_schematic::PartKind::Component(name) = &part.kind else {
+            return Vec::new();
+        };
+        let Ok(def) = self.catalog.component(name) else {
+            return Vec::new();
+        };
+        let mut problems = Vec::new();
+        for line in m.lines.iter().filter(|l| is_uart1(l)) {
+            let settings = MonitorSettings::of_line(&part.settings, &line.key, m.baud).0;
+            if let Some(n) = settings.rx
+                && !chip_gpios(&def, &line.chip).iter().any(|(g, _)| *g == n)
+            {
+                problems.push(format!(
+                    "`serial.{}.rx` is `gpio{n}`, which UART1 cannot be typed into on here: \
+                     it is on no pin of this part, or the flash's",
+                    line.key
+                ));
+            }
+        }
+        problems
     }
 
     /// Sets the monitor settings of the line part `part`'s pane shows: saved with the
@@ -587,35 +673,147 @@ impl SimfApp {
     }
 
     /// Whether the line part `part`'s pane shows can be typed into now: the source that
-    /// types into it, or why it cannot (`Press Play to type`; `RX (pd0) is wired to …`;
-    /// an ESP32-C3's lines its `[serial]` does not type into only listen).
+    /// types into it, or the chip whose USB port it is; or why it cannot (`Press Play to
+    /// type`; `RX (pd0) is wired to …`; `UART1 receives on GPIO5.`, with a proposal:
+    /// [`SimfApp::serial_proposal`]).
     pub fn serial_typing(&self, part: &str) -> Result<String, String> {
-        if let Some(m) = self.serial_monitor(part)
-            && m.lines.len() > 1
-            && !m
-                .channel
-                .as_deref()
-                .is_some_and(|c| c.eq_ignore_ascii_case(&m.line.tab))
-        {
-            return Err(listen_only(&m.line.tab, m.channel.as_deref()));
+        let m = self
+            .serial_monitor(part)
+            .ok_or_else(|| format!("{part} has no serial line to type into"))?;
+        self.way(&m).map(|way| match way {
+            Way::Source(name) | Way::Usb(name) => name,
+        })
+    }
+
+    /// The way into the line `m` shows, or why there is none.
+    fn way(&self, m: &Monitor) -> Result<Way, String> {
+        let press = || Err("Press Play to type".to_string());
+        let line = |found: Option<&UsbLine>| found.map(|u| Way::Source(u.source.clone()));
+        let of_part = |part: &str| part.eq_ignore_ascii_case(&m.part);
+        let usb = m.line.line == simf_esp32c3::SERIAL_LINES[0];
+        let is_channel =
+            (m.channel.as_deref()).is_some_and(|c| c.eq_ignore_ascii_case(&m.line.tab));
+        if !usb && !is_uart1(&m.line) {
+            if m.lines.len() > 1 && !is_channel {
+                return Err(listen_only(&m.line.tab, m.channel.as_deref()));
+            }
+            if self.live.is_none() {
+                return press();
+            }
+            // The component's own line, not UART1's.
+            let own = |tab: &str| m.lines.len() == 1 || tab.eq_ignore_ascii_case(&m.line.tab);
+            if let Some(way) = line(
+                self.serial
+                    .usb
+                    .iter()
+                    .find(|u| of_part(&u.part) && own(&u.line)),
+            ) {
+                return Ok(way);
+            }
+            return Err(self
+                .serial
+                .listening
+                .iter()
+                .find(|l| of_part(&l.part))
+                .map(Listening::reason)
+                .unwrap_or_else(|| format!("{} has no serial line to type into", m.part)));
         }
-        if self.live.is_none() {
-            return Err("Press Play to type".into());
+        let Some(status) = self.live_status() else {
+            return press();
+        };
+        if usb {
+            if let Some(chip) =
+                (self.serial.usb_chips.iter()).find(|c| c.eq_ignore_ascii_case(&m.chip))
+            {
+                return Ok(Way::Usb(chip.clone()));
+            }
+            return Err(if status.state == crate::run::State::Starting {
+                "The run is starting".into()
+            } else if m.board {
+                format!(
+                    "The board's USB connector goes to its USB-to-UART bridge: type into {}",
+                    m.channel.as_deref().unwrap_or("its serial line")
+                )
+            } else {
+                "No computer is on the chip's USB port (usb=0): this line only listens".into()
+            });
         }
-        if let Some(l) = self
-            .serial
-            .listening
-            .iter()
-            .find(|l| l.part.eq_ignore_ascii_case(part))
-        {
+        // UART1, on the pin the program uses, or the one set until it says.
+        let uses = self.serial.terminal.receives_on(&m.part, &m.line.tab);
+        let Some(pin) = uses.or(m.settings.rx) else {
+            return Err("Choose UART1's RX pin, or wait for the program to set UART1 up".into());
+        };
+        if let Some(way) = line(self.line_on(m, pin)) {
+            return Ok(way);
+        }
+        if let Some(l) = self.wired(m, pin) {
             return Err(l.reason());
         }
-        self.serial
-            .usb
-            .iter()
-            .find(|u| u.part.eq_ignore_ascii_case(part))
-            .map(|u| u.source.clone())
-            .ok_or_else(|| format!("{part} has no serial line to type into"))
+        Err(match (uses, m.settings.rx) {
+            (Some(_), _) if !m.gpios.contains(&pin) => {
+                format!(
+                    "UART1 receives on GPIO{pin}, on no pin of this part it can be typed into on"
+                )
+            }
+            (Some(_), Some(set)) if set != pin => {
+                format!("UART1 receives on GPIO{pin}, not on GPIO{set}.")
+            }
+            (Some(_), _) => format!("UART1 receives on GPIO{pin}."),
+            (None, _) => format!("GPIO{pin} is typed into from the next Play on"),
+        })
+    }
+
+    /// The last live run's line on GPIO`pin` of the chip `m` shows, if it has one.
+    fn line_on(&self, m: &Monitor, pin: u8) -> Option<&UsbLine> {
+        (self.serial.usb.iter()).find(|u| m.is_on(&u.part, &u.on, pin))
+    }
+
+    /// GPIO`pin` of the chip `m` shows, if the last live run had it wired to something.
+    fn wired(&self, m: &Monitor, pin: u8) -> Option<&Listening> {
+        (self.serial.busy.iter()).find(|l| m.is_on(&l.part, &l.on, pin))
+    }
+
+    /// The pin to propose for typing into the line `m` shows: the one its program
+    /// receives on with UART1, when this run has no line there but the next can.
+    fn proposed(&self, m: &Monitor) -> Option<u8> {
+        if !is_uart1(&m.line) {
+            return None;
+        }
+        let pin = self.serial.terminal.receives_on(&m.part, &m.line.tab)?;
+        let there = self.line_on(m, pin).is_some() || self.wired(m, pin).is_some();
+        (m.gpios.contains(&pin) && !there).then_some(pin)
+    }
+
+    /// The pin part `part`'s pane proposes to type into UART1 on (`Type into GPIO5`), if
+    /// it does.
+    pub fn serial_proposal(&self, part: &str) -> Option<u8> {
+        self.serial_monitor(part).and_then(|m| self.proposed(&m))
+    }
+
+    /// Takes what part `part`'s pane proposes: sets the pin, saved with the part, and
+    /// restarts the live run, if one goes on, with the line there. Whether it proposed one.
+    pub fn accept_serial_proposal(&mut self, part: &str) -> bool {
+        let Some(m) = self.serial_monitor(part) else {
+            return false;
+        };
+        let Some(pin) = self.proposed(&m) else {
+            return false;
+        };
+        // The restart forgets what the panes' tabs were chosen from.
+        self.select_serial_line(&m.part, &m.line.tab);
+        let settings = MonitorSettings {
+            rx: Some(pin),
+            ..m.settings
+        };
+        self.set_serial_settings(&m.part, settings);
+        if self.live.is_some() {
+            self.live = None;
+            self.play_again();
+            if self.live.is_some() {
+                self.status = Some(format!("Typing into {}'s GPIO{pin}: run restarted", m.part));
+            }
+        }
+        true
     }
 
     /// The ports of a netlist open as text, as its picker lists them.
@@ -637,6 +835,11 @@ impl SimfApp {
                 .iter()
                 .find(|p| p.label.eq_ignore_ascii_case(port))
                 .ok_or_else(|| format!("`{port}` is not a port of this run"))?;
+            if let Some(chip) = &port.usb {
+                return live
+                    .job
+                    .type_usb(chip, &line_bytes(text, self.serial.ending));
+            }
             let source = port
                 .source
                 .as_ref()
@@ -648,11 +851,16 @@ impl SimfApp {
         let monitor = self
             .serial_monitor(port)
             .ok_or_else(|| format!("`{port}` has no Serial monitor"))?;
-        let source = self.serial_typing(&monitor.part)?;
+        let way = self.way(&monitor)?;
         let bytes = line_bytes(text, monitor.settings.ending);
-        // At the monitor's baud as it is now, as a serial port would.
-        live.job
-            .type_bytes(&source, &bytes, Some(monitor.settings.baud))?;
+        match way {
+            // At the monitor's baud as it is now, as a serial port would.
+            Way::Source(source) => {
+                live.job
+                    .type_bytes(&source, &bytes, Some(monitor.settings.baud))?;
+            }
+            Way::Usb(chip) => live.job.type_usb(&chip, &bytes)?,
+        }
         let now = live.job.status().time;
         self.serial
             .terminal
@@ -811,6 +1019,25 @@ impl SimfApp {
                              Serial.begin), or its text comes out wrong",
                         );
                 }
+                if is_uart1(&m.line) {
+                    let label = ui.label(RichText::new("RX pin").small().color(theme::WEAK));
+                    let name = |rx: Option<u8>| rx.map_or("none".into(), |n| format!("GPIO{n}"));
+                    egui::ComboBox::from_id_salt(("serial rx", m.id, popped))
+                        .width(70.0)
+                        .selected_text(name(m.settings.rx))
+                        .show_ui(ui, |ui| {
+                            for rx in std::iter::once(None).chain(m.gpios.iter().map(|&n| Some(n)))
+                            {
+                                ui.selectable_value(&mut set.rx, rx, name(rx));
+                            }
+                        })
+                        .response
+                        .labelled_by(label.id)
+                        .on_hover_text(
+                            "The pin UART1 is typed into on, from the next Play: the one \
+                             the program gives UART1's RX",
+                        );
+                }
                 lamp_ui(ui, "RX", rx, "A byte came in to the chip's RX");
                 lamp_ui(ui, "TX", tx, "The chip sent a byte from its TX");
             });
@@ -894,11 +1121,21 @@ impl SimfApp {
 
     /// A pane's line: type, choose the ending, Send; or why it cannot type.
     fn line_ui(&mut self, ui: &mut egui::Ui, m: &Monitor, set: &mut MonitorSettings, popped: bool) {
-        let typing = self.serial_typing(&m.part);
+        let typing = self.way(m);
+        let proposed = self.proposed(m);
+        let mut accept = false;
         let mut send = false;
         ui.horizontal(|ui| match &typing {
             Err(why) => {
                 ui.label(RichText::new(why).color(theme::WEAK));
+                if let Some(pin) = proposed {
+                    accept = ui
+                        .button(format!("Type into GPIO{pin}"))
+                        .on_hover_text(
+                            "Sets UART1's RX pin, saved with the part, and restarts the run",
+                        )
+                        .clicked();
+                }
             }
             Ok(_) => {
                 let pane = self.serial.panes.entry(m.id).or_default();
@@ -928,6 +1165,11 @@ impl SimfApp {
                 }
             }
         });
+        if accept {
+            self.accept_serial_proposal(&m.part);
+            // The settings the frame began with are not this run's any more.
+            *set = self.serial_monitor(&m.part).map_or(*set, |m| m.settings);
+        }
         if send {
             let line = std::mem::take(&mut self.serial.panes.entry(m.id).or_default().line);
             // The ending chosen in this frame counts.
@@ -1023,7 +1265,7 @@ impl SimfApp {
                 self.serial.terminal.clear();
             }
         });
-        let typing = chosen.as_ref().and_then(|p| p.source.clone());
+        let typing = (chosen.as_ref()).and_then(|p| p.source.clone().or(p.usb.clone()));
         let mut send = false;
         ui.horizontal(|ui| {
             let can = self.live.is_some() && typing.is_some();
@@ -1117,12 +1359,10 @@ fn screen_ui(
 
 /// Why a line of a chip of several only listens: one its `[serial]` does not type into.
 fn listen_only(line: &str, typed: Option<&str>) -> String {
-    if line.ends_with(simf_esp32c3::SERIAL_LINES[0]) {
-        "SimF does not type into the USB Serial/JTAG yet: this line only listens".into()
-    } else if let Some(typed) = typed.filter(|_| !is_line(line)) {
+    if let Some(typed) = typed.filter(|_| !is_line(line)) {
         format!("This part's serial line goes to {typed}: {line} only listens")
     } else {
-        format!("The program picks {line}'s pins as it runs: this line only listens")
+        format!("Nothing types into {line}: this line only listens")
     }
 }
 

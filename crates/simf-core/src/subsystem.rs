@@ -194,6 +194,23 @@ pub trait Subsystem: fmt::Debug + Send + Sync {
     /// In a transient, watch `watch` reads `value` from `time` on.
     fn input_changed(&mut self, watch: usize, value: bool, time: f64);
 
+    /// Whether a computer is connected to its port `port` and can send it bytes
+    /// ([`send_bytes`](Self::send_bytes)); if not, why.
+    fn takes_bytes(&self, port: &str) -> Result<(), String> {
+        Err(format!(
+            "it has no port {port} that a computer sends bytes to"
+        ))
+    }
+
+    /// In a transient, a computer connected to its port `port`, no node of the circuit
+    /// (a microcontroller's USB port, say), sends it `bytes` at `time`, the solver's.
+    /// The error says why it cannot, in words that follow its name; it has then changed
+    /// nothing. No such port by default.
+    fn send_bytes(&mut self, port: &str, bytes: &[u8], time: f64) -> Result<(), String> {
+        let _ = (bytes, time);
+        self.takes_bytes(port)
+    }
+
     /// In a transient, before each step: the step will end at `until` at the latest. A
     /// subsystem that finds its changes by computing ahead, such as a processor running
     /// its program, computes up to there, so that [`next_event`](Self::next_event)

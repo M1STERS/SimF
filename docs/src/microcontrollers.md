@@ -954,7 +954,7 @@ R1 out 0 1k
 Give each unused pin a node of its own: a pin that is not driven is left floating, as on
 a board, and the strapping pins read their own pulls (GPIO9 tied low would start the
 download mode). `en` tied to `vdd` starts the chip at power-up. esp-hal's own
-examples run on it as they are written: eight of them, built from esp-hal's release
+examples run on it as they are written: fourteen of them, built from esp-hal's release
 tag with the published crates, work in circuits. What works:
 
 - **Its firmware is Rust**, built with esp-hal 1.2 and cargo, as for a board:
@@ -978,6 +978,13 @@ tag with the published crates, work in circuits. What works:
   on the chip. Each byte is an event: on UART0 at its start bit on GPIO21 (115 200 baud,
   as the bootloader leaves it), on the USB port when the program sends the buffer (or
   fills its 64 bytes). `mac` is the MAC address in its eFuse.
+- **The USB port receives** what a computer types (the window's
+  [Serial monitor](gui-live.md#serial-monitor), or `Simulator::send_bytes` from Rust), in
+  packets of up to 64 bytes. The TRM does not say when a packet comes: SimF gives one at
+  the next USB frame (1 ms) once the program has read the last one whole, so a slow
+  program loses nothing. Programs may poll or use the port's interrupt, as esp-hal's async
+  driver does. Each byte is an event (`USB Serial/JTAG received 0x68 'h'`). The host keeps
+  what it has not sent through a reset and a light sleep. A batch run types nothing.
 - **The two UARTs** (TRM chapter 26) send and receive frames on the pins: UART0 on
   GPIO21 (TX) and GPIO20 (RX) through the IO MUX, either UART through the GPIO matrix
   on any pin. The baud rate comes from the clock source (APB, RC_FAST or XTAL), its
@@ -1015,8 +1022,23 @@ tag with the published crates, work in circuits. What works:
   value at the write that releases it; the output is low until its first edge. With no
   clock source (APB_CLK_SEL 0), a divider of 0, or more than 14 bits the program is
   warned; SYSTEM's LEDC clock gate is not modeled.
-- **The ADC** (TRM chapter 34): ADC1's one-shot conversions on GPIO0 to GPIO4 (channels
-  0–4), so esp-hal's `read_oneshot` and its basic and line calibrations work. A
+- **The remote control peripheral, RMT** (TRM chapter 33): two transmitters and two
+  receivers on any pin through the GPIO matrix, so esp-hal's `Rmt` and
+  `esp-hal-smartled` work. The clock is the APB's, RC_FAST or XTAL through SYS_CONF's
+  divider (its fraction spread evenly, as the LED PWM's) and each channel's own. A
+  transmitter sends its block's codes from the write that sets TX_START to the end
+  marker, with wrap mode and its threshold interrupt, continuous mode and its loop
+  count, TX_STOP, the idle level, the carrier and TX_SIM. A receiver counts from the
+  first edge, stores each level's time, and ends when the line has been still for more
+  than IDLE_THRES cycles; wrap mode, the threshold, the filter, and the errors of a full
+  block and of a block the APB owns are modeled. The configuration waits for
+  CONF_UPDATE, and SYSTEM's RMT_RST resets it. Where the TRM gives no figure SimF
+  assumes: no delay from TX_START to the first code, no time for the end marker in
+  continuous mode, each code read from the RAM as it begins (the chip may read ahead),
+  and a carrier that starts high with its level. Carrier removal is not modeled (a
+  program that enables it is warned), nor is SYSTEM's RMT clock gate.
+- **The ADCs** (TRM chapter 34): one-shot conversions of ADC1 on GPIO0 to GPIO4 (channels
+  0–4) and of ADC2 on GPIO5 (its channel 0), so esp-hal's `read_oneshot` and its basic and line calibrations work. A
   conversion starts on ONETIME_START and lasts 25 cycles of its SAR clock (the APB or
   the 240 MHz source, divided by APB_SARADC_CLKM's integer and fraction and by
   SAR_CLK_DIV: an assumption, as the TRM gives no figure); the voltage is taken against
@@ -1025,9 +1047,18 @@ tag with the published crates, work in circuits. What works:
   0–1.5 V, 0–2.2 V and 0–4.4 V ranges, with no offset or noise. Its DONE interrupt and
   source work. The calibration switches read 0 V (ENCAL_GND) and 1.1 V (ENCAL_REF), so a
   blank eFuse's calibrations come out exact: the basic offset is 0 and the line's
-  reference 1100 mV. ADC2, the timer-driven DMA mode, the filters, the thresholds and
-  the temperature sensor are not modeled, nor are channels 5–15: a program that uses
-  them is warned (channel 15, which esp-hal reads under ENCAL_GND, is not).
+  reference 1100 mV; each ADC has its own switches. The timer-driven DMA mode, the
+  filters, the thresholds and the temperature sensor are not modeled, and a channel with
+  no pad reads 0 V: a program that uses them is warned (channel 15, which esp-hal reads
+  under ENCAL_GND, is not). SYSTEM's reset bit resets it.
+- **On a board, use ADC1.** Espressif says that ADC2 "does not work properly" in this
+  chip (TRM §34.2) and gives no figures. SimF converts GPIO5 as ADC1 would, and warns once
+  a run. **A program that reads both ADCs with esp-hal gets wrong values in SimF from
+  the second round on, with a warning:** esp-hal selects an ADC and never deselects the
+  other, so both are then selected, and SimF converts the same channel number on both
+  (an assumption: the TRM says nothing of the two together). Each conversion so leaves the other ADC's DONE
+  flag set, and the next read takes the value it left. What the chip does then SimF
+  cannot tell; read ADC1 alone, or clear both select bits between the reads.
 - **The I2C controller** (TRM chapter 28) as a master, on any two pins through the GPIO
   matrix (open drain, with the circuit's pull-ups), so esp-hal's `I2c` works: its
   command list (RSTART, WRITE, READ, STOP, END), the 32-byte FIFOs, the ACK check, and
@@ -1040,23 +1071,47 @@ tag with the published crates, work in circuits. What works:
   STOP; SDA read low while it sends a 1 loses arbitration; the SCL timeouts, the bus
   clear and the interrupts are modeled. RESP_REC reads 1 after an ACK, the opposite of
   the TRM's register description, because esp-hal (tested on boards) reads it so. Each
-  byte is an event ("I2C master wrote 0x84, got ACK"). Slave mode, the non-FIFO mode
+  byte is an event ("I2C master wrote 0x84, got ACK"). The non-FIFO mode
   and the forced-low pads are warned of; the glitch filters are not modeled.
-- **SPI2** (TRM chapter 27) as a master with the CPU's transfers, on any pins through
+- **As an I2C slave**, so esp-hal's `I2cSlave` works, blocking and async: its 7-bit
+  address (or the general call, with its interrupt), bytes received into and sent from the FIFOs with their
+  ACKs, repeated STARTs, and the clock stretching: SCL held low, with SLAVE_STRETCH and
+  its cause, when it is addressed to read, when the TX FIFO is empty or the RX FIFO
+  full, and before each ACK if the program asks for it. A master must accept a clock
+  held for as long as the slave's program takes (esp-hal's master: `with_timeout`). The
+  events tell of each ("I2C slave 0x55 addressed to read", "I2C slave sent 0x48, got
+  ACK"). The TRM leaves open where each stretch falls in the byte, when
+  TRANS_COMPLETE and the timeout count, and what is sent with nothing to send: SimF's
+  choices follow esp-hal's driver and are listed in
+  `crates/simf-esp32c3/src/peripherals/i2c/slave.rs`. Ten-bit addresses, double
+  addressing, the non-FIFO mode and sampling on SCL's low level are warned of. In light
+  sleep the slave's clock stops: it answers nobody until the chip wakes. SYSTEM's reset
+  bit resets the controller and lets the lines go.
+- **SPI2** (TRM chapter 27) as a master, by the CPU or by DMA, on any pins through
   the GPIO matrix, so esp-hal's `Spi` works in its four modes: SPI_CLK from the 80 MHz
   PLL or the crystal and CLOCK's dividers (its high half CLKCNT_H + 1 counts, an
   assumption), the CMD, ADDR, DUMMY and data phases, full and half duplex, up to 64
-  bytes in W0–W15, MSB or LSB first, CS's setup and hold (0.5, or CS_SETUP_TIME + 1.5,
+  bytes in W0–W15 or 32 KB by DMA, MSB or LSB first, CS's setup and hold (0.5, or CS_SETUP_TIME + 1.5,
   SPI_CLK cycles) and polarity, and TRANS_DONE with its interrupt. MISO is read at the
   latch edge. Each transfer is an event ("SPI2 sent 11 22, received a5 11"). Slave
-  mode, DMA, the dual, quad and QPI modes, the 3-line mode and the input delays are
-  warned of; SPI2's direct IO MUX pins are not modeled (esp-hal uses the matrix).
+  mode, the segmented DMA transfers, the dual, quad and QPI modes, the 3-line mode and the
+  input delays are warned of; SPI2's direct IO MUX pins are not modeled (esp-hal uses the
+  matrix).
+- **The DMA controller, GDMA** (TRM chapter 2): three channels, each sending and
+  receiving, for SPI2 and from memory to memory, so esp-hal's `with_dma`, its async SPI
+  and `Mem2Mem` work: linked descriptors with their owner bits, checks and write-back,
+  the end-of-frame rules, restart, the priorities, and the interrupts. A transfer takes
+  time, up to four bytes an APB cycle, shared by the channels (the TRM gives no figure:
+  the assumptions are listed in `crates/simf-esp32c3/src/peripherals/gdma.rs`), and the
+  bytes are read from and written to the RAM as they pass, so a program that touches a
+  buffer too early sees what a chip would. A program that connects a channel to a
+  peripheral SimF does not give DMA (UHCI0, I2S, AES, SHA, the ADC) is warned.
 - **Light sleep** (TRM chapter 9), as esp-hal's `LowPower::sleep_light` uses it. The
   RTC timer counts RC_SLOW_CLK's cycles (136 kHz) from power-up and goes on through
   every sleep and every reset but a chip reset; its alarm (SLP_TIMER0/1) fires at the
   end of the cycle its target is reached in, or at once if the target has passed.
   SLEEP_EN stops the core, and with it the clocks from the crystal and the PLL:
-  SYSTIMER, the timer groups and the LED PWM hold their counts while the chip sleeps
+  SYSTIMER, the timer groups, the LED PWM and the RMT hold their counts while the chip sleeps
   (esp-hal then corrects SYSTIMER from the RTC timer, as the TRM's §10.5.4 says), and
   the core counts no cycles. The RTC watchdog holds its count too while its
   PAUSE_IN_SLP is set (it is from reset, after the bootloader and with esp-hal's
@@ -1171,14 +1226,14 @@ tag with the published crates, work in circuits. What works:
   a Cargo project with cargo first, and builds and restarts the run when one of its
   files is saved; cargo's errors are listed at the part. The
   [Serial monitor](gui-live.md#serial-monitor) has a tab for each of the chip's lines
-  (USB Serial/JTAG, UART0, UART1) and types into UART0 (the DevKit's through its
-  bridge's 100 Ω, a bare chip's through 1 kΩ on a free GPIO20). The start page's
+  (USB Serial/JTAG, UART0, UART1) and types into each: UART0 (the DevKit's through its
+  bridge's 100 Ω, a bare chip's through 1 kΩ on a free GPIO20), a bare chip's USB port,
+  and UART1 on the pin its program receives on. The start page's
   example, **ESP32-C3 DevKit: blink, button and Serial**, runs an embassy program that
   blinks an LED on IO4, counts on UART0 and prints `button` when BOOT is pressed.
 
 Not modeled yet: Wi-Fi and
-Bluetooth LE, deep sleep, the RMT (so esp-hal's driver for the DevKit's RGB LED sends
-nothing), the flash's traffic on GPIO12–17 and the crystal (the clocks are ideal).
+Bluetooth LE, deep sleep, the flash's traffic on GPIO12–17 and the crystal (the clocks are ideal).
 Outside a netlist it runs from Rust (`simf_esp32c3::Esp32c3`), or with the
 example `cargo run --release -p simf-esp32c3 --example run -- <program.elf> [ms]
 [nousb]`, which prints what the program sent on each port and the warnings.

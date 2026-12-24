@@ -88,9 +88,8 @@ TX lamps, which a component file gives with
 [`[[lamp]]`](components.md#lamp-lights-on-the-symbol): they are drawn, not simulated,
 and dark until a live run reads them. The `esp32c3_devkit`'s **PWR** lamp is lit
 (red) while its 5V pin is above 4 V; its **RGB** lamp shows the colour SK68XX data on
-IO8 sets, at full brightness (black is dark). esp-hal drives that LED with the RMT,
-which SimF does not model, so a program using esp-hal's driver leaves it dark; one that
-drives GPIO8 itself lights it.
+IO8 sets, at full brightness (black is dark). A program lights it with esp-hal's driver
+(`esp-hal-smartled`, over the RMT) or by driving GPIO8 itself.
 
 ## The viewer while live
 
@@ -188,17 +187,31 @@ shown. A pane shows:
 **UART0** and **UART1**, a tab in bold once its line has sent. It opens on the tab
 chosen last, or else on the first line that sent, or else (before any did) on the line
 its `[serial]` types into, UART0. Each tab has its own screen, Text or Hex, Echo,
-ending and baud. Only UART0 is typed into; the others only listen and say why in the
-typing line's place: `SimF does not type into the USB Serial/JTAG yet: this line only
-listens`, and for UART1, whose pins the program chooses as it runs, `The program picks
-UART1's pins as it runs: this line only listens`. The DevKit prints on UART0 (its USB
-connector goes to a USB-to-UART bridge); a bare chip with `usb=1` prints on its USB
-Serial/JTAG, as esp-println does when a host is plugged in.
+ending and baud. The DevKit prints on UART0 (its USB connector goes to a USB-to-UART
+bridge); a bare chip with `usb=1` prints on its USB Serial/JTAG, as esp-println does when
+a host is plugged in. Each line is typed into in its own way, and where one cannot be,
+the typing line's place says why:
+
+- **UART0** through GPIO20 (below, under Typing).
+- **USB Serial/JTAG** as the computer on the chip's USB port, with no wire in the
+  circuit: up to 64 bytes a packet, the next one once the program has read the last. A
+  program that never reads leaves the rest waiting in the computer. With `usb=0` there is
+  no computer: `No computer is on the chip's USB port (usb=0): this line only listens`; and
+  on the DevKit, `The board's USB connector goes to its USB-to-UART bridge: type into
+  UART0`.
+- **UART1** has no pin of its own: the program picks one as it runs. Once it has, the tab
+  proposes it: `UART1 receives on GPIO5.` and the key **Type into GPIO5**, which sets the
+  tab's **RX pin** and restarts the run. The RX pin, `none` at first, can be chosen
+  before too, and holds from the next Play: the line then goes through 1 kΩ, at 3.3 V, to
+  that pin. A pin wired to something else is not proposed, and gets no line: `RX (GPIO5)
+  is wired to V2's p: this monitor only listens`. On GPIO20, UART1 is typed into through UART0's line. GPIO12–17, the
+  flash's, are not offered.
 
 **A part of several chips.** A component of your own may hold two or more chips. Its
 pane then has a tab for each line of each chip, named by the chip's path inside the part
 as a run's events name it: `main:chip USART0`, `helper:chip USART0`. The chip that its
-`[serial]` types into comes first; the others' lines only listen.
+`[serial]` types into comes first; the others' lines only listen, but an ESP32-C3's USB
+Serial/JTAG and UART1.
 
 The monitor keeps the newest 64 KiB each chip sent (once it drops older bytes, its first
 line kept may begin mid-line). What it shows stays after the run ends, until the next
@@ -215,14 +228,14 @@ says:
 - **a board** (the `arduino_uno`): always, through 1 kΩ to D0, as the board's USB chip
   drives D0;
 - **the DevKit** (`esp32c3_devkit`): always, through 100 Ω to RX (GPIO20, UART0), at
-  115200 Bd, as its USB-to-UART bridge drives RX;
+  3.3 V and 115200 Bd, as its USB-to-UART bridge drives RX;
 - **a bare chip** (the `atmega328p`): through 1 kΩ to PD0, as a USB-serial adapter
   clipped onto it would, but only while nothing else is wired to PD0. When something
   is (another chip's TX, ground), the pane only listens, and says why in the line's
   place: `RX (pd0) is wired to XUNO's D1: this monitor only listens`. A voltmeter or an
   oscilloscope on PD0 does not count: they only read. While the adapter is there, its
   idle line holds PD0 high through 1 kΩ. A bare `esp32c3` is typed into the same way,
-  through 1 kΩ to GPIO20 at 115200 Bd.
+  through 1 kΩ to GPIO20, at 3.3 V and 115200 Bd.
 
 **Baud** is the monitor's own rate, as in the Arduino IDE's monitor: set it to the one the
 program gives its line (9600 at first, `Serial.begin(9600)`'s; 115200 for an ESP32-C3,
@@ -256,7 +269,7 @@ pane's own line, so the log has none: untick it to type.
 **Saved with the part.** Each pane's Text or Hex, Echo, ending, baud and whether it is
 shown are kept in its part's settings (`serial.view`, `serial.echo`, `serial.ending`,
 `serial.baud`, `serial.shown`, written only when not the defaults; an ESP32-C3's per
-line, `serial.uart0.view`, `serial.usb.echo`, …, with `serial.shown` for the pane; in a part of
+line, `serial.uart0.view`, `serial.usb.echo`, …, UART1's pin as `serial.uart1.rx`, with `serial.shown` for the pane; in a part of
 several chips, the first tab's chip has these keys and another's start with its path,
 `serial.helper:chip:usart0.view`) and
 saved with the schematic. Changing them is no step of undo, as a scope's knobs are not. Settings that

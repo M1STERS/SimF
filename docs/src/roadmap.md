@@ -21,7 +21,7 @@ microcontrollers depend on it.
 | 12 | Fixes: the wrong behavior and bugs the earlier phases found and left (see [Phase 12](#phase-12-fixes)) | Each known problem has a test that failed before its fix | **Done** |
 | 13 | Speed: AC sweeps with fixed pivots, microcontrollers at real time in live runs | Measured against Phase 10's numbers | **Done** (on a laptop on its adaptor: an Uno that reads a pot and dims an LED plays live at 1.00 of real time, from 0.44–0.46, and an ESP32-C3 blinky with esp-hal's busy `Delay` at 1.00, from 0.08; `simf run` does 10 s of a blink sketch in 1.5 s; a 1000-run Monte Carlo `.ac` factors and solves 3.4 times faster; lockstep takes one time point an instruction; see [Performance](performance.md#microcontrollers-at-real-time-phase-13)) |
 | 14 | A code editor in the window, with libraries | A sketch and a Cargo project written, given a library and run without leaving SimF | **Done** ([the Code tab](gui-code.md): an editor with colours, errors at their lines and new programs made from the part; Arduino libraries and crates found and added in the window; completion through clangd and rust-analyzer. The exit check: typing in a 2,000-line sketch at 7 to 12 ms a frame, a live run at 0.998 of real time while typing) |
-| 15 | The ESP32-C3 completed: RMT, typing into every Serial port, GDMA, an I2C slave, ADC2 | The DevKit's RGB LED lights; the three esp-hal examples that cannot run today pass | |
+| 15 | The ESP32-C3 completed: RMT, typing into every Serial port, GDMA, an I2C slave, ADC2 | The DevKit's RGB LED lights; the three esp-hal examples that cannot run today pass | **Done** (the RGB LED lights in the window from `esp-hal-smartled`; every Serial port takes typing, the native USB one too; six more of esp-hal's examples pass, fourteen with those of Phase 10; ADC2 converts and is warned of, as the real one does not work properly; on a laptop on its adaptor a program that redraws the RGB LED 50 times a second plays at 1.00 of real time, with [a small margin](performance.md#the-esp32-c3s-new-peripherals-phase-15)) |
 | 16 | Wi-Fi and Bluetooth, with a web view of the chip's page (starts with a measurement, as Phase 11 did) | A simulated chip serves a web page that the user works while the circuit runs | |
 | 17 | The engine completed: `.save`, pin currents, `.lib` sections, a DC fallback, `.noise`, `.tf`, `.ac list`, `.four`, its own results format | Each against a closed form | |
 | 18 | The window polished: a light theme, the model downloader | | |
@@ -59,18 +59,17 @@ did not hold up the path to the MVP:
   receiver, it pulled SCL low as soon as it saw a repeated START, with SCL still high,
   and then missed its address. It now holds SCL from the master's next falling edge,
   and a C3 reads a register of an ATmega with esp-hal's `write_read`.
-- **What Phase 10f left in the window's ESP32-C3.** The Serial monitor does not type
-  into the USB Serial/JTAG or UART1 (they only listen). The RMT is not modeled, so
-  esp-hal's driver for the DevKit's RGB LED sends nothing and its lamp stays dark; the
-  lamp's SK68XX timings are the SK6812MINI's, the board's SK68XXMINI-HS datasheet not
-  found. A program that waits with esp-hal's busy `Delay` ran at 0.08 of real time:
+- **What Phase 10f left in the window's ESP32-C3.** Done (15b): the Serial
+  monitor did not type into the USB Serial/JTAG or UART1. Done (15a): the RMT
+  was not modeled, so esp-hal's driver for the DevKit's RGB LED sent nothing, and the
+  lamp's timings were the SK6812MINI's; they are now the board's SK68XXMINI-HS's. A program that waits with esp-hal's busy `Delay` ran at 0.08 of real time:
   Phase 13. Done (12d): Folder… picks a Cargo project's folder; the
   "first build downloads its crates" is told from the folder cargo really builds into;
   and rebuild on save watches the workspace's manifest and lock, and the config and
   toolchain files of the folders above.
-- **What Phase 10g left in the ESP32-C3.** Three of esp-hal's examples need what SimF
-  does not model: GDMA (`embassy_spi`), an I2C slave (`peripheral/i2c`) and ADC2
-  (`qa-test`'s `embassy_adc`): Phase 15. The rest is done (12c): no warning for a byte read
+- **What Phase 10g left in the ESP32-C3.** Done (15c–15e): three of esp-hal's examples
+  needed what SimF did not model: GDMA (`embassy_spi`), an I2C slave (`peripheral/i2c`)
+  and ADC2 (`qa-test`'s `embassy_adc`). The rest is done (12c): no warning for a byte read
   from SRAM1 through the instruction bus, which every esp-hal program with an interrupt
   does; the timer group's RC_SLOW calibration counts the crystal's edges, 4705 or 4706
   for 16 cycles, as a chip does; and tests for TXFIFO_EMPTY's threshold and for the
@@ -117,10 +116,11 @@ did not hold up the path to the MVP:
 
 ### Phase 15: the ESP32-C3 completed
 
-- **The RMT**, so esp-hal's driver lights the DevKit's RGB LED.
-- **The Serial monitor typing into the USB Serial/JTAG and UART1.**
+- **The RMT**, so esp-hal's driver lights the DevKit's RGB LED. Done (15a).
+- **The Serial monitor typing into the USB Serial/JTAG and UART1.** Done (15b).
 - **GDMA, an I2C slave and ADC2**, which three of esp-hal's examples need
-  (`embassy_spi`, `peripheral/i2c`, `embassy_adc`).
+  (`embassy_spi`, `peripheral/i2c`, `embassy_adc`). Done (15c–15e), and the examples
+  pass; with the RMT's two and the DMA's memory copy, fourteen now do.
 
 ### Phase 16: Wi-Fi and Bluetooth, with a web view
 

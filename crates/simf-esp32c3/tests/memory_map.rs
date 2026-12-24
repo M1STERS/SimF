@@ -226,8 +226,8 @@ fn a_byte_of_the_flash_image_through_the_instruction_bus_stops_the_run() {
 
 #[test]
 fn an_unmodeled_peripheral_register_keeps_its_value_and_warns_once() {
-    // RMT_CH0DATA at 0x6001_6000 (TRM Table 3.3-3): the RMT is not on the roadmap.
-    let reg = 0x6001_6000;
+    // TWAI_MODE_REG at 0x6002_B000 (TRM Table 3.3-3): TWAI is not on the roadmap.
+    let reg = 0x6002_B000;
     let mut code = li(5, reg).to_vec();
     code.extend(li(6, 0x50d8_3aa1));
     code.extend([sw(6, 5, 0), lw(7, 5, 0), sw(6, 5, 0)]);
@@ -238,7 +238,7 @@ fn an_unmodeled_peripheral_register_keeps_its_value_and_warns_once() {
     simf_mcu::Mcu::take_warnings(&mut chip, &mut warnings);
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert!(
-        warnings[0].1.contains("Remote Control (RMT)") && warnings[0].1.contains("0x60016000"),
+        warnings[0].1.contains("TWAI") && warnings[0].1.contains("0x6002b000"),
         "{}",
         warnings[0].1
     );

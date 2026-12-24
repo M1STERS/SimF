@@ -337,6 +337,21 @@ impl Mcu for Toy {
         }
     }
 
+    /// Its port `toy port` moves input 0: each byte is its level from then on.
+    fn takes_bytes(&self, port: &str) -> Result<(), String> {
+        match port {
+            "toy port" => Ok(()),
+            _ => Err(format!("it has no {port}")),
+        }
+    }
+
+    fn send_bytes(&mut self, port: &str, bytes: &[u8], at: Ticks) {
+        assert_eq!(port, "toy port");
+        for &b in bytes {
+            self.set_input(0, b != 0, at);
+        }
+    }
+
     fn take_changes(&mut self, out: &mut Vec<Change>) {
         out.append(&mut self.changes);
     }

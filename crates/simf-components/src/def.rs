@@ -360,6 +360,9 @@ pub struct SerialLine {
     pub pin: String,
     /// The resistance between the line and the pin, a plain value such as `1k`.
     pub r: String,
+    /// The line's high level in volts, a plain value (`v`): `5` by default, `3.3` for an
+    /// ESP32-C3.
+    pub v: String,
     /// Whether the line is there only while nothing else is wired to `pin` (a bare
     /// chip's adapter), rather than always (a board's USB chip, soldered to its pin).
     pub only_if_free: bool,

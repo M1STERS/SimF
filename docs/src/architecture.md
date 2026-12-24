@@ -569,8 +569,13 @@ simf-core is unchanged by it.
   settings (`MonitorSettings`, keys `serial.*`; a C3's per line, `serial.uart0.*`, with
   `serial.shown` for the pane; a second chip's, `serial.<path>:usart0.*`) are `Part::settings`, as a scope's are. A C3's pane
   shows the tab chosen, else the first line that sent, else its `[serial]`'s `channel`;
-  only that channel is typed into, at its `baud` until the pane's is set, and at the
-  pane's as it is when the text is typed (`Uart::at_baud`). Of several
+  that channel is typed into at its `baud` until the pane's is set, and at the
+  pane's as it is when the text is typed (`Uart::at_baud`). `SimfApp::way` gives each
+  line's way in, or why there is none: a source of the run; the USB port of a chip
+  that has a computer on it (`LiveJob::usb_chips`, asked of the circuit's subsystems); or,
+  for UART1, the source on the pin its program receives on, which the chip tells in an event when
+  the GPIO matrix gives U1RXD a pad, or none (`simf_esp32c3::uart1_receives`). A source, and
+  a pin found wired at Play (`UsbLines::busy`), names the GPIOs it is on by their chips' paths. Of several
   chips, that is the one whose receive pin is on the `[serial]`'s pin (`mcu_pins`); its
   lines come first and keep the keys of a part of one chip.
   A part whose component has `[serial]` gets, in the live netlist only, a
@@ -578,8 +583,9 @@ simf-core is unchanged by it.
   (`add_usb_lines`, its lines mapped back to the part for errors), unless the table says
   `only_if_free` and the pin's net (from the run's connectivity) has ground or another
   part's pin on it, a voltmeter's or an oscilloscope's aside: the part is then listed as
-  `Listening`, with what drives its pin. Typed bytes are `Uart::frames` appended with
-  `append_waveform`. A batch run in time feeds its first dataset's events to the
+  `Listening`, with what drives its pin. A C3 whose settings name a pin for UART1
+  (`serial.uart1.rx`) gets a second one there, unless the first is on that pin. Typed bytes are `Uart::frames` appended with
+  `append_waveform`, or `Simulator::send_bytes` for a USB port. A batch run in time feeds its first dataset's events to the
   monitor at its end.
 - **Rebuild on save** (`app/rebuild.rs`): the window compares the modification times
   of the schematic's `file = true` parameters' files (and of the sketch files beside
@@ -1121,7 +1127,6 @@ from every node to ground in every analysis.
    the previous step and of the gap to the next breakpoint. That one damped step is what
    stops the trapezoidal rule from ringing after a corner: without it, a ramp applied
    across a capacitor leaves a current that alternates between ±C·dV/dt forever.
-   
 
    One damped step is not always enough. When a part of the circuit settles much faster
    than the steps (an LED's 50 pF through its resistor), what is left of its error when
@@ -1251,6 +1256,13 @@ never before it, so what was simulated stays as it was:
   waveform's value there (a jump there would be in a step already taken). The new
   corners are breakpoints like any other. The points stay for this run only: the next
   analysis on the simulator starts with the waveform the circuit was built with.
+- **Bytes sent to a part's port.** `Simulator::send_bytes(&run, part, port, bytes)` gives
+  bytes at the run's time to a subsystem's port that is no node of the circuit
+  (`Subsystem::send_bytes`): a microcontroller's USB port. `McuSystem` treats them as an
+  input's change: it goes back to a snapshot if the processor has run past that time, and
+  keeps them (`Given::Bytes`, beside the levels) to give them again after a later rollback.
+  A port that cannot take them refuses with the reason, and nothing changes
+  (`Subsystem::takes_bytes` asks without sending).
 
 **Live parameters** build on states. A component file marks a parameter that may
 change during a run with `live = true` (the potentiometer's `position`). It stays an
@@ -1486,8 +1498,8 @@ Circuits of `tests/circuits` run all this: `digital_gates`, `digital_timing` and
 `digital_shift_chain`, built of `A` devices as the 74HC flip-flops and registers are
 built in their files; two ring oscillators
 (`ring_oscillator_3`, `ring_oscillator_5_trise`) and two PWM filters
-(`pwm_filter_divider`, `pwm_filter_triangle`). The 74HC component files are checked against their datasheets
-(`crates/simf-netlist/tests/logic_ics.rs`).
+(`pwm_filter_divider`, `pwm_filter_triangle`). The 74HC component files are
+checked against their datasheets (`crates/simf-netlist/tests/logic_ics.rs`).
 
 ## Microcontrollers
 
@@ -2387,7 +2399,12 @@ EN, the supply and the brown-out detector, and it is placed in netlists (10d2).
     buffer is free again at once (the host reads at once). INT_RAW's SOF bit is set
     while connected and sets again a USB frame (1 ms, USB 2.0 full speed: the TRM
     gives no rate) after INT_CLR clears it; esp-println picks this port when it sees
-    SOF, and UART0 otherwise.
+    SOF, and UART0 otherwise. What the host sends (`Mcu::send_bytes`) waits in the host
+    with the tick it was typed at; at the first frame after that and after the chip read
+    the last packet whole, up to 64 bytes move to the chip's buffer, each an event, with
+    SERIAL_OUT_EP_DATA_AVAIL and SERIAL_OUT_RECV_PKT_INT_RAW set (the frame is SimF's
+    choice: the TRM gives no time). INT_ST drives source 26. A packet is a timed event of
+    `Timers`; a frame is one only while SOF's interrupt is enabled and not yet raised.
   - **Clocks** (SYSTEM, ch. 6): SYSCLK_CONF and CPU_PER_CONF choose the CPU's clock
     (Table 6.2-2): XTAL / (PRE_DIV + 1), the PLL's 480 MHz / 6 or / 3, RC_FAST /
     (PRE_DIV + 1). A write takes effect after the instruction. RC_FAST's 17.5 MHz is not
@@ -2559,15 +2576,29 @@ EN, the supply and the brown-out detector, and it is placed in netlists (10d2).
   two edges), not one a count; the overflow is where PARA_UP latches, a fade steps,
   the overflow counter counts and the interrupt is raised. An output change is pushed
   at its tick (`show_at`), as with the UARTs.
-- **The ADC** (`adc.rs`, `0x6004_0000`, ch. 34, 10e2): a one-shot conversion is one
-  event at its end, 25 SAR clock cycles on. Its input is the pad's voltage there
+- **The RMT** (`rmt.rs`, `0x6001_6000`, ch. 33, 15a): each channel has a `Count` of
+  rmt_sclk cycles (a start tick, the count there, the clock), so that every tick comes
+  from the start by arithmetic; a new clock or a light sleep goes on from the count.
+  A transmitter's events are its code's end, where the next code is read from the RAM,
+  and its carrier's edges (`Wave`); a receiver's are its line's next change, the filter
+  letting one through (`passes`) and the end of IDLE_THRES (`idle`). `regs` holds what
+  the program wrote, `used` what CONF_UPDATE latched. `Clocks` keeps PERIP_RST_EN0/1:
+  while the bit of the RMT, SPI2, I2C, the ADCs or the GDMA is 1 its registers take no
+  writes (the other bits only read back).
+- **The ADCs** (`adc.rs`, `0x6004_0000`, ch. 34, 10e2, ADC2 15e): a one-shot conversion, of
+  the ADC selected or of both at once, is one event at its end, 25 SAR clock cycles on. Its input is the pad's voltage there
   (`Inputs`): 0 V or a closure standalone (`Esp32c3::set_analog_source`), or the
   circuit's (`sample_from_circuit`, as netlists do). In a circuit the chip asks for
   the sample: `Mcu::sample_needed` gives the done tick, `run` and `next_step` stop
-  there, and the system answers with `set_sample`, the five pads' voltages against
+  there, and the system answers with `set_sample`, the six pads' voltages against
   GND (`wiring`'s `analog` nodes), before the DONE event can fire. The calibration
   switches come from the analog register the ROM's `rom_i2c_writeReg` stored.
-- **The I2C master** (`i2c.rs`, `0x6001_3000`, ch. 28, 10e3): a state machine of
+- **The I2C controller** (`i2c/mod.rs`, `0x6001_3000`, ch. 28) keeps the registers and the
+  FIFOs, and hands its events to the master (`master.rs`) or, with MS_MODE clear, to the
+  slave (`slave.rs`, 15d). The slave plans nothing ahead but its own acts (SDA after the
+  hold time, SCL let go, a sample, the timeout): its other events are the next changes of
+  its two input lines, a START or STOP being SDA's while SCL is high.
+- **The I2C master** (`i2c/master.rs`, 10e3): a state machine of
   steps at ticks (`Step`: START, a bit's SDA, SCL's release, the look at SCL, the
   sample, the fall, STOP), each planned from the last in I2C_SCLK cycles. Where it
   must know the bus, it reads its input lines (`Gpio::signal_line`, signals 53 and 54)
@@ -2576,11 +2607,19 @@ EN, the supply and the brown-out detector, and it is placed in netlists (10d2).
   ahead of the inputs and is sent back to a snapshot when one comes earlier
   (`earliest_input`), as for the UART's receiver. Its outputs are levels, released as
   1; the pads' PAD_DRIVER makes them open drain.
-- **SPI2** (`spi2.rs`, `0x6002_4000`, ch. 27, 10e3): SPI_USR plans the whole transfer
-  at once from the registers then, as a queue of ticks and actions (CS, a clock edge,
-  a MOSI bit, a MISO sample, the end); `fire` runs those due and reads MISO
+- **SPI2** (`spi2.rs`, `0x6002_4000`, ch. 27, 10e3, by DMA 15c): SPI_USR fixes the
+  transfer's shape from the registers then, and each byte is planned when the one before
+  ends, as a queue of ticks and actions (CS, a clock edge, a MOSI bit, a MISO sample, the
+  next byte, the end), since a DMA's bytes are not known before; `fire` runs those due and reads MISO
   (`signal_line(64)`) at each sample. A store to MISC that changes CS or the idle
   clock plans a refresh at its own tick.
+- **GDMA** (`gdma.rs`, `0x6003_F000`, ch. 2, 15c): three channels of two `Side`s, each with a
+  small state machine (its descriptor being read, its data, its write-back) and a FIFO of
+  32 bytes. One access to the RAM of up to a word happens in an APB cycle, for the side
+  the priorities choose, so that is its next event. SPI2 `take`s and `give`s bytes at its
+  own ticks. The RAM is the chip's, not the peripherals': `Peripherals::advance` and
+  `Timers::fire` are given it, and `next_wake`, which looks ahead on a copy of the timers
+  without the RAM, stops at the first access a channel would make.
 - **Light sleep** (10e4): STATE0's SLEEP_EN is a `Notice::Sleep` from `rtc.rs`;
   `Timers::start_sleep` rejects it (a source of SLEEP_REJECT_ENA asserted) or stops
   the crystal's and the PLL's clocks: `Systimer::stop_clock`, `Timg::stop` (T0 and the
@@ -2697,4 +2736,4 @@ simulator ran:
 [Performance](performance.md)). Names follow LTspice (`V(node)`, `I(device)`; inside
 a subcircuit instance `V(x1:node)`, `I(X1:device)`) and so do the signs: a device current is positive when it flows from the device's first node,
 through the device, to its second node. A voltage source that delivers power therefore
-reports a negative current.
+reports a negative current, exactly as in LTspice.

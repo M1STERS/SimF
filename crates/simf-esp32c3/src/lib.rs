@@ -33,9 +33,8 @@
 //!   lacks stops the run, naming it.
 //! - **Peripherals** ([`Options`]): the CPU's clock registers, SYSTIMER's counters and
 //!   alarms, USB-Serial-JTAG output ([`Serial`]), UART0 and UART1 both ways, the LED
-//!   PWM, ADC1, the I2C master, SPI2, the RTC timer, its alarm and light sleep, the
-//!   timer groups' T0 and
-//!   RTC clock calibration, the three watchdogs (two MWDTs and the RWDT counting; the
+//!   PWM, the RMT, the ADCs' one-shot conversions, I2C as master and slave, SPI2, the
+//!   GDMA, the RTC timer, its alarm and light sleep, the timer groups' T0 and RTC clock calibration, the three watchdogs (two MWDTs and the RWDT counting; the
 //!   super watchdog not run), RTC_CNTL's reset cause, resets, interrupt and stores,
 //!   eFuse, the RNG, the interrupt matrix and the CPU's interrupt controller,
 //!   ASSIST_DEBUG, and the pins: GPIO, the IO MUX and the GPIO matrix, pin interrupts,
@@ -61,5 +60,5 @@ mod soc;
 pub use chip::{Boot, EN, Esp32c3, GPIOS, INPUTS, PINS, TICK_HZ, VDD_INPUT, core_config};
 pub use error::Esp32c3Error;
 pub use firmware::{APP_DESC_MAGIC, Firmware, LoadError};
-pub use peripherals::{Options, SERIAL_LINES, Serial, SerialEvent, serial_event};
+pub use peripherals::{Options, SERIAL_LINES, Serial, SerialEvent, serial_event, uart1_receives};
 pub use rom::rom_functions;

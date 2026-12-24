@@ -292,6 +292,37 @@ fn test_firmware(test: &str) -> Option<String> {
     Some(path.strip_prefix("//?/").unwrap_or(&path).to_string())
 }
 
+#[test]
+fn the_devkits_rgb_led_shows_what_esp_hals_driver_sends_it() {
+    let Some(firmware) = test_firmware("the_devkits_rgb_led_shows_what_esp_hals_driver_sends_it")
+    else {
+        return;
+    };
+    let text = devkit_sheet().replace(
+        &format!("firmware = \"{}\"", example()),
+        &format!("firmware = \"{firmware}\", bin = \"rgb\""),
+    );
+    let (mut h, clock) = window(&sheet("rgb", &text));
+    start(&mut h);
+    // Each colour stays 4 ms: looked at every millisecond, as the lamp changes.
+    let mut shown = Vec::new();
+    for ms in 1..=70 {
+        to(&mut h, &clock, f64::from(ms) * 1e-3);
+        let lamp = h.state().live_lamp("XDevKit1", "rgb");
+        if shown.last() != Some(&lamp) {
+            shown.push(lamp);
+        }
+    }
+    // Dark until the first frame; then the SK68XX's, the WS2812's and the WS2812B's
+    // timings, red, green and blue with each.
+    let [red, green, blue] = [[255, 0, 0], [0, 255, 0], [0, 0, 255]].map(Some);
+    let mut expected = vec![None];
+    for _ in 0..3 {
+        expected.extend([red, green, blue]);
+    }
+    assert_eq!(shown, expected);
+}
+
 /// `parts` with the wiring `wiring` writes from the pins' places (`at(part, pin)`).
 fn wired(
     test: &str,
@@ -355,9 +386,12 @@ fn bare_c3(test: &str) -> Option<PathBuf> {
     Some(path)
 }
 
+/// Why UART1 of [`bare_c3`] only listens.
+const WIRED: &str = "RX (GPIO5) is wired to V2's p: this monitor only listens";
+
 #[test]
-fn a_bare_c3_has_a_tab_for_each_line_and_says_why_two_only_listen() {
-    let test = "a_bare_c3_has_a_tab_for_each_line_and_says_why_two_only_listen";
+fn a_bare_c3_has_a_tab_for_each_line_and_says_why_uart1_only_listens() {
+    let test = "a_bare_c3_has_a_tab_for_each_line_and_says_why_uart1_only_listens";
     let Some(path) = bare_c3(test) else {
         return;
     };
@@ -378,13 +412,12 @@ fn a_bare_c3_has_a_tab_for_each_line_and_says_why_two_only_listen() {
     assert_eq!(h.state().serial_output("U1"), "Init!\nReady\n");
     assert_eq!(h.state().serial_output_on("U1", "UART1"), "HI\n");
     assert_eq!(h.state().serial_output_on("U1", "UART0"), "");
-    let why = h.state().serial_typing("U1").unwrap_err();
-    assert!(why.contains("USB Serial/JTAG yet"), "{why}");
+    assert_eq!(h.state().serial_typing("U1").as_deref(), Ok("XU1:chip"));
     // UART1's tab: its own screen and settings, and why it only listens.
     assert!(h.state_mut().select_serial_line("U1", "uart1"));
     assert_eq!(h.state().serial_screen("U1"), "HI");
     let why = h.state().serial_typing("U1").unwrap_err();
-    assert!(why.contains("picks UART1's pins"), "{why}");
+    assert_eq!(why, WIRED);
     let mut hex = h.state().serial_monitors()[0].settings;
     hex.view = simf_gui::run::View::Hex;
     assert!(h.state_mut().set_serial_settings("U1", hex));
@@ -398,7 +431,7 @@ fn a_bare_c3_has_a_tab_for_each_line_and_says_why_two_only_listen() {
         h.state()
             .live_netlist()
             .unwrap()
-            .contains("uart(\"\" baud=115200)"),
+            .contains("VUSB_U1 usb_u1 0 uart(\"\" baud=115200 v=3.3)"),
         "{}",
         h.state().live_netlist().unwrap()
     );
@@ -729,11 +762,415 @@ fn a_baud_picked_on_the_devkits_uart0_is_the_one_the_run_types_at() {
     start(&mut h);
     to(&mut h, &clock, 30e-3);
     let text = h.state().live_netlist().unwrap().to_string();
-    assert!(text.contains("uart(\"\" baud=9600)"), "{text}");
+    assert!(text.contains("uart(\"\" baud=9600 v=3.3)"), "{text}");
     // The program greets at 115200 Bd: at 9600 the monitor reads something else.
     let read = h.state().serial_output("XDevKit1");
     assert!(!read.is_empty() && !read.contains("Hello"), "{read:?}");
     assert!(!read.contains("ESP32"), "{read:?}");
     h.state_mut().stop();
     h.state_mut().wait_for_live();
+}
+
+/// A bare ESP32-C3 running the test firmware's `bin`, on 3.3 V, with nothing else
+/// wired; `more` in its parameters and its settings (`None` when the target is missing).
+fn lone_c3(test: &str, bin: &str, more: &str, settings: &str) -> Option<PathBuf> {
+    let firmware = test_firmware(test)?;
+    let parts = format!(
+        "format = 1\n\n[simulation]\ncommand = \".tran 0 1\"\n\n\
+         [[part]]\nname = \"U1\"\ncomponent = \"esp32c3\"\nat = [40, 0]\n\
+         parameters = {{ firmware = \"{firmware}\", bin = \"{bin}\"{more} }}\n{settings}\n\
+         [[part]]\nname = \"V1\"\nelement = \"V\"\nat = [20, 0]\nvalue = \"3.3\"\n\n"
+    );
+    Some(wired(test, &parts, |at| {
+        let mut text = String::new();
+        for (part, pin) in [("U1", "vdd"), ("U1", "en"), ("V1", "0")] {
+            text.push_str(&label("v33", at(part, pin)));
+        }
+        for (part, pin) in [("U1", "gnd"), ("V1", "1")] {
+            text.push_str(&ground(at(part, pin)));
+        }
+        text
+    }))
+}
+
+/// [`to`] in a run that began when the clock was at `from`.
+fn to_after(h: &mut Harness<'_, SimfApp>, clock: &ManualClock, from: f64, t: f64) {
+    until(h, "the run starts again", |app| {
+        app.live_status().is_some_and(|s| s.state == State::Running)
+    });
+    while clock.seconds() < from + t {
+        clock.set((clock.seconds() + 20e-3).min(from + t));
+        let now = clock.seconds() - from;
+        until(h, "the run reaches the clock", |app| {
+            app.live_status().is_some_and(|s| s.time >= now - 1e-9)
+        });
+    }
+    for _ in 0..3 {
+        std::thread::sleep(Duration::from_millis(5));
+        h.step();
+    }
+}
+
+#[test]
+fn typing_into_a_bare_c3s_usb_port_reaches_its_program() {
+    let test = "typing_into_a_bare_c3s_usb_port_reaches_its_program";
+    let Some(path) = lone_c3(test, "usb_echo", "", "") else {
+        return;
+    };
+    let (mut h, clock) = window(&path);
+    assert!(h.state_mut().select_serial_line("U1", "USB Serial/JTAG"));
+    h.state_mut().play();
+    let why = |h: &Harness<'_, SimfApp>| h.state().serial_typing("U1").unwrap_err();
+    assert_eq!(why(&h), "The run is starting");
+    until(&mut h, "the run starts", |app| {
+        app.live_status().is_some_and(|s| s.state == State::Running)
+    });
+    to(&mut h, &clock, 10e-3);
+    // This program never sets UART1 up.
+    assert!(h.state_mut().select_serial_line("U1", "UART1"));
+    assert_eq!(
+        why(&h),
+        "Choose UART1's RX pin, or wait for the program to set UART1 up"
+    );
+    let mut on7 = h.state().serial_monitors()[0].settings;
+    on7.rx = Some(7);
+    assert!(h.state_mut().set_serial_settings("U1", on7));
+    assert_eq!(why(&h), "GPIO7 is typed into from the next Play on");
+    assert!(h.state_mut().select_serial_line("U1", "USB Serial/JTAG"));
+    let mut echo = h.state().serial_monitors()[0].settings;
+    echo.echo = true;
+    assert!(h.state_mut().set_serial_settings("U1", echo));
+    h.state_mut().send_serial("U1", "hi").unwrap();
+    let typed = h.state().live_status().unwrap().time;
+    to(&mut h, &clock, typed + 20e-3);
+    assert_eq!(h.state().serial_output("U1"), "Ready\nHI\n");
+    assert_eq!(h.state().serial_screen("U1"), "Ready\n> hi\nHI");
+    assert_eq!(h.state().serial_lamps("U1"), (true, true));
+}
+
+#[test]
+fn a_c3_with_no_computer_on_its_usb_port_says_so() {
+    let test = "a_c3_with_no_computer_on_its_usb_port_says_so";
+    let Some(path) = lone_c3(test, "usb_echo", ", usb = \"0\"", "") else {
+        return;
+    };
+    let (mut h, clock) = window(&path);
+    assert!(h.state_mut().select_serial_line("U1", "USB Serial/JTAG"));
+    let why = |h: &Harness<'_, SimfApp>| h.state().serial_typing("U1").unwrap_err();
+    assert_eq!(why(&h), "Press Play to type");
+    start(&mut h);
+    to(&mut h, &clock, 2e-3);
+    assert_eq!(
+        why(&h),
+        "No computer is on the chip's USB port (usb=0): this line only listens"
+    );
+}
+
+#[test]
+fn uart1_is_typed_into_on_the_pin_its_program_uses_once_accepted() {
+    use egui_kittest::kittest::Queryable;
+    let test = "uart1_is_typed_into_on_the_pin_its_program_uses_once_accepted";
+    let Some(path) = lone_c3(test, "echo", "", "") else {
+        return;
+    };
+    let (mut h, clock) = window(&path);
+    h.state_mut().show_drawer(simf_gui::Drawer::Serial);
+    assert!(h.state_mut().select_serial_line("U1", "UART1"));
+    assert_eq!(
+        h.state().serial_typing("U1").unwrap_err(),
+        "Press Play to type"
+    );
+    start(&mut h);
+    assert!(!h.state().live_netlist().unwrap().contains("VRX1"));
+    to(&mut h, &clock, 10e-3);
+    assert_eq!(
+        h.state().serial_typing("U1").unwrap_err(),
+        "UART1 receives on GPIO5."
+    );
+    assert_eq!(h.state().serial_proposal("U1"), Some(5));
+    let from = clock.seconds();
+    h.get_by_label("Type into GPIO5").click();
+    h.step();
+    h.step();
+    to_after(&mut h, &clock, from, 10e-3);
+    let netlist = h.state().live_netlist().unwrap().to_string();
+    assert!(
+        netlist.contains("VRX1_U1 rx1_u1 0 uart(\"\" baud=115200 v=3.3)"),
+        "{netlist}"
+    );
+    assert_eq!(
+        h.state().serial_line("U1").as_deref(),
+        Some("UART1"),
+        "the same tab"
+    );
+    assert_eq!(h.state().serial_typing("U1").as_deref(), Ok("VRX1_U1"));
+    assert_eq!(h.state().serial_proposal("U1"), None);
+    h.state_mut().send_serial("U1", "hi").unwrap();
+    let typed = h.state().live_status().unwrap().time;
+    to_after(&mut h, &clock, from, typed + 20e-3);
+    assert_eq!(h.state().serial_output_on("U1", "UART1"), "HI\n");
+    // Saved with the part, and read back.
+    h.state_mut().document_mut().save().unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        text.contains("serial.uart1.rx") && text.contains("gpio5"),
+        "{text}"
+    );
+    let (h, _) = window(&path);
+    assert!(
+        h.state().monitor_warnings().is_empty(),
+        "{:?}",
+        h.state().monitor_warnings()
+    );
+    let document = Document::open(&path).unwrap();
+    let part = document.schematic().part_named("U1").unwrap();
+    let read = simf_gui::run::MonitorSettings::of_line(&part.settings, "uart1", 115_200);
+    assert_eq!((read.0.rx, read.1), (Some(5), vec![]));
+}
+
+#[test]
+fn uart1s_pin_wired_to_another_part_says_to_what_and_is_not_proposed() {
+    let test = "uart1s_pin_wired_to_another_part_says_to_what_and_is_not_proposed";
+    let Some(path) = bare_c3(test) else {
+        return;
+    };
+    let (mut h, clock) = window(&path);
+    assert!(h.state_mut().select_serial_line("U1", "UART1"));
+    start(&mut h);
+    to(&mut h, &clock, 10e-3);
+    assert_eq!(h.state().serial_typing("U1").unwrap_err(), WIRED);
+    assert_eq!(h.state().serial_proposal("U1"), None);
+    assert!(!h.state_mut().accept_serial_proposal("U1"));
+    drop(h);
+    // Set for it before Play: the same, and no line is added.
+    let text = std::fs::read_to_string(&path).unwrap();
+    let set = text.replace(
+        "bin = \"echo\" }\n",
+        "bin = \"echo\" }\nsettings = { \"serial.uart1.rx\" = \"gpio5\" }\n",
+    );
+    assert_ne!(set, text);
+    std::fs::write(&path, set).unwrap();
+    let (mut h, clock) = window(&path);
+    assert!(h.state_mut().select_serial_line("U1", "UART1"));
+    start(&mut h);
+    to(&mut h, &clock, 2e-3);
+    assert_eq!(h.state().serial_typing("U1").unwrap_err(), WIRED);
+    assert!(!h.state().live_netlist().unwrap().contains("VRX1"));
+}
+
+/// A part of two ESP32-C3s, `one` and `two`, that each run the echo program: each one's
+/// GPIO5 and GPIO20 on a pin of the part's (`one5` …), but `two`'s GPIO5 only with
+/// `two5`; its `[serial]` types into `one`.
+fn pair(test: &str, two5: bool) -> Option<PathBuf> {
+    let firmware = test_firmware(test)?;
+    let text = format!(
+        "format = 1\n\n[simulation]\ncommand = \".tran 0 1\"\n\n\
+         [[part]]\nname = \"XP\"\ncomponent = \"pair\"\nat = [0, 0]\n\
+         parameters = {{ firmware = \"{firmware}\" }}\n\n[[ground]]\nat = [10, 13]\n"
+    );
+    let path = sheet(test, &text);
+    let mut pins = vec!["one5", "one20", "two20"];
+    if two5 {
+        pins.push("two5");
+    }
+    let (mut nodes, mut chips) = (vec!["\"vcc\"".to_string()], String::new());
+    for chip in ["one", "two"] {
+        let mut connect = String::new();
+        for n in 0..22 {
+            let node = format!("{chip}{n}");
+            connect.push_str(&format!("gpio{n} = \"{node}\", "));
+            if !pins.contains(&node.as_str()) {
+                nodes.push(format!("\"{node}\""));
+            }
+        }
+        chips.push_str(&format!(
+            "[[subcomponent]]\nname = \"{chip}\"\ncomponent = \"esp32c3\"\n\
+             connect = {{ {connect}en = \"vcc\", vdd = \"vcc\", gnd = \"0\" }}\n\
+             parameters = {{ firmware = \"firmware\", bin = \"bin\" }}\n\n"
+        ));
+    }
+    let component = format!(
+        "format = 1\n\n[component]\nname = \"pair\"\ndescription = \"Two ESP32-C3s\"\n\
+         pins = {pins:?}\nnodes = [{}]\n\n[parameters]\n\
+         firmware = {{ type = \"text\", file = true, folder = true }}\n\
+         bin = {{ type = \"text\", default = \"echo\" }}\n\n\
+         [serial]\npin = \"one20\"\nr = \"1k\"\nchannel = \"UART0\"\nbaud = 115200\n\n\
+         [[voltage_source]]\nname = \"supply\"\nbetween = [\"vcc\", \"0\"]\nvalue = 3.3\n\n\
+         {chips}",
+        nodes.join(", ")
+    );
+    std::fs::write(path.with_file_name("pair.toml"), component).unwrap();
+    Some(path)
+}
+
+#[test]
+fn each_of_two_c3s_in_a_part_is_typed_into_on_its_own_uart1() {
+    let test = "each_of_two_c3s_in_a_part_is_typed_into_on_its_own_uart1";
+    let Some(path) = pair(test, true) else {
+        return;
+    };
+    const LINES: [&str; 2] = ["one:chip UART1", "two:chip UART1"];
+    let (mut h, clock) = window(&path);
+    start(&mut h);
+    to(&mut h, &clock, 10e-3);
+    // Both programs receive on their chip's GPIO5: each tab proposes its own, `two`'s
+    // first, and `one`'s is still to be accepted then.
+    for (k, sources) in [(1, 1), (0, 2)] {
+        assert!(h.state_mut().select_serial_line("XP", LINES[k]));
+        assert_eq!(
+            h.state().serial_typing("XP").unwrap_err(),
+            "UART1 receives on GPIO5.",
+            "{}",
+            LINES[k]
+        );
+        assert_eq!(h.state().serial_proposal("XP"), Some(5), "{}", LINES[k]);
+        let from = clock.seconds();
+        assert!(h.state_mut().accept_serial_proposal("XP"));
+        to_after(&mut h, &clock, from, 10e-3);
+        let netlist = h.state().live_netlist().unwrap().to_string();
+        assert_eq!(netlist.matches(" v=3.3)").count(), sources, "{netlist}");
+        h.state_mut().send_serial("XP", "hi").unwrap();
+        let typed = h.state().live_status().unwrap().time;
+        to_after(&mut h, &clock, from, typed + 20e-3);
+        assert_eq!(h.state().serial_output_on("XP", LINES[k]), "HI\n");
+        assert_eq!(h.state().serial_output_on("XP", LINES[1 - k]), "");
+    }
+    // With both lines there, `two`'s tab still types into `two`.
+    assert!(h.state_mut().select_serial_line("XP", LINES[1]));
+    let two = h.state().serial_typing("XP").unwrap();
+    assert!(h.state_mut().select_serial_line("XP", LINES[0]));
+    assert_ne!(h.state().serial_typing("XP").unwrap(), two);
+}
+
+#[test]
+fn a_uart1_on_no_pin_of_its_part_says_so() {
+    let test = "a_uart1_on_no_pin_of_its_part_says_so";
+    let Some(path) = pair(test, false) else {
+        return;
+    };
+    let (mut h, clock) = window(&path);
+    start(&mut h);
+    to(&mut h, &clock, 10e-3);
+    assert!(h.state_mut().select_serial_line("XP", "two:chip UART1"));
+    assert_eq!(
+        h.state().serial_typing("XP").unwrap_err(),
+        "UART1 receives on GPIO5, on no pin of this part it can be typed into on"
+    );
+    assert_eq!(h.state().serial_proposal("XP"), None);
+}
+
+#[test]
+fn uart1_set_to_the_serial_lines_own_pin_types_through_that_line() {
+    let test = "uart1_set_to_the_serial_lines_own_pin_types_through_that_line";
+    let settings = "settings = { \"serial.uart1.rx\" = \"gpio20\" }\n";
+    let Some(path) = lone_c3(test, "echo0", "", settings) else {
+        return;
+    };
+    let (mut h, clock) = window(&path);
+    assert!(h.state_mut().select_serial_line("U1", "UART1"));
+    start(&mut h);
+    to(&mut h, &clock, 2e-3);
+    let netlist = h.state().live_netlist().unwrap().to_string();
+    assert_eq!(netlist.matches("uart(").count(), 1, "{netlist}");
+    assert_eq!(h.state().serial_typing("U1").as_deref(), Ok("VUSB_U1"));
+}
+
+#[test]
+fn a_uart1_pin_that_is_not_the_programs_or_not_a_pin_is_told_of() {
+    let test = "a_uart1_pin_that_is_not_the_programs_or_not_a_pin_is_told_of";
+    let settings = "settings = { \"serial.uart1.rx\" = \"gpio6\" }\n";
+    let Some(path) = lone_c3(test, "echo", "", settings) else {
+        return;
+    };
+    let (mut h, clock) = window(&path);
+    assert!(h.state_mut().select_serial_line("U1", "UART1"));
+    start(&mut h);
+    to(&mut h, &clock, 10e-3);
+    assert_eq!(
+        h.state().serial_typing("U1").unwrap_err(),
+        "UART1 receives on GPIO5, not on GPIO6."
+    );
+    assert_eq!(h.state().serial_proposal("U1"), Some(5));
+    drop(h);
+    // The flash's pin, one the chip has not, and a pin set for UART0.
+    for (setting, told) in [
+        ("serial.uart1.rx\" = \"gpio12", "the flash's"),
+        ("serial.uart1.rx\" = \"gpio22", "one of the chip's pins"),
+        (
+            "serial.uart0.rx\" = \"gpio5",
+            "is not a Serial monitor setting",
+        ),
+    ] {
+        let settings = format!("settings = {{ \"{setting}\" }}\n");
+        let path = lone_c3(test, "echo", "", &settings).unwrap();
+        let (h, _) = window(&path);
+        let warnings = h.state().monitor_warnings();
+        assert!(
+            warnings.len() == 1 && warnings[0].contains(told),
+            "{setting}: {warnings:?}"
+        );
+    }
+}
+
+#[test]
+fn the_devkits_usb_connector_is_its_bridges_and_its_uart1_can_be_typed_into() {
+    let test = "the_devkits_usb_connector_is_its_bridges_and_its_uart1_can_be_typed_into";
+    let Some(firmware) = test_firmware(test) else {
+        return;
+    };
+    let text = devkit_sheet().replace(
+        &format!("firmware = \"{}\"", example()),
+        &format!("firmware = \"{firmware}\", bin = \"echo\""),
+    );
+    let (mut h, clock) = window(&sheet("devkit_uart1", &text));
+    start(&mut h);
+    to(&mut h, &clock, 30e-3);
+    assert!(
+        h.state_mut()
+            .select_serial_line("XDevKit1", "USB Serial/JTAG")
+    );
+    assert_eq!(
+        h.state().serial_typing("XDevKit1").unwrap_err(),
+        "The board's USB connector goes to its USB-to-UART bridge: type into UART0"
+    );
+    assert!(h.state_mut().select_serial_line("XDevKit1", "UART1"));
+    let from = clock.seconds();
+    assert!(h.state_mut().accept_serial_proposal("XDevKit1"));
+    to_after(&mut h, &clock, from, 30e-3);
+    h.state_mut().send_serial("XDevKit1", "hi").unwrap();
+    let typed = h.state().live_status().unwrap().time;
+    to_after(&mut h, &clock, from, typed + 20e-3);
+    assert_eq!(h.state().serial_output_on("XDevKit1", "UART1"), "HI\n");
+}
+
+#[test]
+fn a_netlist_open_as_text_lists_a_c3s_usb_port_to_type_into() {
+    let test = "a_netlist_open_as_text_lists_a_c3s_usb_port_to_type_into";
+    let Some(firmware) = test_firmware(test) else {
+        return;
+    };
+    let pins: String = (0..22).map(|n| format!("p{n} ")).collect();
+    let text = format!(
+        "usb\nV1 vdd 0 3.3\nX1 {pins}vdd vdd 0 esp32c3 firmware=\"{firmware}\" \
+         bin=usb_echo\n.tran 0 1\n.end\n"
+    );
+    let path = sheet("picker", "").with_file_name("main.cir");
+    std::fs::write(&path, text).unwrap();
+    let (mut h, clock) = window(&path);
+    start(&mut h);
+    to(&mut h, &clock, 10e-3);
+    let labels = |h: &Harness<'_, SimfApp>| -> Vec<String> {
+        let ports = h.state().serial_ports();
+        ports.into_iter().map(|p| p.label).collect()
+    };
+    assert_eq!(labels(&h), ["X1 USB Serial/JTAG"]);
+    h.state_mut()
+        .send_serial("X1 USB Serial/JTAG", "ok")
+        .unwrap();
+    let typed = h.state().live_status().unwrap().time;
+    to(&mut h, &clock, typed + 20e-3);
+    assert_eq!(
+        h.state().serial_output_on("X1", "USB Serial/JTAG"),
+        "Ready\nOK\n"
+    );
 }

@@ -343,6 +343,7 @@ struct RawLamp {
 struct RawSerial {
     pin: Spanned<String>,
     r: Spanned<String>,
+    v: Option<Spanned<String>>,
     #[serde(default)]
     only_if_free: bool,
     channel: Option<Spanned<String>>,
@@ -1702,6 +1703,15 @@ impl Reader<'_> {
                 format!("[serial]: `r` is a resistance above 0 such as \"1k\", not \"{r}\""),
             ));
         }
+        let v = raw.v.as_ref().map_or("5", |v| v.get_ref().trim());
+        if let Some(raw) = &raw.v
+            && !simf_expr::parse_value(v).is_some_and(|value| value > 0.0)
+        {
+            return Err(self.at(
+                raw,
+                format!("[serial]: `v` is a voltage above 0 such as \"3.3\", not \"{v}\""),
+            ));
+        }
         let channel = match &raw.channel {
             None => "USART0".to_string(),
             Some(c) if !c.get_ref().trim().is_empty() => c.get_ref().trim().to_string(),
@@ -1730,6 +1740,7 @@ impl Reader<'_> {
         Ok(SerialLine {
             pin,
             r: r.to_string(),
+            v: v.to_string(),
             only_if_free: raw.only_if_free,
             channel,
             baud,

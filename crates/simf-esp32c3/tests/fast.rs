@@ -82,7 +82,7 @@ fn advance(chip: &mut Esp32c3, until: Ticks, volts: f64) -> Shown {
         if let Some(at) = chip.sample_needed()
             && at <= chip.now()
         {
-            chip.set_sample(at, &[volts, volts, volts, volts, volts, 0.0]);
+            chip.set_sample(at, &[volts, volts, volts, volts, volts, volts, 0.0]);
         }
     }
 }
@@ -237,6 +237,35 @@ fn every_firmware_runs_the_same() {
         advance(&mut chip, 2000, 1.0);
         compare(&chip, k + 100, &drive, &name);
     }
+}
+
+/// An I2C slave whose SDA the program takes from another place: a START, from which its
+/// timeout counts, on the tick of the store, however long ago the last event was.
+#[test]
+fn a_line_routed_low_by_the_program_falls_at_its_store() {
+    const I2C: u32 = 0x6001_3000;
+    let mut code = Code::default();
+    for (a, v) in [
+        (INTMTX + 4 * 29, 5),
+        (INTMTX + 0x114 + 4 * 5, 1),
+        (INTMTX + 0x104, 1 << 5),
+        (I2C + 0x28, 1 << 8),
+        // TIME_OUT after 2^10 cycles; a slave.
+        (I2C + 0x0C, 1 << 5 | 10),
+        (I2C + 0x04, 1 << 11 | 3),
+    ] {
+        code.store(a, v);
+    }
+    code.all(&[NOP; 300]);
+    // SDA_IN from the constant 0 (0x1F).
+    code.store(GPIO + 0x154 + 4 * 54, 1 << 6 | 0x1F);
+    code.push(WFI);
+    let top = code.0.len();
+    code.back_to(top);
+    let chip = start(&program(CODE, &code.0), Boot::Bootloader);
+    let end = compare(&chip, 1, &quiet(20_000, 20_000), "SDA routed low");
+    // Out of its WFI by then: 1024 cycles of 12 ticks.
+    assert!(!end.hart().waiting());
 }
 
 /// `code` at `at`, the traps' handlers, and the routine that a program patches.

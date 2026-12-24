@@ -119,6 +119,23 @@ pub trait Mcu: Clone + fmt::Debug + Send + Sync + 'static {
     /// [`earliest_input`](Self::earliest_input).
     fn set_input(&mut self, input: usize, high: bool, at: Ticks);
 
+    /// Whether a computer can send bytes to its port `port` (named as its events name
+    /// it, such as `USB Serial/JTAG`), and if not, why, in words that follow the
+    /// processor's name. This is a port that is no pin of the circuit; none by default.
+    fn takes_bytes(&self, port: &str) -> Result<(), String> {
+        Err(format!(
+            "it has no port {port} that a computer sends bytes to"
+        ))
+    }
+
+    /// The computer on port `port`, which [`takes_bytes`](Self::takes_bytes), sends
+    /// `bytes` from `at` on, after any it has not sent yet. `at` is at or after
+    /// [`earliest_input`](Self::earliest_input), and the bytes are an input as any other:
+    /// what the processor does before `at` does not depend on them.
+    fn send_bytes(&mut self, port: &str, bytes: &[u8], at: Ticks) {
+        let _ = (port, bytes, at);
+    }
+
     /// Whether it is held in reset at [`now`](Self::now): its supply is then not checked
     /// against its range ([`SupplyRange`](crate::SupplyRange)). Never by default.
     fn in_reset(&self) -> bool {

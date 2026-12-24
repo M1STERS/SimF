@@ -1,26 +1,32 @@
-//! SAR ADC1's one-time sampling by APB_SARADC (TRM v1.4 chapter 34, `0x6004_0000`).
+//! The two SAR ADCs' one-time sampling by APB_SARADC (TRM v1.4 chapter 34, `0x6004_0000`).
 //!
-//! - **A conversion** starts when ONETIME_START rises with SARADC1_ONETIME_SAMPLE set
-//!   (§34.2.3.3; whether START acts on its edge the TRM does not say: an assumption),
-//!   on ONETIME_CHANNEL (0–4: GPIO0–4, Table 34.2-1) at ONETIME_ATTEN. It takes 25
-//!   SAR_CLK cycles (§34.2.3.4); SAR_CLK is ADC_CTRL_CLK (APB_CLK, or with CLK_SEL 1
+//! - **A conversion** starts when ONETIME_START rises with SARADC1_ONETIME_SAMPLE or
+//!   SARADC2_ONETIME_SAMPLE set (§34.2.3.3; whether START acts on its edge the TRM does
+//!   not say: an assumption), on ONETIME_CHANNEL (Table 34.2-1: ADC1's 0–4 are GPIO0–4,
+//!   ADC2's 0 is GPIO5) at ONETIME_ATTEN. It takes 25 SAR_CLK cycles
+//!   (§34.2.3.4); SAR_CLK is ADC_CTRL_CLK (APB_CLK, or with CLK_SEL 1
 //!   the PLL's 240 MHz) divided by CLKM_DIV_NUM + CLKM_DIV_B/CLKM_DIV_A, then by
-//!   SAR_CLK_DIV. The input is sampled at the conversion's end, when ADC1_DONE comes
+//!   SAR_CLK_DIV. The input is sampled at the conversion's end, when ADCx_DONE comes
 //!   (the TRM gives no sampling instant: an assumption). A new START restarts it.
 //! - **The code** is Vdata · k · 4095 / 1100 mV rounded, clipped to 0–4095 (§34.2.3.2,
 //!   with k exactly 100, 75, 50 and 25 % for ATTEN 0–3: decision Q2 of 10e), in
-//!   1_DATA_STATUS[11:0] (the field is [16:0]; esp-hal reads 12 bits: E1). No noise,
-//!   DNL or INL. The voltage is the pad's against the chip's GND.
+//!   1_DATA_STATUS or 2_DATA_STATUS[11:0] (the field is [16:0]; esp-hal reads 12
+//!   bits: E1). No noise, DNL or INL. The voltage is the pad's against the chip's GND.
 //! - **Calibration**: the analog register esp-hal reaches through the ROM's
 //!   `rom_i2c_writeReg` (block 0x69, I2C_SAR_REG7) connects the ADC to ground with
-//!   ENCAL_GND (bit 5): a conversion then reads 0 V (decision Q3); with ENCAL_REF
-//!   (bit 4), the 1100 mV reference "by design". Their names come from esp-hal and
-//!   ESP-IDF, not from the TRM. The other analog writes (DREF, INITIAL_CODE) have no
+//!   ENCAL_GND (bit 5; ADC2's is 7): a conversion then reads 0 V (decision Q3); with
+//!   ENCAL_REF (bit 4; ADC2's is 6), the 1100 mV reference "by design". Their
+//!   names come from esp-hal and ESP-IDF, not from the TRM. The other analog writes (DREF, INITIAL_CODE) have no
 //!   effect: SimF's ADC has no offset to correct.
-//! - A channel with no pad (5–15) reads 0 V, warned of. ADC2 is warned of and converts
-//!   nothing: the TRM says its controller "does not work properly". The scanning
-//!   modes (the timer trigger, DMA), the filters and the thresholds are not modeled:
-//!   enabling one is warned of. The power and clock-gate bits are stored only.
+//! - **ADC2** converts as ADC1 does (the same code and length: an assumption), warned of
+//!   once a run: the TRM says its controller "does not work properly" (§34.2), and gives
+//!   no numbers to model. Its arbiter with the RF's power detector is stored only.
+//! - **Both selected:** each converts, on the same channel number. The TRM gives each
+//!   select bit on its own and nothing about the two together: an assumption, warned of.
+//!   esp-hal comes to it whenever a program reads both ADCs, as it only sets the bits.
+//! - SYSTEM's APB_SARADC_RST resets the registers and drops a conversion.
+//! - A channel with no pad reads 0 V, warned of. The scanning modes (the timer trigger,
+//!   DMA), the filters and the thresholds are not modeled: enabling one is warned of. The power and clock-gate bits are stored only.
 
 use std::fmt;
 use std::sync::Arc;
@@ -30,8 +36,8 @@ use simf_mcu::Ticks;
 pub(crate) const BASE: u32 = 0x6004_0000;
 /// The interrupt matrix's source (APB_ADC_INTR).
 pub(crate) const SOURCE: u32 = 43;
-/// The analog nodes a circuit gives: GPIO0–4, then the chip's GND.
-pub(crate) const ANALOG: usize = 6;
+/// The analog nodes a circuit gives: GPIO0–5, then the chip's GND.
+pub(crate) const ANALOG: usize = 7;
 
 const CTRL: u32 = 0x00;
 const CTRL2: u32 = 0x04;
@@ -52,14 +58,15 @@ const LAST: u32 = 0x60;
 const DATE: u32 = 0x3FC;
 const WORDS: usize = (LAST / 4 + 1) as usize;
 
-const ADC1_DONE: u32 = 1 << 31;
+/// ADC1_DONE and ADC2_DONE, in the interrupt registers.
+const DONE: [u32; 2] = [1 << 31, 1 << 30];
 const ADC1: u32 = 1 << 31;
 const ADC2: u32 = 1 << 30;
 const START: u32 = 1 << 29;
 /// I2C_SAR_REG7's calibration switches (esp-hal's `regi2c` for the C3).
 pub(crate) const CAL_REGISTER: (u8, u8, u8) = (0x69, 0, 7);
-const ENCAL_GND: u8 = 1 << 5;
-const ENCAL_REF: u8 = 1 << 4;
+/// Each ADC's ENCAL_GND and ENCAL_REF.
+const ENCAL: [(u8, u8); 2] = [(1 << 5, 1 << 4), (1 << 7, 1 << 6)];
 
 /// The reset values, by word (Registers 34.1–34.22).
 fn reset_values() -> [u32; WORDS] {
@@ -86,8 +93,8 @@ pub(crate) enum Inputs {
     /// Alone, with nothing given: 0 V.
     #[default]
     Zero,
-    /// Alone: GPIO0–4's voltages at a tick.
-    Source(Arc<dyn Fn(Ticks) -> [f64; 5] + Send + Sync>),
+    /// Alone: GPIO0–5's voltages at a tick.
+    Source(Arc<dyn Fn(Ticks) -> [f64; 6] + Send + Sync>),
     /// In a circuit: the scheduler gives each sample ([`Adc::sample_needed`]).
     Circuit,
 }
@@ -102,13 +109,36 @@ impl fmt::Debug for Inputs {
     }
 }
 
+/// What an ADC converts.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Input {
+    Volts(f64),
+    /// The GPIO's voltage, which the circuit has yet to give.
+    Pad(usize),
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Conversion {
     done: Ticks,
-    channel: usize,
     atten: usize,
-    /// The input's voltage, once known.
-    volts: Option<f64>,
+    /// ADC1's and ADC2's, for those selected.
+    inputs: [Option<Input>; 2],
+}
+
+impl Conversion {
+    /// Whether the circuit has yet to give a voltage.
+    fn waits(&self) -> bool {
+        self.inputs.iter().any(|i| matches!(i, Some(Input::Pad(_))))
+    }
+}
+
+/// The GPIO of ADC `n`'s `channel` (0 is ADC1; Table 34.2-1).
+fn pad(n: usize, channel: usize) -> Option<usize> {
+    match (n, channel) {
+        (0, 0..=4) => Some(channel),
+        (1, 0) => Some(5),
+        _ => None,
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -116,7 +146,7 @@ pub(crate) struct Adc {
     regs: [u32; WORDS],
     date: u32,
     raw: u32,
-    data1: u32,
+    data: [u32; 2],
     conversion: Option<Conversion>,
     pub(crate) inputs: Inputs,
     apb: Ticks,
@@ -140,11 +170,16 @@ impl Adc {
             regs: reset_values(),
             date: 0x0200_7171,
             raw: 0,
-            data1: 0,
+            data: [0; 2],
             conversion: None,
             inputs,
             apb,
         }
+    }
+
+    /// SYSTEM's reset bit: as after reset, reading from the same inputs.
+    pub(crate) fn system_reset(&mut self) {
+        *self = Adc::reset(self.apb, std::mem::take(&mut self.inputs));
     }
 
     pub(crate) fn clock_applied(&mut self, apb: Ticks) {
@@ -179,8 +214,9 @@ impl Adc {
         Some(match offset {
             INT_RAW => self.raw,
             INT_ST => self.int_st(),
-            INT_CLR | SAR1_STATUS | SAR2_STATUS | DATA2 => 0,
-            DATA1 => self.data1,
+            INT_CLR | SAR1_STATUS | SAR2_STATUS => 0,
+            DATA1 => self.data[0],
+            DATA2 => self.data[1],
             o if o <= LAST => self.reg(o),
             DATE => self.date,
             _ => return None,
@@ -200,54 +236,10 @@ impl Adc {
         }
         let rose = |bit: u32| old & bit == 0 && value & bit != 0;
         match offset {
-            ONETIME if rose(START) => {
-                if value & ADC1 != 0 {
-                    if value & ADC2 != 0 {
-                        warnings.push(
-                            "the program started a one-time conversion with both \
-                             SARADC1_ONETIME_SAMPLE and SARADC2_ONETIME_SAMPLE set: SimF \
-                             converts on ADC1 only"
-                                .to_string(),
-                        );
-                    }
-                    let channel = (value >> 25 & 0xF) as usize;
-                    let atten = (value >> 23 & 3) as usize;
-                    let done = now + self.length();
-                    let volts = if cal & ENCAL_GND != 0 {
-                        Some(0.0)
-                    } else if cal & ENCAL_REF != 0 {
-                        Some(1.1)
-                    } else if channel > 4 {
-                        warnings.push(format!(
-                            "the program converted ADC1 channel {channel}, which has no pad \
-                             (Table 34.2-1: channels 0-4 are GPIO0-4): SimF reads 0 V"
-                        ));
-                        Some(0.0)
-                    } else {
-                        match &self.inputs {
-                            Inputs::Zero => Some(0.0),
-                            Inputs::Source(f) => Some(f(done)[channel]),
-                            Inputs::Circuit => None,
-                        }
-                    };
-                    self.conversion = Some(Conversion {
-                        done,
-                        channel,
-                        atten,
-                        volts,
-                    });
-                } else if value & ADC2 != 0 {
-                    warnings.push(
-                        "the program started a one-time conversion on ADC2, whose \
-                         controller the TRM says does not work properly (§34.2): SimF \
-                         converts nothing and ADC2_DONE never comes"
-                            .to_string(),
-                    );
-                }
-            }
+            ONETIME if rose(START) => self.start(now, value, cal, &mut warnings),
             CTRL2 if rose(1 << 24) => warnings.push(unmodeled("the timer-triggered scan")),
             CTRL2 if rose(1 << 9) => warnings.push(unmodeled("SAR1_INV, the data inversion")),
-            FILTER_CTRL0 if rose(1 << 31) => warnings.push(unmodeled("the ADC1 filter")),
+            FILTER_CTRL0 if rose(1 << 31) => warnings.push(unmodeled("the filter")),
             THRES_CTRL if rose(1 << 31) || rose(1 << 30) => {
                 warnings.push(unmodeled("the threshold monitors"));
             }
@@ -257,38 +249,101 @@ impl Adc {
         warnings
     }
 
+    /// ONETIME_START rose, with ONETIME at `value`.
+    fn start(&mut self, now: Ticks, value: u32, cal: u8, warnings: &mut Vec<String>) {
+        let selected = [value & ADC1 != 0, value & ADC2 != 0];
+        if selected == [false; 2] {
+            return;
+        }
+        let both = selected == [true; 2];
+        if selected[1] {
+            warnings.push(
+                "the program converts with ADC2, whose controller does not work properly \
+                 in the real chip (TRM §34.2 and Espressif's errata): SimF reads GPIO5 as \
+                 ADC1 would, but on a board use ADC1 (GPIO0-4)"
+                    .to_string(),
+            );
+        }
+        if both {
+            warnings.push(
+                "the program started a one-time conversion with both ADCs selected \
+                 (SARADC1_ONETIME_SAMPLE and SARADC2_ONETIME_SAMPLE, which esp-hal never \
+                 clears): SimF converts the same channel number on both, and both DONE \
+                 flags come, so the next read of the other ADC may take this \
+                 conversion's value"
+                    .to_string(),
+            );
+        }
+        let channel = (value >> 25 & 0xF) as usize;
+        let done = now + self.length();
+        let mut inputs = [None; 2];
+        for (n, input) in inputs.iter_mut().enumerate().filter(|(n, _)| selected[*n]) {
+            let (to_ground, to_reference) = ENCAL[n];
+            *input = Some(if cal & to_ground != 0 {
+                Input::Volts(0.0)
+            } else if cal & to_reference != 0 {
+                Input::Volts(1.1)
+            } else if let Some(gpio) = pad(n, channel) {
+                match &self.inputs {
+                    Inputs::Zero => Input::Volts(0.0),
+                    Inputs::Source(f) => Input::Volts(f(done)[gpio]),
+                    Inputs::Circuit => Input::Pad(gpio),
+                }
+            } else {
+                // With both selected, one of them often has no such channel: said above.
+                if !both {
+                    warnings.push(format!(
+                        "the program converted ADC{} channel {channel}, which has no pad \
+                         (Table 34.2-1: ADC1's channels 0-4 are GPIO0-4, ADC2's channel 0 \
+                         is GPIO5): SimF reads 0 V",
+                        n + 1
+                    ));
+                }
+                Input::Volts(0.0)
+            });
+        }
+        self.conversion = Some(Conversion {
+            done,
+            atten: (value >> 23 & 3) as usize,
+            inputs,
+        });
+    }
+
     /// The instant whose voltages a conversion needs from the circuit, if any.
     pub(crate) fn sample_needed(&self) -> Option<Ticks> {
-        self.conversion
-            .filter(|c| c.volts.is_none())
-            .map(|c| c.done)
+        self.conversion.filter(Conversion::waits).map(|c| c.done)
     }
 
     /// The circuit's voltages at `at` ([`ANALOG`] nodes), for the sample asked for.
     pub(crate) fn set_sample(&mut self, at: Ticks, volts: &[f64]) {
         if let Some(c) = &mut self.conversion
-            && c.volts.is_none()
             && c.done == at
             && volts.len() >= ANALOG
         {
-            c.volts = Some(volts[c.channel] - volts[ANALOG - 1]);
+            for input in c.inputs.iter_mut().flatten() {
+                if let Input::Pad(gpio) = *input {
+                    *input = Input::Volts(volts[gpio] - volts[ANALOG - 1]);
+                }
+            }
         }
     }
 
-    /// The conversion's end, once its voltage is known.
+    /// The conversion's end, once its voltages are known.
     pub(crate) fn next_event(&self) -> Option<Ticks> {
-        self.conversion
-            .filter(|c| c.volts.is_some())
-            .map(|c| c.done)
+        self.conversion.filter(|c| !c.waits()).map(|c| c.done)
     }
 
     pub(crate) fn fire(&mut self, at: Ticks) {
         if let Some(c) = self.conversion
             && c.done == at
-            && let Some(volts) = c.volts
+            && !c.waits()
         {
-            self.raw |= ADC1_DONE;
-            self.data1 = code(volts, c.atten);
+            for (n, input) in c.inputs.iter().enumerate() {
+                if let Some(Input::Volts(volts)) = *input {
+                    self.raw |= DONE[n];
+                    self.data[n] = code(volts, c.atten);
+                }
+            }
             self.conversion = None;
         }
     }
@@ -297,7 +352,7 @@ impl Adc {
 fn unmodeled(what: &str) -> String {
     format!(
         "the program enabled the SAR ADC's {what}, which SimF does not model: only \
-         one-time conversions on ADC1 are"
+         one-time conversions are"
     )
 }
 

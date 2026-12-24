@@ -46,14 +46,21 @@
 //! - **UART0 and UART1** ([`uart`]): frames on the pins both ways, the FIFOs, the
 //!   interrupts (sources 21 and 22). A peripheral's output that changes between two
 //!   instructions changes its pad at its own tick.
-//! - **The LED PWM** ([`ledc`], source 23) and **ADC1** ([`adc`], source 43).
-//! - **The I2C master** ([`i2c`], source 29) and **SPI2** ([`spi2`], source 19).
+//! - **The LED PWM** ([`ledc`], source 23) and **ADC1 and ADC2** ([`adc`], source 43).
+//! - **The I2C controller** ([`i2c`], source 29), a master or a slave, and **SPI2** ([`spi2`], source 19).
 //! - **The RTC timer, its alarm and light sleep** ([`rtc`], [`Timers`]): what stops and
 //!   what goes on while the chip sleeps, and what wakes it.
+//!
+//! Modeled in 15a and 15c:
+//!
+//! - **The GDMA** ([`gdma`], sources 44–46), with SPI2 and from memory to memory.
+//! - **The remote control peripheral** ([`rmt`], source 28), with its reset in SYSTEM's
+//!   PERIP_RST_EN0 ([`clocks`]).
 
 pub(crate) mod adc;
 mod clocks;
 mod efuse;
+mod gdma;
 mod gpio;
 mod i2c;
 mod intmtx;
@@ -61,6 +68,7 @@ mod io_mux;
 mod ledc;
 mod power;
 mod reset;
+mod rmt;
 mod rtc;
 mod spi2;
 mod systimer;
@@ -78,6 +86,7 @@ use simf_riscv::Width;
 
 use crate::chip::{Boot, GPIOS};
 use crate::map;
+use crate::memory::Paged;
 
 pub(crate) use clocks::{Clocks, Rate};
 pub(crate) use intmtx::describe_source;
@@ -160,7 +169,8 @@ pub(crate) struct Peripherals {
     /// A new CPU cycle in ticks, for the chip to take after the step that set it.
     pub(crate) new_cycle: Option<Ticks>,
     timers: Timers,
-    pub(crate) usb: usb::UsbSerialJtag,
+    /// The bytes the USB host read, not yet taken.
+    pub(crate) usb_out: Vec<u8>,
     efuse: efuse::Efuse,
     rng: u64,
     intmtx: intmtx::Matrix,
@@ -206,8 +216,8 @@ fn merge(word: u32, address: u32, width: Width, value: u32) -> u32 {
 }
 
 /// What raises events in time: SYSTIMER, the timer groups, RTC_CNTL, the pads' inputs
-/// (GPIO), the UARTs, the LEDC, the ADC, the I2C and SPI2 masters, and VDD through the
-/// brown-out detector.
+/// (GPIO), the UARTs, the LEDC, the RMT, the ADCs, the I2C controller, SPI2, the GDMA, the
+/// USB-Serial-JTAG, and VDD through the brown-out detector.
 #[derive(Debug, Clone)]
 struct Timers {
     systimer: systimer::Systimer,
@@ -216,9 +226,12 @@ struct Timers {
     gpio: gpio::Gpio,
     uart: [uart::Uart; 2],
     ledc: ledc::Ledc,
+    rmt: rmt::Rmt,
     i2c: i2c::I2c,
     spi2: spi2::Spi2,
+    gdma: gdma::Gdma,
     adc: adc::Adc,
+    usb: usb::UsbSerialJtag,
     /// EN and VDD, which lie outside the chip: kept at every reset.
     power: power::Power,
     /// A peripheral's output signal changed in the last [`Timers::fire`].
@@ -239,9 +252,14 @@ const TIMER_WAKE: u32 = 1 << 3;
 const UART_WAKE: [u32; 2] = [1 << 6, 1 << 7];
 const MODELED_WAKE: u32 = GPIO_WAKE | TIMER_WAKE | UART_WAKE[0] | UART_WAKE[1];
 
+/// The RMT receivers' input signals.
+fn rmt_lines(gpio: &gpio::Gpio) -> [gpio::InputLine<'_>; rmt::PAIRS] {
+    std::array::from_fn(|n| gpio.signal_line(rmt::SIGNAL + n, false))
+}
+
 impl Timers {
     /// The sources' levels they drive, by source number.
-    fn levels(&self) -> u64 {
+    fn levels(&self, now: Ticks) -> u64 {
         let group = |n: usize| u64::from(self.timg[n].int_st() & 3) << TIMG_T0_SOURCE[n];
         u64::from(self.systimer.int_st()) << SYSTIMER_SOURCE
             | group(0)
@@ -251,9 +269,14 @@ impl Timers {
             | u64::from(self.uart[0].int_st() != 0) << uart::SOURCE[0]
             | u64::from(self.uart[1].int_st() != 0) << uart::SOURCE[1]
             | u64::from(self.ledc.int_st() != 0) << ledc::SOURCE
+            | u64::from(self.rmt.int_st() != 0) << rmt::SOURCE
             | u64::from(self.adc.int_st() != 0) << adc::SOURCE
             | u64::from(self.i2c.int_st() != 0) << i2c::SOURCE
             | u64::from(self.spi2.int_st() != 0) << spi2::SOURCE
+            | u64::from(self.usb.int_st(now) != 0) << usb::SOURCE
+            | (0..gdma::CHANNELS)
+                .map(|n| u64::from(self.gdma.int_st(n) != 0) << (gdma::SOURCE + n as u32))
+                .sum::<u64>()
     }
 
     /// Their next event, if any.
@@ -267,9 +290,15 @@ impl Timers {
             self.uart[0].next_event(&self.gpio.rx_line(0)),
             self.uart[1].next_event(&self.gpio.rx_line(1)),
             self.ledc.next_event(),
+            self.rmt.next_event(&rmt_lines(&self.gpio)),
             self.adc.next_event(),
-            self.i2c.next_event(&self.gpio.signal_line(i2c::SCL, true)),
+            self.i2c.next_event(
+                &self.gpio.signal_line(i2c::SCL, true),
+                &self.gpio.signal_line(i2c::SDA, true),
+            ),
             self.spi2.next_event(),
+            self.gdma.next_event(),
+            self.usb.next_event().filter(|_| !self.asleep),
             self.power
                 .next_event()
                 .filter(|_| self.rtc.brown_out_enabled()),
@@ -282,7 +311,8 @@ impl Timers {
     /// Fires the events due at `at`; the reset a watchdog starts, if one does. Of
     /// resets on one tick, the strongest is carried out (it resets what the others
     /// would), and of equal ones the first of TIMG0's, TIMG1's and the RTC watchdog's.
-    fn fire(&mut self, at: Ticks) -> Option<Reset> {
+    /// Without the memory the GDMA does nothing: its event stays the next.
+    fn fire(&mut self, at: Ticks, sram: Option<&mut Paged>) -> Option<Reset> {
         self.systimer.fire(at);
         self.gpio.fire(at);
         for n in 0..2 {
@@ -303,6 +333,7 @@ impl Timers {
             self.serial[n].extend(fired.sent);
         }
         self.outputs_changed |= self.ledc.fire(at);
+        self.outputs_changed |= self.rmt.fire(at, &rmt_lines(&self.gpio));
         self.adc.fire(at);
         let scl = self.gpio.signal_line(i2c::SCL, true);
         let sda = self.gpio.signal_line(i2c::SDA, true);
@@ -312,9 +343,18 @@ impl Timers {
         self.warnings
             .extend(fired.warnings.into_iter().map(|w| (at, w)));
         let miso = self.gpio.signal_line(spi2::MISO, false);
-        let fired = self.spi2.fire(at, &miso);
+        let fired = self.spi2.fire(at, &miso, &mut self.gdma);
         self.outputs_changed |= fired.output;
         self.log.extend(fired.log.into_iter().map(|e| (at, e)));
+        if let Some(sram) = sram {
+            self.gdma.fire(at, sram);
+        }
+        if !self.asleep {
+            for byte in self.usb.fire(at) {
+                let words = format!("USB Serial/JTAG received {}", describe(byte));
+                self.log.push((at, words));
+            }
+        }
         if self.rtc.brown_out_enabled() && self.power.detect(at) {
             self.rtc.brown_out();
         }
@@ -351,7 +391,8 @@ impl Timers {
     /// sleep (LIGHT_SLP_REJECT_EN set) and the core runs on. A UART never rejects one: it
     /// counts its edges only from the sleep's start, so it is never asserted here. Else
     /// the core stops, and so do the clocks from the crystal and the PLL: SYSTIMER, the
-    /// timer groups and the LEDC hold their counts, and the UARTs' receivers count their
+    /// timer groups, the LEDC and the RMT hold their counts, an I2C slave sees
+    /// nothing of its lines, and the UARTs' receivers count their
     /// lines' rising edges instead of receiving; the RTC watchdog holds its count if
     /// PAUSE_IN_SLP is set. RTC_CNTL's timer and alarm and the GPIO's pads go on. A
     /// source of WAKEUP_ENA asserted ends the sleep, at once if it already is. The
@@ -395,6 +436,7 @@ impl Timers {
             (self.uart[1].sending(), "UART1 was sending"),
             (self.i2c.busy(), "I2C0 was in a transfer"),
             (self.spi2.busy(), "SPI2 was in a transfer"),
+            (self.gdma.busy(), "the GDMA was moving data"),
             (self.adc.busy(), "the ADC was converting"),
         ];
         for (_, what) in busy.into_iter().filter(|b| b.0) {
@@ -408,6 +450,8 @@ impl Timers {
             timg.stop(now);
         }
         warnings.extend(self.ledc.stop(now));
+        self.rmt.stop(now);
+        self.i2c.sleep(now);
         for uart in &mut self.uart {
             uart.sleep(now);
         }
@@ -443,9 +487,12 @@ impl Timers {
             timg.start(at);
         }
         self.ledc.start(at);
+        self.rmt.start(at);
+        self.i2c.woke(at);
         for uart in &mut self.uart {
             uart.woke(at);
         }
+        self.usb.runs_from(at);
         self.asleep = false;
     }
 }
@@ -462,8 +509,8 @@ fn splitmix64(x: u64) -> u64 {
 }
 
 /// The sources' levels, by source number, from what drives them.
-fn levels(from_cpu: u8, timers: &Timers) -> u64 {
-    u64::from(from_cpu) << FROM_CPU_SOURCE | timers.levels()
+fn levels(from_cpu: u8, timers: &Timers, now: Ticks) -> u64 {
+    u64::from(from_cpu) << FROM_CPU_SOURCE | timers.levels(now)
 }
 
 impl Peripherals {
@@ -509,9 +556,12 @@ impl Peripherals {
                 gpio: gpio::Gpio::reset(apb, now),
                 uart: [uart0, uart::Uart::reset(1, apb, now)],
                 ledc: ledc::Ledc::reset(apb),
+                rmt: rmt::Rmt::reset(apb),
                 i2c: i2c::I2c::reset(),
                 spi2: spi2::Spi2::reset(),
+                gdma: gdma::Gdma::reset(apb),
                 adc: adc::Adc::reset(apb, adc::Inputs::Zero),
+                usb: usb::UsbSerialJtag::new(options.usb, now),
                 power: power::Power::default(),
                 outputs_changed: false,
                 serial: Default::default(),
@@ -519,7 +569,7 @@ impl Peripherals {
                 warnings: Vec::new(),
                 asleep: false,
             },
-            usb: usb::UsbSerialJtag::new(options.usb),
+            usb_out: Vec::new(),
             efuse: efuse::Efuse::new(options.mac),
             rng: options.seed,
             intmtx: intmtx::Matrix::default(),
@@ -538,7 +588,7 @@ impl Peripherals {
         match reset.level() {
             Level::Cpu => {
                 if boot == Boot::Bootloader {
-                    self.clocks = Clocks::bootloader();
+                    self.clocks = self.clocks.booted_again();
                     let apb = self.clocks.apb();
                     for timg in &mut self.timers.timg {
                         timg.clock_applied(now, apb);
@@ -548,6 +598,8 @@ impl Peripherals {
                         uart.clock_applied(apb);
                     }
                     self.timers.ledc.clock_applied(apb, now);
+                    self.timers.rmt.clock_applied(apb, now);
+                    self.timers.gdma.clock_applied(apb);
                     self.timers.adc.clock_applied(apb);
                     self.timers.timg[0].boot();
                     self.timers.rtc.boot(now);
@@ -578,7 +630,8 @@ impl Peripherals {
                 fresh.events = std::mem::take(&mut self.events);
                 fresh.timers.serial = std::mem::take(&mut self.timers.serial);
                 fresh.timers.adc.inputs = std::mem::take(&mut self.timers.adc.inputs);
-                fresh.usb.out = std::mem::take(&mut self.usb.out);
+                fresh.usb_out = std::mem::take(&mut self.usb_out);
+                fresh.timers.usb.keep_from(&mut self.timers.usb);
                 fresh.analog = std::mem::take(&mut self.analog);
                 fresh.rng = self.rng;
                 fresh.timers.gpio.keep_from(&mut self.timers.gpio);
@@ -635,10 +688,19 @@ impl Peripherals {
             self.timers.uart[n].pop();
             self.refresh(now);
         }
+        // So does a read of the USB-Serial-JTAG's (Register 30.1).
+        if word == usb::BASE + usb::EP1 {
+            self.timers.usb.pop(now);
+            self.refresh(now);
+        }
         // So does a read of the I2C controller's DATA (Register 28.21).
         if word == i2c::BASE + i2c::DATA {
             self.timers.i2c.pop();
             self.refresh(now);
+        }
+        // And of the RMT's CHnDATA the next word of its block.
+        if (rmt::BASE..rmt::BASE + 16).contains(&word) {
+            self.timers.rmt.pop(word - rmt::BASE);
         }
         part(value, address, width)
     }
@@ -679,10 +741,12 @@ impl Peripherals {
             clocks::BASE => self.clocks.read(offset),
             systimer::BASE => self.timers.systimer.read(now, offset),
             ledc::BASE => self.timers.ledc.read(now, offset),
+            rmt::BASE => self.timers.rmt.read(offset),
             i2c::BASE => self.timers.i2c.read(offset),
             spi2::BASE => self.timers.spi2.read(offset),
+            gdma::BASE => self.timers.gdma.read(offset),
             adc::BASE => self.timers.adc.read(offset),
-            usb::BASE => self.usb.read(now, offset),
+            usb::BASE => self.timers.usb.read(now, offset),
             timg::TIMG0 => self.timers.timg[0].read(now, offset),
             timg::TIMG1 => self.timers.timg[1].read(now, offset),
             rtc::BASE => {
@@ -703,6 +767,26 @@ impl Peripherals {
     /// store's byte at offset 0, if it had one.
     fn write(&mut self, now: Ticks, word: u32, value: u32, byte: Option<u8>) {
         let offset = word & 0xfff;
+        let reset_bit = match word & !0xfff {
+            rmt::BASE => Some(clocks::RMT_RST),
+            i2c::BASE => Some(clocks::I2C_RST),
+            spi2::BASE => Some(clocks::SPI2_RST),
+            gdma::BASE => Some(clocks::DMA_RST),
+            adc::BASE => Some(clocks::SARADC_RST),
+            _ => None,
+        };
+        if reset_bit.is_some_and(|bit| self.clocks.in_reset(bit)) {
+            // Held in reset. The GDMA is so from the start, which is easily forgotten.
+            if word & !0xfff == gdma::BASE {
+                self.tell(
+                    now,
+                    "the program wrote to the GDMA's registers while SYSTEM_DMA_RST holds it \
+                     in reset, as it does from the start: nothing is written"
+                        .to_string(),
+                );
+            }
+            return;
+        }
         match word & !0xfff {
             b if uart::BASE.contains(&b) => {
                 let n = usize::from(b == uart::BASE[1]);
@@ -724,22 +808,53 @@ impl Peripherals {
                 if self.clocks.write(offset, value) {
                     self.clock_changed(now);
                 }
+                if offset == clocks::PERIP_RST_EN0 {
+                    if self.clocks.in_reset(clocks::RMT_RST) {
+                        self.timers.rmt.system_reset(now);
+                    }
+                    if self.clocks.in_reset(clocks::I2C_RST) {
+                        self.timers.i2c = i2c::I2c::reset();
+                        self.pins_dirty = true;
+                    }
+                    if self.clocks.in_reset(clocks::SARADC_RST) {
+                        self.timers.adc.system_reset();
+                    }
+                    if self.clocks.in_reset(clocks::SPI2_RST) {
+                        self.timers.spi2.system_reset(now);
+                    }
+                }
+                if offset == clocks::PERIP_RST_EN1 && self.clocks.in_reset(clocks::DMA_RST) {
+                    self.timers.gdma = gdma::Gdma::reset(self.clocks.apb());
+                }
             }
             systimer::BASE => self.timers.systimer.write(now, offset, value),
             i2c::BASE => {
                 for warning in self.timers.i2c.write(now, offset, value) {
                     self.tell(now, warning);
                 }
+                // A reset of its state machine lets the lines go at once.
+                self.pins_dirty |= self.timers.i2c.moved();
             }
             spi2::BASE => {
                 // Its output changes are planned at their ticks, the store's own for
                 // a transfer's first and for MISC's.
-                for warning in self.timers.spi2.write(now, offset, value) {
+                let timers = &mut self.timers;
+                for warning in timers.spi2.write(now, offset, value, &timers.gdma) {
+                    self.tell(now, warning);
+                }
+            }
+            gdma::BASE => {
+                for warning in self.timers.gdma.write(now, offset, value) {
                     self.tell(now, warning);
                 }
             }
             ledc::BASE => {
                 for warning in self.timers.ledc.write(now, offset, value).warnings {
+                    self.tell(now, warning);
+                }
+            }
+            rmt::BASE => {
+                for warning in self.timers.rmt.write(now, offset, value) {
                     self.tell(now, warning);
                 }
             }
@@ -750,16 +865,27 @@ impl Peripherals {
                 }
             }
             usb::BASE => {
-                self.usb.write(now, offset, value, byte, &mut self.events);
+                let (events, out) = (&mut self.events, &mut self.usb_out);
+                self.timers.usb.write(now, offset, value, byte, events, out);
                 self.pins_dirty |= offset == USB_CONF0;
             }
             gpio::BASE => {
+                // A line this store moves, by its routing, moves now for the I2C slave.
+                self.timers.i2c.settle(now);
+                let rx = self.timers.gpio.rx_pad(1);
                 for warning in self.timers.gpio.write(now, offset, value) {
                     self.tell(now, warning);
+                }
+                // UART1 has no pin of its own: a window that types into it learns it here.
+                let uses = self.timers.gpio.rx_pad(1);
+                if uses != rx {
+                    let on = uses.map_or("no pin".to_string(), |pad| format!("GPIO{pad}"));
+                    self.events.push((now, format!("UART1 receives on {on}")));
                 }
                 self.pins_dirty = true;
             }
             io_mux::BASE => {
+                self.timers.i2c.settle(now);
                 for warning in self.timers.gpio.write_mux(offset, value) {
                     self.tell(now, warning);
                 }
@@ -826,8 +952,8 @@ impl Peripherals {
     }
 
     /// The interrupt sources' levels at `now`, by source number.
-    fn levels(&self, _now: Ticks) -> u64 {
-        levels(self.from_cpu, &self.timers)
+    fn levels(&self, now: Ticks) -> u64 {
+        levels(self.from_cpu, &self.timers, now)
     }
 
     /// Gives the matrix the sources' levels from `now` on, and finds the timers' next
@@ -840,13 +966,14 @@ impl Peripherals {
 
     /// Runs the timers' events due by `now`, each at its own time, until one starts a
     /// reset or changes a peripheral's output signal: then the tick it did that at, for
-    /// the chip to look at the pads there and call again.
-    pub(crate) fn advance(&mut self, now: Ticks) -> Option<Ticks> {
+    /// the chip to look at the pads there and call again. `sram` is the chip's memory, for
+    /// the GDMA.
+    pub(crate) fn advance(&mut self, now: Ticks, sram: &mut Paged) -> Option<Ticks> {
         while self.reset.is_none() {
             let Some(t) = self.next_event.filter(|t| *t <= now) else {
                 break;
             };
-            if let Some(reset) = self.timers.fire(t) {
+            if let Some(reset) = self.timers.fire(t, Some(sram)) {
                 self.start_reset(t, reset);
             }
             self.events.append(&mut self.timers.log);
@@ -862,6 +989,7 @@ impl Peripherals {
         if self.reset.is_none() {
             self.timers.gpio.settle(now);
             self.timers.power.settle(now);
+            self.timers.i2c.settle(now);
             for uart in &mut self.timers.uart {
                 uart.settle(now);
             }
@@ -893,6 +1021,17 @@ impl Peripherals {
         self.next_event = self.timers.next_event();
     }
 
+    /// Whether a USB host is connected.
+    pub(crate) fn usb_connected(&self) -> bool {
+        self.timers.usb.connected()
+    }
+
+    /// `bytes` typed on the USB host at `at`.
+    pub(crate) fn usb_typed(&mut self, bytes: &[u8], at: Ticks) {
+        self.timers.usb.typed(bytes, at);
+        self.next_event = self.timers.next_event();
+    }
+
     /// Pushes the bytes UART `n` sent since the last call.
     pub(crate) fn take_serial(&mut self, n: usize, out: &mut Vec<u8>) {
         out.append(&mut self.timers.serial[n]);
@@ -916,7 +1055,8 @@ impl Peripherals {
     /// When an interrupt becomes due or a reset comes, counting those the timers' events
     /// will raise: the events are run on a copy of the timers and the matrix. If
     /// [`WAKE_EVENTS`] events raise none, the last one's time, so that the chip looks
-    /// again from there.
+    /// again from there; so too at the GDMA's first access to memory, which the copy does
+    /// not have.
     pub(crate) fn next_wake(&self) -> Option<Ticks> {
         if let Some((t, _)) = self.reset {
             return Some(t);
@@ -936,12 +1076,16 @@ impl Peripherals {
                 (Some(w), Some(t)) if w <= t => return wake,
                 (_, Some(t)) => t,
             };
-            let (timers, intmtx) =
-                copy.get_or_insert_with(|| (self.timers.clone(), self.intmtx.clone()));
-            if timers.fire(t).is_some() || timers.outputs_changed {
+            let gdma = copy.as_ref().map_or(&self.timers.gdma, |c| &c.0.gdma);
+            if gdma.next_event() == Some(t) {
                 return Some(t);
             }
-            intmtx.set_levels(t, levels(self.from_cpu, timers));
+            let (timers, intmtx) =
+                copy.get_or_insert_with(|| (self.timers.clone(), self.intmtx.clone()));
+            if timers.fire(t, None).is_some() || timers.outputs_changed {
+                return Some(t);
+            }
+            intmtx.set_levels(t, levels(self.from_cpu, timers, t));
             wake = intmtx.next_due(latency);
             next = timers.next_event();
         }
@@ -979,6 +1123,8 @@ impl Peripherals {
             uart.clock_applied(apb);
         }
         self.timers.ledc.clock_applied(apb, now);
+        self.timers.rmt.clock_applied(apb, now);
+        self.timers.gdma.clock_applied(apb);
         self.timers.adc.clock_applied(apb);
         self.refresh(now);
     }
@@ -1067,13 +1213,16 @@ impl Peripherals {
     /// What each pad drives, with the CPU's dedicated GPIO outputs and enables; the
     /// signals SimF does not drive are warned of, once each.
     pub(crate) fn drives(&mut self, now: Ticks, cpu_out: u32, cpu_oen: u32) -> [Drive; GPIOS] {
-        let usb = self.usb.conf0;
+        let usb = self.timers.usb.conf0;
         let mut signals = gpio::Signals::default();
         for (n, uart) in self.timers.uart.iter().enumerate() {
             signals.set(uart::SIGNAL[n], uart.txd());
         }
         for n in 0..ledc::CHANNELS {
             signals.set(ledc::SIGNAL + n, self.timers.ledc.level(n));
+        }
+        for n in 0..rmt::PAIRS {
+            signals.set(rmt::SIGNAL + n, self.timers.rmt.level(n));
         }
         for s in [i2c::SCL, i2c::SDA] {
             signals.set(s, self.timers.i2c.level(s));
@@ -1222,6 +1371,18 @@ pub fn serial_event(words: &str) -> Option<SerialEvent<'_>> {
         .into_iter()
         .flat_map(|line| [(line, true), (line, false)])
         .find_map(|(line, sent)| on(line, sent))
+}
+
+/// The GPIO an event says UART1 now receives on (`X1:chip UART1 receives on GPIO5`), and
+/// who (`X1:chip`), the GPIO being `None` for `… on no pin`; `None` for any other event.
+/// Beside the text it reads, as [`serial_event`].
+pub fn uart1_receives(words: &str) -> Option<(&str, Option<usize>)> {
+    let (who, on) = words.split_once("UART1 receives on ")?;
+    let pad = match on {
+        "no pin" => None,
+        _ => Some(on.strip_prefix("GPIO")?.parse().ok()?),
+    };
+    Some((who.trim_end(), pad))
 }
 
 /// A byte as an event shows it, as the ATmega328P's USART0 does: `0x48 'H'`, `0x0a '\n'`,

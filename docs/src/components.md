@@ -523,6 +523,7 @@ A bare chip's table adds `only_if_free = true` (the `atmega328p`'s: `pin = "pd0"
 | | `color` | Its light's colour, `"#rrggbb"`. |
 | `[serial]` | `pin` | The pin the part's serial line drives: the chip's receive pin. |
 | | `r` | The resistance between the line and the pin, a plain value above 0, such as `"1k"`. |
+| | `v` | Optional, `"5"` at first: the line's high level in volts, a plain value above 0 (`"3.3"` for the ESP32-C3 and its DevKit). |
 | | `only_if_free` | Optional, `false` at first. `true`: the line is there only while nothing else is wired to `pin` (a USB-serial adapter clipped onto a bare chip); `false`: always (a board's USB chip, soldered to its pin). |
 | | `channel` | Optional, `"USART0"` at first: the chip's serial line that `pin` receives on, as the chip's events name it (`"UART0"` for the ESP32-C3, whose pane has a tab per line). Of several chips, the one whose receive pin (PD0, GPIO20) is on `pin`. |
 | | `baud` | Optional, 9600 at first: the Serial monitor's baud for that line until the user picks another (115200 for the ESP32-C3 and its DevKit, esp-println's and the ROM's). A whole number above 0. |
@@ -531,7 +532,7 @@ A part with `[glow]` glows with the average current into its pin (see
 [Glowing LEDs](gui-live.md#glowing-leds)); every run of a schematic records that
 current. A part with `[serial]` gets a serial line in a live run, which the
 [Serial monitor](gui-live.md#serial-monitor) types into. Each key is required but
-`only_if_free`, `channel` and `baud`, a pin must be one of the component's, and any
+`v`, `only_if_free`, `channel` and `baud`, a pin must be one of the component's, and any
 other key is an error.
 
 `[instrument]` makes the part a [meter](gui-instruments.md#meters), an
@@ -631,7 +632,7 @@ decode = "sk68xx"
 | `between` | Two different pins of the component: the lamp reads the voltage of the first against the second (a pin wired to nothing reads its own net; ground is 0 V). |
 | `above` | A voltage, such as `4` or `"2.5"`: the level the voltage is compared with. |
 | `color` | `"#rrggbb"`: the lamp is lit in that colour while the voltage is above `above`. |
-| `decode` | `"sk68xx"`: in place of `color`, the lamp shows the colour an SK68XX addressable LED's data on the pin sets: each high (above `above`) shorter than 0.45 µs is a 0, one up to 0.75 µs a 1, 24 bits (green, red, blue, most significant first) make the colour, and a low of 80 µs or more shows it; a longer high spoils the frame up to the next low of 80 µs (one before the frame's first bit is the line idling high). The timings are the SK6812MINI's (Opsco, Rev. 01), see `library/components/datasheets.md`. The colour is drawn at full brightness (its hue kept); black is dark. |
+| `decode` | `"sk68xx"`: in place of `color`, the lamp shows the colour an SK68XX addressable LED's data on the pin sets: each high (above `above`) shorter than 0.51 µs is a 0, one up to 1.0 µs a 1, 24 bits (green, red, blue, most significant first) make the colour, and a low of 80 µs or more shows it; a longer high spoils the frame up to the next low of 80 µs (one before the frame's first bit is the line idling high). The timings are the SK68XXMINI-HS's (Rev. 04: a 0 is 0.2 to 0.4 µs, a 1 0.62 to 1.0 µs; 0.51 µs is halfway between), see `library/components/datasheets.md`. The colour is drawn at full brightness (its hue kept); black is dark. |
 
 One of `color` and `decode`; each other mistake (no `[symbol]`, a pin the component
 has not, a name twice) is refused at its line. Before a live run, a lamp is dark.
@@ -1187,7 +1188,7 @@ RTC_CNTL_BROWN_OUT_REG says. `usb=1` connects a USB host to its USB-Serial-JTAG,
 PC; `mac` is the MAC address in its eFuse. Its symbol is a labeled box (EN, GPIO0–GPIO10
 and GND down the left, VDD, GPIO18–GPIO21 and GPIO11–GPIO17 down the right), each pin's
 label with its main role (`GPIO9 BOOT`, `GPIO20 RX`, `GPIO12 flash`); its
-`[serial]` types into UART0's RX (GPIO20) through 1 kΩ at 115200 Bd while nothing else
+`[serial]` types into UART0's RX (GPIO20) through 1 kΩ at 3.3 V and 115200 Bd while nothing else
 is wired there. [Microcontrollers](microcontrollers.md#the-esp32-c3)
 describes it, and its values come from Espressif's TRM v1.4 and datasheet v2.5
 (`library/components/datasheets.md`). The netlist tests
@@ -1327,9 +1328,9 @@ the RST and BOOT buttons on the symbol (its `controls`), RST shorting EN to GND 
 GPIO9 to GND (100 mΩ). BOOT held while the chip starts puts it in its download mode, as
 the chip's [strapping](microcontrollers.md#the-esp32-c3) says. Its two
 [lamps](#lamp-lights-on-the-symbol) are the power LED, lit while 5V is above 4 V, and
-the RGB LED, decoding SK68XX data on IO8 (esp-hal drives that LED with the RMT, which
-SimF does not model: with esp-hal's driver it stays dark). Its `[serial]` types into RX
-on UART0 at 115200 Bd through 100 Ω, the bridge's drive (the CP2102N's Table 3.7: at
+the RGB LED, decoding SK68XX data on IO8, which esp-hal's driver for it (`esp-hal-smartled`)
+sends with the RMT. Its `[serial]` types into RX
+on UART0 at 115200 Bd and 3.3 V through 100 Ω, the bridge's drive (the CP2102N's Table 3.7: at
 most 0.7 V below its supply at 7 mA).
 
 Not modeled: the bridge chip itself and its auto-program transistors on EN and GPIO9

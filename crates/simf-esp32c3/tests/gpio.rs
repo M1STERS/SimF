@@ -626,16 +626,15 @@ fn configuring_a_flash_pin_is_warned_of_once() {
 
 #[test]
 fn a_peripheral_signal_simf_does_not_drive_is_warned_of_and_drives_nothing() {
-    // Output signal 51 is rmt_sig_out0 (the RMT, not on SimF's roadmap): routed to
-    // GPIO7.
+    // Output signal 74 is twai_tx (TWAI, not on SimF's roadmap): routed to GPIO7.
     let mut ops = esp_hal_output(7, 2, true);
-    ops.push(Op::Write(out_sel(7), 51));
+    ops.push(Op::Write(out_sel(7), 74));
     let mut chip = exec(&ops, Boot::Bare).chip;
     assert_eq!(chip.drive(7), pad(None, 2, false, false));
     let w = warnings(&mut chip);
     assert!(
         w.iter()
-            .any(|w| w.contains("GPIO7") && w.contains("rmt_sig_out0") && !w.contains("comes in")),
+            .any(|w| w.contains("GPIO7") && w.contains("twai_tx") && !w.contains("comes in")),
         "{w:?}"
     );
 }

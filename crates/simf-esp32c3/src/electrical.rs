@@ -95,7 +95,7 @@ pub struct Nodes {
 
 /// The chip's wiring in a circuit, as `name`, at `nodes`: the GPIOs and EN, each its
 /// own domain on VDD; the inputs the GPIOs' levels, EN's, and VDD's against
-/// [`BROWN_OUT_LEVEL`]; the analog nodes ADC1 samples, GPIO0–4 then GND (for a chip set
+/// [`BROWN_OUT_LEVEL`]; the analog nodes the ADCs sample, GPIO0–5 then GND (for a chip set
 /// to [`Esp32c3::sample_from_circuit`]).
 ///
 /// [`Esp32c3::sample_from_circuit`]: crate::Esp32c3::sample_from_circuit
@@ -128,7 +128,7 @@ pub fn wiring(name: &str, nodes: &Nodes) -> Wiring {
         ],
         pins,
         inputs,
-        analog: nodes.gpio[..5]
+        analog: nodes.gpio[..6]
             .iter()
             .copied()
             .chain([nodes.ground])

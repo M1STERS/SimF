@@ -2177,3 +2177,63 @@ fn lockstep_takes_one_point_an_instruction() {
     let a = snapshot_of(&activity);
     assert_eq!((a.late_inputs, a.late_changes, a.late_samples), (0, 0, 0));
 }
+
+#[test]
+fn bytes_sent_to_a_port_send_the_processor_back_as_an_input_does() {
+    // As `an_input_the_processor_has_run_past_sends_it_back_to_a_snapshot`: run ahead to
+    // tick 40 with the solver at 30, a byte sent at 30.5 is read from 31 on, by the copy
+    // at 32. Without speculation the same.
+    for speculation in [Speculation::Off, Speculation::default_for(2)] {
+        let mut system = by_hand(speculation);
+        step_to(&mut system, 2);
+        system.look_ahead(40.0 * TICK).unwrap();
+        system.advance(30.0 * TICK).unwrap();
+        system.send_bytes("toy port", &[1], 30.5 * TICK).unwrap();
+        step_to(&mut system, 40);
+        let a = snapshot_of(&system.activity());
+        let ahead = usize::from(speculation != Speculation::Off);
+        assert_eq!(a.rollbacks_to_base, ahead, "{speculation:?}");
+        assert_eq!((a.late_inputs, a.late_changes), (0, 0));
+        assert_eq!(
+            a.changes,
+            [change(2, 0, Drive::Low), change(34, 0, Drive::High)],
+            "{speculation:?}"
+        );
+    }
+}
+
+#[test]
+fn a_rollback_gives_the_snapshot_the_bytes_sent_since() {
+    // A byte at 31, then, run ahead again, an input at 35: back to the snapshot at 0, which
+    // must be given the byte again. The copies at 32 and 36 read them.
+    let mut system = by_hand(Speculation::default_for(2));
+    step_to(&mut system, 2);
+    system.look_ahead(40.0 * TICK).unwrap();
+    system.advance(30.0 * TICK).unwrap();
+    system.send_bytes("toy port", &[1], 30.5 * TICK).unwrap();
+    step_to(&mut system, 34);
+    system.look_ahead(60.0 * TICK).unwrap();
+    system.input_changed(0, false, 34.5 * TICK);
+    step_to(&mut system, 60);
+    let a = snapshot_of(&system.activity());
+    assert!(a.rollbacks_to_base + a.rollbacks_to_snapshot == 2, "{a:?}");
+    assert_eq!(
+        a.changes,
+        [
+            change(2, 0, Drive::Low),
+            change(34, 0, Drive::High),
+            change(38, 0, Drive::Low)
+        ]
+    );
+}
+
+#[test]
+fn a_port_the_processor_lacks_refuses_the_bytes() {
+    let mut system = by_hand(Speculation::default_for(2));
+    step_to(&mut system, 2);
+    system.look_ahead(40.0 * TICK).unwrap();
+    let why = system.send_bytes("modem", &[1], 5.0 * TICK).unwrap_err();
+    assert_eq!(why, "it has no modem");
+    let a = snapshot_of(&system.activity());
+    assert_eq!(a.rollbacks_to_base, 0, "refused, it does not go back");
+}

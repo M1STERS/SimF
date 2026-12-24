@@ -360,6 +360,7 @@ fn a_part_s_monitor_settings_are_saved_with_it_and_are_no_undo_step() {
         ending: Ending::Both,
         baud: 115_200,
         shown: true,
+        rx: None,
     };
     assert_eq!(h.state().serial_monitors()[1].settings, want);
     assert!(!h.state().serial_monitors()[0].settings.shown);

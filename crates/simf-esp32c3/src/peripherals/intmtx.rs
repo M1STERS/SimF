@@ -43,11 +43,12 @@ const DATE_VALUE: u32 = 0x0200_7210;
 /// The controller's fixed latency, in CPU cycles (§1.5.3.1).
 pub(crate) const LATENCY_CYCLES: Ticks = 4;
 
-/// The sources SimF drives: the pads (16), UART0 and UART1 (21, 22), the LEDC (23),
-/// RTC_CNTL (27), the timer groups' timers and watchdogs (32–35), SYSTIMER's three
-/// alarms (37–39), the ADC (43) and SYSTEM's FROM_CPU_INTR0–3 (50–53).
+/// The sources SimF drives: the pads (16), SPI2 (19), UART0 and UART1 (21, 22), the LEDC
+/// (23), the USB-Serial-JTAG (26), RTC_CNTL (27), the RMT (28), I2C (29), the timer groups'
+/// timers and watchdogs (32–35), SYSTIMER's three alarms (37–39), the ADCs (43), the GDMA's
+/// channels (44–46) and SYSTEM's FROM_CPU_INTR0–3 (50–53).
 pub(crate) const DRIVEN: u64 =
-    1 << 16 | 1 << 19 | 7 << 21 | 1 << 27 | 1 << 29 | 0xF << 32 | 0x7 << 37 | 1 << 43 | 0xF << 50;
+    1 << 16 | 1 << 19 | 7 << 21 | 7 << 26 | 1 << 29 | 0xF << 32 | 0x7 << 37 | 0xF << 43 | 0xF << 50;
 
 /// Table 8.3-1's names of the sources SimF's warnings name; the others (WiFi and
 /// Bluetooth, GPIO_NMI, SPI1, the cache's) are warned of by number only.
@@ -294,6 +295,7 @@ mod tests {
     fn an_error_names_each_source_simf_drives_and_table_8_3_1s_names() {
         let cases = [
             (27, "source 27, RTC_CNTL"),
+            (44, "source 44, GDMA_CH0_INTR"),
             (32, "source 32, TIMG0's timer T0"),
             (33, "source 33, TIMG0's watchdog"),
             (34, "source 34, TIMG1's timer T0"),

@@ -255,6 +255,7 @@ fn the_shipped_parts_say_how_they_are_worked() {
         Some(SerialLine {
             pin: "d0".into(),
             r: "1k".into(),
+            v: "5".into(),
             only_if_free: false,
             channel: "USART0".into(),
             baud: 9600,
@@ -266,6 +267,7 @@ fn the_shipped_parts_say_how_they_are_worked() {
         Some(SerialLine {
             pin: "pd0".into(),
             r: "1k".into(),
+            v: "5".into(),
             only_if_free: true,
             channel: "USART0".into(),
             baud: 9600,
@@ -278,6 +280,7 @@ fn the_shipped_parts_say_how_they_are_worked() {
         Some(SerialLine {
             pin: "gpio20".into(),
             r: "1k".into(),
+            v: "3.3".into(),
             only_if_free: true,
             channel: "UART0".into(),
             baud: 115_200,
@@ -288,6 +291,7 @@ fn the_shipped_parts_say_how_they_are_worked() {
         Some(SerialLine {
             pin: "rx".into(),
             r: "100".into(),
+            v: "3.3".into(),
             only_if_free: false,
             channel: "UART0".into(),
             baud: 115_200,
@@ -354,6 +358,7 @@ fn a_board_may_have_a_serial_line() {
         Some(SerialLine {
             pin: "b".into(),
             r: "1k".into(),
+            v: "5".into(),
             only_if_free: false,
             channel: "USART0".into(),
             baud: 9600,
@@ -368,6 +373,7 @@ fn a_board_may_have_a_serial_line() {
         Some(SerialLine {
             pin: "a".into(),
             r: "2.2k".into(),
+            v: "5".into(),
             only_if_free: true,
             channel: "USART0".into(),
             baud: 9600,
@@ -391,6 +397,13 @@ fn a_board_may_have_a_serial_line() {
     ));
     let line = def.serial.unwrap();
     assert_eq!((line.channel.as_str(), line.baud), ("UART0", 115_200));
+    assert_eq!(line.v, "5");
+    let def = parse(&serial("pin = \"a\"\nr = \"1k\"\nv = \" 3.3 \""));
+    assert_eq!(def.serial.unwrap().v, "3.3");
+    for v in ["0", "-3", "x"] {
+        let text = serial(&format!("pin = \"a\"\nr = \"1k\"\nv = \"{v}\""));
+        fails(&text, 17, "a voltage above 0");
+    }
     fails(&serial("pin = \"a\"\nr = \"1k\"\nbaud = 0"), 17, "above 0");
     fails(
         &serial("pin = \"a\"\nr = \"1k\"\nchannel = \" \""),

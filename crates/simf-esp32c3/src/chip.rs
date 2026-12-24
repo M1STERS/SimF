@@ -11,7 +11,7 @@ use crate::csrs::Csrs;
 use crate::error::Esp32c3Error;
 use crate::firmware::{Firmware, LoadError};
 use crate::map;
-use crate::peripherals::{Level, Options, Peripherals, Reset, Serial, adc};
+use crate::peripherals::{Level, Options, Peripherals, Reset, SERIAL_LINES, Serial, adc};
 use crate::rom;
 use crate::soc::Soc;
 
@@ -338,7 +338,7 @@ impl Esp32c3 {
     /// peripherals' changes in it.
     pub(crate) fn advance(&mut self, until: Ticks) {
         let written = self.soc.peripherals.pins_dirty;
-        while let Some(t) = self.soc.peripherals.advance(until) {
+        while let Some(t) = self.soc.peripherals.advance(until, &mut self.soc.sram) {
             if !written {
                 self.update_drives_at(t);
             }
@@ -555,22 +555,22 @@ impl Esp32c3 {
         match port {
             Serial::Uart0 => self.soc.peripherals.take_serial(0, out),
             Serial::Uart1 => self.soc.peripherals.take_serial(1, out),
-            Serial::UsbSerialJtag => out.append(&mut self.soc.peripherals.usb.out),
+            Serial::UsbSerialJtag => out.append(&mut self.soc.peripherals.usb_out),
         }
     }
 
-    /// On its own, the voltages ADC1 reads: `source` gives GPIO0–4's, against the chip's
+    /// On its own, the voltages the ADCs read: `source` gives GPIO0–5's, against the chip's
     /// GND, at a tick, which a conversion asks for at its end. Without one it reads 0 V.
     pub fn set_analog_source(
         &mut self,
-        source: impl Fn(Ticks) -> [f64; 5] + Send + Sync + 'static,
+        source: impl Fn(Ticks) -> [f64; 6] + Send + Sync + 'static,
     ) {
         self.soc
             .peripherals
             .set_adc_inputs(adc::Inputs::Source(std::sync::Arc::new(source)));
     }
 
-    /// In a circuit: ADC1's samples come from it. A conversion's end is then an instant
+    /// In a circuit: the ADCs' samples come from it. A conversion's end is then an instant
     /// whose voltages the chip asks for ([`Mcu::sample_needed`]): it runs no instruction
     /// from there until it has them ([`Mcu::set_sample`], [`electrical::wiring`]'s
     /// analog nodes).
@@ -880,16 +880,33 @@ impl Mcu for Esp32c3 {
         }
     }
 
+    /// The USB Serial/JTAG controller, with a computer on it. A UART receives by its pin.
+    fn takes_bytes(&self, port: &str) -> Result<(), String> {
+        if port != SERIAL_LINES[0] {
+            return Err(format!("{port} receives by its pin, not from a computer"));
+        }
+        if !self.soc.peripherals.usb_connected() {
+            return Err("no computer is connected to its USB port".to_string());
+        }
+        Ok(())
+    }
+
+    fn send_bytes(&mut self, port: &str, bytes: &[u8], at: Ticks) {
+        if self.takes_bytes(port).is_ok() {
+            self.soc.peripherals.usb_typed(bytes, at);
+        }
+    }
+
     fn take_changes(&mut self, out: &mut Vec<Change>) {
         out.append(&mut self.changes);
     }
 
-    /// The end of an ADC1 conversion in a circuit ([`Esp32c3::sample_from_circuit`]).
+    /// The end of an ADC conversion in a circuit ([`Esp32c3::sample_from_circuit`]).
     fn sample_needed(&self) -> Option<Ticks> {
         self.sample_due()
     }
 
-    /// GPIO0–4's voltages and the chip's GND's, at the instant asked for.
+    /// GPIO0–5's voltages and the chip's GND's, at the instant asked for.
     fn set_sample(&mut self, at: Ticks, volts: &[f64]) {
         self.soc.peripherals.set_sample(at, volts);
     }
