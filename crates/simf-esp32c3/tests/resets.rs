@@ -20,9 +20,10 @@ const OPTIONS0: u32 = RTC_CNTL;
 const RESET_STATE: u32 = RTC_CNTL + 0x38;
 const STORE0: u32 = RTC_CNTL + 0x50;
 /// Registers SimF does not model (they keep what was written): RTC_CNTL's
-/// RTC_CNTL_SLP_TIMER1_REG, and LEDC's first.
+/// RTC_CNTL_SLP_TIMER1_REG, LEDC's first, and eFuse's CONF, in RTC_CNTL's 4 KB.
 const RTC_UNMODELED: u32 = RTC_CNTL + 0x08;
 const LEDC_UNMODELED: u32 = 0x6001_9000;
+const EFUSE_UNMODELED: u32 = 0x6000_89CC;
 const RWDT_CONFIG0: u32 = RTC_CNTL + 0x90;
 const RWDT_HOLD0: u32 = RTC_CNTL + 0x94;
 const RWDT_WPROTECT: u32 = RTC_CNTL + 0xA8;
@@ -172,30 +173,32 @@ fn a_cpu_reset_keeps_the_peripherals_a_core_reset_keeps_rtc_cntl_a_system_reset_
         L::Read(STORE0),
         L::Read(RTC_UNMODELED),
         L::Read(LEDC_UNMODELED),
+        L::Read(EFUSE_UNMODELED),
     ];
     let set = [
         L::Write(TIMG1_INT_ENA, 1),
         L::Write(STORE0, 0x1234),
         L::Write(RTC_UNMODELED, 0x55),
         L::Write(LEDC_UNMODELED, 0x66),
+        L::Write(EFUSE_UNMODELED, 0x77),
     ];
     let system = [
         L::Write(RWDT_WPROTECT, KEY),
         L::Write(RWDT_HOLD0, 1),
         L::Write(RWDT_CONFIG0, 1 << 31 | 4 << 28),
     ];
-    let cases: [(&[L], [u32; 4]); 3] = [
+    let cases: [(&[L], [u32; 5]); 3] = [
         (
             &[L::Write(OPTIONS0, SW_PROCPU_RST)],
-            [1, 0x1234, 0x55, 0x66],
+            [1, 0x1234, 0x55, 0x66, 0x77],
         ),
-        (&[L::Write(OPTIONS0, SW_SYS_RST)], [0, 0x1234, 0x55, 0]),
-        (&system, [0, 0, 0, 0]),
+        (&[L::Write(OPTIONS0, SW_SYS_RST)], [0, 0x1234, 0x55, 0, 0]),
+        (&system, [0, 0, 0, 0, 0]),
     ];
     for (reset, after) in cases {
         let trigger = [&set[..], reset].concat();
         let chip = run_logger(&reads, &trigger, 2, Boot::Bare, 100_000);
-        assert_eq!(log(&chip, 4), [vec![0; 4], after.to_vec()], "{reset:?}");
+        assert_eq!(log(&chip, 5), [vec![0; 5], after.to_vec()], "{reset:?}");
     }
 }
 

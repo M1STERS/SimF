@@ -20,7 +20,7 @@
 
 use std::fmt;
 
-use crate::{AcSolution, Complex64, NodeId, SimError, Solution};
+use crate::{AcSolution, Complex64, NetworkInput, NetworkOutput, NodeId, SimError, Solution};
 
 /// An analog voltage a subsystem reads as a logic value: `V(p) - V(n)` reads high from
 /// `rising` up and low from `falling` down; in between it keeps what it read. A plain
@@ -211,6 +211,20 @@ pub trait Subsystem: fmt::Debug + Send + Sync {
         self.takes_bytes(port)
     }
 
+    /// Whether it has a radio that reaches a network outside the circuit
+    /// ([`send_network`](Self::send_network)); if not, why.
+    fn takes_network(&self) -> Result<(), String> {
+        Err("it has no radio".into())
+    }
+
+    /// In a transient, the network outside does `input` to it at `time`, the solver's or
+    /// later. The error says why it cannot, in words that follow its name; it has then
+    /// changed nothing. No network by default.
+    fn send_network(&mut self, input: NetworkInput, time: f64) -> Result<(), String> {
+        let _ = (input, time);
+        self.takes_network()
+    }
+
     /// In a transient, before each step: the step will end at `until` at the latest. A
     /// subsystem that finds its changes by computing ahead, such as a processor running
     /// its program, computes up to there, so that [`next_event`](Self::next_event)
@@ -269,6 +283,13 @@ pub trait Subsystem: fmt::Debug + Send + Sync {
     /// (the results list the events in time order), but it must be final: given once,
     /// and never taken back. None by default.
     fn take_events(&mut self, out: &mut Vec<(f64, String)>) {
+        let _ = out;
+    }
+
+    /// Pushes what it did on the network outside the circuit since the last call, each
+    /// with its time, final as an event is
+    /// ([`take_events`](Self::take_events)). None by default.
+    fn take_network(&mut self, out: &mut Vec<(f64, NetworkOutput)>) {
         let _ = out;
     }
 

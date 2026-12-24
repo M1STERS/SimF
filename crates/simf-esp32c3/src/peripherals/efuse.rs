@@ -5,8 +5,14 @@
 //! revision; esp-hal 1.2.3's fields do (efuse/esp32c3/fields.rs): WAFER_VERSION_MINOR_LO
 //! is block 1's bits 114–116, MINOR_HI bit 183, MAJOR bits 184–185. The control
 //! registers (programming, reading again) are not modeled.
+//!
+//! **Its address** is 0x6000_8800, in RTC_CNTL's page: there Espressif's own header has it
+//! (ESP-IDF's `soc/esp32c3/register/soc/reg_base.h`, DR_REG_EFUSE_BASE), and the esp32c3
+//! PAC 0.33 that esp-hal uses. The TRM v1.4's Table 3.3-3 says 0x6001_A000, where SimF
+//! models nothing.
 
-pub(crate) const BASE: u32 = 0x6001_A000;
+use crate::map::EFUSE;
+
 const FIRST: u32 = 0x2C;
 const LAST: u32 = 0x178;
 const RD_REPEAT_DATA1: u32 = 0x34;
@@ -39,7 +45,9 @@ impl Efuse {
         self.image[((RD_REPEAT_DATA1 - FIRST) / 4) as usize] >> 16 & 3
     }
 
-    pub(crate) fn read(&self, offset: u32) -> Option<u32> {
+    /// The register at the address `word`.
+    pub(crate) fn read(&self, word: u32) -> Option<u32> {
+        let offset = EFUSE.offset(word)?;
         (FIRST..=LAST)
             .contains(&offset)
             .then(|| self.image[((offset - FIRST) / 4) as usize])

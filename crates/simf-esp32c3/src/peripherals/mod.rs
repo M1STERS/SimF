@@ -232,6 +232,8 @@ struct Timers {
     gdma: gdma::Gdma,
     adc: adc::Adc,
     usb: usb::UsbSerialJtag,
+    /// The Wi-Fi driver's interrupt: whether its line is high, and when it next rises.
+    radio: (bool, Option<Ticks>),
     /// EN and VDD, which lie outside the chip: kept at every reset.
     power: power::Power,
     /// A peripheral's output signal changed in the last [`Timers::fire`].
@@ -261,7 +263,8 @@ impl Timers {
     /// The sources' levels they drive, by source number.
     fn levels(&self, now: Ticks) -> u64 {
         let group = |n: usize| u64::from(self.timg[n].int_st() & 3) << TIMG_T0_SOURCE[n];
-        u64::from(self.systimer.int_st()) << SYSTIMER_SOURCE
+        u64::from(self.radio.0)
+            | u64::from(self.systimer.int_st()) << SYSTIMER_SOURCE
             | group(0)
             | group(1)
             | u64::from(self.rtc.int_st() != 0) << RTC_SOURCE
@@ -299,6 +302,7 @@ impl Timers {
             self.spi2.next_event(),
             self.gdma.next_event(),
             self.usb.next_event().filter(|_| !self.asleep),
+            self.radio.1,
             self.power
                 .next_event()
                 .filter(|_| self.rtc.brown_out_enabled()),
@@ -314,6 +318,9 @@ impl Timers {
     /// Without the memory the GDMA does nothing: its event stays the next.
     fn fire(&mut self, at: Ticks, sram: Option<&mut Paged>) -> Option<Reset> {
         self.systimer.fire(at);
+        if self.radio.1.is_some_and(|t| t <= at) {
+            self.radio = (true, None);
+        }
         self.gpio.fire(at);
         for n in 0..2 {
             let fired = self.uart[n].fire(at, &self.gpio.rx_line(n));
@@ -562,6 +569,7 @@ impl Peripherals {
                 gdma: gdma::Gdma::reset(apb),
                 adc: adc::Adc::reset(apb, adc::Inputs::Zero),
                 usb: usb::UsbSerialJtag::new(options.usb, now),
+                radio: (false, None),
                 power: power::Power::default(),
                 outputs_changed: false,
                 serial: Default::default(),
@@ -644,7 +652,9 @@ impl Peripherals {
                 if level == Level::Core {
                     // RTC_CNTL's registers SimF does not model keep what they held.
                     fresh.unmodeled = std::mem::take(&mut self.unmodeled);
-                    fresh.unmodeled.retain(|word, _| word & !0xfff == rtc::BASE);
+                    fresh.unmodeled.retain(|word, _| {
+                        word & !0xfff == rtc::BASE && !map::EFUSE.contains(*word)
+                    });
                 }
                 *self = fresh;
             }
@@ -749,12 +759,12 @@ impl Peripherals {
             usb::BASE => self.timers.usb.read(now, offset),
             timg::TIMG0 => self.timers.timg[0].read(now, offset),
             timg::TIMG1 => self.timers.timg[1].read(now, offset),
+            _ if map::EFUSE.contains(word) => self.efuse.read(word),
             rtc::BASE => {
                 let det = offset == rtc::BROWN_OUT && self.timers.power.vdd_low(now);
                 let det = if det { rtc::BROWN_OUT_DET } else { 0 };
                 self.timers.rtc.read(offset).map(|v| v | det)
             }
-            efuse::BASE => self.efuse.read(offset),
             intmtx::BASE => self.intmtx.read(offset),
             gpio::BASE => self.timers.gpio.read(now, offset),
             io_mux::BASE => self.timers.gpio.mux.read(offset),
@@ -906,6 +916,8 @@ impl Peripherals {
                     None => {}
                 }
             }
+            // Its image is read only.
+            _ if map::EFUSE.contains(word) => {}
             rtc::BASE => match self.timers.rtc.write(now, offset, value) {
                 Some(rtc::Notice::Reset(reset)) => self.start_reset(now, reset),
                 Some(rtc::Notice::SuperWatchdog) => self.tell(
@@ -944,7 +956,7 @@ impl Peripherals {
                     self.tell(now, warning);
                 }
             }
-            // eFuse's image and ASSIST_DEBUG's register are read only.
+            // ASSIST_DEBUG's register is read only.
             _ => {}
         }
         // A write may have changed a source.
@@ -1030,6 +1042,23 @@ impl Peripherals {
     pub(crate) fn usb_typed(&mut self, bytes: &[u8], at: Ticks) {
         self.timers.usb.typed(bytes, at);
         self.next_event = self.timers.next_event();
+    }
+
+    /// The Wi-Fi driver's interrupt from `now` on: high from `next`, low before.
+    pub(crate) fn set_radio(&mut self, now: Ticks, next: Option<Ticks>) {
+        self.timers.radio = match next {
+            Some(t) if t <= now => (true, None),
+            _ => (false, next),
+        };
+        self.refresh(now);
+    }
+
+    /// The Wi-Fi driver's interrupt rises at `at` too, if it is not high by then.
+    pub(crate) fn expect_radio(&mut self, at: Ticks) {
+        if let (false, next) = self.timers.radio {
+            self.timers.radio.1 = Some(next.map_or(at, |t| t.min(at)));
+            self.next_event = self.timers.next_event();
+        }
     }
 
     /// Pushes the bytes UART `n` sent since the last call.

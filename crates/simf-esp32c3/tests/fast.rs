@@ -442,8 +442,9 @@ fn random_instruction(rng: &mut Rng, code: &mut Code) {
             8,
         )),
         // The performance counter, on and off.
-        33 => code.push(csrrwi(d, 0x7E0, rng.pick(&[0, 0, 1, 2]))),
-        34 => code.push(csrrs(d, 0x7E2, 0)),
+        // (Bit 0 counts cycles, which the fast path does too; bit 1 instructions.)
+        33 => code.push(csrrwi(d, 0x7E0, rng.pick(&[0, 0, 1, 1, 2, 3]))),
+        34 => code.push(csrrs(d, rng.pick(&[0x7E2, 0x802]), 0)),
         35 => match rng.below(5) {
             0 => code.push(ECALL),
             1 => code.push(EBREAK),
@@ -791,6 +792,33 @@ fn a_delay_is_mostly_fast() {
         fast as f64 > 0.95 * all as f64,
         "{fast} of {all} instructions were fast"
     );
+}
+
+#[test]
+fn the_cycle_counter_runs_in_the_fast_path() {
+    // After the bootloader it counts cycles, wrapping: here from just below its maximum,
+    // past it, or halting there.
+    for mode in [1, 3] {
+        let mut code = Code::default();
+        code.all(&[csrrwi(0, 0x7E1, mode), addi(5, 0, -500)]);
+        code.push(csrrw(0, 0x7E2, 5));
+        code.all(&li(18, DATA));
+        let top = code.0.len();
+        code.all(&[addi(8, 8, 1), sw(8, 18, 0), lw(9, 18, 0)]);
+        code.back_to(top);
+        let chip = start(&program(CODE, &code.0), Boot::Bootloader);
+        let ran = compare(&chip, 1, &quiet(100_000, 3000), "the cycle counter");
+        assert!(ran.fast_instructions() > 10_000, "mode {mode}");
+        let count = registers(&ran)[0].2;
+        if mode == 3 {
+            assert_eq!(count, u32::MAX);
+        } else {
+            // The write that sets the count and the two instructions before it are not in
+            // it.
+            let cycles = ran.now() / ran.cycle_ticks() - 3;
+            assert_eq!(u64::from(count), cycles - 500);
+        }
+    }
 }
 
 #[test]

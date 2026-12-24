@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use simf_riscv::{Elf, ElfError};
 
+use crate::driver;
 use crate::map::{self, Region};
 use crate::memory::Paged;
 
@@ -68,6 +69,9 @@ pub struct Firmware {
     pub(crate) irom: Arc<Flash>,
     pub(crate) drom: Arc<Flash>,
     rom_names: Arc<BTreeMap<u32, String>>,
+    /// The radio driver's functions, by address (see [`crate::driver`]).
+    pub(crate) driver: Arc<BTreeMap<u32, String>>,
+    symbols: bool,
     app_descriptor: bool,
     /// The bytes the segments load into RAM: in RTC FAST memory (or SRAM1), by offset
     /// and length.
@@ -184,6 +188,17 @@ impl Firmware {
                     .or_insert_with(|| sym.name.clone());
             }
         }
+        let driver = driver::functions(elf);
+        for &at in driver.keys() {
+            if let Some(o) = map::SRAM1_IBUS.offset(at) {
+                sram.write(o, &driver::STOP);
+            } else if let Some(o) = map::IROM.offset(at) {
+                let o = o as usize;
+                if let Some(first) = irom.bytes.get_mut(o..o + 2) {
+                    first.copy_from_slice(&driver::STOP);
+                }
+            }
+        }
         Ok(Firmware {
             path: None,
             entry,
@@ -192,6 +207,8 @@ impl Firmware {
             irom: Arc::new(irom),
             drom: Arc::new(drom),
             rom_names: Arc::new(rom_names),
+            driver: Arc::new(driver),
+            symbols: !elf.symbols.is_empty(),
             app_descriptor,
             loads: Arc::new(loads),
         })
@@ -220,6 +237,11 @@ impl Firmware {
     /// Whether it has an app descriptor (`esp_app_desc!()`), as the bootloader requires.
     pub fn has_app_descriptor(&self) -> bool {
         self.app_descriptor
+    }
+
+    /// Whether the ELF has symbols (it was not stripped).
+    pub fn has_symbols(&self) -> bool {
+        self.symbols
     }
 
     /// The name the ELF gives the ROM function at `address`: its absolute symbols there

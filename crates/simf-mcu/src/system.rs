@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex};
 
 use simf_core::elements::{DigitalDriver, Resistor};
 use simf_core::{
-    AcSolution, Complex64, DriverOutput, NodeId, Segment, Settling, SimError, Solution, Subsystem,
-    Watch,
+    AcSolution, Complex64, DriverOutput, NetworkInput, NetworkOutput, NodeId, Segment, Settling,
+    SimError, Solution, Subsystem, Watch,
 };
 
 use crate::wiring::{Delay, ElectricalAt, Input, Probe, SupplyRange};
@@ -121,6 +121,8 @@ enum Given {
     Level(usize, bool),
     /// Bytes sent to a port.
     Bytes(String, Vec<u8>),
+    /// What the network outside did.
+    Network(NetworkInput),
 }
 
 impl Given {
@@ -128,7 +130,67 @@ impl Given {
         match self {
             Given::Level(input, high) => mcu.set_input(*input, *high, at),
             Given::Bytes(port, bytes) => mcu.send_bytes(port, bytes, at),
+            Given::Network(input) => mcu.send_network(input, at),
         }
+    }
+}
+
+/// What the processor tells of as it finds it (its events, or what it did on the network),
+/// until the solver reaches each one's time. Each has a number: the order in which the
+/// processor found it, counted from the start. A peripheral may find one after its time
+/// (brought up to date late), so they are told apart by number, not time: a rollback
+/// finds those numbered from its snapshot's count on again.
+#[derive(Debug)]
+struct Told<T> {
+    /// Found and not given yet, in time order.
+    pending: VecDeque<(u64, Ticks, T)>,
+    /// The number of the next one.
+    found: u64,
+    /// The numbers of those given that a rollback may find again (from the first
+    /// snapshot's count on).
+    given: Vec<u64>,
+}
+
+impl<T> Told<T> {
+    fn new() -> Self {
+        Told {
+            pending: VecDeque::new(),
+            found: 0,
+            given: Vec::new(),
+        }
+    }
+
+    /// Takes what the processor just found: one given before a rollback is found again
+    /// with its number.
+    fn find(&mut self, found: impl Iterator<Item = (Ticks, T)>) {
+        for (at, what) in found {
+            let n = self.found;
+            self.found += 1;
+            if self.given.contains(&n) {
+                continue;
+            }
+            let k = self.pending.partition_point(|&(_, t, _)| t <= at);
+            self.pending.insert(k, (n, at, what));
+        }
+    }
+
+    /// The next one due by `until`, given now.
+    fn due(&mut self, until: Ticks) -> Option<(Ticks, T)> {
+        self.pending.front().filter(|&&(_, at, _)| at <= until)?;
+        let (n, at, what) = self.pending.pop_front()?;
+        self.given.push(n);
+        Some((at, what))
+    }
+
+    /// Back to a snapshot that had found `found` of them.
+    fn roll_back(&mut self, found: u64) {
+        self.pending.retain(|&(n, ..)| n < found);
+        self.found = found;
+    }
+
+    /// No rollback finds those before `found` again.
+    fn settle(&mut self, found: u64) {
+        self.given.retain(|&n| n >= found);
     }
 }
 
@@ -197,8 +259,9 @@ pub struct McuSystem<M: Mcu> {
     changes: Vec<(usize, Segment)>,
     activity: Arc<Mutex<Activity>>,
     /// Snapshots of the processor, oldest first, each with how many of `given` it had
-    /// and how many events it had found: the first is at or before the solver's time.
-    snapshots: Vec<(M, usize, u64)>,
+    /// and how many events and network outputs it had found: the first is at or before
+    /// the solver's time.
+    snapshots: Vec<(M, usize, [u64; 2])>,
     /// What it was given since the first snapshot, and from which tick.
     given: Vec<(Ticks, Given)>,
     /// The changes found ahead and not made yet, in time order.
@@ -221,20 +284,15 @@ pub struct McuSystem<M: Mcu> {
     /// The solver's time at the end of the last advance: the warnings up to it are
     /// given. None before the first.
     delivered: Option<Ticks>,
-    /// The events found and not given yet, in time order, each with its number: the
-    /// order in which the processor found it, counted from the start. A peripheral may
-    /// find an event after its time (brought up to date late), so the events are told
-    /// apart by number, not time: a rollback finds those numbered from its snapshot's
-    /// count on again.
-    pending_events: VecDeque<(u64, Ticks, String)>,
+    /// The events, and scratch space for those just found.
+    told_events: Told<String>,
     found_events: Vec<(Ticks, String)>,
     /// The events given, for the simulation: (time, the processor's name and words).
     events: Vec<(f64, String)>,
-    /// The number of the next event the processor finds.
-    events_found: u64,
-    /// The numbers of the events given that a rollback may find again (from the first
-    /// snapshot's count on).
-    events_given: Vec<u64>,
+    /// What it did on the network outside: likewise.
+    told_network: Told<NetworkOutput>,
+    found_network: Vec<(Ticks, NetworkOutput)>,
+    network: Vec<(f64, NetworkOutput)>,
 }
 
 impl<M: Mcu> McuSystem<M> {
@@ -453,11 +511,12 @@ impl<M: Mcu> McuSystem<M> {
             found_warnings: Vec::new(),
             warnings: Vec::new(),
             delivered: None,
-            pending_events: VecDeque::new(),
+            told_events: Told::new(),
             found_events: Vec::new(),
             events: Vec::new(),
-            events_found: 0,
-            events_given: Vec::new(),
+            told_network: Told::new(),
+            found_network: Vec::new(),
+            network: Vec::new(),
         })
     }
 
@@ -590,10 +649,10 @@ impl<M: Mcu> McuSystem<M> {
             domain.warned = false;
         }
         self.delivered = None;
-        self.pending_events.clear();
+        self.told_events = Told::new();
         self.events.clear();
-        self.events_found = 0;
-        self.events_given.clear();
+        self.told_network = Told::new();
+        self.network.clear();
         self.history.clear();
     }
 
@@ -608,7 +667,7 @@ impl<M: Mcu> McuSystem<M> {
         for (&(input, _), &high) in self.watch_inputs.iter().zip(inputs) {
             self.mcu.set_initial_input(input, high);
         }
-        self.snapshots.push((self.mcu.clone(), 0, 0));
+        self.snapshots.push((self.mcu.clone(), 0, [0, 0]));
         for pin in 0..self.pins.len() {
             let segment = self.segment(pin, self.mcu.drive(pin), 0.0);
             self.changes.push((pin, segment));
@@ -706,8 +765,9 @@ impl<M: Mcu> McuSystem<M> {
 
     /// Keeps a snapshot of the processor as it is now.
     fn take_snapshot(&mut self) {
+        let found = [self.told_events.found, self.told_network.found];
         self.snapshots
-            .push((self.mcu.clone(), self.given.len(), self.events_found));
+            .push((self.mcu.clone(), self.given.len(), found));
         let mut activity = self.activity.lock().unwrap();
         activity.snapshots += 1;
         activity.most_held = activity.most_held.max(self.snapshots.len());
@@ -760,17 +820,10 @@ impl<M: Mcu> McuSystem<M> {
                 .drain(..)
                 .filter(|(at, _)| given.is_none_or(|g| *at > g)),
         );
-        // Events by number: one given before a rollback is found again with its number.
         self.mcu.take_events(&mut self.found_events);
-        for (at, words) in self.found_events.drain(..) {
-            let n = self.events_found;
-            self.events_found += 1;
-            if self.events_given.contains(&n) {
-                continue;
-            }
-            let k = self.pending_events.partition_point(|&(_, t, _)| t <= at);
-            self.pending_events.insert(k, (n, at, words));
-        }
+        self.told_events.find(self.found_events.drain(..));
+        self.mcu.take_network(&mut self.found_network);
+        self.told_network.find(self.found_network.drain(..));
     }
 
     /// Whether `time` is tick `ticks`, within rounding.
@@ -844,13 +897,12 @@ impl<M: Mcu> McuSystem<M> {
             ));
         }
         // An event found after the solver passed its time is given now, at its time.
-        while let Some((_, at, _)) = self.pending_events.front()
-            && *at <= until
-        {
-            let (n, at, words) = self.pending_events.pop_front().unwrap();
+        while let Some((at, words)) = self.told_events.due(until) {
             self.events
                 .push((self.seconds(at), format!("{} {words}", self.name)));
-            self.events_given.push(n);
+        }
+        while let Some((at, what)) = self.told_network.due(until) {
+            self.network.push((self.seconds(at), what));
         }
         made
     }
@@ -908,8 +960,8 @@ impl<M: Mcu> McuSystem<M> {
         self.snapshots.truncate(k + 1);
         let (snapshot, seen, found) = &self.snapshots[k];
         // The events it had not found when it was taken, it finds again.
-        self.pending_events.retain(|&(n, _, _)| n < *found);
-        self.events_found = *found;
+        self.told_events.roll_back(found[0]);
+        self.told_network.roll_back(found[1]);
         let replayed = self.mcu.now().saturating_sub(snapshot.now());
         // Where it waited, as far as the snapshot knows.
         self.woke = self.woke.min(snapshot.now());
@@ -940,6 +992,11 @@ impl<M: Mcu> McuSystem<M> {
     /// take it, going back to a snapshot if it has run past it: that tick.
     fn give(&mut self, given: Given, time: f64) -> Ticks {
         let mut at = self.ticks(time, true);
+        // What the processor did at the solver's tick is given already: an answer to the
+        // network at that same tick could come before it, and take its number.
+        if let Given::Network(_) = given {
+            at = at.max(self.committed + 1);
+        }
         // A crossing comes after the solver's last time, where everything is made: one
         // before it (located less finely than the time resolution asks) is read late,
         // from the earliest tick that still can.
@@ -1023,7 +1080,7 @@ impl<M: Mcu> Subsystem for McuSystem<M> {
     fn reset(&mut self) {
         self.rewind();
         self.latest = None;
-        self.snapshots.push((self.mcu.clone(), 0, 0));
+        self.snapshots.push((self.mcu.clone(), 0, [0, 0]));
         self.changes.clear();
         let mut activity = self.activity.lock().unwrap();
         *activity = Activity {
@@ -1065,6 +1122,20 @@ impl<M: Mcu> Subsystem for McuSystem<M> {
         self.mcu.takes_bytes(port)?;
         self.give(Given::Bytes(port.to_string(), bytes.to_vec()), time);
         Ok(())
+    }
+
+    fn takes_network(&self) -> Result<(), String> {
+        self.mcu.takes_network()
+    }
+
+    fn send_network(&mut self, input: NetworkInput, time: f64) -> Result<(), String> {
+        self.mcu.takes_network()?;
+        self.give(Given::Network(input), time);
+        Ok(())
+    }
+
+    fn take_network(&mut self, out: &mut Vec<(f64, NetworkOutput)>) {
+        out.append(&mut self.network);
     }
 
     fn look_ahead(&mut self, until: f64) -> Result<(), SimError> {
@@ -1160,7 +1231,8 @@ impl<M: Mcu> Subsystem for McuSystem<M> {
             }
             // No rollback finds the events before the first snapshot's again.
             let found = self.snapshots[0].2;
-            self.events_given.retain(|&n| n >= found);
+            self.told_events.settle(found[0]);
+            self.told_network.settle(found[1]);
         }
         // The time points nothing can need: the processor needs samples from the instant
         // it waits for on, and running ahead a snapshot from its own time on, or from the

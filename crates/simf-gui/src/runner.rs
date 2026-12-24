@@ -1109,8 +1109,8 @@ mod tests {
                  written, 0 at first)"
             )
         };
-        let rtc = "Low-Power Management (RTC_CNTL) at 0x60008858, which SimF does not model";
-        let rtc2 = "Low-Power Management (RTC_CNTL) at 0x60008850, which SimF does not model";
+        let rtc = "Low-Power Management (RTC_CNTL) at 0x60008034, which SimF does not model";
+        let rtc2 = "Low-Power Management (RTC_CNTL) at 0x6000801c, which SimF does not model";
         let system = "System Registers at 0x600c0014, which SimF does not model";
         let reserved = "the reserved peripheral address 0x600c40ac";
         let wrote = "X1:chip: at t = 3e-5 s, the program wrote 0x5 to SPI0 at 0x600030dc, \

@@ -1,0 +1,36 @@
+# SimF's Wi-Fi test firmware for the ESP32-C3: small esp-radio programs the emulator runs
+# (crates/simf-netlist/tests/esp32c3_wifi.rs). Apart from ../esp32c3 so that its other
+# programs need none of these crates. Its own workspace, built for the chip with the
+# toolchain rust-toolchain.toml names; Cargo.lock pins every crate to a release at least
+# two weeks old. The ELFs hold Espressif's compiled Wi-Fi libraries (Apache-2.0), which
+# cargo downloads with esp-radio: they are built by the tests (or `cargo build --release`
+# here) and never committed.
+[package]
+name = "simf-c3-wifi-firmware"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "GPL-3.0-or-later"
+
+[workspace]
+
+[dependencies]
+embassy-executor = "=0.10.0"
+embassy-net = { version = "=0.9.1", features = ["dhcpv4", "dns", "medium-ethernet", "tcp", "udp"] }
+embassy-time = "=0.5.2"
+esp-alloc = { version = "=0.11.0", features = ["esp32c3"] }
+esp-backtrace = { version = "=0.20.0", features = ["esp32c3", "panic-handler", "println"] }
+esp-bootloader-esp-idf = { version = "=0.6.0", features = ["esp32c3"] }
+esp-hal = { version = "=1.2.3", features = ["esp32c3", "unstable"] }
+esp-println = { version = "=0.18.0", features = ["esp32c3"] }
+esp-radio = { version = "=1.0.0-beta.1", features = ["esp32c3", "wifi", "unstable"] }
+esp-rtos = { version = "=0.4.0", features = ["esp32c3", "esp-radio", "embassy"] }
+# Espressif's header, for the program that prints its layouts.
+esp-wifi-sys-esp32c3 = "=0.3.0"
+static_cell = "=2.1.1"
+
+[profile.release]
+debug = true
+lto = "fat"
+codegen-units = 1
+opt-level = "s"

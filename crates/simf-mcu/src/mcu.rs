@@ -3,6 +3,8 @@
 
 use std::fmt;
 
+use simf_core::{NetworkInput, NetworkOutput};
+
 /// A time in a microcontroller's own unit, counted from its start: see [`Mcu::tick`].
 pub type Ticks = u64;
 
@@ -134,6 +136,25 @@ pub trait Mcu: Clone + fmt::Debug + Send + Sync + 'static {
     /// what the processor does before `at` does not depend on them.
     fn send_bytes(&mut self, port: &str, bytes: &[u8], at: Ticks) {
         let _ = (port, bytes, at);
+    }
+
+    /// Whether its program can use a radio, and if not, why, in words that follow the
+    /// processor's name. None by default.
+    fn takes_network(&self) -> Result<(), String> {
+        Err("it has no radio".into())
+    }
+
+    /// The network outside does `input` at `at`, which is at or after
+    /// [`earliest_input`](Self::earliest_input): an input as any other. Given only to a
+    /// processor that [`takes_network`](Self::takes_network).
+    fn send_network(&mut self, input: &NetworkInput, at: Ticks) {
+        let _ = (input, at);
+    }
+
+    /// Pushes what it did on the network outside since the last call, in time order,
+    /// under the same rules as [`take_events`](Self::take_events). None by default.
+    fn take_network(&mut self, out: &mut Vec<(Ticks, NetworkOutput)>) {
+        let _ = out;
     }
 
     /// Whether it is held in reset at [`now`](Self::now): its supply is then not checked

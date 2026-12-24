@@ -7,7 +7,10 @@ mod common;
 use common::*;
 use simf_esp32c3::{Boot, Esp32c3, Options};
 
-const EFUSE: u32 = 0x6001_A000;
+/// Where Espressif's own header (ESP-IDF's `soc/esp32c3/register/soc/reg_base.h`,
+/// DR_REG_EFUSE_BASE) and the esp32c3 PAC 0.33 put it. The TRM v1.4's Table 3.3-3 says
+/// 0x6001_A000, which no program was found to use.
+const EFUSE: u32 = 0x6000_8800;
 const RD_WR_DIS: u32 = EFUSE + 0x2C;
 const MAC_0: u32 = EFUSE + 0x44;
 const MAC_1: u32 = EFUSE + 0x48;
@@ -69,6 +72,26 @@ fn the_rest_of_the_efuse_image_is_blank_and_read_only() {
         "unchanged"
     );
     assert!(warnings(&mut e.chip).is_empty());
+}
+
+#[test]
+fn efuse_and_rtc_cntl_share_a_page_without_sharing_registers() {
+    // RTC_CNTL_STORE0 (0x50) and eFuse's SYS_3, 0x800 above it.
+    let mut e = exec(
+        &[
+            Op::Write(0x6000_8050, 0xffff_ffff),
+            Op::Read(SYS_3),
+            Op::Write(SYS_3, 0),
+            Op::Read(0x6000_8050),
+        ],
+        Boot::Bare,
+    );
+    assert_eq!([e.reads[0].1, e.reads[1].1], [4 << 18, 0xffff_ffff]);
+    assert!(warnings(&mut e.chip).is_empty());
+    // A register of eFuse that SimF does not model is named as eFuse's.
+    let mut e = exec(&[Op::Read(EFUSE + 0x1CC)], Boot::Bare);
+    let told = warnings(&mut e.chip);
+    assert!(told[0].contains("eFuse at 0x600089cc"), "{told:?}");
 }
 
 const RNG_DATA: u32 = 0x6002_60B0;

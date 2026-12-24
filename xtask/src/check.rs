@@ -237,9 +237,12 @@ fn runs(program: &str, args: &[&str]) -> bool {
         .is_ok_and(|s| s.success())
 }
 
-/// Whether the Rust version of the ESP32-C3's test programs is installed with its target.
-fn esp32c3_target(root: &Path) -> bool {
-    let file = root.join("tests/firmware/esp32c3/rust-toolchain.toml");
+/// The ESP32-C3's test programs: projects of their own, outside the workspace.
+const FIRMWARE: [&str; 2] = ["tests/firmware/esp32c3", "tests/firmware/esp32c3-wifi"];
+
+/// Whether the Rust version of the test programs in `project` is installed with its target.
+fn esp32c3_target(root: &Path, project: &str) -> bool {
+    let file = root.join(project).join("rust-toolchain.toml");
     let text = fs::read_to_string(file).unwrap_or_default();
     let Some(channel) = text
         .lines()
@@ -390,12 +393,13 @@ pub fn run(root: &Path, args: &[String]) -> Result<bool> {
                     .to_string(),
             );
         }
-        if !esp32c3_target(root) {
-            skipped.push(
-                "the tests that build ESP32-C3 programs, without the Rust version and the \
-                 target of tests/firmware/esp32c3/rust-toolchain.toml"
-                    .to_string(),
-            );
+        for project in FIRMWARE {
+            if !esp32c3_target(root, project) {
+                skipped.push(format!(
+                    "the tests that build ESP32-C3 programs, without the Rust version and \
+                     the target of {project}/rust-toolchain.toml"
+                ));
+            }
         }
         for model in ["UA741.301", "lmx58b_lm2904b.lib"] {
             if !root.join("library/third-party").join(model).is_file() {
@@ -431,6 +435,12 @@ pub fn run(root: &Path, args: &[String]) -> Result<bool> {
             if !step(root, name, "cargo", args, env)? {
                 failed.push(name);
             }
+        }
+        // (The older project, tests/firmware/esp32c3, was not written with the formatter.)
+        let manifest = "tests/firmware/esp32c3-wifi/Cargo.toml";
+        let args = ["fmt", "--manifest-path", manifest, "--check"];
+        if !step(root, "format-esp32c3-wifi", "cargo", &args, &[])? {
+            failed.push("format-esp32c3-wifi");
         }
         Ok(failed)
     };
@@ -521,6 +531,9 @@ mod tests {
             ".cargo/config.toml",
             "tests/firmware/esp32c3/.cargo/config.toml",
             "tests/firmware/esp32c3/rust-toolchain.toml",
+            "tests/firmware/esp32c3-wifi/Cargo.lock",
+            "tests/firmware/esp32c3-wifi/.cargo/config.toml",
+            "tests/firmware/esp32c3-wifi/rust-toolchain.toml",
         ] {
             assert_eq!(path(name, false).runs, [name]);
         }

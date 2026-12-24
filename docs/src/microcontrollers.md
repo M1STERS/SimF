@@ -1232,8 +1232,27 @@ tag with the published crates, work in circuits. What works:
   example, **ESP32-C3 DevKit: blink, button and Serial**, runs an embassy program that
   blinks an LED on IO4, counts on UART0 and prints `button` when BOOT is pressed.
 
-Not modeled yet: Wi-Fi and
-Bluetooth LE, deep sleep, the flash's traffic on GPIO12–17 and the crystal (the clocks are ideal).
+- **Wi-Fi programs run**, built with esp-radio 1.0.0-beta.1 (`tests/firmware/esp32c3-wifi/`
+  has three). SimF does not model the radio's hardware, which Espressif does not
+  document: when the program calls one of the driver's functions (`esp_wifi_start`…),
+  SimF does what its documentation says instead of running Espressif's code. The program
+  can be an access point, a station, or both; its own network stack runs as on a board.
+  - **A station** finds one network: with the name the program looks for, taking any
+    password. Its signal is always −50 dBm.
+  - **Nothing outside joins it yet**: neither `simf` nor the window gives the chip's
+    network to anything. A Rust program can (`Simulator::send_network` and
+    `TransientRun::take_network`).
+  - **Times are assumed**, as the documentation gives none: 200 µs for each frame
+    whatever its length, 50 ms to join a network, 100 ms for a scan.
+  - **It was not compared with a board.** What it does comes from ESP-IDF v5.5.1's Wi-Fi
+    guide and Espressif's header. That a program works here does not prove that it works
+    on a board, where the radio has range, noise and its own faults.
+  - A driver's function SimF does not answer (ESP-NOW, the sniffer, enterprise networks,
+    a scan that blocks…) stops the run, naming it. So does another version of the driver,
+    and Bluetooth.
+  - SimF finds the driver by its functions' names: do not `strip` the program.
+
+Not modeled yet: Bluetooth LE, deep sleep, the flash's traffic on GPIO12–17 and the crystal (the clocks are ideal).
 Outside a netlist it runs from Rust (`simf_esp32c3::Esp32c3`), or with the
 example `cargo run --release -p simf-esp32c3 --example run -- <program.elf> [ms]
 [nousb]`, which prints what the program sent on each port and the warnings.

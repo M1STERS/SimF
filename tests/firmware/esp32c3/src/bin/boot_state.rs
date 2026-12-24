@@ -32,7 +32,7 @@ unsafe extern "C" {
     fn ets_get_cpu_frequency() -> u32;
 }
 
-/// The registers init reaches, by name and address (TRM v1.4).
+/// The registers init reaches, by name and address (TRM v1.4; eFuse where esp-hal has it).
 const REGISTERS: &[(&str, u32)] = &[
     ("SYSTEM_CPU_PER_CONF", 0x600C_0008),
     ("SYSTEM_SYSCLK_CONF", 0x600C_0058),
@@ -54,10 +54,10 @@ const REGISTERS: &[(&str, u32)] = &[
     ("UART0_CLKDIV", 0x6000_0014),
     ("UART0_STATUS", 0x6000_001C),
     ("UART0_CONF0", 0x6000_0020),
-    ("EFUSE_RD_MAC_SPI_SYS_0", 0x6001_A044),
-    ("EFUSE_RD_MAC_SPI_SYS_1", 0x6001_A048),
-    ("EFUSE_RD_MAC_SPI_SYS_3", 0x6001_A050),
-    ("EFUSE_RD_MAC_SPI_SYS_5", 0x6001_A058),
+    ("EFUSE_RD_MAC_SPI_SYS_0", 0x6000_8844),
+    ("EFUSE_RD_MAC_SPI_SYS_1", 0x6000_8848),
+    ("EFUSE_RD_MAC_SPI_SYS_3", 0x6000_8850),
+    ("EFUSE_RD_MAC_SPI_SYS_5", 0x6000_8858),
     ("ASSIST_DEBUG_CORE_0_DEBUG_MODE", 0x600C_E098),
 ];
 

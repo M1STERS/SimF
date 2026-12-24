@@ -57,6 +57,11 @@ all = { level = "warn", priority = -1 }
 [profile.release]
 debug = "line-tables-only"
 
+[profile.release.package.simf-esp32c3]
+# Compiled in one piece: split into several, how the compiler divides it decides its speed
+# (with the Wi-Fi radio added, a program that only blinks an LED ran 6 to 8 % slower).
+codegen-units = 1
+
 [profile.dev.package.faer]
 # Linear algebra is far too slow unoptimized; keep it fast even in debug builds.
 opt-level = 3

@@ -55,6 +55,7 @@ pub mod events;
 mod fixed_pivot;
 mod integration;
 mod matrix;
+pub mod network;
 mod options;
 pub mod solver;
 mod stats;
@@ -63,7 +64,8 @@ mod topology;
 pub mod waveform;
 
 pub use analysis::{
-    AcScale, AcSweep, DcStrategy, DcSweep, Progress, Simulator, Transient, TransientRun,
+    AcScale, AcSweep, DcStrategy, DcSweep, NetworkEvent, Progress, Simulator, Transient,
+    TransientRun,
 };
 pub use circuit::{Circuit, NodeId};
 pub use control::RunControl;
@@ -75,6 +77,7 @@ pub use device::{
 pub use error::SimError;
 pub use events::{Condition, Event, Formula, Rule};
 pub use integration::{Integration, IntegrationMethod, StateHistory};
+pub use network::{NetworkInput, NetworkOutput, Side};
 pub use num_complex::Complex64;
 pub use options::SimOptions;
 pub use solver::SolverKind;

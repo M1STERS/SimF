@@ -59,6 +59,11 @@ pub const DROM: Region = Region::new(0x3C00_0000, 0x3C80_0000);
 /// The peripherals' registers (Table 3.3-3).
 pub const PERIPHERALS: Region = Region::new(0x6000_0000, 0x600D_1000);
 
+/// eFuse's registers, inside RTC_CNTL's 4 KB: not where Table 3.3-3 says (0x6001_A000) but
+/// where programs find them (see `peripherals/efuse.rs`). The esp32c3 PAC 0.33's last is
+/// DATE, at 0x1FC.
+pub const EFUSE: Region = Region::new(0x6000_8800, 0x6000_8A00);
+
 /// The modules of Table 3.3-3, each 4 KB from its base (the gaps are reserved).
 const MODULES: &[(u32, &str)] = &[
     (0x6000_0000, "UART0"),
@@ -72,7 +77,10 @@ const MODULES: &[(u32, &str)] = &[
     (0x6001_4000, "UHCI0"),
     (0x6001_6000, "Remote Control (RMT)"),
     (0x6001_9000, "LED PWM (LEDC)"),
-    (0x6001_A000, "eFuse"),
+    (
+        0x6001_A000,
+        "eFuse as the TRM places it (programs use 0x60008800)",
+    ),
     (0x6001_F000, "Timer Group 0"),
     (0x6002_0000, "Timer Group 1"),
     (0x6002_3000, "System Timer"),
@@ -97,10 +105,13 @@ const MODULES: &[(u32, &str)] = &[
 ];
 
 /// The name of the peripheral whose registers include `address` (Table 3.3-3), `None` in
-/// a reserved slot.
+/// a reserved slot; [`EFUSE`] where programs find it.
 pub fn peripheral(address: u32) -> Option<&'static str> {
     if !PERIPHERALS.contains(address) {
         return None;
+    }
+    if EFUSE.contains(address) {
+        return Some("eFuse");
     }
     let base = address & !0xfff;
     MODULES

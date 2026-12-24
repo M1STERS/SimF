@@ -2,12 +2,14 @@
 
 use std::sync::Arc;
 
+use simf_core::{NetworkInput, NetworkOutput};
 use simf_mcu::{Change, Drive, Mcu, Ticks};
 use simf_riscv::{
     Bus, Class, Config, Hart, Ids, MachineCsrs, Misaligned, Step, StepKind, Timing, TrapVector, csr,
 };
 
 use crate::csrs::Csrs;
+use crate::driver::Driver;
 use crate::error::Esp32c3Error;
 use crate::firmware::{Firmware, LoadError};
 use crate::map;
@@ -197,10 +199,20 @@ pub struct Esp32c3 {
     /// Where EN's and VDD's resets are not looked for yet: the tick after the last step's
     /// start (one that came during an instruction acts at its end).
     pub(crate) checked: Ticks,
+    /// The radio's driver, if the program has it.
+    pub(crate) driver: Option<Box<Driver>>,
     /// Whether [`Mcu::run`] uses the fast path ([`crate::fast`]), and how many
     /// instructions ran there.
     pub(crate) fast: bool,
     pub(crate) fast_instructions: u64,
+}
+
+/// The chip's own CSRs as the program finds them: after the ROM, or from reset.
+fn start_csrs(boot: Boot) -> Csrs {
+    match boot {
+        Boot::Bootloader => Csrs::after_rom(),
+        Boot::Bare => Csrs::default(),
+    }
 }
 
 impl Esp32c3 {
@@ -252,7 +264,7 @@ impl Esp32c3 {
             irom: Arc::clone(&firmware.irom),
             drom: Arc::clone(&firmware.drom),
             peripherals,
-            csrs: Csrs::default(),
+            csrs: start_csrs(boot),
             pc: hart.pc(),
             now: 0,
             touched: false,
@@ -271,6 +283,7 @@ impl Esp32c3 {
             mode: None,
             held: Some(Reset::CHIP),
             checked: 0,
+            driver: Driver::new(&firmware.driver),
             fast: true,
             fast_instructions: 0,
         })
@@ -369,6 +382,7 @@ impl Esp32c3 {
     /// segments loaded again into the memory, which keeps the rest; after
     /// [`Boot::Bootloader`], what the ROM and the bootloader leave, again.
     fn restart(&mut self, reset: Reset) {
+        self.radio_off();
         let (options, boot) = (self.options, self.boot);
         self.soc.peripherals.reset(self.now, reset, &options, boot);
         self.hart.reset(self.firmware.entry());
@@ -388,7 +402,7 @@ impl Esp32c3 {
         }
         self.cycle = self.soc.peripherals.clocks.cycle();
         self.rom_ticks_per_us = (TICK_HZ / self.cycle / 1_000_000) as u32;
-        self.soc.csrs = Csrs::default();
+        self.soc.csrs = start_csrs(boot);
         // The CPU's dedicated GPIO CSRs are reset with it.
         self.soc.peripherals.pins_dirty = true;
     }
@@ -501,8 +515,8 @@ impl Esp32c3 {
         }
         let pc = self.hart.pc();
         self.soc.pc = pc;
-        let (step, cycles) = if map::ROM_IBUS.contains(pc) {
-            rom::call(self, pc)?
+        let (step, cycles) = if map::ROM_IBUS.contains(pc) || self.at_driver(pc) {
+            self.call(pc)?
         } else {
             let step = self.hart.step(&mut self.soc).map_err(|e| *e)?;
             // After the bootloader, an interrupt while mtvec holds its reset value
@@ -524,6 +538,16 @@ impl Esp32c3 {
         self.soc.csrs.count_step(&step, cycles);
         self.instruction_ended();
         Ok(step)
+    }
+
+    /// Runs the function SimF has at `pc`, the radio driver's or the ROM's. Either runs
+    /// whole: an interrupt waits until it returns.
+    #[inline(never)]
+    fn call(&mut self, pc: u32) -> Result<(Step, u64), Esp32c3Error> {
+        match self.driver_step(pc) {
+            Some(step) => step,
+            None => rom::call(self, pc),
+        }
     }
 
     /// What follows an instruction (or several that touched nothing but the core and
@@ -696,6 +720,7 @@ impl Esp32c3 {
     /// their reset state.
     fn hold(&mut self, reset: Reset, name: &str) {
         self.held = Some(reset);
+        self.radio_off();
         self.checked = self.now + 1;
         self.soc.peripherals.events.push((
             self.now,
@@ -895,6 +920,19 @@ impl Mcu for Esp32c3 {
         if self.takes_bytes(port).is_ok() {
             self.soc.peripherals.usb_typed(bytes, at);
         }
+    }
+
+    /// Wi-Fi, if the program has its driver.
+    fn takes_network(&self) -> Result<(), String> {
+        self.has_wifi()
+    }
+
+    fn send_network(&mut self, input: &NetworkInput, at: Ticks) {
+        self.network_input(input.clone(), at);
+    }
+
+    fn take_network(&mut self, out: &mut Vec<(Ticks, NetworkOutput)>) {
+        self.network_output(out);
     }
 
     fn take_changes(&mut self, out: &mut Vec<Change>) {

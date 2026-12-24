@@ -1263,6 +1263,15 @@ never before it, so what was simulated stays as it was:
   keeps them (`Given::Bytes`, beside the levels) to give them again after a later rollback.
   A port that cannot take them refuses with the reason, and nothing changes
   (`Subsystem::takes_bytes` asks without sending).
+- **A network outside the circuit** (Phase 16b, `simf-core/src/network.rs`).
+  `Simulator::send_network(&run, part, input, at)` gives a part with a radio what a
+  network does to it (a device joins or leaves an access point, an Ethernet frame comes)
+  at the run's time or later, and `TransientRun::take_network` what the parts did, each
+  with its time. The engine only carries them. `McuSystem` treats an input as bytes
+  (`Given::Network`), but from the tick after the solver's at the earliest, since what the
+  processor did at the solver's is given already. It gives an output once, when the solver reaches its time: outputs
+  are numbered in the order the processor finds them, apart from the events (`Told`), so
+  that a rollback neither repeats nor loses one.
 
 **Live parameters** build on states. A component file marks a parameter that may
 change during a run with `live = true` (the potentiometer's `position`). It stays an
@@ -1983,7 +1992,9 @@ ATmega328P ([The chip](#the-chip)).
     compared with the memory's bits when it is used, so that a program that writes code
     needs no other care; and the PMP keeps the last two regions it allowed for each
     kind of access, forgotten when an entry changes. It ends at the first access to a
-    peripheral but SYSTIMER's count, which programs that wait read over and over. Load
+    peripheral but SYSTIMER's count, which programs that wait read over and over. The
+    performance counter goes on in it while it counts cycles, as after the bootloader;
+    counting other events without cycles turns the fast path off. Load
     and store triggers are checked as ever (esp-hal guards its stack with one); an
     execute trigger turns the fast path off.
 
@@ -2308,7 +2319,9 @@ EN, the supply and the brown-out detector, and it is placed in netlists (10d2).
   RW, the ROM RX, IRAM RWX, IROM RX, RTC memory RWX and the peripherals RW, nothing
   elsewhere. The rest is as the ROM and ESP-IDF's bootloader leave it: mstatus.MIE set,
   the ROM's print flags `g_usb_print` and `g_uart_print` (`0x3FCD_FFD0`, `0x3FCD_FFD1`)
-  set, the CPU at 80 MHz from the PLL (SYSTEM_SYSCLK_CONF `0x000A_8401`), and
+  set, the performance counter counting cycles and wrapping (the ROM's reset code writes
+  mpcer and mpcmr 1; esp-hal's `Rng` waits by it), its count at 0, since
+  SimF does not run the ROM, the CPU at 80 MHz from the PLL (SYSTEM_SYSCLK_CONF `0x000A_8401`), and
   RTC_CNTL_STORE5, where esp-hal reads the APB clock, `0x4C4B_4C4B`. The watchdogs are
   as ESP-IDF's bootloader code leaves them (`bootloader_config_wdt`,
   `bootloader_super_wdt_auto_feed`): FLASHBOOT_MOD_EN cleared in the RTC watchdog and
@@ -2357,8 +2370,9 @@ EN, the supply and the brown-out detector, and it is placed in netlists (10d2).
 - **The chip's CSRs** (TRM v1.4 §1.4, Registers 1.12–1.17), added through the bus.
   The performance counter: mpcer (0x7E0) selects events, mpcmr (0x7E1) enables it
   (COUNT_EN) and chooses whether it halts or wraps at its maximum (COUNT_SAT), mpccr
-  (0x7E2) is the count; mpcmr resets to 3, the others to 0. It adds at most 1 a cycle,
-  however many of the selected events happen in it: CYCLE (not while waiting in WFI)
+  (0x7E2) is the count; mpcmr resets to 3, the others to 0. User mode reaches the same
+  three at 0x800–0x802, which the TRM does not list; the ROM and esp-hal use them. It
+  adds at most 1 a cycle, however many of the selected events happen in it: CYCLE (not while waiting in WFI)
   and IDLE (only then) count every cycle; INST, LOAD, STORE, JMP_UNCOND, BRANCH,
   BRANCH_TAKEN and INST_COMP count an instruction once; a trap counts only as cycles.
   The hazard events never count: the C3's timing has no hazard penalties. A ROM
@@ -2454,10 +2468,13 @@ EN, the supply and the brown-out detector, and it is placed in netlists (10d2).
     set at or below the count made is not reached until a feed, the prescaler keeps
     its count across stages and feeds; the reset signal's length is not modeled.
   - **eFuse** (ch. 4): the read registers, read only: blank except the MAC (`Options`)
-    and the wafer version, v0.4.
+    and the wafer version, v0.4. They are at `0x6000_8800`, in RTC_CNTL's page, where
+    ESP-IDF's header (`reg_base.h`) and esp-hal have them; the TRM's Table 3.3-3 says
+    `0x6001_A000`, where SimF models nothing.
   - **The interrupt matrix** (ch. 8): each of the 62 sources is routed by its map
     register to one of CPU interrupts 1–31 (0 disconnects it), several sharing one by
-    OR; INTR_STATUS shows the sources' levels. SimF drives RTC_CNTL (27), the timer
+    OR; INTR_STATUS shows the sources' levels. SimF drives the Wi-Fi driver's
+    (0, Phase 16b), RTC_CNTL (27), the timer
     groups (32–35), SYSTIMER (37–39) and SYSTEM's FROM_CPU_INTR0–3 (50–53, held by the
     program). **The CPU's interrupt controller** (§1.5): enable, level or edge (an edge
     latched until CLEAR), priority 1–15 and the threshold; the core takes the
@@ -2468,7 +2485,7 @@ EN, the supply and the brown-out detector, and it is placed in netlists (10d2).
     debugger).
   - **Every other register** is stored and reads back what was written, with one
     warning per register naming its module ("the program read Low-Power Management
-    (RTC_CNTL) at 0x60008858, which SimF does not model (it reads what was last
+    (RTC_CNTL) at 0x60008034, which SimF does not model (it reads what was last
     written, 0 at first)"). esp-hal's `init` leaves about 40 of these (power and clock
     gating, the flash's SPI, cache): they change nothing a program can see in SimF.
 - **Resets** (§6.1, Phase 10c2 Q2): a watchdog's action or the program's software
@@ -2632,6 +2649,41 @@ EN, the supply and the brown-out detector, and it is placed in netlists (10d2).
   losing the cycles in between. The RTC timer is `slow_edges(now)` less the cycles
   at the last chip reset (`RtcCntl::power_up`; `keep_timer` carries it across a system
   reset).
+
+- **Wi-Fi** (Phase 16b). A program that uses Wi-Fi carries Espressif's driver as compiled
+  functions, which drive registers no document describes. SimF answers the driver at its
+  functions instead, as it does the ROM's: its own model of what they do, written from
+  ESP-IDF v5.5.1's Wi-Fi guide and Espressif's header, with none of Espressif's code. No
+  board was used, so this is not evidence of what a board does.
+  - `driver.rs` finds the driver's functions in the ELF by name (`functions`: only if it
+    has `esp_wifi_init_internal` or `btdm_controller_init`; an address that also has a
+    name of the program's own, `__esp_…`, is left alone) and puts `c.ebreak` at each in
+    the program's memory, which ends the fast path there; `Esp32c3::step` looks the
+    address up and runs `answer`. A program without the driver pays one test a step,
+    outside the fast path. A function SimF does not answer stops the run by name
+    (`Esp32c3Error::DriverFunction`), and so does a table of functions of another version
+    (`DriverVersion`).
+  - **Calls into the program** (`leave`, `go_on`): the driver reports through functions
+    the program gave it (`_event_post`, `_malloc`, the receive callbacks). SimF sets the
+    arguments and the return address to an address of its own in the ROM's region, keeps
+    128 bytes of the stack, and goes on when the core arrives there. Calls under way are
+    told apart by the stack pointer, since a task may be switched inside one.
+  - **The interrupt** is source 0 (WIFI_MAC), high while the driver has something to hand
+    over. Events and received frames are handed over there; those of starting and
+    stopping an interface, inside the call, which esp-radio relies on.
+  - `radio.rs` is the state: the interfaces, the station's network
+    (`Esp32c3::set_wifi_network`; by default one of any name that takes any password), the
+    devices on the access point, the frames. It depends only on the calls and the inputs
+    up to a time, whenever it is brought up to date (`settle`), so that a run in other
+    pieces gives the same. Assumed: 200 cycles a call, 200 µs a frame, 50 ms to join,
+    100 ms a scan, 32 buffers each way (the header's default). A reset turns it off; a
+    frame that has not left by then is lost.
+  - **Tests**: `tests/wifi.rs` calls the functions one by one (return values, events and
+    reasons against the guide and the header); `driver.rs`'s own compare the structures
+    and numbers it uses with `tests/wifi_layouts.txt`, printed by the firmware program
+    `layouts` from Espressif's header; `simf-netlist`'s `tests/esp32c3_wifi.rs` runs real esp-radio
+    programs (ARP by RFC 826, UDP by RFC 768), and in a circuit with and without running
+    ahead.
 
 ### The ESP32-C3 in a netlist
 

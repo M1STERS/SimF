@@ -54,7 +54,7 @@ reads SPICE netlists from the command line.
   files.
 - **ESP32-C3**: a RISC-V core that boots esp-hal programs built from a Cargo project, with GPIO,
   UARTs, USB Serial/JTAG, LED PWM, RMT, ADC, I2C, SPI, DMA, timers, watchdogs and light sleep. Wi-Fi
-  and Bluetooth are not simulated yet.
+  programs run, but nothing outside can reach the chip yet. Bluetooth is not simulated.
 - A **Serial monitor** for every chip, and pin levels taken from the datasheets.
 
 ### Write the program next to the circuit

@@ -237,7 +237,17 @@ fn a_call_to_a_rom_function_simf_lacks_stops_naming_it() {
 
 #[test]
 fn a_jump_into_the_rom_where_no_function_is_named_stops_too() {
-    let (mut chip, _) = calling(0x4003_0000, &[], Boot::Bare);
+    // (The program has symbols, one of another address: `wifi.rs` has one with none.)
+    let mut code = li(5, 0x4003_0000).to_vec();
+    code.push(jalr(1, 5, 0));
+    let text = words(&code);
+    let elf = elf(
+        CODE,
+        vec![segment(CODE, text.clone(), text.len() as u32, 5)],
+        vec![rom_symbol("ets_printf", 0x4000_0028)],
+    );
+    let mut chip = Esp32c3::new(&Firmware::from_elf(&elf).unwrap(), Boot::Bare).unwrap();
+    retire(&mut chip, 3);
     assert_eq!(
         chip.step().unwrap_err(),
         Esp32c3Error::RomFunction {

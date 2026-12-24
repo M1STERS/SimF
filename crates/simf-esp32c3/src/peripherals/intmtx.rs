@@ -43,15 +43,22 @@ const DATE_VALUE: u32 = 0x0200_7210;
 /// The controller's fixed latency, in CPU cycles (§1.5.3.1).
 pub(crate) const LATENCY_CYCLES: Ticks = 4;
 
-/// The sources SimF drives: the pads (16), SPI2 (19), UART0 and UART1 (21, 22), the LEDC
+/// The sources SimF drives: the Wi-Fi driver's (0, WIFI_MAC), the pads (16), SPI2 (19), UART0 and UART1 (21, 22), the LEDC
 /// (23), the USB-Serial-JTAG (26), RTC_CNTL (27), the RMT (28), I2C (29), the timer groups'
 /// timers and watchdogs (32–35), SYSTIMER's three alarms (37–39), the ADCs (43), the GDMA's
 /// channels (44–46) and SYSTEM's FROM_CPU_INTR0–3 (50–53).
-pub(crate) const DRIVEN: u64 =
-    1 << 16 | 1 << 19 | 7 << 21 | 7 << 26 | 1 << 29 | 0xF << 32 | 0x7 << 37 | 0xF << 43 | 0xF << 50;
+pub(crate) const DRIVEN: u64 = 1
+    | 1 << 16
+    | 1 << 19
+    | 7 << 21
+    | 7 << 26
+    | 1 << 29
+    | 0xF << 32
+    | 0x7 << 37
+    | 0xF << 43
+    | 0xF << 50;
 
-/// Table 8.3-1's names of the sources SimF's warnings name; the others (WiFi and
-/// Bluetooth, GPIO_NMI, SPI1, the cache's) are warned of by number only.
+/// Table 8.3-1's names of the sources SimF's warnings name; the others (Bluetooth, GPIO_NMI, SPI1, the cache's) are warned of by number only.
 fn source_name(s: usize) -> Option<&'static str> {
     Some(match s {
         15 => "UHCI0_INTR",
@@ -87,6 +94,7 @@ fn source_name(s: usize) -> Option<&'static str> {
 /// what drives a source SimF drives.
 pub(crate) fn describe_source(s: u32) -> String {
     let driven = match s {
+        0 => Some("the Wi-Fi driver's".to_string()),
         27 => Some("RTC_CNTL".to_string()),
         32 | 34 => Some(format!("TIMG{}'s timer T0", (s - 32) / 2)),
         33 | 35 => Some(format!("TIMG{}'s watchdog", (s - 33) / 2)),

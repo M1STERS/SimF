@@ -53,7 +53,7 @@
 #
 # Not modeled yet: the ADCs' scanning modes and filters, the SPI slave mode and SPI's
 # dual/quad modes, DMA for the ADC, I2S and the accelerators, the UARTs' flow
-# control, IrDA, RS485 and glitch filter, Wi-Fi and Bluetooth LE, deep sleep, the flash's traffic on
+# control, IrDA, RS485 and glitch filter, Bluetooth LE, deep sleep, the flash's traffic on
 # GPIO12–17 (a program that takes one of those pins is warned of), and the crystal: the
 # clocks are ideal. A register not modeled keeps what the program writes, warned of
 # once.

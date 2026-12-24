@@ -9,8 +9,8 @@ use common::{Bench, Load, Op, PINS, Toy, VCC, add_toy, add_toy_sampling, bench, 
 use simf_core::elements::VoltageSource;
 use simf_core::waveform::{PiecewiseLinear, Pulse, Sine, SourceValue, Waveform};
 use simf_core::{
-    AcScale, AcSweep, Circuit, Dataset, DcSweep, NodeId, Settling, SimError, Simulator, Subsystem,
-    Transient,
+    AcScale, AcSweep, Circuit, Dataset, DcSweep, NetworkInput, NetworkOutput, NodeId, Settling,
+    SimError, Simulator, Subsystem, Transient,
 };
 use simf_mcu::{
     Activity, Change, Delay, Domain, Drive, Electrical, ElectricalAt, Input, McuSystem, Probe,
@@ -2236,4 +2236,165 @@ fn a_port_the_processor_lacks_refuses_the_bytes() {
     assert_eq!(why, "it has no modem");
     let a = snapshot_of(&system.activity());
     assert_eq!(a.rollbacks_to_base, 0, "refused, it does not go back");
+}
+
+// --- The network outside ---
+
+fn join() -> NetworkInput {
+    NetworkInput::Join {
+        mac: [2, 0, 0, 0, 0, 1],
+        password: None,
+    }
+}
+
+fn leave() -> NetworkInput {
+    NetworkInput::Leave {
+        mac: [2, 0, 0, 0, 0, 1],
+    }
+}
+
+fn network_of(system: &mut McuSystem<Toy>) -> Vec<(f64, NetworkOutput)> {
+    let mut out = Vec::new();
+    system.take_network(&mut out);
+    out
+}
+
+fn connected(at: u64) -> (f64, NetworkOutput) {
+    let name = "toy".into();
+    (at as f64 * TICK, NetworkOutput::Connected { name })
+}
+
+#[test]
+fn what_the_network_does_sends_the_processor_back_and_is_given_again() {
+    // As `a_rollback_gives_the_snapshot_the_bytes_sent_since`, by the network: high at 31,
+    // then, run ahead again, low at 35.
+    for speculation in [Speculation::Off, Speculation::default_for(2)] {
+        let mut system = by_hand(speculation);
+        step_to(&mut system, 2);
+        system.look_ahead(40.0 * TICK).unwrap();
+        system.advance(30.0 * TICK).unwrap();
+        system.send_network(join(), 30.5 * TICK).unwrap();
+        step_to(&mut system, 34);
+        system.look_ahead(60.0 * TICK).unwrap();
+        system.send_network(leave(), 34.5 * TICK).unwrap();
+        step_to(&mut system, 60);
+        let a = snapshot_of(&system.activity());
+        let ahead = usize::from(speculation != Speculation::Off);
+        assert_eq!(a.rollbacks_to_base + a.rollbacks_to_snapshot, 2 * ahead);
+        assert_eq!((a.late_inputs, a.late_changes), (0, 0));
+        assert_eq!(
+            a.changes,
+            [
+                change(2, 0, Drive::Low),
+                change(34, 0, Drive::High),
+                change(38, 0, Drive::Low)
+            ],
+            "{speculation:?}"
+        );
+    }
+}
+
+#[test]
+fn what_it_does_on_the_network_is_given_once_when_the_solver_reaches_it() {
+    // It says at tick 40 what input 0 reads: low as foreseen, high once the network has
+    // moved it at 31. An event at 42 is told apart from it: each has its own count.
+    let program = vec![
+        Op::Wait(20),
+        Op::Say { input: 0 },
+        Op::Report { input: 0, back: 0 },
+        Op::Wait(1),
+        Op::Goto(3),
+    ];
+    for speculation in [Speculation::default_for(2), Speculation::Off] {
+        let mut system = running_by_hand(program.clone(), speculation);
+        system.look_ahead(60.0 * TICK).unwrap();
+        system.advance(30.0 * TICK).unwrap();
+        assert_eq!(network_of(&mut system), [], "{speculation:?}");
+        system.send_network(join(), 30.5 * TICK).unwrap();
+        step_to(&mut system, 41);
+        assert_eq!(network_of(&mut system), [connected(40)], "{speculation:?}");
+        // Back to before it was found: what was given is not given again.
+        system.look_ahead(60.0 * TICK).unwrap();
+        system.send_network(leave(), 45.5 * TICK).unwrap();
+        step_to(&mut system, 60);
+        assert_eq!(network_of(&mut system), [], "{speculation:?}");
+        assert_eq!(
+            events_of(&mut system),
+            [read_event(42, "high")],
+            "{speculation:?}"
+        );
+    }
+}
+
+#[test]
+fn events_and_the_network_keep_their_own_counts_over_a_rollback() {
+    // One of a kind at tick 8, given; none of the other. A snapshot after it, and back to
+    // it by an input at 31: the one at 40 is a second, neither lost nor given twice.
+    let say = Op::Say { input: 0 };
+    let report = Op::Report { input: 0, back: 0 };
+    let ahead = Speculation::Ahead {
+        snapshot: 4,
+        horizon: 1000,
+    };
+    for speculation in [ahead, Speculation::Off] {
+        for (op, network, events) in [
+            (say, vec![(8, false), (40, true)], vec![]),
+            (report, vec![], vec![(8, false), (40, true)]),
+        ] {
+            let program = vec![Op::Wait(4), op, Op::Wait(15), op, Op::Wait(1), Op::Goto(4)];
+            let mut system = running_by_hand(program, speculation);
+            step_to(&mut system, 20);
+            system.look_ahead(60.0 * TICK).unwrap();
+            system.send_network(join(), 30.5 * TICK).unwrap();
+            step_to(&mut system, 60);
+            let a = snapshot_of(&system.activity());
+            let back = a.rollbacks_to_base + a.rollbacks_to_snapshot;
+            assert_eq!(back, usize::from(speculation == ahead), "{op:?}");
+            let said: Vec<_> = network
+                .into_iter()
+                .map(|(at, high)| match high {
+                    true => connected(at),
+                    false => (at as f64 * TICK, NetworkOutput::Disconnected),
+                })
+                .collect();
+            assert_eq!(network_of(&mut system), said, "{speculation:?}");
+            let read: Vec<_> = events
+                .into_iter()
+                .map(|(at, high)| read_event(at, if high { "high" } else { "low" }))
+                .collect();
+            assert_eq!(events_of(&mut system), read, "{speculation:?}");
+        }
+    }
+}
+
+#[test]
+fn what_the_network_does_at_the_solvers_tick_comes_after_what_was_given_there() {
+    // The processor said something at tick 40, given. A frame at that very tick would come
+    // before it, had the processor known: it is given it from the next, and the answer
+    // comes after, once.
+    let program = vec![Op::Wait(20), Op::Say { input: 0 }, Op::Wait(1), Op::Goto(2)];
+    let side = simf_core::Side::Station;
+    let bytes = vec![7];
+    let frame = NetworkInput::Frame {
+        side,
+        bytes: bytes.clone(),
+    };
+    for speculation in [Speculation::default_for(2), Speculation::Off] {
+        let mut system = running_by_hand(program.clone(), speculation);
+        step_to(&mut system, 20);
+        system.look_ahead(60.0 * TICK).unwrap();
+        system.advance(40.0 * TICK).unwrap();
+        let said = (40.0 * TICK, NetworkOutput::Disconnected);
+        assert_eq!(network_of(&mut system), [said], "{speculation:?}");
+        system.send_network(frame.clone(), 40.0 * TICK).unwrap();
+        step_to(&mut system, 60);
+        let answers = network_of(&mut system);
+        let [(at, answer)] = &answers[..] else {
+            panic!("{speculation:?}: {answers:?}");
+        };
+        let bytes = bytes.clone();
+        assert_eq!(*answer, NetworkOutput::Frame { side, bytes });
+        assert_eq!(*at, 41.0 * TICK, "{speculation:?}");
+        assert_eq!(snapshot_of(&system.activity()).late_inputs, 0);
+    }
 }

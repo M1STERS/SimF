@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 
 use simf_core::elements::{Capacitor, Resistor, VoltageSource};
 use simf_core::waveform::SourceValue;
-use simf_core::{Circuit, NodeId, Simulator};
+use simf_core::{Circuit, NetworkInput, NetworkOutput, NodeId, Simulator};
 use simf_mcu::{
     Activity, Change, Domain, Drive, Electrical, Input, Mcu, McuSystem, Speculation, Ticks, Wiring,
 };
@@ -40,6 +40,9 @@ pub enum Op {
     /// ticks before the operation's start, as a peripheral brought up to date late
     /// dates what it did; one cycle.
     Report { input: usize, back: Ticks },
+    /// Tells the network [`NetworkOutput::Connected`] if input `input` reads `high`, else
+    /// [`NetworkOutput::Disconnected`], dated at the operation's start; one cycle.
+    Say { input: usize },
     /// Starts a conversion of analog input `analog`: its voltage is sampled `hold` cycles
     /// after the operation's start (before it, when negative, so that the sample's instant
     /// is learned after it); one cycle.
@@ -84,6 +87,10 @@ pub struct Toy {
     warnings: Vec<(Ticks, String)>,
     /// Its events not taken yet.
     events: Vec<(Ticks, String)>,
+    /// What it told the network, not taken yet.
+    network: Vec<(Ticks, NetworkOutput)>,
+    /// The frames it was sent and has not reached, in time order.
+    frames: Vec<(Ticks, NetworkOutput)>,
     /// The conversion under way: the analog input, and the tick of its sample.
     conversion: Option<(usize, Ticks)>,
     /// The voltages given for the conversion's sample.
@@ -110,6 +117,8 @@ impl Toy {
             warned: 0,
             warnings: Vec::new(),
             events: Vec::new(),
+            network: Vec::new(),
+            frames: Vec::new(),
             conversion: None,
             sampled: None,
         }
@@ -233,6 +242,8 @@ impl Mcu for Toy {
             }
             let start = self.now;
             self.unread = start;
+            let reached = self.frames.partition_point(|&(at, _)| at <= start);
+            self.network.extend(self.frames.drain(..reached));
             let before = self.changes.len();
             match op {
                 Op::Set(pin, drive) => {
@@ -286,6 +297,16 @@ impl Mcu for Toy {
                     };
                     self.events
                         .push((start - back, format!("the toy read {level}")));
+                    self.now += 2;
+                    self.pc += 1;
+                }
+                Op::Say { input } => {
+                    let what = if self.read_at(input, start) {
+                        NetworkOutput::Connected { name: "toy".into() }
+                    } else {
+                        NetworkOutput::Disconnected
+                    };
+                    self.network.push((start, what));
                     self.now += 2;
                     self.pc += 1;
                 }
@@ -350,6 +371,27 @@ impl Mcu for Toy {
         for &b in bytes {
             self.set_input(0, b != 0, at);
         }
+    }
+
+    /// The network moves input 0: high when a device joins, low when it leaves. A frame is
+    /// sent back at its tick, before what the operation there does.
+    fn takes_network(&self) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn send_network(&mut self, input: &NetworkInput, at: Ticks) {
+        match input {
+            NetworkInput::Join { .. } => self.set_input(0, true, at),
+            NetworkInput::Leave { .. } => self.set_input(0, false, at),
+            NetworkInput::Frame { side, bytes } => {
+                let (side, bytes) = (*side, bytes.clone());
+                self.frames.push((at, NetworkOutput::Frame { side, bytes }));
+            }
+        }
+    }
+
+    fn take_network(&mut self, out: &mut Vec<(Ticks, NetworkOutput)>) {
+        out.append(&mut self.network);
     }
 
     fn take_changes(&mut self, out: &mut Vec<Change>) {

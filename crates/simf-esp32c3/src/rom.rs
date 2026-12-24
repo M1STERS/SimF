@@ -159,6 +159,9 @@ fn words(n: u32) -> u64 {
 /// (a long `ets_delay_us` may exceed what a step's `u32` holds).
 pub(crate) fn call(chip: &mut Esp32c3, pc: u32) -> Result<(Step, u64), Esp32c3Error> {
     let Some(&(function, _)) = FUNCTIONS.iter().find(|(_, a)| *a == pc) else {
+        if !chip.firmware().has_symbols() {
+            return Err(Esp32c3Error::NoSymbols { pc });
+        }
         return Err(Esp32c3Error::RomFunction {
             pc,
             name: chip.firmware().rom_name(pc).map(str::to_string),

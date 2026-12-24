@@ -5,13 +5,18 @@ mod common;
 
 use common::asm::*;
 use common::*;
-use simf_esp32c3::Boot;
+use simf_esp32c3::{Boot, Esp32c3};
 use simf_mcu::Mcu;
 use simf_riscv::{Exception, StepKind};
 
 const MPCER: u32 = 0x7E0;
 const MPCMR: u32 = 0x7E1;
 const MPCCR: u32 = 0x7E2;
+/// Where the same three answer in user mode too: the TRM does not list them; the ROM and
+/// esp-hal 1.2.3 (`src/rng/ll.rs`) read the count at 0x802.
+const USER_MPCER: u32 = 0x800;
+const USER_MPCMR: u32 = 0x801;
+const USER_MPCCR: u32 = 0x802;
 const GPIO_OEN: u32 = 0x803;
 const GPIO_IN: u32 = 0x804;
 const GPIO_OUT: u32 = 0x805;
@@ -237,24 +242,100 @@ fn the_counter_halts_or_wraps_at_its_maximum() {
     }
 }
 
-#[test]
-fn the_counter_is_machine_mode_only() {
-    // 0x7E0–0x7E2 are machine-level CSRs (bits 9:8 = 11): user mode cannot reach them.
-    // The program drops to user mode with mret (MPP = 0) and reads mpccr.
+/// A chip whose program drops to user mode, with everything allowed there, and reads
+/// `csr` into x6: four instructions, then the read.
+fn reads_in_user_mode(csr: u32) -> Esp32c3 {
     let mut code = li(5, CODE + 4 * 5).to_vec();
     code.push(csrrw(0, simf_riscv::csr::MEPC as u32, 5));
-    code.push(MRET);
+    code.push(MRET); // MPP = 0
     code.push(0); // skipped: mepc points past it
-    code.push(read(6, MPCCR));
+    code.push(read(6, csr));
     let mut chip = chip(&code, Boot::Bare);
     // One PMP entry over everything, so that user mode may run code.
     chip.hart_mut().set_csr(simf_riscv::csr::PMPADDR0, u32::MAX);
     chip.hart_mut().set_csr(simf_riscv::csr::PMPCFG0, 0x1f);
     retire(&mut chip, 4);
+    chip
+}
+
+#[test]
+fn user_mode_reads_the_count_at_its_own_address_only() {
+    // 0x7E0–0x7E2 are machine-level CSRs (bits 9:8 = 11), 0x800–0x802 user-level ones.
     assert_eq!(
-        step(&mut chip).kind,
+        step(&mut reads_in_user_mode(MPCCR)).kind,
         StepKind::Exception(Exception::Illegal {
             bits: read(6, MPCCR)
         })
     );
+    let mut chip = reads_in_user_mode(USER_MPCCR);
+    assert_eq!(step(&mut chip).kind, StepKind::Retired);
+}
+
+#[test]
+fn after_the_bootloader_the_counter_counts_cycles_and_wraps() {
+    // The ROM's reset code writes 1 (CYCLE) to 0x800 and 1 (COUNT_EN without COUNT_SAT)
+    // to 0x801 before any program (Espressif's ROM ELF for the chip's revision 3, the
+    // instructions after its reset vector).
+    let code = [
+        read(10, MPCER),
+        read(11, MPCMR),
+        read(12, MPCCR),
+        NOP,
+        NOP,
+        read(13, MPCCR),
+    ];
+    let mut chip = chip(&code, Boot::Bootloader);
+    retire(&mut chip, code.len());
+    let x = |r| chip.hart().x(r);
+    assert_eq!([x(10), x(11)], [1, 1]);
+    // From one read to the next: three instructions of one cycle.
+    assert_eq!(x(13) - x(12), 3);
+}
+
+#[test]
+fn a_reset_starts_the_counter_again_as_the_boot_does() {
+    // RTC_CNTL_OPTIONS0 (Register 9.1), its reset value with SW_PROCPU_RST, bit 5.
+    let mut code = vec![
+        read(10, MPCER),
+        read(11, MPCMR),
+        csrrwi(0, MPCER, 2),
+        csrrwi(0, MPCMR, 2),
+    ];
+    code.extend(li(5, 0x6000_8000));
+    code.extend(li(6, 0x1C00_A020));
+    code.push(sw(6, 5, 0));
+    for (boot, start) in [(Boot::Bootloader, [1, 1]), (Boot::Bare, [0, 3])] {
+        let mut chip = chip(&code, boot);
+        retire(&mut chip, code.len());
+        chip.hart_mut().set_x(10, 99);
+        chip.hart_mut().set_x(11, 99);
+        // From the entry again, over the two reads.
+        let again = (0..10).any(|_| {
+            step(&mut chip);
+            chip.hart().pc() == CODE + 8
+        });
+        assert!(again, "{boot:?}: no reset");
+        assert_eq!([chip.hart().x(10), chip.hart().x(11)], start, "{boot:?}");
+    }
+}
+
+#[test]
+fn the_user_copies_are_the_same_three_registers() {
+    let code = [
+        csrrwi(0, USER_MPCER, 2),
+        csrrwi(0, USER_MPCMR, 1),
+        csrrwi(0, USER_MPCCR, 20),
+        read(10, MPCER),
+        read(11, MPCMR),
+        read(12, MPCCR),
+        read(13, USER_MPCER),
+        read(14, USER_MPCMR),
+        read(15, USER_MPCCR),
+    ];
+    let mut chip = chip(&code, Boot::Bare);
+    retire(&mut chip, code.len());
+    let x = |r| chip.hart().x(r);
+    assert_eq!([x(10), x(11), x(13), x(14)], [2, 1, 2, 1]);
+    // INST: the write does not count, each instruction after it does.
+    assert_eq!([x(12), x(15)], [22, 25]);
 }

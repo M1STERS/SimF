@@ -412,6 +412,7 @@ fn simfs_esp32c3_firmware_builds() {
             "boot_state",
             "busy",
             "button",
+            "chip_facts",
             "delay",
             "echo",
             "echo0",

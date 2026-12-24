@@ -173,6 +173,29 @@ fn boot_state_reads_every_register_and_the_slow_clocks_period() {
 }
 
 #[test]
+fn esp_hal_reads_the_chips_mac_and_revision_and_draws_random_numbers() {
+    let Some(elf) = elf("chip_facts") else { return };
+    let options = Options {
+        usb: false,
+        mac: [0x02, 0x11, 0x22, 0x33, 0x44, 0x55],
+        ..Options::default()
+    };
+    let firmware = Firmware::read(&elf).unwrap();
+    let mut chip = Esp32c3::with_options(&firmware, Boot::Bootloader, options).unwrap();
+    run_to(&mut chip, 40 * TICK_HZ / 1000);
+    let mut bytes = Vec::new();
+    chip.take_serial(Serial::Uart0, &mut bytes);
+    let text = String::from_utf8_lossy(&bytes).replace('\r', "");
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 7, "{text}");
+    assert_eq!(lines[0], "mac 02:11:22:33:44:55");
+    assert_eq!(lines[1], "revision v0.4");
+    let numbers: std::collections::BTreeSet<&str> = lines[2..6].iter().copied().collect();
+    assert_eq!(numbers.len(), 4, "{text}");
+    assert_eq!(lines[6], "done");
+}
+
+#[test]
 fn a_rom_function_simf_does_not_have_is_named() {
     let Some(elf) = elf("rom_missing") else {
         return;

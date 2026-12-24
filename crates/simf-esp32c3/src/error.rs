@@ -60,6 +60,28 @@ pub enum Esp32c3Error {
         /// whose source fell), all the sources routed to it.
         sources: Vec<u32>,
     },
+    /// A call to a function of Espressif's radio libraries that SimF does not answer: it
+    /// models the Wi-Fi driver at its functions, and has only those programs commonly
+    /// call.
+    DriverFunction {
+        /// The function's address.
+        pc: u32,
+        /// Its name.
+        name: String,
+    },
+    /// The program's Wi-Fi driver is of a version SimF does not know: `found` is the
+    /// version of the table of functions it was given, if it could be read; the version
+    /// SimF knows, if the table is not laid out as that one's is.
+    DriverVersion {
+        /// The version.
+        found: Option<u32>,
+    },
+    /// A jump into the ROM by a program whose ELF has no symbols: SimF finds the ROM's
+    /// functions by address, but the radio's driver by name.
+    NoSymbols {
+        /// Where it jumped to.
+        pc: u32,
+    },
 }
 
 impl fmt::Display for Esp32c3Error {
@@ -101,6 +123,39 @@ impl fmt::Display for Esp32c3Error {
                 f,
                 "the instruction at 0x{pc:08x} read the ROM at 0x{address:08x}, whose contents \
                  SimF does not have"
+            ),
+            Esp32c3Error::DriverFunction { pc, name }
+                if name.starts_with("btdm_") || name.starts_with("API_vhci") =>
+            {
+                write!(
+                    f,
+                    "the program called `{name}` (0x{pc:08x}) of the Bluetooth controller, \
+                     which SimF does not model: only Wi-Fi"
+                )
+            }
+            Esp32c3Error::DriverFunction { pc, name } => write!(
+                f,
+                "the program called `{name}` (0x{pc:08x}) of the Wi-Fi driver, which SimF \
+                 does not answer: it models access points and stations, not every function"
+            ),
+            Esp32c3Error::DriverVersion { found } => {
+                f.write_str("SimF does not know the program's version of the Wi-Fi driver")?;
+                match found {
+                    Some(9) => {
+                        f.write_str(" (its table of functions does not end as version 9's)")?;
+                    }
+                    Some(version) => {
+                        write!(f, " (its table of functions is version {version})")?;
+                    }
+                    None => {}
+                }
+                f.write_str(": it knows version 9, that of esp-radio 1.0.0-beta.1")
+            }
+            Esp32c3Error::NoSymbols { pc } => write!(
+                f,
+                "the program jumped into the ROM at 0x{pc:08x}, where SimF has no function. \
+                 Its ELF has no symbols, by which SimF names functions and finds the Wi-Fi \
+                 driver: build it without `strip`"
             ),
             Esp32c3Error::InterruptWithoutVector {
                 pc,

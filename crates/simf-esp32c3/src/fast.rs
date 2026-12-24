@@ -2,8 +2,8 @@
 //! does around each, while nothing but the CPU can act.
 //!
 //! It starts only when no interrupt is deliverable, the performance counter counts
-//! nothing and the chip runs its program awake; it starts no instruction from the first
-//! instant something else may happen on: a peripheral's event, EN's or VDD's reset, the ADC's
+//! cycles or nothing and the chip runs its program awake; it starts no instruction from
+//! the first instant something else may happen on: a peripheral's event, EN's or VDD's reset, the ADC's
 //! sample, the end asked for. Inside it nothing outside the core and memory can change,
 //! but by the program's own accesses to a peripheral: the first one ends it, with the
 //! same work as after a step, except those that only read the time (SYSTIMER's
@@ -62,7 +62,7 @@ impl Esp32c3 {
             || p.pins_dirty
             || p.asleep()
             || p.interrupting()
-            || self.soc.csrs.counting()
+            || self.soc.csrs.needs_each_step()
             || !self.hart.runs_plain()
         {
             return Ok(false);
@@ -102,6 +102,7 @@ impl Esp32c3 {
         let Some(last) = last else {
             return Ok(false);
         };
+        self.soc.csrs.count_cycles((now - self.now) / cycle);
         self.now = now;
         self.fast_instructions += count;
         self.checked = last + 1;

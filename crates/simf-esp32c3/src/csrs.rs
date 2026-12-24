@@ -12,6 +12,13 @@
 //! counts as one instruction with its cycles. The instruction that writes one of the
 //! counter's CSRs does not count (the next instruction sees what it wrote).
 //!
+//! The same three registers also answer at 0x800–0x802, where user mode reaches them. The
+//! TRM does not list these; the ROM writes and reads them there (Espressif's ROM ELF for
+//! the chip's revision 3), and esp-hal 1.2.3 reads the count there in user mode
+//! (`src/rng/ll.rs`). The TRM resets the counter to counting nothing; the ROM's reset
+//! code then writes 1 to 0x800 and 1 to 0x801, so every program a board starts finds it
+//! counting cycles and wrapping. esp-hal's `Rng` waits by it.
+//!
 //! **The CPU GPIO registers** keep their 8 bits: the GPIO matrix's signals 28–35
 //! (`cpu_gpio_out0–7` with their enables `cpu_gpio_oen0–7`, and `cpu_gpio_in0–7`, which
 //! the chip reads from the matrix: see [`Soc`](crate::soc::Soc)'s CSR reads).
@@ -24,6 +31,9 @@ pub(crate) const MPCER: u16 = 0x7E0;
 pub(crate) const MPCMR: u16 = 0x7E1;
 /// `mpccr`: the count.
 pub(crate) const MPCCR: u16 = 0x7E2;
+/// The user-mode copies of the three, in the same order.
+const USER_MPCER: u16 = 0x800;
+const USER_MPCCR: u16 = 0x802;
 /// `cpu_gpio_oen`: the CPU GPIO outputs' enables.
 pub(crate) const CPU_GPIO_OEN: u16 = 0x803;
 /// `cpu_gpio_in`: the CPU GPIO inputs (read-only).
@@ -70,16 +80,34 @@ impl Default for Csrs {
     }
 }
 
+/// The machine-mode address of a counter's register given by its user-mode one; any other
+/// as it is.
+fn machine(csr: u16) -> u16 {
+    match csr {
+        USER_MPCER..=USER_MPCCR => csr - USER_MPCER + MPCER,
+        _ => csr,
+    }
+}
+
 impl Csrs {
+    /// As the ROM's reset code leaves them.
+    pub(crate) fn after_rom() -> Self {
+        Csrs {
+            mpcer: CYCLE,
+            mpcmr: COUNT_EN,
+            ..Csrs::default()
+        }
+    }
+
     pub(crate) fn has(csr: u16) -> bool {
         matches!(
             csr,
-            MPCER..=MPCCR | CPU_GPIO_OEN | CPU_GPIO_IN | CPU_GPIO_OUT
+            MPCER..=MPCCR | USER_MPCER..=USER_MPCCR | CPU_GPIO_OEN | CPU_GPIO_IN | CPU_GPIO_OUT
         )
     }
 
     pub(crate) fn read(&self, csr: u16) -> u32 {
-        match csr {
+        match machine(csr) {
             MPCER => self.mpcer,
             MPCMR => self.mpcmr,
             MPCCR => self.mpccr,
@@ -89,9 +117,10 @@ impl Csrs {
         }
     }
 
-    /// Whether the performance counter counts some event.
-    pub(crate) fn counting(&self) -> bool {
-        self.mpcer != 0
+    /// Whether what the counter counts depends on each instruction: it counts some event
+    /// and not every cycle.
+    pub(crate) fn needs_each_step(&self) -> bool {
+        self.mpcer != 0 && self.mpcer & CYCLE == 0
     }
 
     /// `cpu_gpio_out` and `cpu_gpio_oen`.
@@ -102,6 +131,7 @@ impl Csrs {
     /// Writes a CSR; `false` for the read-only input register, which the core turns into
     /// an illegal instruction (TRM v1.4 §1.4).
     pub(crate) fn write(&mut self, csr: u16, v: u32) -> bool {
+        let csr = machine(csr);
         match csr {
             MPCER => self.mpcer = v & EVENTS,
             MPCMR => self.mpcmr = v & (COUNT_EN | COUNT_SAT),
@@ -139,6 +169,14 @@ impl Csrs {
             StepKind::Exception(_) | StepKind::Interrupt(_) => 0,
         };
         self.add(n);
+    }
+
+    /// Counts `cycles` cycles of instructions of which none wrote the counter's CSRs,
+    /// while [`needs_each_step`](Self::needs_each_step) is false.
+    pub(crate) fn count_cycles(&mut self, cycles: u64) {
+        if self.mpcer & CYCLE != 0 {
+            self.add(cycles);
+        }
     }
 
     /// Counts `cycles` cycles spent waiting in WFI.

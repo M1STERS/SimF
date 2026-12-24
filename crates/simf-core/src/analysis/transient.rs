@@ -9,8 +9,8 @@
 use super::{Driven, MAX_SETTLING_ROUNDS, Point, Simulator, WatchCrossing, load_context, sample};
 use crate::waveform::FunctionSettings;
 use crate::{
-    AnalysisKind, Dataset, Event, Integration, IntegrationMethod, Iteration, Mode, Signal,
-    SignalKind, SimError, Solution,
+    AnalysisKind, Dataset, Event, Integration, IntegrationMethod, Iteration, Mode, NetworkInput,
+    NetworkOutput, Signal, SignalKind, SimError, Solution,
 };
 
 /// A step whose truncation error asks for less than this fraction of it is rejected
@@ -221,7 +221,20 @@ pub struct TransientRun {
     points: Dataset,
     /// The events logged and not yet taken.
     events: Vec<Event>,
+    /// What the parts did on their networks, not yet taken.
+    network: Vec<NetworkEvent>,
     finished: bool,
+}
+
+/// What a part of the circuit did on the network outside it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NetworkEvent {
+    /// When, in seconds.
+    pub time: f64,
+    /// The part, named as the circuit names it.
+    pub part: String,
+    /// What.
+    pub what: NetworkOutput,
 }
 
 /// Finds the trapezoidal rule's ringing. The rule keeps the size of an error in a part of
@@ -324,6 +337,13 @@ impl TransientRun {
     pub fn take_events(&mut self) -> Vec<Event> {
         std::mem::take(&mut self.events)
     }
+
+    /// What the parts did on the networks outside the circuit since the last call: each
+    /// part's in time order. A run made in one call ([`Simulator::transient`]) has no
+    /// network, and keeps none of it.
+    pub fn take_network(&mut self) -> Vec<NetworkEvent> {
+        std::mem::take(&mut self.network)
+    }
 }
 
 impl Simulator {
@@ -384,6 +404,7 @@ impl Simulator {
         if let Some(fresh) = self.fresh_events.as_mut() {
             run.events.append(fresh);
         }
+        run.network.append(&mut self.fresh_network);
         match result {
             Ok(()) if run.finished => Ok(Progress::Finished),
             Ok(()) => Ok(Progress::Running { time: run.t }),
@@ -519,6 +540,37 @@ impl Simulator {
             .find(|s| s.name().eq_ignore_ascii_case(part))
             .ok_or_else(|| fail("there is no part of that name that runs a program".into()))?
             .send_bytes(port, bytes, run.t)
+            .map_err(fail)
+    }
+
+    /// Does `input` from the network outside to the subsystem named `part` (in any case),
+    /// at `at`: the run's time, or later (see
+    /// [`Subsystem::send_network`](crate::Subsystem::send_network)). What is already
+    /// simulated does not change: at the run's time, the part takes it from its next tick.
+    pub fn send_network(
+        &mut self,
+        run: &TransientRun,
+        part: &str,
+        input: NetworkInput,
+        at: f64,
+    ) -> Result<(), SimError> {
+        let fail = |reason: String| SimError::LiveInput {
+            what: part.to_string(),
+            reason,
+        };
+        self.check_live(run).map_err(fail)?;
+        if !(at.is_finite() && at >= run.t) {
+            return Err(fail(format!(
+                "the run is at {} s, and what the network does at {at} s would be in its past",
+                run.t
+            )));
+        }
+        self.circuit
+            .subsystems_mut()
+            .iter_mut()
+            .find(|s| s.name().eq_ignore_ascii_case(part))
+            .ok_or_else(|| fail("there is no part of that name that runs a program".into()))?
+            .send_network(input, at)
             .map_err(fail)
     }
 
@@ -752,6 +804,7 @@ impl Simulator {
             jumped: true,
             points,
             events,
+            network: Vec::new(),
             finished: false,
         })
     }
@@ -1186,11 +1239,23 @@ impl Simulator {
         let mut driven = Driven::Nothing;
         let mut given = Vec::new();
         let mut events = Vec::new();
+        let mut network = Vec::new();
         for k in 0..self.watch_values.len() {
             let subsystem = &mut self.circuit.subsystems_mut()[k];
             let jumped = subsystem.advance(time)?;
             subsystem.take_warnings(&mut given);
             subsystem.take_events(&mut events);
+            subsystem.take_network(&mut network);
+            if self.fresh_events.is_some() && !network.is_empty() {
+                let part = subsystem.name();
+                let named = |(time, what)| NetworkEvent {
+                    time,
+                    part: part.to_string(),
+                    what,
+                };
+                self.fresh_network.extend(network.drain(..).map(named));
+            }
+            network.clear();
             if jumped {
                 driven = Driven::Jumped;
             }

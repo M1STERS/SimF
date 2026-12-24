@@ -23,6 +23,7 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
+      - run: cargo fmt --manifest-path tests/firmware/esp32c3-wifi/Cargo.toml --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
   msrv:
@@ -85,8 +86,9 @@ jobs:
           for circuit in tests/sketches/*/circuit.cir; do
             cargo run -q --locked -p simf-cli -- build "$circuit"
           done
-      # The ESP32-C3's programs: the Rust of `tests/firmware/esp32c3/rust-toolchain.toml`
-      # with the chip's target (its tests skip without it).
+      # The ESP32-C3's programs: the Rust of the `rust-toolchain.toml` of
+      # `tests/firmware/esp32c3` and `tests/firmware/esp32c3-wifi`, with the chip's target
+      # (their tests skip without it).
       - run: rustup toolchain install 1.99.1 --profile minimal --target riscv32imc-unknown-none-elf
       - run: cargo test --workspace --locked
 
