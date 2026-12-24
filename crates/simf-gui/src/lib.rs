@@ -18,10 +18,12 @@ pub mod run;
 mod runner;
 mod theme;
 pub mod waves;
+#[cfg(windows)]
+pub mod web_view;
 
 pub use app::{
     Drawer, FindRust, GeneratorKey, GeneratorView, Message, Monitor, SERIAL_NOT_IN_TIME,
-    SerialPort, Servers, SimfApp,
+    SerialPort, Servers, SimfApp, WebPage,
 };
 pub use canvas::{
     GeneratorFace, KNOB_NOTCH, KNOB_TRAVEL, MeterFace, ProbeTag, ScopeFace, TagState, View,

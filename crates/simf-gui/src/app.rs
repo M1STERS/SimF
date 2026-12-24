@@ -36,6 +36,8 @@ mod lamps;
 mod libraries_pane;
 mod live_mode;
 mod meters;
+mod network_pane;
+mod page_panel;
 mod parts_pane;
 mod probes;
 mod rebuild;
@@ -48,6 +50,7 @@ pub use assist::{FindRust, Servers};
 pub use drawer::Drawer;
 pub use generator::{GeneratorKey, GeneratorView};
 pub(crate) use meters::NO_READING;
+pub use page_panel::WebPage;
 pub(crate) use parts_pane::element_title;
 pub(crate) use rebuild::is_cargo;
 pub use serial_pane::{Monitor, NOT_IN_TIME as SERIAL_NOT_IN_TIME, SerialPort};
@@ -57,6 +60,15 @@ const PIN_PIXELS: f32 = 8.0;
 
 /// What Export netlist says when the schematic cannot give one.
 const MISTAKES_NOT_EXPORTED: &str = "The schematic has mistakes (see Messages): nothing exported";
+
+/// What takes the property pane away, and waits for what is typed there to be entered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AfterTyping {
+    /// Play.
+    Play,
+    /// The Code tab.
+    Code,
+}
 
 /// What the user asked for that would lose unsaved changes.
 #[derive(Debug, Clone, PartialEq)]
@@ -230,6 +242,17 @@ pub struct SimfApp {
     live_clock: Option<Arc<dyn crate::run::Clock>>,
     /// The Serial monitor.
     serial: serial_pane::SerialPane,
+    /// The Network tab.
+    network: network_pane::NetworkPane,
+    /// The page's panel.
+    page: page_panel::PagePanel,
+    /// Whether the parts list and the property pane were beside the sheet when it was drawn
+    /// last.
+    panels_shown: bool,
+    /// How the sheet was shown when a run took their room (its offset and scale).
+    view_before: Option<(egui::Vec2, f32)>,
+    /// What waits for the property being typed to be entered.
+    after_typing: Option<AfterTyping>,
     /// The tab the drawer below the sheet shows.
     drawer: Drawer,
     /// Whether the drawer is open (`None` until the first frame decides).
@@ -310,6 +333,11 @@ impl SimfApp {
             live: None,
             live_clock: None,
             serial: serial_pane::SerialPane::default(),
+            network: network_pane::NetworkPane::default(),
+            page: page_panel::PagePanel::default(),
+            panels_shown: true,
+            view_before: None,
+            after_typing: None,
             drawer: Drawer::default(),
             drawer_open: None,
             parts: parts_pane::PartsPane::default(),
@@ -570,6 +598,10 @@ impl SimfApp {
         self.probes.clear();
         self.probe_pending = None;
         self.serial.forget();
+        self.network = network_pane::NetworkPane::default();
+        self.page.next_document();
+        self.after_typing = None;
+        self.view_before = None;
         // Its firmware is no longer watched: the next run's is.
         self.watch = rebuild::Watch::default();
     }
@@ -1736,6 +1768,42 @@ impl SimfApp {
     // Drawing
     // -----------------------------------------------------------------------------
 
+    /// Does `next`, which takes the property pane away: first the field being typed there is
+    /// left, which enters its value as the pane is drawn in this frame, and `next` is done in
+    /// the next one ([`SimfApp::typed`]). (On the Code tab, a name that could not be used
+    /// waits in its field: the pane is shown again.)
+    fn once_typed(&mut self, ctx: &egui::Context, next: AfterTyping) {
+        let schematic = self.text.is_none() && !self.waves_only;
+        if schematic && self.live.is_none() && self.properties.is_typing() {
+            self.show_code(false);
+            ctx.memory_mut(|m| m.stop_text_input());
+            self.after_typing = Some(next);
+            ctx.request_repaint();
+            return;
+        }
+        match next {
+            AfterTyping::Play => self.play(),
+            AfterTyping::Code => self.show_code(true),
+        }
+    }
+
+    /// Does what waited for a property to be entered. A name that cannot be used stays in its
+    /// field: a run would hide it, with what is wrong with it.
+    fn typed(&mut self) {
+        match self.after_typing.take() {
+            Some(AfterTyping::Play) if self.properties.is_typing() => {
+                self.status = Some(
+                    "Not started: what is typed in the property pane cannot be used. Correct \
+                     it, or press Esc in its field"
+                        .into(),
+                );
+            }
+            Some(AfterTyping::Play) => self.play(),
+            Some(AfterTyping::Code) => self.show_code(true),
+            None => {}
+        }
+    }
+
     fn shortcuts(&mut self, ctx: &egui::Context) {
         let pressed = |modifiers: Modifiers, key: Key| {
             ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(modifiers, key)))
@@ -1796,7 +1864,7 @@ impl SimfApp {
         if pressed(Modifiers::SHIFT, Key::F5) {
             self.open_run_for();
         } else if pressed(Modifiers::NONE, Key::F5) {
-            self.play();
+            self.once_typed(ctx, AfterTyping::Play);
         }
         if self.live.is_some() && pressed(Modifiers::NONE, Key::F6) {
             self.pause_or_resume();
@@ -2053,7 +2121,7 @@ impl SimfApp {
                     )
                     .clicked()
                 {
-                    self.play();
+                    self.once_typed(ui.ctx(), AfterTyping::Play);
                     ui.close();
                 }
                 let paused = self
@@ -2295,7 +2363,7 @@ impl SimfApp {
                     )
                     .clicked()
                 {
-                    self.play();
+                    self.once_typed(ui.ctx(), AfterTyping::Play);
                 }
                 if self.text.is_some()
                     && icons::button(ui, Icon::Run, Some("Run"), "Run", Look::Outlined, false)
@@ -2370,6 +2438,7 @@ impl SimfApp {
             .scope_problems()
             .into_iter()
             .chain(self.monitor_problems())
+            .chain(self.network_problems())
         {
             out.push(line(true, &w, [id].into_iter().collect()));
         }
@@ -2534,6 +2603,7 @@ impl SimfApp {
             // use.
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
+        self.typed();
         // Not while the question waits: Ctrl+Z would change what it asks about.
         if self.leaving.is_none() {
             self.shortcuts(&ctx);
@@ -2591,33 +2661,29 @@ impl SimfApp {
             self.windows_and_dialogs(&ctx);
             return;
         }
-        egui::Panel::left("parts")
-            .resizable(true)
-            .default_size(250.0)
-            .show(ui, |ui| {
-                let unlocked = self.live.is_none();
-                ui.add_enabled_ui(unlocked, |ui| self.parts_list(ui));
-            });
-        egui::Panel::right("properties")
-            .resizable(true)
-            .default_size(280.0)
-            .show(ui, |ui| {
-                ui.add_space(4.0);
-                if self.live.is_some() {
-                    ui.label(
-                        RichText::new("A live run is going on: stop it (Esc) to edit.")
-                            .color(theme::WEAK),
-                    );
-                }
-                let unlocked = self.live.is_none();
-                // The netlist of the schematic as it is (the sheet may have changed it
-                // last frame), for what the probe reads.
-                self.refresh_netlist();
-                let probe = self.probe_view();
-                let meter = self.meter_view();
-                self.properties
-                    .set_scope(self.scope_view().or_else(|| self.generator_property_view()));
-                ui.add_enabled_ui(unlocked, |ui| {
+        // Nothing can be placed or edited during a live run: the sheet has the room of both
+        // panels, and the circuit stays where it is on the screen.
+        let panels = self.live.is_none();
+        let changed = std::mem::replace(&mut self.panels_shown, panels) != panels;
+        if panels {
+            egui::Panel::left("parts")
+                .resizable(true)
+                .default_size(250.0)
+                .show(ui, |ui| self.parts_list(ui));
+        }
+        if panels {
+            egui::Panel::right("properties")
+                .resizable(true)
+                .default_size(280.0)
+                .show(ui, |ui| {
+                    ui.add_space(4.0);
+                    // The netlist of the schematic as it is (the sheet may have changed it
+                    // last frame), for what the probe reads.
+                    self.refresh_netlist();
+                    let probe = self.probe_view();
+                    let meter = self.meter_view();
+                    self.properties
+                        .set_scope(self.scope_view().or_else(|| self.generator_property_view()));
                     self.properties.show(
                         ui,
                         &mut self.document,
@@ -2626,29 +2692,32 @@ impl SimfApp {
                         probe.as_ref(),
                         meter.as_ref(),
                     );
+                    if let Some(signal) = self.properties.take_plot() {
+                        self.plot_signal(&signal);
+                    }
+                    if let Some(id) = self.properties.take_plot_meter() {
+                        self.plot_meter(id);
+                    }
+                    if let Some(id) = self.properties.take_show_scope() {
+                        self.show_instrument_panel(id);
+                    }
+                    if let Some(id) = self.properties.take_edit_code() {
+                        self.edit_code(id);
+                    }
+                    if let Some(id) = self.properties.take_new_program() {
+                        self.ask_new_program(id);
+                    }
                 });
-                if let Some(signal) = self.properties.take_plot() {
-                    self.plot_signal(&signal);
-                }
-                if let Some(id) = self.properties.take_plot_meter() {
-                    self.plot_meter(id);
-                }
-                if let Some(id) = self.properties.take_show_scope() {
-                    self.show_instrument_panel(id);
-                }
-                if let Some(id) = self.properties.take_edit_code() {
-                    self.edit_code(id);
-                }
-                if let Some(id) = self.properties.take_new_program() {
-                    self.ask_new_program(id);
-                }
-            });
+        }
         // Each scope's screen, once, for its panel in the drawer and its face.
         self.update_scopes();
         self.drawer_panel(ui);
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(theme::SHEET))
             .show(ui, |ui| {
+                if changed && let Some(before) = self.view.rect {
+                    self.panels_moved(before, ui.max_rect(), panels);
+                }
                 self.refresh_netlist();
                 let netlist = self.netlist.as_ref().expect("refreshed");
                 let mut faulty: HashSet<ItemId> = match &netlist.result {
@@ -2748,7 +2817,37 @@ impl SimfApp {
                 }
             });
 
+        if let Some(sheet) = self.view.rect {
+            self.page_panel(&ctx, sheet);
+        }
         self.windows_and_dialogs(&ctx);
+        self.page_question(&ctx);
+    }
+
+    /// The sheet was at `before` and is at `now`, for the panels beside it went, or came back
+    /// (`back`). The circuit stays where it is on the screen; but one moved or zoomed during
+    /// the run and seen whole is still seen whole after it.
+    fn panels_moved(&mut self, before: egui::Rect, now: egui::Rect, back: bool) {
+        let whole = |view: &canvas::View, sheet: egui::Rect| {
+            let bounds = simf_schematic::bounds(self.document.schematic(), &self.catalog, None);
+            bounds.is_some_and(|(low, high)| {
+                [low, high].into_iter().all(|p| {
+                    let at = egui::vec2(p.x as f32, p.y as f32) * view.scale + view.offset;
+                    sheet.contains(sheet.min + at)
+                })
+            })
+        };
+        let seen = whole(&self.view, before);
+        let as_before = self.view_before == Some((self.view.offset, self.view.scale));
+        self.view.offset.x += before.min.x - now.min.x;
+        if back {
+            self.view_before = None;
+            if !as_before && seen && !whole(&self.view, now) {
+                self.view.fit_pending = true;
+            }
+        } else {
+            self.view_before = Some((self.view.offset, self.view.scale));
+        }
     }
 
     /// What is drawn over the window's centre, whichever tab it shows.

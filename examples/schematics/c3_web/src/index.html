@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ESP32-C3</title>
+<style>
+body { font: 1.1rem system-ui, sans-serif; max-width: 26rem; margin: 3rem auto; padding: 0 1rem; }
+button { font: inherit; padding: .6rem 1.2rem; }
+progress { width: 100%; }
+</style>
+</head>
+<body>
+<h1>ESP32-C3</h1>
+<p><button id="led">LED</button> <span id="is">…</span>, pressed <span id="presses">0</span> times</p>
+<p><label>Knob: <span id="knob">…</span><progress id="bar" max="4095" value="0"></progress></label></p>
+<script>
+const at = (id) => document.getElementById(id);
+function show(s) {
+  at("is").textContent = s.led ? "on" : "off";
+  at("presses").textContent = s.presses;
+  at("knob").textContent = s.knob;
+  at("bar").value = s.knob;
+}
+async function ask(path, method) {
+  try { show(await (await fetch(path, { method })).json()); } catch { at("is").textContent = "no answer"; }
+}
+at("led").onclick = () => ask("led", "POST");
+async function follow() { await ask("state", "GET"); setTimeout(follow, 500); }
+follow();
+</script>
+</body>
+</html>

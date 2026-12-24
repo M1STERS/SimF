@@ -1,0 +1,15 @@
+[package]
+name = "simf-net"
+description = "SimF's simulated network: the router and the device a chip's Wi-Fi meets, with no real sockets"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+simf-core.workspace = true
+smoltcp.workspace = true
+
+[lints]
+workspace = true

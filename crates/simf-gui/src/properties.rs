@@ -175,6 +175,11 @@ impl Properties {
         }
     }
 
+    /// Whether a value is typed and not entered.
+    pub fn is_typing(&self) -> bool {
+        !self.edits.is_empty()
+    }
+
     /// Keeps `text` in the field `key` (a value that cannot be used yet).
     fn keep(&mut self, key: &str, text: String) {
         self.edits.insert(key.to_string(), text);

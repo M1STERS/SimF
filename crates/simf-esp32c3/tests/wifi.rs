@@ -986,6 +986,39 @@ fn settings_for_the_next_connection_leave_the_one_it_has() {
 }
 
 #[test]
+fn the_network_around_the_chip_can_change_as_it_runs() {
+    let around = |name: Option<&str>, password: Option<&str>| NetworkInput::Around {
+        name: name.map(str::to_string),
+        password: password.map(str::to_string),
+    };
+    let mut p = Program::ready(STA);
+    p.ok("esp_wifi_start", &[]);
+    // The password is another: reason 204 (the guide's "Wi-Fi Reason Code").
+    p.network(around(Some("there"), Some("another one")));
+    assert_eq!(p.station("there", "open sesame", 0), OK);
+    p.ok("esp_wifi_connect_internal", &[]);
+    p.wait(50_000);
+    assert_eq!(p.events(), [STA_START, STA_DISCONNECTED]);
+    assert!(p.heard().is_empty());
+    // The right one; and on a network, a change matters only to the next connection.
+    p.network(around(Some("there"), Some("open sesame")));
+    p.ok("esp_wifi_connect_internal", &[]);
+    p.wait(50_000);
+    p.network(around(Some("elsewhere"), None));
+    p.wait(1_000);
+    assert_eq!(p.events(), [STA_CONNECTED]);
+    p.ok("esp_wifi_disconnect_internal", &[]);
+    p.ok("esp_wifi_connect_internal", &[]);
+    p.wait(50_000);
+    assert_eq!(p.events(), [STA_DISCONNECTED, STA_DISCONNECTED]);
+    // And any network again.
+    p.network(around(None, None));
+    p.ok("esp_wifi_connect_internal", &[]);
+    p.wait(50_000);
+    assert_eq!(p.events(), [STA_CONNECTED]);
+}
+
+#[test]
 fn connecting_and_scanning_exclude_each_other() {
     // esp_wifi_scan_start's and esp_wifi_scan_stop's ESP_ERR_WIFI_STATE: "WiFi is still
     // connecting".
@@ -1061,9 +1094,12 @@ fn passwords_are_not_shown_by_debug() {
         mac: PHONE,
         password: Some("open sesame".into()),
     };
-    let shown = format!("{join:?}");
-    assert!(
-        shown.contains("Join") && !shown.contains("sesame"),
-        "{shown}"
-    );
+    let around = NetworkInput::Around {
+        name: Some("there".into()),
+        password: Some("open sesame".into()),
+    };
+    for (input, kind) in [(join, "Join"), (around, "Around")] {
+        let shown = format!("{input:?}");
+        assert!(shown.contains(kind) && !shown.contains("sesame"), "{shown}");
+    }
 }

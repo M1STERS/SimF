@@ -130,6 +130,11 @@ its **UART0** tab. Click **BOOT** on the board (its buttons are outlined in cyan
 Change `src/main.rs` in the [Code tab](gui-code.md) and save it: the window builds it again and restarts the
 run.
 
+The example **ESP32-C3 DevKit: a web page over Wi-Fi** makes a Wi-Fi network and serves a
+page with a button for the LED and the knob's reading. Press **Play**, open the **Network**
+tab below the sheet, wait until it gives the chip's address, and press **Open in browser**
+(see [A chip's page](gui-live.md#a-chips-page)).
+
 ### Where next
 
 | To… | Read |
@@ -149,7 +154,7 @@ run.
 | [Schematics](schematics.md) | the window's layout, placing and wiring parts, the property pane, symbols, the `.simf` file, how wires become nets, exporting the netlist |
 | [Waveforms](waveforms.md) | the viewer: panes, traces, zoom and pan, cursors, AC plots, `.step` families, files of millions of points |
 | [Running simulations](gui-running.md) | Play, Run for… and Advanced analysis, the default transient, problems shown at their parts, `.op` values on the schematic, probes on the sheet and their values, netlists opened as text |
-| [Live runs](gui-live.md) | open-ended runs paced to real time: knobs, buttons and switches worked by the pointer, glowing LEDs, the oscilloscope and the signal generator while live, the Serial monitor (a pane for each chip), firmware rebuilt when its file is saved |
+| [Live runs](gui-live.md) | open-ended runs paced to real time: knobs, buttons and switches worked by the pointer, glowing LEDs, the oscilloscope and the signal generator while live, the Serial monitor (a pane for each chip), a chip's web page over Wi-Fi, firmware rebuilt when its file is saved |
 | [The Code tab](gui-code.md) | the programs of the circuit's boards, written in the window: new programs, files, keys, saving, errors at their lines, completion, and libraries |
 | [Instruments](gui-instruments.md) | DC and AC voltmeters and ammeters: their faces on the sheet, what a reading is (the mean, or the RMS of the AC part, over a window of simulated time), ideal or with a resistance; the oscilloscope as a lab guide: its front panel, a first measurement, triggering, coupling, measurements, cursors; the signal generator: its panel, setting a value by knob or keypad, OUTPUT, what a change does during a run |
 

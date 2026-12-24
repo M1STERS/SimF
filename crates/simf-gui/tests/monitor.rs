@@ -295,7 +295,9 @@ fn two_chips_show_their_own_text_side_by_side_and_in_one_log() {
         Err("Press Play to type".into())
     );
     assert_eq!(h.state().serial_lamps("XU1"), (false, false));
-    // XU1's Clear empties its pane only.
+    // XU1's Clear empties its pane only. (A frame first: the parts list is back, and the panes
+    // have moved.)
+    h.run();
     h.get_all_by_label("Clear").nth(1).unwrap().click();
     h.run();
     assert_eq!(h.state().serial_screen("XU1"), "");

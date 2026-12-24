@@ -25,9 +25,14 @@ simf-core.workspace = true
 simf-esp32c3.workspace = true
 simf-io.workspace = true
 simf-mcu.workspace = true
+simf-net.workspace = true
 simf-netlist.workspace = true
 simf-schematic.workspace = true
 toml.workspace = true
+
+# A chip's page inside the window: Windows only.
+[target.'cfg(windows)'.dependencies]
+wry.workspace = true
 
 # The .exe's icon: Windows only.
 [target.'cfg(windows)'.build-dependencies]

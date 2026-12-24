@@ -85,6 +85,7 @@ fn every_example_opens_as_a_copy_whose_netlist_is_the_command_line_s() {
             "uno_pot_led.simf",
             "pot_led.simf",
             "c3_devkit_blink.simf",
+            "c3_web.simf",
             "symbols.simf"
         ]
     );
@@ -129,33 +130,38 @@ fn every_example_opens_as_a_copy_whose_netlist_is_the_command_line_s() {
             .iter()
             .any(|(name, _)| *name == "pot_led/pot_led.ino")
     );
-    // The ESP32-C3's brings its whole Cargo project: what cargo reads to build it the
+    // Each ESP32-C3's brings its whole Cargo project: what cargo reads to build it the
     // same way (the lock, the target, the toolchain), its program, and the .gitignore
     // that leaves the build out; never the build itself.
-    let c3 = EXAMPLES
-        .iter()
-        .position(|e| e.file() == "c3_devkit_blink.simf")
-        .unwrap();
-    let mut shipped: Vec<&str> = EXAMPLES[c3].files[1..].iter().map(|(n, _)| *n).collect();
+    let blink = ["src/main.rs"];
+    let web = ["src/dhcp.rs", "src/index.html", "src/main.rs"];
+    whole_project("c3_devkit_blink.simf", "c3_blink", &blink);
+    whole_project("c3_web.simf", "c3_web", &web);
+}
+
+/// Example `file` brings all that the repository's project `folder` holds: `sources`, and
+/// what cargo reads.
+fn whole_project(file: &str, folder: &str, sources: &[&str]) {
+    let c3 = EXAMPLES.iter().find(|e| e.file() == file).unwrap();
+    let mut shipped: Vec<&str> = c3.files[1..].iter().map(|(n, _)| *n).collect();
     shipped.sort();
-    assert_eq!(
-        shipped,
-        [
-            "c3_blink/.cargo/config.toml",
-            "c3_blink/.gitignore",
-            "c3_blink/Cargo.lock",
-            "c3_blink/Cargo.toml",
-            "c3_blink/rust-toolchain.toml",
-            "c3_blink/src/main.rs",
-        ]
-    );
+    let cargo = [
+        ".cargo/config.toml",
+        ".gitignore",
+        "Cargo.lock",
+        "Cargo.toml",
+        "rust-toolchain.toml",
+    ];
+    let expected = cargo.iter().chain(sources);
+    let expected: Vec<String> = expected.map(|n| format!("{folder}/{n}")).collect();
+    assert_eq!(shipped, expected);
     // Those are all the repository's project holds, its build left out.
     fn files(dir: &Path, under: &str, out: &mut Vec<String>) {
         for entry in std::fs::read_dir(dir).unwrap() {
             let entry = entry.unwrap();
             let name = format!("{under}/{}", entry.file_name().to_string_lossy());
             if entry.file_type().unwrap().is_dir() {
-                if name != "c3_blink/target" {
+                if !name.ends_with("/target") {
                     files(&entry.path(), &name, out);
                 }
             } else {
@@ -165,15 +171,15 @@ fn every_example_opens_as_a_copy_whose_netlist_is_the_command_line_s() {
     }
     let mut there = Vec::new();
     files(
-        &repository().join("examples/schematics/c3_blink"),
-        "c3_blink",
+        &repository().join("examples/schematics").join(folder),
+        folder,
         &mut there,
     );
     there.sort();
     assert_eq!(there, shipped);
-    let schematic = EXAMPLES[c3].schematic();
+    let schematic = c3.schematic();
     let board = schematic.part_named("XDevKit1").unwrap();
-    assert_eq!(board.parameters["firmware"], "c3_blink");
+    assert_eq!(board.parameters["firmware"], folder);
 }
 
 #[test]

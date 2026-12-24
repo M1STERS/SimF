@@ -1311,7 +1311,7 @@ impl SimfApp {
 }
 
 /// A pane's frame.
-fn pane_frame() -> egui::Frame {
+pub(super) fn pane_frame() -> egui::Frame {
     egui::Frame::new()
         .fill(theme::SHEET)
         .stroke(egui::Stroke::new(1.0, theme::LINE))

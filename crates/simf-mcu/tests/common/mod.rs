@@ -383,6 +383,7 @@ impl Mcu for Toy {
         match input {
             NetworkInput::Join { .. } => self.set_input(0, true, at),
             NetworkInput::Leave { .. } => self.set_input(0, false, at),
+            NetworkInput::Around { .. } => {}
             NetworkInput::Frame { side, bytes } => {
                 let (side, bytes) = (*side, bytes.clone());
                 self.frames.push((at, NetworkOutput::Frame { side, bytes }));

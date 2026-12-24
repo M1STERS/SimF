@@ -33,6 +33,15 @@ pub enum NetworkInput {
         /// The device.
         mac: [u8; 6],
     },
+    /// The network the part finds when it looks for one to join, from now on. One it has
+    /// joined already, it stays on.
+    Around {
+        /// The network's name; `None`, as at the start: whatever name the part looks for,
+        /// with any password.
+        name: Option<String>,
+        /// Its password; `None` for an open network.
+        password: Option<String>,
+    },
     /// A frame arrives, whole at this time.
     Frame {
         /// Where.
@@ -48,6 +57,11 @@ impl std::fmt::Debug for NetworkInput {
             NetworkInput::Join { mac, password } => f
                 .debug_struct("Join")
                 .field("mac", mac)
+                .field("password", &password.as_ref().map(|_| "(not shown)"))
+                .finish(),
+            NetworkInput::Around { name, password } => f
+                .debug_struct("Around")
+                .field("name", name)
                 .field("password", &password.as_ref().map(|_| "(not shown)"))
                 .finish(),
             NetworkInput::Leave { mac } => f.debug_struct("Leave").field("mac", mac).finish(),

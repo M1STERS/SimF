@@ -53,8 +53,9 @@ reads SPICE netlists from the command line.
   and sleep modes. It runs your Arduino sketches, which SimF compiles with arduino-cli, or `.hex`
   files.
 - **ESP32-C3**: a RISC-V core that boots esp-hal programs built from a Cargo project, with GPIO,
-  UARTs, USB Serial/JTAG, LED PWM, RMT, ADC, I2C, SPI, DMA, timers, watchdogs and light sleep. Wi-Fi
-  programs run, but nothing outside can reach the chip yet. Bluetooth is not simulated.
+  UARTs, USB Serial/JTAG, LED PWM, RMT, ADC, I2C, SPI, DMA, timers, watchdogs and light sleep. Its
+  **Wi-Fi** programs run in a network SimF simulates, and you open the chip's web page in your
+  browser while the circuit plays. Bluetooth is not simulated.
 - A **Serial monitor** for every chip, and pin levels taken from the datasheets.
 
 ### Write the program next to the circuit

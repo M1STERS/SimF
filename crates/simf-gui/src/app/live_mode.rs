@@ -338,6 +338,9 @@ impl SimfApp {
             usb,
             crate::run::sheet::renamed_parts(self.document.schematic()),
         );
+        // What is in hand is put down (a part, a wire, a label not entered yet): nothing is
+        // placed during a run.
+        self.editor.set_tool(crate::editor::Tool::Select);
         self.live = Some(Box::new(LiveRun {
             job: LiveJob::start(request, clock),
             ran: Some(ran),
@@ -360,6 +363,7 @@ impl SimfApp {
             starting: starting.clone(),
             text,
         }));
+        self.send_networks();
         self.status = Some(starting);
     }
 
@@ -498,7 +502,9 @@ impl SimfApp {
         if self.live.is_some() {
             ctx.request_repaint_after(Duration::from_millis(16));
             self.take_live();
+            self.poll_pages(ctx);
         }
+        self.follow_page();
     }
 
     /// What the window does each frame, without the window: takes what the live run

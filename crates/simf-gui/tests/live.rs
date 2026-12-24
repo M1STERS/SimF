@@ -259,6 +259,233 @@ fn a_viewer_closed_while_live_comes_back_with_the_next_points() {
 }
 
 #[test]
+fn the_side_panels_leave_their_room_to_the_sheet_while_live() {
+    let (mut h, _) = divider();
+    let at = screen(&h, [0.0, 0.0]);
+    let width = |h: &Harness<'_, SimfApp>| h.state().canvas_rect().unwrap().width();
+    let before = width(&h);
+    let listed = |h: &Harness<'_, SimfApp>| h.query_by_label("Resistor").is_some();
+    assert!(listed(&h) && before < 1000.0);
+    // A part in hand is put down: nothing is placed during a run.
+    h.get_by_label("Resistor").click();
+    h.run();
+    assert!(h.query_by_label("Placing: Resistor").is_some());
+    start(&mut h);
+    h.step();
+    assert!(!listed(&h));
+    assert!(h.query_by_label("Placing: Resistor").is_none());
+    // The window's 1400 less the harness's margins of 8.
+    assert!((width(&h) - 1384.0).abs() < 1.0, "{}", width(&h));
+    // The circuit stays where it was on the screen.
+    assert!((screen(&h, [0.0, 0.0]) - at).length() < 0.5);
+    h.state_mut().stop();
+    until(&mut h, "stopped", |app| !app.is_live());
+    h.step();
+    h.step();
+    assert!(listed(&h));
+    assert_eq!(width(&h), before);
+    assert!((screen(&h, [0.0, 0.0]) - at).length() < 0.5);
+}
+
+/// A click at `pos`, the button let go in a later frame, as a hand does.
+fn click_at(h: &mut Harness<'_, SimfApp>, pos: Pos2) {
+    h.hover_at(pos);
+    h.step();
+    button(h, pos, true);
+    h.step();
+    button(h, pos, false);
+    h.step();
+}
+
+fn click_on(h: &mut Harness<'_, SimfApp>, name: &str) {
+    let pos = h.get_by_label(name).rect().center();
+    click_at(h, pos);
+}
+
+/// Selects R1 and types `text` in the field that holds `old`, without leaving it.
+fn typing(h: &mut Harness<'_, SimfApp>, old: &str, text: &str) {
+    let r1 = screen(h, [10.3, 2.0]);
+    click_at(h, r1);
+    h.run();
+    let field = h.query_all_by_value(old).next().unwrap().rect().center();
+    click_at(h, field);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.event(Event::Text(text.into()));
+    h.run();
+}
+
+type Way = fn(&mut Harness<'_, SimfApp>);
+
+/// The ways to play, as the user has them.
+const WAYS: [(&str, Way); 3] = [
+    ("F5", |h| h.key_press(Key::F5)),
+    ("the button", |h| click_on(h, "Play")),
+    ("the menu", |h| {
+        click_on(h, "Simulate");
+        h.run();
+        let play = h.get_all_by_label_contains("Play").last().unwrap();
+        let pos = play.rect().center();
+        click_at(h, pos);
+    }),
+];
+
+/// The property pane goes away as the run starts: what is typed in it is not lost.
+#[test]
+fn a_value_being_typed_when_the_run_starts_is_the_run_s() {
+    for (way, play) in WAYS {
+        let (mut h, clock) = divider();
+        typing(&mut h, "1k", "3k");
+        play(&mut h);
+        until(&mut h, way, |app| {
+            app.live_status().is_some_and(|s| s.state == State::Running)
+        });
+        let r1 = h.state().document().schematic().part_named("R1").unwrap();
+        assert_eq!(r1.value, "3k", "{way}");
+        to(&mut h, &clock, 1e-3);
+        h.state_mut().waves_mut().unwrap().add("V(out)").unwrap();
+        // 10k's lower quarter, over the whole and 3k.
+        let expected = 5.0 * 2.5e3 / 13e3;
+        assert!((newest(&h, "V(out)") - expected).abs() < 1e-6, "{way}");
+    }
+    // The Code tab takes the pane's room too.
+    let (mut h, _) = divider();
+    typing(&mut h, "1k", "3k");
+    click_on(&mut h, "Code");
+    h.run();
+    assert!(h.state().code_shown());
+    let r1 = h.state().document().schematic().part_named("R1").unwrap();
+    assert_eq!(r1.value, "3k");
+}
+
+/// A name that cannot be used is not left behind by a run without a word.
+#[test]
+fn play_waits_for_a_name_that_can_be_used() {
+    let refused = |h: &mut Harness<'_, SimfApp>, way: &str| {
+        h.run();
+        assert!(!h.state().is_live(), "{way}");
+        let said = h.state().status().unwrap_or_default().to_string();
+        assert!(said.contains("Not started"), "{way}: {said}");
+        assert!(!h.state().code_shown(), "{way}");
+        assert!(h.query_all_by_value("V1").next().is_some(), "{way}");
+    };
+    for (way, play) in WAYS {
+        let (mut h, _) = divider();
+        typing(&mut h, "R1", "V1");
+        play(&mut h);
+        refused(&mut h, way);
+    }
+    // Nor behind the Code tab: the field is shown again.
+    let (mut h, _) = divider();
+    typing(&mut h, "R1", "V1");
+    click_on(&mut h, "Code");
+    h.run();
+    assert!(h.state().code_shown());
+    h.key_press(Key::F5);
+    refused(&mut h, "from the Code tab");
+    // Corrected, it plays.
+    let field = h.query_all_by_value("V1").next().unwrap().rect().center();
+    click_at(&mut h, field);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.event(Event::Text("R9".into()));
+    h.run();
+    h.key_press(Key::F5);
+    until(&mut h, "live", |app| app.is_live());
+    assert!(h.state().document().schematic().part_named("R9").is_some());
+}
+
+/// Fitted in the whole width during a run, the circuit is not left behind the panels.
+#[test]
+fn a_circuit_fitted_during_a_run_is_seen_whole_after_it() {
+    // So narrow a window that both panels leave the sheet less than half of it.
+    let (mut h, _) = divider();
+    h.set_size(Vec2::new(900.0, 1000.0));
+    h.run();
+    h.key_press(Key::F);
+    h.run();
+    let at = screen(&h, [0.0, 0.0]);
+    start(&mut h);
+    h.key_press(Key::F);
+    h.step();
+    h.step();
+    assert!((screen(&h, [0.0, 0.0]) - at).length() > 5.0, "fitted anew");
+    h.state_mut().stop();
+    until(&mut h, "stopped", |app| !app.is_live());
+    h.step();
+    h.step();
+    let sheet = h.state().canvas_rect().unwrap();
+    for part in &h.state().document().schematic().parts {
+        let at = h.state().screen_point(part.at).unwrap();
+        assert!(sheet.contains(at), "{} at {at} of {sheet}", part.name);
+    }
+}
+
+/// Not touched during the run, the view is the user's own after it, though the circuit was
+/// whole in the wide sheet only.
+#[test]
+fn a_view_left_alone_during_a_run_is_as_it_was_after_it() {
+    let (mut h, _) = divider();
+    h.set_size(Vec2::new(900.0, 1000.0));
+    h.run();
+    h.key_press(Key::F);
+    h.run();
+    // Moved to the right, partly out of the sheet between the panels.
+    let sheet = h.state().canvas_rect().unwrap();
+    let from = sheet.center_bottom() - Vec2::new(0.0, 30.0);
+    let by = Vec2::new(100.0, 0.0);
+    for (pos, pressed) in [
+        (from, Some(true)),
+        (from + by, None),
+        (from + by, Some(false)),
+    ] {
+        h.hover_at(pos);
+        if let Some(pressed) = pressed {
+            h.event(Event::PointerButton {
+                pos,
+                button: PointerButton::Middle,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
+        }
+        h.step();
+    }
+    h.run();
+    let at = |h: &Harness<'_, SimfApp>| [screen(h, [0.0, 0.0]), screen(h, [10.0, 10.0])];
+    let out = |h: &Harness<'_, SimfApp>| {
+        let sheet = h.state().canvas_rect().unwrap();
+        let parts = &h.state().document().schematic().parts;
+        parts
+            .iter()
+            .any(|p| !sheet.contains(h.state().screen_point(p.at).unwrap()))
+    };
+    let before = at(&h);
+    assert!(out(&h), "partly out of the sheet");
+    start(&mut h);
+    h.step();
+    assert!(!out(&h), "whole in the wide sheet");
+    h.state_mut().stop();
+    until(&mut h, "stopped", |app| !app.is_live());
+    h.step();
+    h.step();
+    for (a, b) in at(&h).into_iter().zip(before) {
+        assert!((a - b).length() < 1.0, "{a} {b}");
+    }
+}
+
+#[test]
+fn a_play_that_is_refused_leaves_the_part_in_hand() {
+    let (mut h, _) = divider();
+    h.state_mut().document_mut().change("directives", |s| {
+        s.directives.push(".ac dec 10 1 1k".into());
+    });
+    h.get_by_label("Resistor").click();
+    h.run();
+    h.state_mut().play();
+    h.run();
+    assert!(!h.state().is_live());
+    assert!(h.query_by_label("Placing: Resistor").is_some());
+}
+
+#[test]
 fn the_schematic_is_locked_while_live_and_stop_keeps_the_points() {
     let (mut h, clock) = divider();
     start(&mut h);
@@ -274,18 +501,9 @@ fn the_schematic_is_locked_while_live_and_stop_keeps_the_points() {
     button(&h, r1, false);
     h.step();
     assert_eq!(h.state().document().selection().len(), 1);
-    // Its properties are shown (from the next frame: the panel is drawn before the
-    // sheet), but cannot be changed.
+    // Its properties cannot be changed: they are not shown.
     h.step();
-    h.get_by_label_contains("A live run is going on");
-    // The field, then its text: the field comes first.
-    let field = h.query_all_by_value("1k").next().unwrap();
-    field.click();
-    h.step();
-    h.event(Event::Text("0".into()));
-    h.key_press(Key::Enter);
-    h.step();
-    assert_eq!(h.state().document().revision(), revision);
+    assert!(h.query_by_value("1k").is_none());
     for (modifiers, key) in [
         (Modifiers::NONE, Key::Delete),
         (Modifiers::NONE, Key::R),

@@ -724,6 +724,23 @@ interleaved, four rounds just after a restart of the computer with nothing else 
 - **`embassy_spi`** (esp-hal's example, a DMA transfer of 1024 bytes at 100 kHz and back,
   twice): 6.2 s simulated in 6.8 to 8.9 s, 0.7 to 0.9 of real time. It has no target.
 
+## A chip's page (Phase 16)
+
+The start page's web page example (`c3_web.simf`: an ESP32-C3 DevKit that serves its own
+page over Wi-Fi) played in a real window of 1200×800 points, with its page open over the
+sheet, which asks the chip for news twice a second. A script pressed the buttons; the
+measurement starts 5 s after the page is shown and takes 20 s. Three runs of a release
+build, on the adaptor, with a browser and an editor open but idle:
+
+| Real time | Slowest second | Frames |
+| ---: | ---: | ---: |
+| 1.00 (all three) | 0.989–0.990 | 61 a second |
+
+A program that does not use the radio pays nothing for it: the chip alone, running a
+blinky, takes 5.9 % less time than before Phase 16 (95 % range 4.7 to 6.7 %, 15
+interleaved runs; the same program against itself, 0.3 %). The gain is not the radio's: the
+chip's crate is now compiled as one unit.
+
 ## GPU compute, measured and dropped (Phase 11)
 
 Phase 11 was to solve batched simulations on the GPU. Before any of it was built, a

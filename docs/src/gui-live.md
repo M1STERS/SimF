@@ -36,8 +36,11 @@ warns of as it runs. (The netlist's own warnings, such as `ic=` without `uic`, a
 batch run's only.)
 
 While a live run goes on, **the schematic is locked**: parts, wires and values
-cannot be placed, moved, deleted or edited, and undo is off (the tools are greyed out
-and the property pane says so). Selecting, panning (a middle or right drag), zooming, a
+cannot be placed, moved, deleted or edited, and undo is off (the tools are greyed out).
+The parts list and the property pane leave their room to the sheet until Stop. What you
+were typing in the property pane is entered first; if it is a name that cannot be used, the
+run does not start. A part, a wire or a label still in hand is put down.
+Selecting, panning (a middle or right drag), zooming, a
 quick look (Alt+click) and the viewer work as usual. Probes cannot be placed, but those
 on the sheet show the newest values, and a click on one plots it (see
 [Probes](gui-running.md#probes)). Values set by the pointer during the run are not
@@ -300,6 +303,70 @@ USART1 and other chips with several USARTs, SoftwareSerial on
 other pins, a warning when two chips' baud rates differ (the receiving chip gets wrong
 bytes or frame errors, listed in the run's events), times in each pane, and logging to
 a file.
+
+## A chip's page
+
+An ESP32-C3 whose program uses Wi-Fi often serves a web page. While the circuit plays, you
+open that page and work the circuit with it. The **Network** tab, below the sheet when the
+schematic has an ESP32-C3, shows a pane for each:
+
+- **How its Wi-Fi stands.** SimF joins the chip's access point as a device would, or is the
+  router of the network the chip joins. The chip's address is found by itself. A program
+  that gives no addresses (it has no DHCP server) and asks for none needs it typed in
+  **Chip's address**. If it has both an access point and joins a network, that is the access
+  point's.
+- **Port**: the chip's port the page is on, 80 unless you change it. SimF does not try
+  others: each try would take one of the few connections a small program has. The port and
+  the typed address are saved with the part (`network.port`, `network.address`).
+- **Open in browser** opens a port of this computer that leads to the chip's, and gives its
+  address (`http://127.0.0.1:…/`) to your browser. **Copy address** copies it. **Close**
+  closes it.
+- **Show here** (on Windows) shows the page in a small panel over the sheet, so that you turn
+  a knob and see the page follow, or press the page's button and see the LED. It opens clear
+  of the parts where there is room, and stays where you put it until you open another file.
+  Drag its header to move it and its edges to resize it.
+  The arrow opens the page in your browser, and the cross hides the panel. While a menu or a
+  dialog is over it, the page hides: the system draws it above all the rest.
+- **Access point's password**, when the chip's network has one, and **The network around the
+  chip**: a program that joins a network finds one of the name it looks for, with any
+  password. Type a name there, and a password or none, and it finds only that one: with
+  another password it fails to join, as at home. These are not saved in the file.
+
+While the run is paused the page waits. After Stop the port is closed, and after a restart
+too, such as when you save the program: open the page again. It has the same address if that
+is still free.
+
+**Links in the page should be relative** (`/state`, not `http://192.168.4.1/state`): the
+browser knows the page as `127.0.0.1`, and nothing on your computer is at the chip's own
+address.
+
+### What is safe, and what is not
+
+A schematic may come from someone you do not know, and its program and its page with it.
+
+- **Nothing listens** before you open a page, and after Stop. The port takes only this
+  computer's connections, 16 at most. Other computers cannot reach it.
+- **The chip reaches nothing**: no internet, no computer of your network, no port of this
+  one. SimF makes no connection for it. A program that asks for an address outside is told
+  that there is none, and Messages says which (the first 20).
+- **The page is a web page** in your browser, and can do what any page can: it may load
+  things from the internet and send there what you type in it. Do not type a real password
+  in a page you did not write. It can do one thing more: to a browser, every port of
+  `127.0.0.1` is one place for cookies. If another program of this computer has a page
+  there with a login, such as a notebook server, its cookies are sent to the chip's program
+  too, and the page may use them. For a page you do not trust, use **Show here**: it shares
+  no cookies with your browser.
+- **Another website** open in the same browser cannot read the chip's page: SimF refuses a
+  request made under another name (its `Host`), or that says it comes from another site (its
+  `Origin`, a WebSocket's always). It looks at every request of a connection. A plain request that does not say so still arrives, and
+  that site does not see the answer, as with any device at home.
+- **Inside the window** the page stays on its own address: a link to elsewhere is asked about,
+  and opens in your browser; if you say no, it asks no more. It downloads nothing, gets no camera, microphone or position,
+  has no developer tools, and is forgotten when its port closes. The web engine is
+  Windows' own (WebView2); its working files are in `%LOCALAPPDATA%\SimF\WebView2`.
+
+It carries HTTP, WebSockets included, not HTTPS, requests sent in chunks or other protocols. A netlist open as text
+has no Network tab.
 
 ## Firmware
 

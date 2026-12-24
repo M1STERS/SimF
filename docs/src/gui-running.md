@@ -146,7 +146,7 @@ middle of a wire stays where it is when the wire is moved. R turns its tag a qua
 turn clockwise and M mirrors it left to right; Del deletes it. Copying a current probe
 takes it only with its part. With a probe selected,
 the right pane shows what it reads, its value and why it has none, with **Plot in
-Graphs**, **Turn tag** and **Delete**.
+Graphs**, **Turn tag** and **Delete** (the pane is not shown during a live run).
 
 **Values on the tags.** After a run of the circuit as it is (see
 [Values on the schematic](#values-on-the-schematic)), each tag shows its signal's
@@ -159,7 +159,7 @@ value, in cyan:
 
 A tag shows only `V` or `I`, greyed, before any run, after an AC analysis
 (which gives no single value: plot it), and while the results are of another circuit;
-the pointer over it, or the right pane, says why. A pin probed after the run (on a
+the pointer over it, or the right pane when it is shown, says why. A pin probed after the run (on a
 component) has no value until the next run records it. When a live run stops, the tags
 go blank too, until the next run (its points stay in Graphs).
 

@@ -102,6 +102,50 @@ pub const EXAMPLES: &[Example] = &[
         ],
     },
     Example {
+        name: "ESP32-C3 DevKit: a web page over Wi-Fi",
+        description: "A Rust program makes a Wi-Fi network and serves a page with a button for \
+                      the LED and the knob's reading: open it in your browser (cargo builds \
+                      it).",
+        files: &[
+            (
+                "c3_web.simf",
+                include_str!("../../../examples/schematics/c3_web.simf"),
+            ),
+            (
+                "c3_web/Cargo.toml",
+                include_str!("../../../examples/schematics/c3_web/Cargo.toml"),
+            ),
+            (
+                "c3_web/Cargo.lock",
+                include_str!("../../../examples/schematics/c3_web/Cargo.lock"),
+            ),
+            (
+                "c3_web/.cargo/config.toml",
+                include_str!("../../../examples/schematics/c3_web/.cargo/config.toml"),
+            ),
+            (
+                "c3_web/rust-toolchain.toml",
+                include_str!("../../../examples/schematics/c3_web/rust-toolchain.toml"),
+            ),
+            (
+                "c3_web/.gitignore",
+                include_str!("../../../examples/schematics/c3_web/.gitignore"),
+            ),
+            (
+                "c3_web/src/main.rs",
+                include_str!("../../../examples/schematics/c3_web/src/main.rs"),
+            ),
+            (
+                "c3_web/src/dhcp.rs",
+                include_str!("../../../examples/schematics/c3_web/src/dhcp.rs"),
+            ),
+            (
+                "c3_web/src/index.html",
+                include_str!("../../../examples/schematics/c3_web/src/index.html"),
+            ),
+        ],
+    },
+    Example {
         name: "Every symbol",
         description: "Every element's symbol and a sample of the components', side by side.",
         files: &[(

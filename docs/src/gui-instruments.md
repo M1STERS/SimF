@@ -32,7 +32,7 @@ circuit, or after a live run is stopped. It shows `– – –` in yellow when t
 cannot read anything, for example a voltmeter pin that connects to nothing. The
 pointer over a meter says its full reading and what it was taken over ("2.5 V, mean
 over the last 100 ms, ending at 1 s (the end)"), or why there is none. The property
-pane says the same under **Reading**. **Plot in Graphs** there, a double click on the
+pane, which is not shown during a live run, says the same under **Reading**. **Plot in Graphs** there, a double click on the
 meter, or a click during a live run plots what it reads:
 
 - for an ammeter, its current `I(X1:sense)`;

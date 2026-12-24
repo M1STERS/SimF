@@ -1,0 +1,30 @@
+# The program of the example "ESP32-C3 DevKit: a web page" (SimF's start page copies it
+# beside the schematic): esp-hal and esp-radio on embassy. SimF builds it with cargo when
+# the run starts, for the target rust-toolchain.toml names; the first build downloads the
+# crates, Espressif's compiled Wi-Fi libraries among them. Cargo.lock pins every crate.
+[package]
+name = "c3_web"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "GPL-3.0-or-later"
+
+[workspace]
+
+[dependencies]
+embassy-executor = "=0.10.0"
+embassy-net = { version = "=0.9.1", features = ["medium-ethernet", "proto-ipv4", "tcp", "udp"] }
+embassy-time = "=0.5.2"
+esp-alloc = { version = "=0.11.0", features = ["esp32c3"] }
+esp-backtrace = { version = "=0.20.0", features = ["esp32c3", "panic-handler", "println"] }
+esp-bootloader-esp-idf = { version = "=0.6.0", features = ["esp32c3"] }
+esp-hal = { version = "=1.2.3", features = ["esp32c3", "unstable"] }
+esp-println = { version = "=0.18.0", features = ["esp32c3"] }
+esp-radio = { version = "=1.0.0-beta.1", features = ["esp32c3", "wifi", "unstable"] }
+esp-rtos = { version = "=0.4.0", features = ["esp32c3", "esp-radio", "embassy"] }
+static_cell = "=2.1.1"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+opt-level = "s"

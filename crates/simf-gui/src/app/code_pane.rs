@@ -1153,7 +1153,7 @@ impl SimfApp {
     // Drawing
     // -----------------------------------------------------------------------------
 
-    /// The two tabs of the window's centre, at the left of the toolbar.
+    /// The tabs of the window's centre, at the left of the toolbar.
     pub(super) fn page_switch(&mut self, ui: &mut egui::Ui) {
         let on = self.code_shown();
         let mut chosen = None;
@@ -1175,7 +1175,11 @@ impl SimfApp {
             });
         icons::divider(ui);
         if let Some(code) = chosen.filter(|c| *c != on) {
-            self.show_code(code);
+            if code {
+                self.once_typed(ui.ctx(), super::AfterTyping::Code);
+            } else {
+                self.show_code(false);
+            }
         }
     }
 

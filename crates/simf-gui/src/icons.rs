@@ -57,6 +57,8 @@ pub enum Icon {
     Comment,
     /// An arrow leaving a box.
     OpenOutside,
+    /// A cross.
+    Close,
 }
 
 /// A polyline in the 24 × 24 box; `true` closes it.
@@ -147,6 +149,10 @@ fn lines(icon: Icon) -> &'static [Line] {
         Icon::Comment => &[
             (&[(11.0, 4.0), (5.0, 20.0)], false),
             (&[(19.0, 4.0), (13.0, 20.0)], false),
+        ],
+        Icon::Close => &[
+            (&[(6.0, 6.0), (18.0, 18.0)], false),
+            (&[(18.0, 6.0), (6.0, 18.0)], false),
         ],
         Icon::OpenOutside => &[
             (
@@ -428,7 +434,7 @@ pub fn section(ui: &mut Ui, text: &str, count: Option<usize>, open: bool) -> boo
 mod tests {
     use super::*;
 
-    const ALL: [Icon; 21] = [
+    const ALL: [Icon; 22] = [
         Icon::Select,
         Icon::Wire,
         Icon::Label,
@@ -450,6 +456,7 @@ mod tests {
         Icon::Redo,
         Icon::Comment,
         Icon::OpenOutside,
+        Icon::Close,
     ];
 
     #[test]

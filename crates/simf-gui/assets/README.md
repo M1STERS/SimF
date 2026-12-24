@@ -1,6 +1,7 @@
 # The window's assets
 
-Built into `simf-gui` with `include_bytes!`; nothing here is read at run time.
+Built into `simf-gui` with `include_bytes!`, but for the licence below; nothing here is read
+at run time.
 
 ## The app icon
 
@@ -14,6 +15,16 @@ make them again on Windows:
 ```
 powershell -File tools/icons/make_icons.ps1 -Source <the icon>.png -OutDir crates/simf-gui/assets
 ```
+
+## WebView2's loader
+
+On Windows, `simf-gui.exe` shows a chip's page with WebView2, which is part of Windows. The
+crate `webview2-com-sys` links Microsoft's small library that finds it (`WebView2Loader`),
+under a 3-clause BSD licence: whoever gives away the `.exe` must give
+`WebView2Loader-LICENSE.txt` with it. That text is `LICENSE.txt` of Microsoft's package
+`Microsoft.Web.WebView2` 1.0.3650.58. (The crate does not say which version its copy of the
+library is from, and it is not that version's file.) The library itself is not in this
+repository: cargo downloads it with the crate.
 
 ## The fonts
 

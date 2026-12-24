@@ -1,4 +1,5 @@
-//! The drawer below the sheet: what the last run said (Messages), the Serial monitor,
+//! The drawer below the sheet: what the last run said (Messages), the Serial monitor, the
+//! chips' Wi-Fi (Network),
 //! the waveforms (Graphs), the instruments' panels and the netlist, one tab at a time,
 //! with the status line beside the tabs.
 
@@ -15,6 +16,8 @@ pub enum Drawer {
     Messages,
     /// The Serial monitor: what the chips send, and lines to type into them.
     Serial,
+    /// The Wi-Fi of the schematic's ESP32-C3s, and their pages.
+    Network,
     /// The waveform viewer.
     Graphs,
     /// The libraries of the sketch in the Code tab, or the crates of the project.
@@ -32,6 +35,7 @@ impl Drawer {
         match self {
             Drawer::Messages => "Messages",
             Drawer::Serial => "Serial monitor",
+            Drawer::Network => "Network",
             Drawer::Graphs => "Graphs",
             Drawer::Libraries => "Libraries",
             Drawer::Netlist => "Netlist",
@@ -82,13 +86,16 @@ impl SimfApp {
 
     /// The tabs the window has now, in order: Messages; the Serial monitor while the
     /// schematic has a part with a microcontroller (a netlist open as text: a port), or
-    /// it is chosen; Graphs while there are waveforms; Libraries under a program;
+    /// it is chosen; Network while it has an ESP32-C3; Graphs while there are waveforms; Libraries under a program;
     /// Instruments while the schematic has an oscilloscope or a signal generator; Netlist
     /// for a schematic.
     fn drawer_tabs(&self) -> Vec<Drawer> {
         let mut tabs = vec![Drawer::Messages];
         if self.has_serial_tab() || self.drawer == Drawer::Serial {
             tabs.push(Drawer::Serial);
+        }
+        if self.has_network_tab() {
+            tabs.push(Drawer::Network);
         }
         if self.waves.is_some() {
             tabs.push(Drawer::Graphs);
@@ -111,6 +118,7 @@ impl SimfApp {
         let mut count = self.problems.len();
         if self.text.is_none() {
             count += self.scope_warnings().len() + self.monitor_warnings().len();
+            count += self.network_problems().len();
             self.refresh_netlist();
             let netlist = self.netlist.as_ref().expect("refreshed");
             count += netlist.parameters.len();
@@ -241,6 +249,7 @@ impl SimfApp {
         match self.drawer {
             Drawer::Messages => self.messages_ui(ui),
             Drawer::Serial => self.serial_ui(ui),
+            Drawer::Network => self.network_ui(ui),
             Drawer::Graphs => {
                 if let Some(viewer) = &mut self.waves {
                     // Beside a schematic, the sheet can plot too: a probe, or Alt+click.

@@ -23,6 +23,37 @@ struct Cli {
     libraries: Vec<PathBuf>,
 }
 
+/// The window: SimF, and over its page's panel the system's web view, where SimF has one.
+struct Window {
+    app: SimfApp,
+    #[cfg(windows)]
+    page: simf_gui::web_view::WebPageView,
+}
+
+impl Window {
+    #[allow(unused_mut)]
+    fn new(mut app: SimfApp) -> Window {
+        #[cfg(windows)]
+        app.offer_web_page();
+        Window {
+            app,
+            #[cfg(windows)]
+            page: Default::default(),
+        }
+    }
+}
+
+impl eframe::App for Window {
+    fn ui(&mut self, ui: &mut eframe::egui::Ui, frame: &mut eframe::Frame) {
+        self.app.ui(ui, frame);
+        #[cfg(windows)]
+        {
+            let ctx = ui.ctx().clone();
+            self.page.follow(&mut self.app, frame, &ctx);
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let mut app = match &cli.file {
@@ -54,7 +85,7 @@ fn main() -> ExitCode {
         Box::new(|cc| {
             // Before the first frame, so no frame is drawn in egui's own look.
             simf_gui::apply_theme(&cc.egui_ctx);
-            Ok(Box::new(app))
+            Ok(Box::new(Window::new(app)))
         }),
     ) {
         Ok(()) => ExitCode::SUCCESS,

@@ -22,11 +22,12 @@ microcontrollers depend on it.
 | 13 | Speed: AC sweeps with fixed pivots, microcontrollers at real time in live runs | Measured against Phase 10's numbers | **Done** (on a laptop on its adaptor: an Uno that reads a pot and dims an LED plays live at 1.00 of real time, from 0.44–0.46, and an ESP32-C3 blinky with esp-hal's busy `Delay` at 1.00, from 0.08; `simf run` does 10 s of a blink sketch in 1.5 s; a 1000-run Monte Carlo `.ac` factors and solves 3.4 times faster; lockstep takes one time point an instruction; see [Performance](performance.md#microcontrollers-at-real-time-phase-13)) |
 | 14 | A code editor in the window, with libraries | A sketch and a Cargo project written, given a library and run without leaving SimF | **Done** ([the Code tab](gui-code.md): an editor with colours, errors at their lines and new programs made from the part; Arduino libraries and crates found and added in the window; completion through clangd and rust-analyzer. The exit check: typing in a 2,000-line sketch at 7 to 12 ms a frame, a live run at 0.998 of real time while typing) |
 | 15 | The ESP32-C3 completed: RMT, typing into every Serial port, GDMA, an I2C slave, ADC2 | The DevKit's RGB LED lights; the three esp-hal examples that cannot run today pass | **Done** (the RGB LED lights in the window from `esp-hal-smartled`; every Serial port takes typing, the native USB one too; six more of esp-hal's examples pass, fourteen with those of Phase 10; ADC2 converts and is warned of, as the real one does not work properly; on a laptop on its adaptor a program that redraws the RGB LED 50 times a second plays at 1.00 of real time, with [a small margin](performance.md#the-esp32-c3s-new-peripherals-phase-15)) |
-| 16 | Wi-Fi and Bluetooth, with a web view of the chip's page (starts with a measurement, as Phase 11 did) | A simulated chip serves a web page that the user works while the circuit runs | |
+| 16 | Wi-Fi, with a web view of the chip's page (it started with a measurement, as Phase 11 did) | A simulated chip serves a web page that the user works while the circuit runs | **Done** (an ESP32-C3's Wi-Fi programs, as an access point or a station, in a network SimF simulates; the chip's page in the system's browser, and on Windows inside the window; see [A chip's page](gui-live.md#a-chips-page). The exit check: on the start page's example, the page's button lights an LED with the current its values give (0.5 % allowed), the page shows three positions of a knob exactly, and 100 presses all count) |
 | 17 | The engine completed: `.save`, pin currents, `.lib` sections, a DC fallback, `.noise`, `.tf`, `.ac list`, `.four`, its own results format | Each against a closed form | |
 | 18 | The window polished: a light theme, the model downloader | | |
 | 19 | More microcontrollers: more AVRs, then STM32 (Cortex-M), then the classic ESP32 (Xtensa) | Each against its datasheet | |
 | 20 | The ecosystem: KiCad import, Verilog-A through OSDI, WASM component plugins, devices evaluated in parallel | | |
+| 21 | Bluetooth LE for the ESP32-C3 | A phone's app, or a program in its place, talks to a simulated chip | |
 
 ## After the MVP
 
@@ -122,22 +123,20 @@ did not hold up the path to the MVP:
   (`embassy_spi`, `peripheral/i2c`, `embassy_adc`). Done (15c–15e), and the examples
   pass; with the RMT's two and the DMA's memory copy, fourteen now do.
 
-### Phase 16: Wi-Fi and Bluetooth, with a web view
+### Phase 16: Wi-Fi, with a web view
 
-- **A web view of a simulated chip's web page.** A microcontroller with Wi-Fi or
-  Bluetooth (an ESP32) often serves a web page or talks to a phone. The user should be
-  able to work that page while the simulation runs, in a view next to the circuit.
-  This needs the radio modeled as a network SimF provides, and a web view in the
-  window.
-- **The radio is the hard part.** esp-hal's Wi-Fi and BLE (`esp-radio`) run
-  Espressif's closed binary blobs on radio hardware it does not document. The phase starts with a measurement
-  of two ways in: SimF provides the network at the radio driver's boundary, as it
-  provides the ROM's functions, with the firmware's own TCP/IP stack running unchanged
-  above it; or SimF models enough of the radio's registers to run the blobs. The choice
-  is made after it.
-- **The view.** egui has no web view of its own; wry (WebView2, WKWebView, WebKitGTK)
-  can be placed over a panel of the window as a child window, except on Wayland. SimF
-  also serves the chip's port on `localhost`, so any browser can open the page.
+- **The radio.** esp-hal's Wi-Fi (`esp-radio`) runs Espressif's compiled driver on radio
+  hardware no document describes. Two ways in were measured first: answering the driver's
+  functions, as SimF answers the ROM's, and modeling the radio's registers. The first was
+  chosen: it needs no guesses about the hardware, and the program's own network stack runs
+  unchanged above it.
+- **The network** is simulated too: nothing of the chip reaches the internet or this
+  computer's own network.
+- **The page** opens in the system's browser on every system, and inside the window on
+  Windows. On macOS the same library could show it: nobody has tried. On Linux it needs
+  WebKitGTK and GTK's event loop inside SimF's, and there is no way under Wayland.
+- **Left for later**, each to be off unless the user turns it on: opening the page from a
+  phone on the same network, and internet for the chip. No board was compared.
 
 ### Phase 17: the engine completed
 

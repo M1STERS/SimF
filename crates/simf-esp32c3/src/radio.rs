@@ -408,6 +408,9 @@ impl Radio {
                 }
                 Err(why) => self.tell(at, NetworkOutput::Refused { mac, why }),
             },
+            NetworkInput::Around { name, password } => {
+                self.network = name.map(|name| Network { name, password });
+            }
             NetworkInput::Leave { mac } => {
                 if let Some(k) = self.state.device(mac) {
                     self.state.devices[k] = None;

@@ -1233,15 +1233,21 @@ tag with the published crates, work in circuits. What works:
   blinks an LED on IO4, counts on UART0 and prints `button` when BOOT is pressed.
 
 - **Wi-Fi programs run**, built with esp-radio 1.0.0-beta.1 (`tests/firmware/esp32c3-wifi/`
-  has three). SimF does not model the radio's hardware, which Espressif does not
+  has four, and the start page's example **a web page over Wi-Fi** is one). SimF does not model the radio's hardware, which Espressif does not
   document: when the program calls one of the driver's functions (`esp_wifi_start`…),
   SimF does what its documentation says instead of running Espressif's code. The program
   can be an access point, a station, or both; its own network stack runs as on a board.
+  - **In a live run** SimF gives each chip a network of its own
+    ([A chip's page](gui-live.md#a-chips-page)). SimF joins the chip's access point as one
+    device, and is the router of a network the chip joins. It lends addresses by DHCP. Two
+    chips of a circuit do not reach each other.
+  - **There is no internet**: a name is not found, an address outside is answered "network
+    unreachable" (ICMP), and Messages says so once for each (the first 20). Nor does the chip reach
+    this computer or its network.
+  - **In a batch run** (`simf run`, Run for…) nothing joins the chip and nothing answers it.
+    A Rust program can (`Simulator::send_network` and `TransientRun::take_network`).
   - **A station** finds one network: with the name the program looks for, taking any
-    password. Its signal is always −50 dBm.
-  - **Nothing outside joins it yet**: neither `simf` nor the window gives the chip's
-    network to anything. A Rust program can (`Simulator::send_network` and
-    `TransientRun::take_network`).
+    password, unless the Network tab names one. Its signal is always −50 dBm.
   - **Times are assumed**, as the documentation gives none: 200 µs for each frame
     whatever its length, 50 ms to join a network, 100 ms for a scan.
   - **It was not compared with a board.** What it does comes from ESP-IDF v5.5.1's Wi-Fi

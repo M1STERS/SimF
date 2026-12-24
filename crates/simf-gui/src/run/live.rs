@@ -5,7 +5,9 @@
 //!
 //! The thread owns the simulator. The window sends it [`Command`]s; between the short
 //! pieces it advances the run by, the thread applies them at the run's time, as
-//! [`LiveParameter::set`] and [`Simulator::append_waveform`] do. Points and events wait
+//! [`LiveParameter::set`] and [`Simulator::append_waveform`] do. A chip with a radio has
+//! SimF's simulated network there too, and its page a port of this computer when the window
+//! asks ([`super::gateway`]). Points and events wait
 //! in a buffer the window empties each frame ([`LiveJob::take`]); the thread keeps none.
 
 use std::collections::{HashMap, VecDeque};
@@ -18,11 +20,13 @@ use std::time::{Duration, Instant};
 
 use simf_core::waveform::FunctionSettings;
 use simf_core::{Dataset, Event, Progress, SimError, Simulator, TransientRun};
+use simf_net::{Network, Settings};
 use simf_netlist::arduino::Used;
 use simf_netlist::{
     AnalysisCommand, ElementKind, LiveParameter, Netlist, ParseError, RunError, prepare,
 };
 
+use super::gateway::{Gateway, Page};
 use super::worker::Request;
 
 /// The most a live run may be ahead of real time after it has been behind: when it is
@@ -36,6 +40,10 @@ const PIECE: Duration = Duration::from_millis(5);
 
 /// The longest the thread waits for a command when it has nothing to do.
 const IDLE: Duration = Duration::from_millis(10);
+
+/// The longest piece while a chip's page is being fetched: what goes to and fro waits for the
+/// end of a piece.
+const PAGE_PIECE: f64 = 1e-3;
 
 /// The values (times and signal values of the points) waiting for the window at
 /// which the run waits instead of going on (a window that is not drawn, minimized,
@@ -133,6 +141,28 @@ pub enum Command {
         /// What it makes from now on.
         settings: FunctionSettings,
     },
+    /// Sets what the user set of the network of the chip `chip`.
+    SetNetwork {
+        /// The chip (`XU1:chip`).
+        chip: String,
+        /// Its settings.
+        settings: Settings,
+    },
+    /// Opens a port of this computer for the page of the chip `chip`, or, if it is open,
+    /// sends it to another port of the chip.
+    OpenPage {
+        /// The chip (`XU1:chip`).
+        chip: String,
+        /// The chip's port.
+        chip_port: u16,
+        /// This computer's port, if it is free.
+        wanted: Option<u16>,
+    },
+    /// Closes that port.
+    ClosePage {
+        /// The chip (`XU1:chip`).
+        chip: String,
+    },
     /// Holds the run where it is; real time spent paused does not count.
     Pause,
     /// Goes on after a pause.
@@ -182,6 +212,17 @@ pub struct Status {
     /// Simulated seconds per real second over about the last second, once known;
     /// `None` while paused, and for half a second after starting or resuming.
     pub speed: Option<f64>,
+}
+
+/// The network of a chip with a radio, now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChipNetwork {
+    /// The chip (`XU1:chip`).
+    pub chip: String,
+    /// How it stands.
+    pub network: simf_net::Status,
+    /// Its page's port on this computer, if it is open.
+    pub page: Option<Page>,
 }
 
 /// What a live run gave since the window last took.
@@ -245,8 +286,12 @@ struct Shared {
     usb_chips: Vec<String>,
     notes: Vec<String>,
     libraries: Vec<(PathBuf, Vec<Used>)>,
-    /// The simulator's warnings so far, such as a start from power-on.
+    /// The simulator's warnings so far, such as a start from power-on, and what the
+    /// chips' networks had to say.
     warnings: Vec<String>,
+    /// How many of them are the simulator's.
+    from_simulator: usize,
+    networks: Vec<ChipNetwork>,
     /// The `.tran` stop time, once the netlist is read.
     scale: Option<f64>,
 }
@@ -280,6 +325,8 @@ impl LiveJob {
             notes: Vec::new(),
             libraries: Vec::new(),
             warnings: Vec::new(),
+            from_simulator: 0,
+            networks: Vec::new(),
             scale: None,
         }));
         let handle = {
@@ -292,6 +339,7 @@ impl LiveJob {
                         clock: &*clock,
                         inbox,
                         waiting: VecDeque::new(),
+                        nets: Vec::new(),
                         pending_limit,
                     };
                     let end = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -352,6 +400,39 @@ impl LiveJob {
             source: source.to_string(),
             settings: settings.clone(),
         })
+    }
+
+    /// Sets the network of the chip `chip` (`XU1:chip`). A chip that has none takes no
+    /// notice.
+    pub fn set_network(&self, chip: &str, settings: Settings) -> Result<(), String> {
+        self.send(Command::SetNetwork {
+            chip: chip.to_string(),
+            settings,
+        })
+    }
+
+    /// Opens a port of this computer, `wanted` if it is free, for port `chip_port` of the
+    /// chip `chip` (`XU1:chip`): [`LiveJob::networks`] tells which. Once open, it goes to
+    /// `chip_port` from now on.
+    pub fn open_page(&self, chip: &str, chip_port: u16, wanted: Option<u16>) -> Result<(), String> {
+        self.send(Command::OpenPage {
+            chip: chip.to_string(),
+            chip_port,
+            wanted,
+        })
+    }
+
+    /// Closes the port of the page of the chip `chip`.
+    pub fn close_page(&self, chip: &str) -> Result<(), String> {
+        self.send(Command::ClosePage {
+            chip: chip.to_string(),
+        })
+    }
+
+    /// The chips whose programs use Wi-Fi, once the circuit is built, and how the network of
+    /// each stands.
+    pub fn networks(&self) -> Vec<ChipNetwork> {
+        lock(&self.shared).networks.clone()
     }
 
     /// Holds the run.
@@ -417,7 +498,8 @@ impl LiveJob {
     }
 
     /// The simulator's warnings so far, in the order they came, each once: a start
-    /// from power-on, or what its parts warned of as it ran.
+    /// from power-on, or what its parts warned of as it ran; and what their networks had to
+    /// say, such as an address outside that a program asked for.
     pub fn warnings(&self) -> Vec<String> {
         lock(&self.shared).warnings.clone()
     }
@@ -561,12 +643,46 @@ impl Pacer {
     }
 }
 
+/// A chip with a radio, its network, and its page's port while it is open.
+struct Net {
+    chip: String,
+    network: Network,
+    gateway: Option<Gateway>,
+}
+
+impl Net {
+    fn new(chip: &str) -> Net {
+        Net {
+            chip: chip.to_string(),
+            network: Network::new(Settings::default()),
+            gateway: None,
+        }
+    }
+
+    fn is_busy(&self) -> bool {
+        self.gateway.as_ref().is_some_and(Gateway::is_busy)
+    }
+
+    fn told(&self) -> ChipNetwork {
+        ChipNetwork {
+            chip: self.chip.clone(),
+            network: self.network.status(),
+            page: self.gateway.as_ref().map(Gateway::page),
+        }
+    }
+}
+
+fn net_of<'n>(nets: &'n mut [Net], chip: &str) -> Option<&'n mut Net> {
+    nets.iter_mut().find(|n| n.chip.eq_ignore_ascii_case(chip))
+}
+
 struct Worker<'a> {
     shared: &'a Mutex<Shared>,
     clock: &'a dyn Clock,
     inbox: Receiver<Command>,
     /// Commands taken while waiting, not yet applied.
     waiting: VecDeque<Command>,
+    nets: Vec<Net>,
     pending_limit: usize,
 }
 
@@ -604,6 +720,11 @@ impl Worker<'_> {
             .filter(|s| s.takes_bytes(USB_PORT).is_ok())
             .map(|s| s.name().to_string())
             .collect();
+        self.nets = (sim.circuit().subsystems().iter())
+            .filter(|s| s.takes_network().is_ok())
+            .map(|s| Net::new(s.name()))
+            .collect();
+        self.share_networks();
         let line = netlist.analyses[0].line;
         let failed = |error| RunError::Analysis { line, error };
         let mut spec = netlist.transient().expect("checked: one .tran");
@@ -629,6 +750,10 @@ impl Worker<'_> {
                 &mut typed,
                 &mut notices,
             );
+            // Paused too: the browser waits, but its connections are taken.
+            if !run.is_finished() {
+                self.networks(&mut sim, &mut run, &mut notices);
+            }
             if !notices.is_empty() || matches!(next, Next::Stop) {
                 self.publish(&mut run, None, notices);
             }
@@ -650,7 +775,9 @@ impl Worker<'_> {
                 self.wait(IDLE);
                 continue;
             }
-            let until = allowed.min(run.time() + piece);
+            let busy = self.nets.iter().any(Net::is_busy);
+            let longest = if busy { PAGE_PIECE } else { f64::INFINITY };
+            let until = allowed.min(run.time() + piece.min(longest));
             let began = Instant::now();
             let result = sim.advance(&mut run, until);
             let took = began.elapsed();
@@ -666,7 +793,9 @@ impl Worker<'_> {
             }
             // Pieces of about PIECE of real time, so that commands wait little.
             if took < PIECE / 2 {
-                piece *= 2.0;
+                if piece < longest {
+                    piece *= 2.0;
+                }
             } else if took > PIECE * 2 {
                 piece /= 2.0;
             }
@@ -678,9 +807,46 @@ impl Worker<'_> {
     fn share_warnings(&self, sim: &Simulator) {
         let warnings = sim.warnings();
         let mut shared = lock(self.shared);
-        if shared.warnings.len() != warnings.len() {
-            shared.warnings = warnings.to_vec();
+        let known = shared.from_simulator;
+        if known < warnings.len() {
+            shared.warnings.extend_from_slice(&warnings[known..]);
+            shared.from_simulator = warnings.len();
         }
+    }
+
+    /// Carries what the chips did on their networks, what the networks answer, and what
+    /// their pages' browsers ask.
+    fn networks(&mut self, sim: &mut Simulator, run: &mut TransientRun, notices: &mut Vec<String>) {
+        if self.nets.is_empty() {
+            return;
+        }
+        for event in run.take_network() {
+            let of = |n: &&mut Net| n.chip.eq_ignore_ascii_case(&event.part);
+            if let Some(net) = self.nets.iter_mut().find(of) {
+                net.network.hear(event.what);
+            }
+        }
+        let now = run.time();
+        for net in &mut self.nets {
+            if let Some(gateway) = &mut net.gateway {
+                gateway.poll(&mut net.network, now);
+            }
+            for input in net.network.poll(now) {
+                if let Err(error) = sim.send_network(run, &net.chip, input, now) {
+                    notices.push(error.to_string());
+                }
+            }
+            for words in net.network.take_notices() {
+                let words = format!("{}: {words}", net.chip);
+                lock(self.shared).warnings.push(words);
+            }
+        }
+        self.share_networks();
+    }
+
+    fn share_networks(&self) {
+        let now: Vec<ChipNetwork> = self.nets.iter().map(Net::told).collect();
+        lock(self.shared).networks = now;
     }
 
     /// Waits up to `for_` for a command, keeping it for the next look.
@@ -741,6 +907,34 @@ impl Worker<'_> {
                             return Next::Ended(error);
                         }
                         notices.push(error.to_string());
+                    }
+                }
+                Command::SetNetwork { chip, settings } => {
+                    if let Some(net) = net_of(&mut self.nets, &chip) {
+                        net.network.set(settings);
+                    }
+                }
+                Command::OpenPage {
+                    chip,
+                    chip_port,
+                    wanted,
+                } => match net_of(&mut self.nets, &chip) {
+                    None => notices.push(format!("the program of `{chip}` has no Wi-Fi")),
+                    Some(net) => match &mut net.gateway {
+                        Some(gateway) => gateway.chip_port = chip_port,
+                        None => match Gateway::open(chip_port, wanted) {
+                            Ok(gateway) => net.gateway = Some(gateway),
+                            Err(e) => notices.push(format!(
+                                "No port of this computer could be opened for the page: {e}"
+                            )),
+                        },
+                    },
+                },
+                Command::ClosePage { chip } => {
+                    if let Some(net) = net_of(&mut self.nets, &chip)
+                        && let Some(gateway) = net.gateway.take()
+                    {
+                        gateway.close(&mut net.network);
                     }
                 }
                 Command::TypeUsb { chip, bytes } => {

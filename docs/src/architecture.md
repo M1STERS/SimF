@@ -18,6 +18,7 @@
                                           simf-riscv (the RISC-V core)
 
   simf-expr (expressions)   simf-io (.raw, CSV)
+  simf-net (the network a chip's Wi-Fi meets; on simf-core, used by simf-gui)
 ```
 
 - **simf-core**: the engine. It must not depend on file formats or user interfaces.
@@ -46,6 +47,8 @@
   map and flash image, the ROM functions programs call, run in Rust, the chip's own
   CSRs, the peripherals esp-hal's start and printing need, and the chip behind
   `simf-mcu`'s trait (see [The ESP32-C3](#the-esp32-c3)).
+- **simf-net**: the network a chip's Wi-Fi meets, in memory only: it opens no socket (see
+  [A chip's network and its page](#a-chips-network-and-its-page)).
 - **simf-netlist**: turns SPICE text into a `Circuit`, runs its analyses and writes
   their results as `.raw` plots (see
   [From netlist to circuit](#from-netlist-to-circuit)).
@@ -660,6 +663,46 @@ simf-core is unchanged by it.
 
 The user's side is in [Live runs](gui-live.md) and [Instruments](gui-instruments.md).
 
+### A chip's network and its page
+
+The Wi-Fi of a chip in a live run (Phase 16) goes through three parts, each of which knows
+only the next:
+
+```text
+ program ── driver's functions ── simf-net ── gateway ── browser
+            (simf-esp32c3)        (memory)    (127.0.0.1)
+```
+
+- **`simf-net`** takes what the chip did (`Network::hear`, of `NetworkOutput`) and gives what
+  the network answers (`Network::poll`, of `NetworkInput`), at the run's times. It joins the
+  chip's access point as a device with a DHCP client, or is the router of the network the
+  chip joins: a DHCP server, a name server that finds nothing, and "network unreachable" for
+  addresses outside. `Network::connect` opens a TCP connection to a port of the chip. TCP,
+  IPv4 and ARP are smoltcp's. Many programs use smoltcp as well, so `tests/frames.rs` checks
+  the frames' fields and checksums by hand, from the RFCs' layouts, and
+  `simf-netlist/tests/esp32c3_net.rs` runs real programs in it, frames lost included. It has
+  no sockets and no clock: the same inputs at the same times give the same. (In a live run
+  those times follow the computer's speed.)
+- **The worker** (`run/live.rs`) keeps one `Network` for each chip that takes one
+  (`Subsystem::takes_network`), and carries between pieces. While a page is being fetched a
+  piece is at most 1 ms of the run, since what goes to and fro waits for a piece's end.
+- **The gateway** (`run/gateway.rs`) is a listening socket on 127.0.0.1, made when the window
+  asks and dropped with the run. The worker polls it (its sockets never block), so there is no
+  thread for it. It reads the head of each request (RFC 9112) and refuses
+  one that is not HTTP/1 or whose `Host` is not `127.0.0.1` or `localhost`, which stops DNS
+  rebinding, or whose `Origin` is another site; only then does it connect to the chip. It changes nothing it carries. At most 16
+  connections, 16 KiB each way; one that asks for nothing for 10 s is closed.
+- **The window** (`app/network_pane.rs`): the parts with an ESP32-C3 and their settings
+  (`run/page.rs`). Passwords stay in memory: `Debug` hides them, and they are not saved.
+- **The web view** (`web_view.rs`, Windows): wry's WebView2, a child of the window, above all
+  that egui draws. `app/page_panel.rs` keeps a place for it, in a panel over the sheet, and
+  `SimfApp::web_page` says where it goes; it hides while a menu, a dialog or a window of egui's is over that place. Where the
+  page may go is a plain function, `run::page::goes`. The view itself is looked at by hand:
+  the tests, which have no screen, stop at the place kept for it.
+
+`simf-gui/tests/network.rs` fetches pages with the operating system's own TCP, and
+`tests/web_exit_check.rs` is the phase's exit check.
+
 ## Expressions
 
 `simf-expr` holds the expression language. Parameter values use it, and so will the
@@ -1265,7 +1308,8 @@ never before it, so what was simulated stays as it was:
   (`Subsystem::takes_bytes` asks without sending).
 - **A network outside the circuit** (Phase 16b, `simf-core/src/network.rs`).
   `Simulator::send_network(&run, part, input, at)` gives a part with a radio what a
-  network does to it (a device joins or leaves an access point, an Ethernet frame comes)
+  network does to it (a device joins or leaves an access point, an Ethernet frame comes, the network to find
+  is another)
   at the run's time or later, and `TransientRun::take_network` what the parts did, each
   with its time. The engine only carries them. `McuSystem` treats an input as bytes
   (`Given::Network`), but from the tick after the solver's at the earliest, since what the
@@ -2672,7 +2716,7 @@ EN, the supply and the brown-out detector, and it is placed in netlists (10d2).
     over. Events and received frames are handed over there; those of starting and
     stopping an interface, inside the call, which esp-radio relies on.
   - `radio.rs` is the state: the interfaces, the station's network
-    (`Esp32c3::set_wifi_network`; by default one of any name that takes any password), the
+    (`Esp32c3::set_wifi_network`, or `NetworkInput::Around` in a run; by default one of any name that takes any password), the
     devices on the access point, the frames. It depends only on the calls and the inputs
     up to a time, whenever it is brought up to date (`settle`), so that a run in other
     pieces gives the same. Assumed: 200 cycles a call, 200 µs a frame, 50 ms to join,

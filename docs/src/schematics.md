@@ -40,7 +40,8 @@ whose name, letter, description or category has a word starting with what is typ
 (`led` finds the Red LED, not the controlled sources; `595` finds the 74HC595), in
 every category, closed ones too.
 
-The middle shows the schematic. The right pane shows what is selected. The **drawer**
+The middle shows the schematic. The right pane shows what is selected. During a
+[live run](gui-live.md) both panes give their room to the sheet. The **drawer**
 below the sheet has a tab at a time: **Messages** (the mistakes that stop the netlist,
 whose parts are drawn in red, its warnings, and the problems of the last run, with
 their count beside the tab), **Serial monitor** (a pane for each chip on the schematic,
@@ -108,7 +109,8 @@ properties…** (its simulation command, if it has one, is in **Simulate → Adv
 analysis…**). For one part it shows its name, turn, and value (an element's: the rest
 of its netlist line) or parameters (a component's: each with its default greyed, its
 unit, its range, whether it is live, and its description on hover). A field's change
-is made when the field is left (Enter, Tab, or a click elsewhere). Names are checked as
+is made when the field is left (Enter, Tab, a click elsewhere, or Play), unless it is a
+name that cannot be used: that waits in its field. Names are checked as
 the netlist checks them; parameters too, **with the netlist's own messages**, as you
 type: a value out of range, a formula that cannot be evaluated (it may use the
 directives' `.param` lines, also those of the files they include), a missing text. The message is shown under the field, in
