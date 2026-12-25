@@ -1,9 +1,10 @@
 use std::sync::Arc;
 
 use simf_core::waveform::FunctionSettings;
-use simf_core::{AcSweep, DcSweep, Transient};
+use simf_core::{DcSweep, FrequencySweep, Noise, TransferFunction, Transient};
 
 use crate::elaborate::Source;
+use crate::outputs::{FourierCommand, SaveEntry};
 use crate::step::Step;
 use crate::uart::Uart;
 
@@ -24,6 +25,10 @@ pub struct Netlist {
     pub nodesets: Vec<InitialCondition>,
     /// `.model` definitions in file order.
     pub models: Vec<ModelDef>,
+    /// The signals of the `.save` lines; none keeps every signal.
+    pub saves: Vec<SaveEntry>,
+    /// `.four` lines in file order.
+    pub fourier: Vec<FourierCommand>,
     /// `.step` lines in file order; the first one changes fastest.
     pub steps: Vec<Step>,
     /// The state variables of the component instances, in file order.
@@ -799,8 +804,12 @@ pub enum AnalysisCommand {
     Dc(DcSweep),
     /// `.tran [tstep] tstop [tstart [tmax]] [uic]`
     Tran(Transient),
-    /// `.ac dec|oct|lin N fstart fstop`
-    Ac(AcSweep),
+    /// `.ac dec|oct|lin N fstart fstop` or `.ac list f1 f2 ...`
+    Ac(FrequencySweep),
+    /// `.noise OUTPUT SRC` and the frequencies as in `.ac`
+    Noise(Noise),
+    /// `.tf OUTPUT SRC`
+    Tf(TransferFunction),
 }
 
 /// The value of an independent source as written: an optional DC value, an optional

@@ -19,7 +19,7 @@
 //! in [`elements`]; source waveforms in [`waveform`]. Semiconductor models live in the
 //! `simf-devices` crate and plug in through [`Device`]: nonlinear devices linearize
 //! themselves once per Newton iteration ([`Device::linearize`]), and DC solutions fall
-//! back on gmin and source stepping ([`DcStrategy`]).
+//! back on gmin stepping, source stepping and a pseudo-transient ([`DcStrategy`]).
 //!
 //! ## Transient analysis
 //!
@@ -43,9 +43,14 @@
 //! `(G + jω·C)·x = b` for the phasors of every unknown at each frequency of an
 //! [`AcSweep`]. `G` is the Jacobian the DC analysis already builds; devices add their
 //! capacitances and the sources' AC values in [`Device::load_ac`].
+//!
+//! [`Simulator::noise`] uses the same equations, transposed, to add up at an output the
+//! noise that devices report in [`Device::noise`], and [`Simulator::transfer_function`]
+//! solves `G` alone for the DC gain and resistances from a source to an output.
 
 mod analysis;
 mod circuit;
+pub mod constants;
 mod control;
 mod dataset;
 mod device;
@@ -53,9 +58,11 @@ pub mod elements;
 mod error;
 pub mod events;
 mod fixed_pivot;
+mod fourier;
 mod integration;
 mod matrix;
 pub mod network;
+mod noise;
 mod options;
 pub mod solver;
 mod stats;
@@ -64,8 +71,8 @@ mod topology;
 pub mod waveform;
 
 pub use analysis::{
-    AcScale, AcSweep, DcStrategy, DcSweep, NetworkEvent, Progress, Simulator, Transient,
-    TransientRun,
+    AcScale, AcSweep, DcStrategy, DcSweep, FrequencySweep, NetworkEvent, Noise, Output, Progress,
+    Simulator, TransferFunction, Transient, TransientRun,
 };
 pub use circuit::{Circuit, NodeId};
 pub use control::RunControl;
@@ -76,8 +83,10 @@ pub use device::{
 };
 pub use error::SimError;
 pub use events::{Condition, Event, Formula, Rule};
+pub use fourier::{Fourier, FourierTable, Harmonic};
 pub use integration::{Integration, IntegrationMethod, StateHistory};
 pub use network::{NetworkInput, NetworkOutput, Side};
+pub use noise::{NoiseSources, total_noise};
 pub use num_complex::Complex64;
 pub use options::SimOptions;
 pub use solver::SolverKind;

@@ -69,13 +69,13 @@ their lines. Find and add Arduino libraries and crates without leaving the windo
 
 ![The waveform viewer: a resonance in decibels and degrees over frequency](docs/src/images/waveforms.png)
 
-Zoom, cursors, several panes, and magnitude and phase for AC analyses. The viewer opens the `.raw`
-files of SimF, LTspice and ngspice.
+Zoom, cursors, several panes, and magnitude and phase for AC analyses. The viewer opens SimF's
+results files and the `.raw` files of SimF, LTspice and ngspice.
 
 ### A real engine underneath
 
-- **Analyses**: operating point, DC sweeps, transients, AC, parameter sweeps on every core, and
-  seeded Monte Carlo.
+- **Analyses**: operating point, DC sweeps, transients, AC, noise, transfer functions, Fourier
+  components, parameter sweeps on every core, and seeded Monte Carlo.
 - **Devices from their published equations**: the SPICE3 diode, the Gummel-Poon transistor, the
   level-1 MOSFET, switches, and behavioral sources.
 - **LTspice-flavored netlists**, with `.param`, `.subckt`, `.lib`, `.step` and more, so vendor
@@ -125,7 +125,7 @@ Operating point
   I(R2)   3.33333 mA
 ```
 
-Save the results with `--raw out.raw` or `--csv out.csv`. A microcontroller goes in a netlist too:
+Save the results with `--simr out.simr` (everything in one file), `--raw out.raw` or `--csv out.csv`. A microcontroller goes in a netlist too:
 `X1 ... atmega328p firmware="blink/blink.ino"`. The command-line tool and the engine build on Rust
 1.88.
 

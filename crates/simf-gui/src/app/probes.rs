@@ -179,6 +179,16 @@ impl SimfApp {
                 "An AC analysis gives no single value: plot {shown} to see it"
             ));
         }
+        if analysis.is_some_and(|d| {
+            matches!(
+                d.analysis,
+                simf_core::AnalysisKind::Noise | simf_core::AnalysisKind::TransferFunction
+            )
+        }) {
+            return Err(format!(
+                "A noise analysis or a .tf does not give {shown}: run a .op, .dc or .tran to see it"
+            ));
+        }
         if !self.waves_from_run {
             return Err("The viewer shows a waveform file: run again to see the value".into());
         }

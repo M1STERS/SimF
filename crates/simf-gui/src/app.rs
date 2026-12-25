@@ -398,9 +398,9 @@ impl SimfApp {
     }
 
     /// The window for a file given on the command line: a schematic (`.simf`), or
-    /// waveforms (`.raw`) in a window that is only the viewer.
+    /// waveforms (`.raw`, `.simr`) in a window that is only the viewer.
     pub fn from_path(path: &Path, libraries: Vec<PathBuf>) -> Result<Self, String> {
-        if is_raw(path) {
+        if is_waves(path) {
             let waves = Waves::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
             let mut app = Self::new_waves_only(libraries);
             app.show_waves(waves);
@@ -440,7 +440,7 @@ impl SimfApp {
         self.waves_from_run = false;
     }
 
-    /// Opens a `.raw` file in the viewer; what went wrong goes to the status line.
+    /// Opens a `.raw` or `.simr` file in the viewer; what went wrong goes to the status line.
     pub fn open_waves(&mut self, path: &Path) {
         match Waves::open(path) {
             Ok(waves) => {
@@ -746,7 +746,7 @@ impl SimfApp {
     }
 
     fn open_waves_dialog(&mut self) {
-        let mut dialog = rfd::FileDialog::new().add_filter("Waveforms", &["raw"]);
+        let mut dialog = rfd::FileDialog::new().add_filter("Waveforms", &["raw", "simr"]);
         let folder = self
             .waves
             .as_ref()
@@ -761,12 +761,12 @@ impl SimfApp {
         }
     }
 
-    /// Files dropped on the window: `.raw` files open in the viewer.
+    /// Files dropped on the window: `.raw` and `.simr` files open in the viewer.
     fn dropped_files(&mut self, ctx: &egui::Context) {
         let dropped = ctx.input(|i| i.raw.dropped_files.clone());
         for file in dropped {
             let path = file.path().to_path_buf();
-            if is_raw(&path) {
+            if is_waves(&path) {
                 self.open_waves(&path);
             } else {
                 self.ask_or(Leave::OpenPath(path), ctx);
@@ -1035,6 +1035,8 @@ impl SimfApp {
         RunSettings {
             solver: self.solver,
             jobs: self.jobs,
+            // Any signal can be probed after a run.
+            all_signals: true,
             ..RunSettings::default()
         }
     }
@@ -1693,7 +1695,8 @@ impl SimfApp {
     }
 
     /// Writes "Save results as…": each analysis of the last results as a `.raw` file
-    /// (`out.raw`, or `out.tran.raw`, `out.op.raw`… for several), as `simf run --raw`.
+    /// (`out.raw`, or `out.tran.raw`, `out.op.raw`… for several), as `simf run --raw`; or,
+    /// to a `.simr` file, everything in that one, as `simf run --simr`.
     pub fn save_results(&mut self, base: &Path) -> Result<Vec<PathBuf>, String> {
         let Some(results) = &self.results else {
             return Err("there are no results to save".into());
@@ -1703,6 +1706,11 @@ impl SimfApp {
             .current_path()
             .and_then(Path::file_name)
             .map_or_else(|| "SimF".into(), |n| n.to_string_lossy().into_owned());
+        if has_extension(base, "simr") {
+            simf_io::write_results_file(&simulation.clone().into_results(title), base)
+                .map_err(|e| format!("cannot write {}: {e}", base.display()))?;
+            return Ok(vec![base.to_path_buf()]);
+        }
         let analyses = simulation.runs[0].datasets.len();
         let mut written = Vec::new();
         for index in 0..analyses {
@@ -1724,6 +1732,7 @@ impl SimfApp {
             .map_or_else(|| "results".into(), |s| s.to_string_lossy().into_owned());
         let mut dialog = rfd::FileDialog::new()
             .add_filter("Waveforms", &["raw"])
+            .add_filter("SimF results", &["simr"])
             .set_file_name(format!("{stem}.raw"));
         if let Some(dir) = self.current_path().and_then(Path::parent) {
             dialog = dialog.set_directory(dir);
@@ -1993,7 +2002,8 @@ impl SimfApp {
                         self.results.is_some() && !self.start,
                         egui::Button::new("Save results as…"),
                     )
-                    .on_hover_text("The last run's results as .raw files, as simf run --raw")
+                    .on_hover_text("The last run's results: a .raw file for each analysis, or everything in one \
+                         .simr file")
                     .on_disabled_hover_text(
                         "No results to save: Run for… (Shift+F5) first. Play's points are not \
                          saved: the viewer thins them as they come",
@@ -2874,7 +2884,7 @@ impl SimfApp {
             None => {
                 ui.centered_and_justified(|ui| {
                     ui.label(
-                        "Open a waveform file (.raw): File > Open waveforms…, or drop it here.",
+                        "Open a waveform file (.raw, .simr): File > Open waveforms…, or drop it here.",
                     );
                 });
             }
@@ -2912,8 +2922,13 @@ fn unit_of(signal: &str) -> &'static str {
     }
 }
 
-/// Whether `path` names a waveform file (`.raw`, any case).
-fn is_raw(path: &Path) -> bool {
+/// Whether `path` names a waveform file (`.raw` or `.simr`, any case).
+fn is_waves(path: &Path) -> bool {
+    has_extension(path, "raw") || has_extension(path, "simr")
+}
+
+/// Whether `path` ends in `.extension`, in any case.
+fn has_extension(path: &Path, extension: &str) -> bool {
     path.extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("raw"))
+        .is_some_and(|e| e.eq_ignore_ascii_case(extension))
 }

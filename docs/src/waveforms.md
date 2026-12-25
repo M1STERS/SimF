@@ -1,14 +1,14 @@
 # Waveforms
 
-`simf-gui` shows waveforms from `.raw` files, SimF's own (`simf run --raw`) and
-LTspice's, and the results of simulations run in the window (see
+`simf-gui` shows waveforms from SimF's results files (`.simr`, `simf run --simr`), from
+`.raw` files, SimF's own (`simf run --raw`) and LTspice's, and the results of simulations run in the window (see
 [Running simulations](gui-running.md)).
 
 ## Opening waveforms
 
-- **File → Open waveforms…** opens a `.raw` file in the viewer, below the schematic
+- **File → Open waveforms…** opens a `.simr` or `.raw` file in the viewer, below the schematic
   (drag the line between them to share the room). **File → Close waveforms** closes it, its panes and traces with it.
-- **Dropping** a `.raw` file on the window does the same. (A dropped schematic or
+- **Dropping** such a file on the window does the same. (A dropped schematic or
   netlist opens in place of the sheet.)
 - `simf-gui results.raw` opens a window that is only the viewer: a waveform viewer of
   its own. `simf-gui x.simf` opens a schematic, as before.
@@ -76,7 +76,8 @@ decade; the right-click menu switches it, and **F** goes back to the file's choi
 
 The runs of a `.step` are drawn as a family: the same colour, lighter (dark theme) or
 darker (light theme) for each later run. Hovering on a line (within a few pixels)
-names its run; elsewhere the tooltip reads the first run shown. The **runs** list shows or hides each one. A `.raw` file does not hold the
+names its run; elsewhere the tooltip reads the first run shown. The **runs** list shows or hides each one. A `.simr`
+file names each run by its step values. A `.raw` file does not hold the
 step values: when LTspice's log of the same name lies beside it (`x.log` for `x.raw`,
 or for `x.op.raw`), its `.step r=…` lines name the runs; otherwise they are
 `run 1`, `run 2`….
@@ -85,6 +86,9 @@ An **operating point** has no axis: it is shown as a table, a column per point
 (per step), named by the log's `.step` lines or by the stepped value LTspice puts in
 the plot's first column (`rl=100`; with a second `.step` the same value comes back,
 so the point's number is added: `point 5: rl=100`).
+
+A **transfer function** (`.tf`) and the **Fourier components** of a `.four` are tables
+too.
 
 ## How large files stay fast
 

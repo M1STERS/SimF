@@ -256,3 +256,146 @@ fn damaged_files_say_why() {
     assert!(e.starts_with("cannot read the file"), "{e}");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// A `.step` may change how many harmonics a `.four` asks for, and its frequency.
+/// Two periods of 2 kHz are one of the 1 kHz sine, which has no part at 2 or 4 kHz.
+#[test]
+fn runs_with_different_harmonics() {
+    let source = "t\n.param n=1\nV1 a 0 SIN(0 2 1k)\nR1 a 0 1k\n.tran 0 2m 0 2u\n.four {n*1k} {n} 2 V(a)\n.step param n list 1 2\n";
+    let simulation = simf_netlist::simulate(&simf_netlist::parse(source).unwrap()).unwrap();
+    let waves = Waves::from_simulation(&simulation, "t");
+    let plot = &waves.plots[1];
+    let value = |run: usize, signal: &str| {
+        let s = plot
+            .signal(signal)
+            .unwrap_or_else(|| panic!("{signal}: {:?}", plot.signals));
+        plot.runs[run].table.y(s)[0]
+    };
+    assert_eq!(plot.name, "Fourier of V(a)");
+    assert!((value(0, "harmonic 1") - 2.0).abs() < 1e-3);
+    assert!(value(1, "harmonic 1").abs() < 1e-3);
+    assert!(value(0, "harmonic 2").is_nan());
+    assert!(value(1, "harmonic 2").abs() < 1e-3);
+}
+
+/// A file whose runs do not hold the same (another program may have written it) says
+/// so, and does not stop the window.
+#[test]
+fn a_results_file_whose_runs_differ() {
+    use simf_core::{AnalysisKind, Dataset, Signal, SignalKind};
+    let run = |analysis, names: &[&str]| simf_io::ResultsRun {
+        step: Vec::new(),
+        datasets: vec![Dataset {
+            analysis,
+            axis: (analysis == AnalysisKind::Transient).then(|| Signal {
+                values: vec![0.0, 1.0],
+                ..Signal::new("time", SignalKind::Time)
+            }),
+            signals: names
+                .iter()
+                .map(|name| Signal {
+                    values: vec![
+                        1.0;
+                        if analysis == AnalysisKind::Transient {
+                            2
+                        } else {
+                            1
+                        }
+                    ],
+                    ..Signal::new(*name, SignalKind::Voltage)
+                })
+                .collect(),
+            events: Vec::new(),
+        }],
+        fourier: Vec::new(),
+    };
+    let (tran, op) = (AnalysisKind::Transient, AnalysisKind::OperatingPoint);
+    let nothing = simf_io::ResultsRun {
+        datasets: Vec::new(),
+        ..run(op, &[])
+    };
+    let dir = std::env::temp_dir().join(format!("simf-differ-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("x.simr");
+    for runs in [
+        vec![run(tran, &["a", "b"]), run(tran, &["a"])],
+        vec![run(tran, &["a"]), nothing.clone()],
+        vec![run(op, &["a"]), nothing.clone()],
+        vec![run(op, &["a"]), run(tran, &["a"])],
+        vec![run(tran, &["a"]), run(op, &["a"])],
+    ] {
+        let results = simf_io::Results {
+            runs,
+            ..simf_io::Results::default()
+        };
+        simf_io::write_results_file(&results, &path).unwrap();
+        let waves = Waves::open(&path).unwrap();
+        let plot = &waves.plots[0];
+        assert_eq!(plot.runs.len(), 1);
+        let problem = plot.problem.as_deref().unwrap_or_default();
+        assert!(problem.contains("run 2"), "{problem}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A `.simr` file shows as the simulation itself does: every analysis and run, and the
+/// harmonics of `.four` as a list.
+#[test]
+fn a_results_file_shows_what_its_simulation_showed() {
+    let source = "all\n.param r=1k\nV1 in 0 SIN(0 2 1k) AC 1\nR1 in out {r}\nR2 out 0 1k\n.op\n.tran 0 2m 0 2u\n.ac dec 3 10 10k\n.noise V(out) V1 dec 2 1 1k\n.tf V(out) V1\n.four 1k 3 V(out)\n.step param r list 1k 3k\n";
+    let simulation = simf_netlist::simulate(&simf_netlist::parse(source).unwrap()).unwrap();
+    let dir = std::env::temp_dir().join(format!("simf-simr-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("all.simr");
+    simf_io::write_results_file(&simulation.clone().into_results("all"), &path).unwrap();
+    let opened = Waves::open(&path).unwrap();
+    let shown = Waves::from_simulation(&simulation, "all.simr");
+    assert_eq!(opened.plots, shown.plots);
+    assert_eq!(opened.path.as_deref(), Some(path.as_path()));
+
+    let kinds: Vec<_> = opened.plots.iter().map(|p| (p.kind, p.log_axis)).collect();
+    assert_eq!(
+        kinds,
+        [
+            (PlotKind::OperatingPoint, false),
+            (PlotKind::Transient, false),
+            (PlotKind::Ac, true),
+            (PlotKind::Sweep, true),
+            (PlotKind::OperatingPoint, false),
+            (PlotKind::OperatingPoint, false),
+        ]
+    );
+    for plot in &opened.plots {
+        let labels: Vec<&str> = plot.runs.iter().map(|r| r.label.as_str()).collect();
+        assert_eq!(labels, ["r=1000", "r=3000"], "{}", plot.name);
+        assert_eq!(plot.problem, None);
+    }
+    let noise = &opened.plots[3];
+    assert_eq!(noise.axis.unit, "Hz");
+    assert_eq!(
+        noise.signals[noise.signal("V(onoise)").unwrap()].unit,
+        "V/√Hz"
+    );
+    let value = |plot: usize, run: usize, signal: &str| {
+        let plot = &opened.plots[plot];
+        let s = plot
+            .signal(signal)
+            .unwrap_or_else(|| panic!("{signal}: {:?}", plot.signals));
+        plot.runs[run].table.y(s)[0]
+    };
+    assert!((value(4, 0, "Transfer_function") - 0.5).abs() < 1e-12);
+    assert!((value(4, 1, "Transfer_function") - 0.25).abs() < 1e-12);
+    // Half of 2 V, then a quarter.
+    assert_eq!(opened.plots[5].name, "Fourier of V(out) at 1 kHz");
+    assert!((value(5, 0, "harmonic 1 (1 kHz)") - 1.0).abs() < 1e-4);
+    assert!((value(5, 1, "harmonic 1 (1 kHz)") - 0.5).abs() < 1e-4);
+    assert!(value(5, 0, "total harmonic distortion").abs() < 1e-2);
+
+    // A damaged one says so.
+    let mut bytes = std::fs::read(&path).unwrap();
+    bytes.pop();
+    std::fs::write(&path, &bytes).unwrap();
+    let e = Waves::open(&path).unwrap_err();
+    assert!(e.contains("damaged"), "{e}");
+    std::fs::remove_dir_all(dir).unwrap();
+}

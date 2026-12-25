@@ -2,8 +2,8 @@
 //! `S` and `W` lines): a resistance that moves smoothly between `RON` and `ROFF`.
 
 use simf_core::{
-    AcContext, AcSolution, Complex64, DcEdge, Device, LoadContext, NodeId, SetupContext, SimError,
-    Slot, Solution, Stamper,
+    AcContext, AcSolution, Complex64, DcEdge, Device, LoadContext, NodeId, NoiseSources,
+    SetupContext, SimError, Slot, Solution, Stamper,
 };
 
 use crate::SwitchKind;
@@ -308,6 +308,11 @@ impl Device for SmoothSwitch {
             Control::Current { row, .. } => x.unknown(*row),
         };
         out.push((x.voltage(self.p) - x.voltage(self.n)) * g + control * (slope * v));
+    }
+
+    fn noise(&self, ctx: &AcContext<'_>, sources: &mut NoiseSources) {
+        let (g, _) = self.model.conductance(self.control_value(ctx.op));
+        sources.thermal(self.p, self.n, g);
     }
 }
 

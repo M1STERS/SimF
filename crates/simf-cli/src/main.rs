@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
-use simf_core::{AnalysisKind, Dataset, SolverKind};
+use simf_core::{AnalysisKind, Dataset, FourierTable, SignalKind, SolverKind};
 use simf_netlist::{ElementKind, McuSpec, arduino, cargo};
 
 mod format;
@@ -102,6 +102,11 @@ struct RunArgs {
     /// Save the results as CSV.
     #[arg(long, value_name = "FILE")]
     csv: Option<PathBuf>,
+    /// Save everything (every run of a `.step`, every analysis, the Fourier tables, the
+    /// events and the warnings) in one SimF results file (`.simr`), which the window
+    /// opens.
+    #[arg(long, value_name = "FILE")]
+    simr: Option<PathBuf>,
     /// Do not print result tables.
     #[arg(short, long)]
     quiet: bool,
@@ -216,6 +221,12 @@ fn run(args: &RunArgs) -> Result<()> {
                     print_events(dataset);
                 }
             }
+            if !quiet {
+                for table in &run.fourier {
+                    println!();
+                    print_fourier(table);
+                }
+            }
         }
     }
 
@@ -247,16 +258,18 @@ fn run(args: &RunArgs) -> Result<()> {
                 .with_context(|| format!("cannot write {}", target.display()))?;
         }
     }
+    let (statistics, runs) = (simulation.statistics, simulation.runs.len());
+    if let Some(target) = &args.simr {
+        simf_io::write_results_file(&simulation.into_results(title), target)
+            .with_context(|| format!("cannot write {}", target.display()))?;
+    }
     if args.stats {
         // On stderr, like the warnings, so the results on stdout stay clean.
         let ms = |d: std::time::Duration| d.as_secs_f64() * 1e3;
         eprintln!("Statistics");
-        eprintln!("{}", simulation.statistics);
-        if simulation.runs.len() > 1 {
-            eprintln!(
-                "  runs               {} (added up above)",
-                simulation.runs.len()
-            );
+        eprintln!("{statistics}");
+        if runs > 1 {
+            eprintln!("  runs               {runs} (added up above)");
         }
         eprintln!("  reading netlist    {:.3} ms", ms(parsed));
         eprintln!("  simulating         {:.3} ms in total", ms(simulated));
@@ -658,10 +671,90 @@ fn print_events(dataset: &Dataset) {
     }
 }
 
+/// The rms value of the noise at the output and referred to the input, over the
+/// frequencies of a `.noise`.
+fn print_total_noise(dataset: &Dataset) {
+    let Some(axis) = &dataset.axis else {
+        return;
+    };
+    for signal in &dataset.signals {
+        let total = match signal.name.get(1..) {
+            Some("(onoise)" | "(inoise)") => simf_core::total_noise(&axis.values, &signal.values),
+            _ => None,
+        };
+        if let Some(total) = total {
+            let unit = if signal.name.starts_with('I') {
+                "A"
+            } else {
+                "V"
+            };
+            println!(
+                "  total {}: {} rms from {} to {}",
+                signal.name,
+                format::engineering(total, unit),
+                format::engineering(axis.values[0], "Hz"),
+                format::engineering(axis.values[axis.values.len() - 1], "Hz")
+            );
+        }
+    }
+}
+
+/// The harmonics of a signal, as a `.four` line asks for them.
+fn print_fourier(table: &FourierTable) {
+    let f = &table.fourier;
+    println!(
+        "Fourier components of {} at {}",
+        table.signal,
+        format::engineering(f.frequency, "Hz")
+    );
+    let unit = if table.signal.starts_with(['i', 'I']) {
+        "A"
+    } else {
+        "V"
+    };
+    println!("  mean value: {}", format::engineering(f.dc, unit));
+    let first = f.harmonics.first().map_or(0.0, |h| h.amplitude);
+    println!(
+        "  {:>8}  {:>14}  {:>14}  {:>12}  {:>10}",
+        "harmonic", "frequency", "amplitude", "of the first", "phase"
+    );
+    for (k, h) in f.harmonics.iter().enumerate() {
+        let n = k + 1;
+        let share = if first > 0.0 {
+            format!("{:.4} %", 100.0 * h.amplitude / first)
+        } else {
+            "-".to_string()
+        };
+        println!(
+            "  {n:>8}  {:>14}  {:>14}  {share:>12}  {:>10}",
+            format::engineering(f.frequency * n as f64, "Hz"),
+            format::engineering(h.amplitude, unit),
+            format!("{:.2} deg", h.phase)
+        );
+    }
+    if let Some(distortion) = f.distortion() {
+        println!("  total harmonic distortion: {:.4} %", 100.0 * distortion);
+    }
+}
+
+/// A value of a signal, with its unit if it has one.
+fn quantity(value: f64, kind: SignalKind) -> String {
+    match kind {
+        SignalKind::Ratio => format::plain(value),
+        kind => format::engineering(value, kind.unit()),
+    }
+}
+
 fn print_dataset(dataset: &Dataset) {
     match dataset.analysis {
-        AnalysisKind::OperatingPoint => {
-            println!("Operating point");
+        AnalysisKind::OperatingPoint | AnalysisKind::TransferFunction => {
+            println!(
+                "{}",
+                match dataset.analysis {
+                    AnalysisKind::OperatingPoint => "Operating point",
+                    _ => "Transfer function",
+                }
+            );
             let width = dataset
                 .signals
                 .iter()
@@ -672,7 +765,7 @@ fn print_dataset(dataset: &Dataset) {
                 println!(
                     "  {:<width$}  {}",
                     signal.name,
-                    format::engineering(signal.values[0], signal.kind.unit())
+                    quantity(signal.values[0], signal.kind)
                 );
             }
         }
@@ -682,6 +775,9 @@ fn print_dataset(dataset: &Dataset) {
                 dataset.analysis.plot_name(),
                 dataset.len()
             );
+            if dataset.analysis == AnalysisKind::Noise {
+                print_total_noise(dataset);
+            }
             if dataset.len() > MAX_PRINTED_POINTS {
                 println!("  too many points to print; save them with --raw or --csv");
                 return;
@@ -693,11 +789,11 @@ fn print_dataset(dataset: &Dataset) {
                     let value = signal.complex(p);
                     format!(
                         "{} @ {:.2} deg",
-                        format::engineering(value.norm(), signal.kind.unit()),
+                        quantity(value.norm(), signal.kind),
                         value.arg().to_degrees()
                     )
                 } else {
-                    format::engineering(signal.values[p], signal.kind.unit())
+                    quantity(signal.values[p], signal.kind)
                 }
             };
             let cells: Vec<Vec<String>> = (0..dataset.len())

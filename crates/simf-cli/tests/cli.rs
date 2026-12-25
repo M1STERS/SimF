@@ -695,3 +695,130 @@ fn build_needs_a_microcontroller_and_takes_no_board_for_a_netlist() {
     );
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// A run that must succeed: its standard output and what it warned of.
+fn succeeds(args: &[&str]) -> (String, String) {
+    let out = simf(args);
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(out.status.success(), "{stderr}");
+    (String::from_utf8_lossy(&out.stdout).into_owned(), stderr)
+}
+
+/// The transfer function of a divider, by hand: a gain of 2/3, 3 kΩ seen by the source
+/// and 2/3 kΩ at the output.
+#[test]
+fn prints_a_transfer_function() {
+    let dir = scratch_dir("tf");
+    let netlist = write(
+        &dir,
+        "divider.cir",
+        "divider\nV1 in 0 10\nR1 in out 1k\nR2 out 0 2k\n.tf V(out) V1\n",
+    );
+    let (stdout, _) = succeeds(&["run", &netlist]);
+    assert_eq!(
+        stdout,
+        "Transfer function
+  Transfer_function           0.666667
+  V1#Input_impedance          3 kΩ
+  output_impedance_at_V(out)  666.667 Ω
+"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// 1 kΩ at 27 °C: √(4·k·T·R) = 4.07137 nV/√Hz, and over 10 kHz 0.407137 µV; an RC filter
+/// far wider than its bandwidth gives √(k·T/C) = 2.0357 µV for 1 nF.
+#[test]
+fn prints_the_noise_and_its_total() {
+    let dir = scratch_dir("noise");
+    let netlist = write(
+        &dir,
+        "noise.cir",
+        "noise\nV1 in 0 0\nR1 in out 1k\n.noise V(out) V1 lin 2 1 10001\n",
+    );
+    let (stdout, _) = succeeds(&["run", &netlist]);
+    assert!(
+        stdout.starts_with("Noise Spectral Density (2 points)\n"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("total V(onoise): 407.137 nV rms from 1 Hz to 10.001 kHz"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("4.07137 nV/√Hz"), "{stdout}");
+    let netlist = write(
+        &dir,
+        "ktc.cir",
+        "kT/C\nV1 in 0 0\nR1 in out 1k\nC1 out 0 1n\n.noise V(out) V1 dec 200 1m 1T\n",
+    );
+    let (stdout, _) = succeeds(&["run", &netlist]);
+    let total: f64 = stdout
+        .split_once("total V(onoise): ")
+        .and_then(|(_, rest)| rest.split_once(" uV rms"))
+        .unwrap()
+        .0
+        .parse()
+        .unwrap();
+    assert!((total / 2.035_69 - 1.0).abs() < 1e-4, "{stdout}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn prints_the_fourier_components() {
+    let dir = scratch_dir("four");
+    // The third harmonic is 10 % of the first, a quarter of a turn ahead.
+    let netlist = write(
+        &dir,
+        "four.cir",
+        "four\nV1 a 0 SIN(0.5 2 1k)\nV2 b a SIN(0 0.2 3k 0 0 90)\nR1 b 0 1k\n.tran 0 2m 0 1u\n.four 1k 3 V(b)\n",
+    );
+    let (stdout, _) = succeeds(&["run", &netlist]);
+    for expected in [
+        "Fourier components of V(b) at 1 kHz",
+        "mean value: 500",
+        "  100.0000 %    0.00 deg",
+        "90.00 deg",
+        // Joined by straight lines, a sine with N points a cycle keeps 1 - (π/N)²/3 of
+        // its amplitude: 3.3e-6 less for the first, nine times that for the third.
+        "total harmonic distortion: 9.9997 %",
+    ] {
+        assert!(stdout.contains(expected), "{expected}: {stdout}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The results file holds everything the run gave, exactly as the library gives it.
+#[test]
+fn saves_everything_in_one_results_file() {
+    let dir = scratch_dir("simr");
+    let source = "all of it\n.param r=1k\nV1 in 0 SIN(0 1 1k) AC 1\nR1 in out {r}\nC1 out 0 100n ic=0\n.op\n.tran 0 1m 0 10u\n.ac dec 3 10 10k\n.noise V(out) V1 list 1 1k\n.tf V(out) V1\n.four 1k 2 V(out)\n.step param r list 1k 3k\n";
+    let netlist = write(&dir, "all.cir", source);
+    let target = dir.join("all.simr");
+    let (stdout, _) = succeeds(&["run", "-q", "--simr", &target.to_string_lossy(), &netlist]);
+    assert_eq!(stdout, "");
+    let read = simf_io::read_results_file(&target).unwrap();
+    assert_eq!(read.runs.len(), 2);
+    assert_eq!(read.runs[1].step, [("r".to_string(), 3e3)]);
+    assert_eq!(read.runs[0].datasets.len(), 5);
+    assert_eq!(read.runs[0].fourier.len(), 1);
+    assert!(
+        read.warnings[0].contains("`C1`: ic="),
+        "{:?}",
+        read.warnings
+    );
+    let simulation = simf_netlist::simulate(&simf_netlist::parse(source).unwrap()).unwrap();
+    assert_eq!(read, simulation.into_results("all.cir"));
+
+    // With several analyses, each has its own .raw.
+    let raw = dir.join("all.raw");
+    succeeds(&["run", "-q", "--raw", &raw.to_string_lossy(), &netlist]);
+    for (tag, plot) in [
+        ("noise", "Noise Spectral Density"),
+        ("tf", "Transfer Function"),
+    ] {
+        let plots = simf_io::read_raw_file(dir.join(format!("all.{tag}.raw"))).unwrap();
+        assert_eq!(plots[0].plotname, plot);
+        assert_eq!(plots[0].points(), if tag == "tf" { 2 } else { 4 });
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}

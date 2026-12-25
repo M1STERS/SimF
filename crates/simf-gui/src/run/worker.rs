@@ -244,6 +244,8 @@ fn work(
             AnalysisCommand::Op => (".op".to_string(), None),
             AnalysisCommand::Dc(_) => (".dc".to_string(), None),
             AnalysisCommand::Ac(_) => (".ac".to_string(), None),
+            AnalysisCommand::Noise(_) => (".noise".to_string(), None),
+            AnalysisCommand::Tf(_) => (".tf".to_string(), None),
             AnalysisCommand::Tran(spec) => (".tran".to_string(), Some(spec.tstop)),
         })
         .collect();

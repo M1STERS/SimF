@@ -138,11 +138,11 @@ pub fn name_problem(schematic: &Schematic, id: ItemId, name: &str) -> Option<Str
 /// so the window and the CLI run the same thing.
 pub const DEFAULT_TRANSIENT: &str = ".tran 0 1";
 
-/// Whether the netlist line `line` is an analysis (`.op`, `.dc`, `.ac` or `.tran`, in
-/// any case).
+/// Whether the netlist line `line` is an analysis (`.op`, `.dc`, `.ac`, `.tran`, `.noise`
+/// or `.tf`, in any case).
 pub fn is_analysis(line: &str) -> bool {
     let word = line.split_whitespace().next().unwrap_or("");
-    [".op", ".dc", ".ac", ".tran"]
+    [".op", ".dc", ".ac", ".tran", ".noise", ".tf"]
         .iter()
         .any(|a| word.eq_ignore_ascii_case(a))
 }

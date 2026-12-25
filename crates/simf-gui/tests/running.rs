@@ -605,6 +605,18 @@ fn results_are_saved_as_the_command_line_saves_them() {
     let raw = simf_io::read_raw_file(&base).unwrap();
     assert_eq!(raw.len(), 1);
     assert!(raw[0].plotname.contains("Transient"));
+
+    // Everything in one file, which the window opens again.
+    let one = base.with_extension("simr");
+    let written = h.state_mut().save_results(&one).unwrap();
+    assert_eq!(written, std::slice::from_ref(&one));
+    let results = simf_io::read_results_file(&one).unwrap();
+    assert_eq!(results.runs.len(), 1);
+    let before = h.state().waves().unwrap().waves().plots.clone();
+    h.state_mut().open_waves(&one);
+    assert_eq!(h.state().waves().unwrap().waves().plots, before);
+    let app = simf_gui::SimfApp::from_path(&one, Vec::new());
+    assert!(app.is_ok_and(|a| a.is_waves_only()));
 }
 
 #[test]

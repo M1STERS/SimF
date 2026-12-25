@@ -13,6 +13,10 @@ pub enum AnalysisKind {
     Transient,
     /// Small-signal frequency analysis (`.ac`).
     Ac,
+    /// Noise analysis (`.noise`).
+    Noise,
+    /// DC small-signal transfer function (`.tf`).
+    TransferFunction,
 }
 
 impl AnalysisKind {
@@ -23,7 +27,18 @@ impl AnalysisKind {
             AnalysisKind::DcSweep => "DC transfer characteristic",
             AnalysisKind::Transient => "Transient Analysis",
             AnalysisKind::Ac => "AC Analysis",
+            AnalysisKind::Noise => "Noise Spectral Density",
+            AnalysisKind::TransferFunction => "Transfer Function",
         }
+    }
+
+    /// Whether its results are one point with no axis: an operating point, or a
+    /// transfer function there.
+    pub fn is_one_point(self) -> bool {
+        matches!(
+            self,
+            AnalysisKind::OperatingPoint | AnalysisKind::TransferFunction
+        )
     }
 }
 
@@ -38,6 +53,16 @@ pub enum SignalKind {
     Voltage,
     /// Amperes.
     Current,
+    /// A number without a unit, such as a voltage gain.
+    Ratio,
+    /// Ohms.
+    Resistance,
+    /// Siemens.
+    Conductance,
+    /// The density of a noise voltage, in volts per square root of a hertz.
+    VoltageNoise,
+    /// The density of a noise current, in amperes per square root of a hertz.
+    CurrentNoise,
 }
 
 impl SignalKind {
@@ -48,6 +73,11 @@ impl SignalKind {
             SignalKind::Frequency => "Hz",
             SignalKind::Voltage => "V",
             SignalKind::Current => "A",
+            SignalKind::Ratio => "",
+            SignalKind::Resistance => "Ω",
+            SignalKind::Conductance => "S",
+            SignalKind::VoltageNoise => "V/√Hz",
+            SignalKind::CurrentNoise => "A/√Hz",
         }
     }
 }

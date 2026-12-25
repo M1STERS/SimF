@@ -4,10 +4,11 @@ use std::f64::consts::E;
 
 use simf_core::{
     AcContext, AcSolution, AcStamper, Complex64, DcEdge, Device, Iteration, LoadContext, Mode,
-    NodeId, SetupContext, SimError, Slot, Solution, Stamper, StateHistory,
+    NodeId, NoiseSources, SetupContext, SimError, Slot, Solution, Stamper, StateHistory,
 };
 
-use crate::constants::THERMAL_VOLTAGE;
+use crate::constants::{CHARGE, THERMAL_VOLTAGE};
+use crate::flicker_parameters;
 use crate::junction::Depletion;
 use crate::limit::{critical_voltage, pnjlim};
 
@@ -37,6 +38,10 @@ pub struct DiodeModel {
     pub bv: Option<f64>,
     /// Reverse current at the breakdown voltage `IBV`, in amperes.
     pub ibv: f64,
+    /// Flicker noise coefficient `KF`.
+    pub kf: f64,
+    /// Flicker noise exponent `AF`.
+    pub af: f64,
 }
 
 impl Default for DiodeModel {
@@ -52,14 +57,15 @@ impl Default for DiodeModel {
             tt: 0.0,
             bv: None,
             ibv: 1e-3,
+            kf: 0.0,
+            af: 1.0,
         }
     }
 }
 
 impl DiodeModel {
     /// Sets a parameter by its SPICE name (any case). `EG` and `XTI` only matter at
-    /// other temperatures and `KF` and `AF` only for noise, so they are accepted and
-    /// have no effect yet.
+    /// other temperatures, so they are accepted and have no effect yet.
     pub fn set(&mut self, name: &str, value: f64) -> Result<(), String> {
         match name.to_ascii_lowercase().as_str() {
             "is" => self.is = value,
@@ -72,7 +78,9 @@ impl DiodeModel {
             "tt" => self.tt = value,
             "bv" => self.bv = Some(value),
             "ibv" => self.ibv = value,
-            "eg" | "xti" | "kf" | "af" => {}
+            "kf" => self.kf = value,
+            "af" => self.af = value,
+            "eg" | "xti" => {}
             "tnom" if value == 27.0 => {}
             "tnom" => {
                 return Err(
@@ -141,7 +149,8 @@ impl DiodeModel {
             finite(self.ibv) && self.ibv > 0.0,
             "IBV must be positive",
             self.ibv,
-        )
+        )?;
+        flicker_parameters(self.kf, self.af)
     }
 }
 
@@ -169,6 +178,8 @@ struct OperatingPoint {
 /// - Charge: depletion charge from `CJO`, `VJ`, `M` (linearized above `FC·VJ`) plus
 ///   diffusion charge `TT·I`.
 /// - `RS` in series, through an internal node.
+/// - Noise: shot noise `2·q·|I|` and flicker noise `KF·|I|^AF/f` of the junction's
+///   current, and thermal noise `4·k·T/RS`.
 ///
 /// `area` multiplies `IS`, `IBV` and `CJO` and divides `RS`. `I(D)` flows from anode
 /// to cathode.
@@ -324,6 +335,14 @@ fn breakdown_voltage(bv: f64, ibv: f64, csat: f64, vte: f64) -> f64 {
     xbv
 }
 
+/// The noise of a junction's or base current `i` in SPICE3's models: the power density
+/// of its shot noise, and that of its flicker noise at 1 Hz.
+pub(crate) fn shot_and_flicker(i: f64, kf: f64, af: f64) -> (f64, f64) {
+    let i = i.abs();
+    let flicker = if kf > 0.0 { kf * i.powf(af) } else { 0.0 };
+    (2.0 * CHARGE * i, flicker)
+}
+
 impl Device for Diode {
     fn name(&self) -> &str {
         &self.name
@@ -400,6 +419,16 @@ impl Device for Diode {
             Mode::Transient => current + self.charge.rate(),
             Mode::Dc | Mode::TransientOp { .. } => current,
         });
+    }
+
+    fn noise(&self, ctx: &AcContext<'_>, sources: &mut NoiseSources) {
+        if self.gs > 0.0 {
+            sources.thermal(self.anode, self.junction, self.gs);
+        }
+        // Without gmin, which is an aid of the solution, not a current of the junction.
+        let (current, _) = self.current(self.junction_voltage(ctx.op), 0.0);
+        let (shot, flicker) = shot_and_flicker(current, self.model.kf, self.model.af);
+        sources.current(self.junction, self.cathode, shot, flicker);
     }
 
     fn load_ac(&self, ctx: &AcContext<'_>, s: &mut AcStamper<'_>) {

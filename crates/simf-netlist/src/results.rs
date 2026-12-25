@@ -1,16 +1,36 @@
-//! Results as files: the `.raw` plot of each analysis, and the file names of a
-//! simulation with several analyses.
+//! Results as files: the `.raw` plot of each analysis, the file names of a simulation
+//! with several analyses, and SimF's own file, which holds them all.
 
 use std::path::{Path, PathBuf};
 
 use simf_core::AnalysisKind;
-use simf_io::{RawError, RawPlot, RawVariable};
+use simf_io::{RawError, RawPlot, RawVariable, Results, ResultsRun};
 
 use crate::build::{Run, Simulation};
 use crate::step::StepTarget;
 
+impl Simulation {
+    /// What SimF's own results file (see [`simf_io::results`]) holds of the simulation:
+    /// every run, with its steps, analyses and Fourier tables, and the warnings.
+    pub fn into_results(self, title: impl Into<String>) -> Results {
+        Results {
+            title: title.into(),
+            warnings: self.warnings,
+            runs: self
+                .runs
+                .into_iter()
+                .map(|run| ResultsRun {
+                    step: run.step,
+                    datasets: run.datasets,
+                    fourier: run.fourier,
+                })
+                .collect(),
+        }
+    }
+}
+
 /// The plot of analysis `index`. With `.step`, the runs follow each other in one
-/// stepped plot, as in the files LTspice writes; an operating point then gets the
+/// stepped plot, as in the files LTspice writes; an operating point (or a `.tf`) then gets the
 /// first stepped quantity as its first column, as in LTspice, so that it has an axis.
 pub fn raw_plot(simulation: &Simulation, index: usize, title: &str) -> Result<RawPlot, RawError> {
     let plot = |run: &Run| RawPlot::from_dataset(&run.datasets[index], title);
@@ -18,7 +38,7 @@ pub fn raw_plot(simulation: &Simulation, index: usize, title: &str) -> Result<Ra
         return Ok(plot(&simulation.runs[0]));
     };
     let joined = RawPlot::stepped(simulation.runs.iter().map(plot).collect())?;
-    if simulation.runs[0].datasets[index].analysis != AnalysisKind::OperatingPoint {
+    if !simulation.runs[0].datasets[index].analysis.is_one_point() {
         return Ok(joined);
     }
     let values = simulation.runs.iter().map(|run| run.step[0].1).collect();
@@ -55,6 +75,8 @@ pub fn output_path(base: &Path, analysis: AnalysisKind, analyses: usize) -> Path
         AnalysisKind::DcSweep => "dc",
         AnalysisKind::Transient => "tran",
         AnalysisKind::Ac => "ac",
+        AnalysisKind::Noise => "noise",
+        AnalysisKind::TransferFunction => "tf",
     };
     let stem = base.file_stem().unwrap_or_default().to_string_lossy();
     let name = match base.extension() {

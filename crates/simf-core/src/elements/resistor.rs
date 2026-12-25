@@ -1,7 +1,7 @@
 use super::finite;
 use crate::{
-    AcContext, AcSolution, Complex64, DcEdge, Device, LoadContext, NodeId, SetupContext, SimError,
-    Slot, Stamper,
+    AcContext, AcSolution, Complex64, DcEdge, Device, LoadContext, NodeId, NoiseSources,
+    SetupContext, SimError, Slot, Stamper,
 };
 
 /// An ideal linear resistor (`R`).
@@ -81,5 +81,9 @@ impl Device for Resistor {
         out: &mut Vec<Complex64>,
     ) {
         out.push((x.voltage(self.p) - x.voltage(self.n)) / self.resistance);
+    }
+
+    fn noise(&self, _ctx: &AcContext<'_>, sources: &mut NoiseSources) {
+        sources.thermal(self.p, self.n, 1.0 / self.resistance);
     }
 }

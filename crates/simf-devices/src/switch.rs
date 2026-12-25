@@ -2,7 +2,7 @@
 
 use simf_core::{
     AcContext, AcSolution, Complex64, DcEdge, Device, Iteration, LoadContext, Mode, NodeId,
-    SetupContext, SimError, Slot, Solution, Stamper,
+    NoiseSources, SetupContext, SimError, Slot, Solution, Stamper,
 };
 
 /// What controls a switch.
@@ -334,6 +334,10 @@ impl Device for Switch {
         // The switch keeps the state of the operating point: a resistor.
         let v = x.voltage(self.p) - x.voltage(self.n);
         out.push(v * self.conductance(ctx.gmin));
+    }
+
+    fn noise(&self, ctx: &AcContext<'_>, sources: &mut NoiseSources) {
+        sources.thermal(self.p, self.n, self.conductance(ctx.gmin));
     }
 
     fn accept(&mut self, ctx: &LoadContext<'_>) {

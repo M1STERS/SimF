@@ -49,9 +49,50 @@ pub fn engineering(value: f64, unit: &str) -> String {
     }
 }
 
+/// Formats a number without a unit, such as a gain, with 6 significant digits:
+/// `0.666667`, `-200000`, `1.5e-9`.
+pub fn plain(value: f64) -> String {
+    if value == 0.0 || !value.is_finite() {
+        return format!("{value}");
+    }
+    // As it is after rounding to 6 digits: 0.9999999 is 1.
+    let scientific = format!("{value:.5e}");
+    let (digits, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
+    let exponent: i32 = exponent.parse().unwrap_or(0);
+    let trimmed = |text: &str| {
+        if text.contains('.') {
+            text.trim_end_matches('0').trim_end_matches('.').to_string()
+        } else {
+            text.to_string()
+        }
+    };
+    if (-4..6).contains(&exponent) {
+        trimmed(&format!("{value:.*}", (5 - exponent) as usize))
+    } else {
+        format!("{}e{exponent}", trimmed(digits))
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::engineering;
+    use super::{engineering, plain};
+
+    #[test]
+    fn plain_numbers() {
+        for (value, expected) in [
+            (0.0, "0"),
+            (2.0 / 3.0, "0.666667"),
+            (-200_000.0, "-200000"),
+            (999_999.7, "1e6"),
+            (0.999_999_9, "1"),
+            (1.5e-9, "1.5e-9"),
+            (1.234_567_8, "1.23457"),
+            (1e-4, "0.0001"),
+            (f64::INFINITY, "inf"),
+        ] {
+            assert_eq!(plain(value), expected);
+        }
+    }
 
     #[test]
     fn prefixes_and_rounding() {

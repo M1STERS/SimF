@@ -55,6 +55,7 @@ pub struct Integration {
     abstol: f64,
     chgtol: f64,
     trtol: f64,
+    strict: bool,
 }
 
 impl Integration {
@@ -94,6 +95,7 @@ impl Integration {
             abstol: options.abstol,
             chgtol: options.chgtol,
             trtol: options.trtol,
+            strict: options.strict_steps,
         }
     }
 
@@ -185,15 +187,21 @@ impl StateHistory {
     ///
     /// This is SPICE's estimate (`CKTterr`): the next derivative of `q` is approximated
     /// by divided differences over the last points and compared with a tolerance that
-    /// combines `reltol`, `abstol` and `chgtol`, scaled by `trtol`.
+    /// combines `reltol`, `abstol` and `chgtol`, scaled by `trtol`. With
+    /// [`SimOptions::strict_steps`], `reltol` applies to the smaller of the step's two rates
+    /// only.
     pub fn truncation_step(&self, integration: &Integration, q: f64) -> f64 {
         let order = integration.order;
         let h = integration.steps[0];
         let rate = self.derivative(integration, q);
 
-        let current_tol = integration.abstol + integration.reltol * rate.abs().max(self.dq.abs());
-        let charge_tol =
-            integration.reltol * q.abs().max(self.q[0].abs()).max(integration.chgtol) / h;
+        let (reference, charge) = if integration.strict {
+            (rate.abs().min(self.dq.abs()), 0.0)
+        } else {
+            (rate.abs().max(self.dq.abs()), q.abs().max(self.q[0].abs()))
+        };
+        let current_tol = integration.abstol + integration.reltol * reference;
+        let charge_tol = integration.reltol * charge.max(integration.chgtol) / h;
         let tol = current_tol.max(charge_tol);
 
         // Divided differences of order `order + 1` over q(n+1), q(n), q(n-1), q(n-2).
@@ -302,6 +310,40 @@ mod tests {
             (step - expected).abs() <= 1e-9 * expected,
             "{step} vs {expected}"
         );
+    }
+
+    #[test]
+    fn strict_steps_compare_with_the_smaller_rate_and_not_with_the_charge() {
+        // q = 1 + t³: a large charge, whose rate rises from 2.7e-5 to 4.7e-5.
+        let h: f64 = 1e-3;
+        let q = |t: f64| 1.0 + t.powi(3);
+        let old = 3.0 * (3.0 * h).powi(2);
+        let hist = history(q, [3.0 * h, 2.0 * h, h], old);
+        let new = q(4.0 * h);
+        let step = |strict_steps| {
+            let o = SimOptions {
+                strict_steps,
+                ..SimOptions::default()
+            };
+            let int = Integration::new(IntegrationMethod::Trapezoidal, 2, [h; 3], &o);
+            hist.truncation_step(&int, new)
+        };
+        // The third divided difference of t³ is 1, and the rule's error constant 1/12.
+        let expected = |tolerance: f64| (7.0 * tolerance * 12.0).sqrt();
+        // SPICE's rule: a thousandth of the charge, over the step.
+        assert!((step(false) / expected(1e-3 * new / h) - 1.0).abs() < 1e-6);
+        // The strict one: a thousandth of the rate at the start, plus abstol.
+        assert!((step(true) / expected(1e-3 * old + 1e-12) - 1.0).abs() < 1e-6);
+        // From rest, the absolute tolerances are left: abstol, or chgtol over the step.
+        let still = history(|_| 0.0, [3.0 * h, 2.0 * h, h], 0.0);
+        let o = SimOptions {
+            strict_steps: true,
+            ..SimOptions::default()
+        };
+        let int = Integration::new(IntegrationMethod::Trapezoidal, 2, [h; 3], &o);
+        let third = 1e-9 / (6.0 * h.powi(3));
+        let expected = (7.0 * 1e-12 * 12.0 / third).sqrt();
+        assert!((still.truncation_step(&int, 1e-9) / expected - 1.0).abs() < 1e-6);
     }
 
     #[test]

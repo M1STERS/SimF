@@ -1,7 +1,7 @@
 use super::{VoltageBranch, finite};
 use crate::{
     AcContext, AcSolution, AcStamper, Complex64, DcEdge, Device, LoadContext, Mode, NodeId,
-    SetupContext, SimError, Slot, Stamper, StateHistory,
+    NoiseSources, SetupContext, SimError, Slot, Stamper, StateHistory,
 };
 
 /// A linear inductor (`L`) with an optional series resistance.
@@ -161,6 +161,11 @@ impl Device for Inductor {
         out: &mut Vec<Complex64>,
     ) {
         out.push(x.unknown(self.branch.k));
+    }
+
+    fn noise(&self, _ctx: &AcContext<'_>, sources: &mut NoiseSources) {
+        // Also at 0 Ω, so that the runs of a `.step` of `Rser` have the same signals.
+        sources.thermal_in_branch(self.branch.k, self.series_resistance);
     }
 
     fn apply_initial_conditions(&self, x: &mut [f64]) {

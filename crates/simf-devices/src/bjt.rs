@@ -2,11 +2,13 @@
 
 use simf_core::{
     AcContext, AcSolution, AcStamper, Complex64, DcEdge, Device, Iteration, LoadContext, Mode,
-    NodeId, SetupContext, SimError, Slot, Solution, Stamper, StateHistory,
+    NodeId, NoiseSources, SetupContext, SimError, Slot, Solution, Stamper, StateHistory,
 };
 
 use crate::branch::{Branch, Port, admittance, close, predict};
 use crate::constants::THERMAL_VOLTAGE;
+use crate::diode::shot_and_flicker;
+use crate::flicker_parameters;
 use crate::junction::Depletion;
 use crate::limit::{critical_voltage, pnjlim};
 
@@ -99,6 +101,10 @@ pub struct BjtModel {
     pub mjs: f64,
     /// Forward-bias depletion capacitance coefficient `FC`.
     pub fc: f64,
+    /// Flicker noise coefficient `KF`.
+    pub kf: f64,
+    /// Flicker noise exponent `AF`.
+    pub af: f64,
 }
 
 impl BjtModel {
@@ -141,13 +147,15 @@ impl BjtModel {
             vjs: 0.75,
             mjs: 0.0,
             fc: 0.5,
+            kf: 0.0,
+            af: 1.0,
         }
     }
 
     /// Sets a parameter by its SPICE name (any case), including SPICE3's alternative
     /// names (`VA`, `VB`, `IK`, `PE`, `ME`, `PC`, `MC`, `CCS`, `PS`, `MS`). `XTB`, `EG`
-    /// and `XTI` only matter at other temperatures and `KF` and `AF` only for noise, so
-    /// they are accepted and have no effect yet.
+    /// and `XTI` only matter at other temperatures, so they are accepted and have no
+    /// effect yet.
     pub fn set(&mut self, name: &str, value: f64) -> Result<(), String> {
         match name.to_ascii_lowercase().as_str() {
             "is" => self.is = value,
@@ -185,7 +193,9 @@ impl BjtModel {
             "vjs" | "ps" => self.vjs = value,
             "mjs" | "ms" => self.mjs = value,
             "fc" => self.fc = value,
-            "xtb" | "eg" | "xti" | "kf" | "af" => {}
+            "kf" => self.kf = value,
+            "af" => self.af = value,
+            "xtb" | "eg" | "xti" => {}
             "tnom" if value == 27.0 => {}
             "tnom" => {
                 return Err(
@@ -262,6 +272,7 @@ impl BjtModel {
         if !(self.xcjc.is_finite() && (0.0..=1.0).contains(&self.xcjc)) {
             return Err(format!("XCJC must be between 0 and 1, got {}", self.xcjc));
         }
+        flicker_parameters(self.kf, self.af)?;
         if !self.ptf.is_finite() {
             return Err(format!("PTF must be a finite number, got {}", self.ptf));
         }
@@ -330,6 +341,9 @@ struct Linear {
 /// - Charge: depletion charges of the base-emitter, base-collector (split by `XCJC`
 ///   between the internal and external base) and collector-substrate junctions, plus
 ///   diffusion charges `TF` (bias-dependent through `XTF`, `VTF`, `ITF`) and `TR`.
+/// - Noise: shot noise of the collector current, `2·q·|Ic|` from collector to emitter,
+///   and of the base current, `2·q·|Ib|` from base to emitter, with its flicker noise
+///   `KF·|Ib|^AF/f`; thermal noise of the resistances, the base's at its bias.
 ///
 /// `area` multiplies the currents and capacitances and divides the resistances. The
 /// reported currents `Ic`, `Ib`, `Ie` and `Is` flow into the terminals (`Is` is the
@@ -836,6 +850,24 @@ impl Device for Bjt {
 
     fn currents(&self, ctx: &LoadContext<'_>, out: &mut Vec<f64>) {
         out.extend_from_slice(&self.terminal_currents(ctx));
+    }
+
+    fn noise(&self, ctx: &AcContext<'_>, sources: &mut NoiseSources) {
+        // Without gmin, which is an aid of the solution, not a current of a junction.
+        let op = self.evaluate(self.voltages(ctx.op), 0.0, false);
+        if self.has_base_resistance() {
+            sources.thermal(self.base, self.base_prime, op.gx);
+        }
+        if self.gc > 0.0 {
+            sources.thermal(self.collector, self.collector_prime, self.gc);
+        }
+        if self.ge > 0.0 {
+            sources.thermal(self.emitter, self.emitter_prime, self.ge);
+        }
+        let (shot, _) = shot_and_flicker(op.ict - op.ibc, 0.0, 1.0);
+        sources.current(self.collector_prime, self.emitter_prime, shot, 0.0);
+        let (shot, flicker) = shot_and_flicker(op.ibe + op.ibc, self.model.kf, self.model.af);
+        sources.current(self.base_prime, self.emitter_prime, shot, flicker);
     }
 
     fn load_ac(&self, ctx: &AcContext<'_>, s: &mut AcStamper<'_>) {

@@ -1,9 +1,10 @@
 //! Newton-Raphson, and the aids SPICE uses when it does not converge from scratch:
-//! gmin stepping and source stepping.
+//! gmin stepping, source stepping and a pseudo-transient.
 
 use super::{Point, Simulator};
+use crate::integration::Integration;
 use crate::solver::SolverError;
-use crate::{Iteration, SimError};
+use crate::{IntegrationMethod, Iteration, Mode, SimError};
 
 /// gmin stepping starts with this conductance from every node to ground, in siemens.
 const GMIN_STEPPING_START: f64 = 1e-2;
@@ -14,6 +15,22 @@ const GMIN_STEPPING_FACTOR: f64 = 10.0;
 const SOURCE_STEP_START: f64 = 0.1;
 /// Stepping gives up when its step shrinks below this.
 const SMALLEST_STEP: f64 = 1e-4;
+/// The capacitor the pseudo-transient puts from every node to ground, in farads. It is
+/// small beside those that settle a circuit's loops, and gives a voltage in time to the
+/// nodes that have none.
+const PSEUDO_CAPACITANCE: f64 = 1e-12;
+/// The pseudo-transient's first time step, in seconds. That capacitor then conducts as
+/// much as the first stage of gmin stepping (1e-2 S), which holds the circuit near 0 V.
+const PSEUDO_START: f64 = 1e-10;
+/// The factor by which the step grows after an easy one, and that divides a failed one.
+const PSEUDO_GROWTH: f64 = 2.0;
+const PSEUDO_CUT: f64 = 8.0;
+/// The pseudo-transient gives up when even a step this short fails, in seconds,
+const PSEUDO_SHORTEST: f64 = 1e-21;
+/// or after this many steps.
+const PSEUDO_STEPS: usize = 1000;
+/// Newton iterations for one step of the pseudo-transient; a step that needs more is cut.
+const PSEUDO_ITERATIONS: usize = 30;
 /// At most this many refinement steps follow a solve (see [`Simulator::refine`]). One
 /// was enough for both known failures to converge; with two, the dense and sparse
 /// solvers took the same time points on TI's LMx58B model and agreed to 1e-18 V.
@@ -40,6 +57,10 @@ pub enum DcStrategy {
     GminStepping,
     /// Newton needed source stepping: the sources raised from 0 to their full value.
     SourceStepping,
+    /// Newton needed a pseudo-transient: the sources at their full value from the start,
+    /// and the circuit, with its own capacitors and a small one at every node, followed
+    /// in time until nothing changes.
+    PseudoTransient,
 }
 
 impl Simulator {
@@ -142,7 +163,7 @@ impl Simulator {
     /// solution, and the dense and sparse solvers give different results. Refinement
     /// with a precise residual brings every equation to within rounding of its own
     /// terms, whatever the solver.
-    fn refine(&mut self, x: &mut [f64]) {
+    pub(super) fn refine(&mut self, x: &mut [f64]) {
         // Taken out of `self` for the loop, so that `solve` can borrow `self`.
         let mut work = std::mem::take(&mut self.refinement);
         work.correction.resize(x.len(), 0.0);
@@ -215,7 +236,7 @@ impl Simulator {
 
     /// A DC solution from scratch (an operating point, the first point of a sweep, the
     /// start of a transient). When Newton alone does not converge, it tries gmin
-    /// stepping and then source stepping, as SPICE does.
+    /// stepping, then source stepping, then a pseudo-transient, as SPICE programs do.
     pub(super) fn solve_dc(
         &mut self,
         x: &mut [f64],
@@ -228,12 +249,14 @@ impl Simulator {
             DcStrategy::Newton,
             DcStrategy::GminStepping,
             DcStrategy::SourceStepping,
+            DcStrategy::PseudoTransient,
         ];
         for strategy in strategies {
             let result = match strategy {
                 DcStrategy::Newton => self.direct(x, point, analysis),
                 DcStrategy::GminStepping => self.gmin_stepping(x, point, analysis),
                 DcStrategy::SourceStepping => self.source_stepping(x, point, analysis),
+                DcStrategy::PseudoTransient => self.pseudo_transient(x, point, analysis),
             };
             match result {
                 Ok(()) => {
@@ -251,7 +274,9 @@ impl Simulator {
             return Err(singular);
         }
         Err(SimError::NoConvergence {
-            analysis: format!("{analysis} (also with gmin and source stepping)"),
+            analysis: format!(
+                "{analysis} (also with gmin and source stepping and a pseudo-transient)"
+            ),
             iterations: self.options.dc_max_iterations,
         })
     }
@@ -407,5 +432,88 @@ impl Simulator {
                 Err(e) => return Err(e),
             }
         }
+    }
+
+    /// A pseudo-transient: the circuit is followed in time from 0 V, with its sources on,
+    /// until it settles. Its settled state is a DC solution, because then no capacitor
+    /// carries a current and no inductor has a voltage.
+    ///
+    /// Gmin and source stepping follow one solution as they change the circuit, and stop
+    /// where it ends: a latch, or a stage with positive feedback, then has to jump to
+    /// another one. A circuit in time jumps as the real one does. Its own capacitors and
+    /// inductors take part, since they are what keeps an amplifier's loop from
+    /// oscillating, and every node also gets [`PSEUDO_CAPACITANCE`] to ground.
+    ///
+    /// The time points in between do not have to be accurate: only a step whose Newton
+    /// iterations fail is cut, and the steps grow until time no longer matters. Backward
+    /// Euler damps whatever is faster than its steps.
+    ///
+    /// The solves are refined (see [`Simulator::refine`]): this is the last resort, and
+    /// the scaling of the circuit is not known yet.
+    fn pseudo_transient(
+        &mut self,
+        x: &mut [f64],
+        point: &Point<'_>,
+        analysis: &str,
+    ) -> Result<(), SimError> {
+        let iterations = self.options.dc_max_iterations.min(PSEUDO_ITERATIONS);
+        x.fill(0.0);
+        // The charges and fluxes start as those of 0 V and 0 A.
+        let initial = Point {
+            mode: Mode::TransientOp { uic: false },
+            ..*point
+        };
+        self.accept(x, &initial);
+        let mut good = x.to_vec();
+        let mut step = PSEUDO_START;
+        let mut start = Iteration::Junction;
+        for _ in 0..PSEUDO_STEPS {
+            let integration = Integration::new(
+                IntegrationMethod::BackwardEuler,
+                1,
+                [step; 3],
+                &self.options,
+            );
+            let next = Point {
+                mode: Mode::Transient,
+                integration: Some(&integration),
+                diag_gmin: PSEUDO_CAPACITANCE / step,
+                held: Some(&good),
+                dc_sources: point.mode == Mode::Dc,
+                ..*point
+            };
+            match self.newton_with(x, &next, iterations, start, analysis, true) {
+                Ok(used) => {
+                    self.accept(x, &next);
+                    start = Iteration::FromSolution;
+                    good.copy_from_slice(x);
+                    if used <= iterations / 2 {
+                        step *= PSEUDO_GROWTH;
+                    }
+                    // Once the small capacitors conduct less than the devices' own gmin,
+                    // the circuit is tried without any.
+                    if PSEUDO_CAPACITANCE / step <= self.options.gmin {
+                        let iterations = self.options.dc_max_iterations;
+                        match self.newton_with(x, point, iterations, start, analysis, true) {
+                            Ok(_) => return Ok(()),
+                            Err(SimError::NoConvergence { .. }) => x.copy_from_slice(&good),
+                            Err(e) => return Err(e),
+                        }
+                    }
+                }
+                Err(SimError::NoConvergence { .. }) => {
+                    x.copy_from_slice(&good);
+                    step /= PSEUDO_CUT;
+                    if step < PSEUDO_SHORTEST {
+                        break;
+                    }
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Err(SimError::NoConvergence {
+            analysis: analysis.to_string(),
+            iterations: self.options.dc_max_iterations,
+        })
     }
 }

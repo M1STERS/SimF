@@ -17,7 +17,7 @@
                                                |
                                           simf-riscv (the RISC-V core)
 
-  simf-expr (expressions)   simf-io (.raw, CSV)
+  simf-expr (expressions)   simf-io (.raw, .simr, CSV)
   simf-net (the network a chip's Wi-Fi meets; on simf-core, used by simf-gui)
 ```
 
@@ -384,7 +384,8 @@ The user's side, the file format and the rules, is in [Schematics](schematics.md
 
 The viewer (`simf-gui/src/waves/`) keeps egui out of everything but its drawing:
 
-- `load.rs` turns each plot of a `.raw` file (`simf_io::read_raw`) into signals and
+- `load.rs` turns each plot of a `.raw` file (`simf_io::read_raw`), or each analysis of a
+  `.simr` file, into signals and
   runs: a stepped plot is split with `RawPlot::runs`, a complex signal becomes two
   columns (dB and degrees), a downward sweep is turned round, an operating point
   becomes one run per point. Results of a simulation go the same way, through
@@ -1005,6 +1006,15 @@ tries, in order, as SPICE does:
    conductance (by up to 10×; less after a failure), until it is removed.
 3. **Source stepping**: every source starts at 0 and is raised to its full value in
    steps that grow after quick successes and shrink after failures.
+4. **A pseudo-transient**: the circuit is left to settle by itself. The sources are at
+   their DC values from the start, every node begins at 0 V, and the circuit's own
+   capacitors and inductors, with 1 pF more from every node to ground, hold it back.
+   Backward Euler follows it in steps that double after a quick success and are divided
+   by 8 after a failure. Its accuracy in time does not matter, only where it ends: once
+   the 1 pF carries no more than gmin would, a plain Newton solve without any of these
+   capacitors must confirm the result. It gives up after 1000 steps. With the 1 pF
+   capacitors alone, an op-amp follower oscillated instead of settling; its own
+   compensation capacitor is what makes it settle.
 
 `Simulator::last_dc_strategy()` says which one worked. The other points of a DC sweep
 start from the previous point, and a transient step from the previous time point (with
@@ -1021,7 +1031,7 @@ analysis. Far from the solution, a linearization can be singular although the ci
 is not. For example, a chain of a dozen CMOS inverters, all linearized at their
 switching point, has a gain of about 50 per stage, and the pivot of its supply current
 comes out at 1e-17 against entries of 1. As in SPICE3, a DC solution then goes on to
-gmin and source stepping, and a transient step is cut. The singular matrix is
+the next strategy, and a transient step is cut. The singular matrix is
 reported only if every strategy fails. In a linear circuit a singular matrix is always
 an error, because its matrix does not depend on a guess.
 
@@ -1165,6 +1175,13 @@ from every node to ground in every analysis.
    siemens, and the rounding of the node voltages alone moves a source's current by
    more than `abstol` (see the rounding floor under [Newton](#newton-raphson) and
    [Refined solves](#refined-solves)), and cutting the step only makes that worse.
+   `.options steps=strict` (`SimOptions::strict_steps`) asks for more. SPICE's rule
+   allows an error of `reltol` of the *larger* of the currents at the two ends of the
+   step, or of the charge itself divided by the step, whichever is more. Where a
+   rectifier starts to conduct, both are large while the current was still zero a step
+   before. The strict rule takes the *smaller* of the two currents, and leaves the
+   charge out (its floor, `reltol·chgtol/h`, stays). It costs points: see
+   [Differences from LTspice](ltspice-compat.md#integration-and-output).
 4. **Breakpoints.** Steps end exactly on every source corner, on `tstart` and on
    `tstop`. The step after a breakpoint uses Backward Euler and is at most a tenth of
    the previous step and of the gap to the next breakpoint. That one damped step is what
@@ -2803,7 +2820,57 @@ it names, the missing ones are NaN, so the other devices' currents stay in place
 The sweep is `dec`, `oct` or `lin`. A logarithmic sweep steps by a fixed ratio from
 `fstart` and includes `fstop` only when it is one of those steps, as in SPICE3. Each
 frequency is computed from `fstart` directly, so rounding does not accumulate.
-Frequencies must be positive.
+Frequencies must be positive. `.ac list` takes the frequencies one by one instead;
+they run in rising order, each once.
+
+## Transfer functions and noise
+
+`.tf` and `.noise` ask about one output: a node's voltage, the voltage between two
+nodes, or the current of a device that has a branch current. Both use the matrix `A` of
+the AC analysis (`G` alone for `.tf`).
+
+**`.tf`** (`Simulator::transfer_function`) gives the gain from the source to the output,
+the resistance the source sees, and the resistance seen into the output. It takes two
+solves: one with a unit at the source, one with a unit at the output.
+
+**`.noise`** (`Simulator::noise`) gives, at each frequency, the output noise density
+(`onoise`, in V/√Hz or A/√Hz) and the same referred to the source (`inoise`, divided by
+the gain). Every device lists its noise sources at the operating point (`Device::noise`).
+Solving once for each of them would be slow. The output is `c·x` with `A·x = b`, so it is
+also `y·b` with `Aᵀ·y = c`: one solve with the transposed matrix gives `y`, the effect of
+a unit placed in any equation. This is the adjoint method (Rohrer, Nagel, Meyer and
+Weber, IEEE JSSC SC-6, 1971). The sources are independent, so their powers add: each contributes its density times the square
+of its gain to the output. Its part of the output noise is a signal too, named after the
+device: `V(R1)`, or `I(R1)` for a current output. The CLI also prints the total rms noise over the sweep, the
+integral of a line drawn between the points on logarithmic axes.
+
+| Source | Current density, A²/Hz |
+| --- | --- |
+| Resistor, a semiconductor's series resistance, a switch in its present state | `4kT/R` |
+| Junction of a diode | `2q·I + KF·I^AF/f` |
+| BJT, collector to emitter | `2q·Ic` |
+| BJT, base to emitter | `2q·Ib + KF·Ib^AF/f` |
+| MOSFET, drain to source | `4kT·g + KF·Id^AF/(f·Cox·Leff²)` |
+
+An inductor's `Rser` has noise too, `4kT·Rser` V²/Hz in its branch. For the MOSFET, `g`
+is van der Ziel's long-channel form: `⅔·gm` in saturation, and
+the channel's own conductance at `Vds = 0`, where `⅔·gm` would give no noise at all.
+`KF` is 0 unless the model sets it, and the flicker term is one of two published forms:
+simulators differ here, so a `KF` fitted for one is not right for all. The BJT's sources and the exact
+form of the MOSFET's flicker term follow common textbook practice; no edition was at
+hand to cite a page.
+
+Behavioral and controlled sources, digital outputs, microcontroller pins, gmin and
+`rshunt` add no noise. All of it is at 27 °C.
+
+## Fourier components: `.four`
+
+`.four` works on the transient's points after the run. It takes the last whole periods
+of the fundamental and integrates the signal against each harmonic's sine and cosine.
+The points are unevenly spaced, so the integrals are those of the straight lines between
+them, exactly, without moving the points to an even grid first. Those lines lower a
+harmonic that has few points in each of its cycles (by about 3 % at 10 points), so SimF
+warns below that: give `.tran` a smaller `tmax`.
 
 ## Results
 
@@ -2818,6 +2885,15 @@ writes them (`RawPlot::stepped`). The file does not mark where a run starts: a r
 splits it where the first variable comes back to its first value (`RawPlot::runs`). A
 stepped operating point has no axis, so it gets the first stepped quantity as its
 first column, as in LTspice. In CSV, each row starts with its run's step values.
+
+SimF's own file (`.simr`, `simf_io::write_results`) holds the whole simulation in one:
+every run with its step values, every analysis, the events, the warnings and the Fourier
+tables. It is a text header, then the numbers as they are in memory, then a checksum
+that finds a damaged file. The format is described in `simf-io/src/results.rs`.
+
+`.save` chooses the signals before the run: the engine then records only those
+(`Simulator::record_where`), which saves memory in long runs. It does not make the solve
+itself smaller.
 
 `Simulator::stats()` reports the work behind the results, over every analysis the
 simulator ran:

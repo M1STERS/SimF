@@ -8,6 +8,7 @@ use crate::{
 /// The value a source imposes in the current solve, including source stepping.
 fn present_value(value: &SourceValue, ctx: &LoadContext<'_>) -> f64 {
     let v = match ctx.mode {
+        _ if ctx.dc_sources => value.dc_value(),
         Mode::Dc => value.dc_value(),
         Mode::TransientOp { .. } | Mode::Transient => value.transient_value(ctx.time),
     };
@@ -132,6 +133,10 @@ impl IndependentSource for VoltageSource {
 
     fn quantity(&self) -> SignalKind {
         SignalKind::Voltage
+    }
+
+    fn unit_stimulus(&self) -> Vec<(Option<usize>, f64)> {
+        vec![(Some(self.branch.k), 1.0)]
     }
 
     fn append_waveform(&mut self, now: f64, points: &[(f64, f64)]) -> Result<(), String> {
@@ -262,6 +267,10 @@ impl IndependentSource for CurrentSource {
 
     fn quantity(&self) -> SignalKind {
         SignalKind::Current
+    }
+
+    fn unit_stimulus(&self) -> Vec<(Option<usize>, f64)> {
+        vec![(self.p.row(), -1.0), (self.n.row(), 1.0)]
     }
 
     fn append_waveform(&mut self, now: f64, points: &[(f64, f64)]) -> Result<(), String> {

@@ -7,7 +7,7 @@ use num_complex::Complex64;
 use crate::elements::DigitalDriver;
 use crate::matrix::PatternBuilder;
 use crate::waveform::FunctionSettings;
-use crate::{Integration, NodeId, SignalKind, SimError};
+use crate::{Integration, NodeId, NoiseSources, SignalKind, SimError};
 
 /// A reserved entry of the MNA matrix, handed out once during setup.
 ///
@@ -197,6 +197,12 @@ pub trait Device: fmt::Debug + Send + Sync {
         _out: &mut Vec<Complex64>,
     ) {
     }
+
+    /// Reports the device's sources of noise at the operating point `ctx.op`, for a
+    /// noise analysis (see [`Simulator::noise`](crate::Simulator::noise)). Called once
+    /// per analysis, after `linearize` and `load` at that point. A device that reports
+    /// none, the default, has no noise.
+    fn noise(&self, _ctx: &AcContext<'_>, _sources: &mut NoiseSources) {}
 }
 
 /// An independent voltage or current source whose DC value can be swept.
@@ -207,6 +213,9 @@ pub trait IndependentSource {
     fn set_dc_value(&mut self, value: f64);
     /// Whether the source imposes a voltage or a current.
     fn quantity(&self) -> SignalKind;
+    /// What one volt or one ampere of the source adds to the right-hand side of the
+    /// circuit's equations: rows (`None` for ground) and values.
+    fn unit_stimulus(&self) -> Vec<(Option<usize>, f64)>;
     /// Adds points to its PWL waveform while a transient is at `now` (see
     /// [`PiecewiseLinear::append`](crate::waveform::PiecewiseLinear::append)).
     fn append_waveform(&mut self, now: f64, points: &[(f64, f64)]) -> Result<(), String>;
@@ -442,6 +451,9 @@ pub struct LoadContext<'a> {
     pub abstol: f64,
     /// What is being solved.
     pub mode: Mode,
+    /// Whether independent sources have their DC values even in [`Mode::Transient`]: a
+    /// pseudo-transient then looks for the operating point of a DC analysis.
+    pub dc_sources: bool,
     /// Simulation time in seconds: 0 outside transient steps.
     pub time: f64,
     /// The integration formula of the current step; `Some` only in [`Mode::Transient`].

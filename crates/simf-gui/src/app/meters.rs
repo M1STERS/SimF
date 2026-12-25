@@ -410,6 +410,14 @@ impl SimfApp {
                 "An AC analysis gives no single value: plot what it reads to see it".into(),
             );
         }
+        if matches!(
+            dataset.analysis,
+            AnalysisKind::Noise | AnalysisKind::TransferFunction
+        ) {
+            return Err(
+                "A noise analysis or a .tf gives no voltages or currents: run a .op, .dc or .tran to read them".into(),
+            );
+        }
         if !self.waves_from_run {
             return Err("The viewer shows a waveform file: run again to see the value".into());
         }

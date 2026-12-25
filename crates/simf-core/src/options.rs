@@ -24,6 +24,12 @@ pub struct SimOptions {
     /// Charge tolerance used by the truncation-error estimate, in coulombs (SPICE
     /// `chgtol`).
     pub chgtol: f64,
+    /// Asks more of a step than SPICE's rule: its truncation error is compared with the
+    /// smaller of the currents at its two ends (for an inductor, of the voltages), not the
+    /// larger, and never with the charge itself, whose share `reltol·q/h` is a large
+    /// current for a charged capacitor. The steps are then shorter where a current rises or
+    /// falls steeply, such as in a rectifier that starts to conduct. Off by default.
+    pub strict_steps: bool,
     /// A resistor of this many ohms from every node to ground, in every analysis
     /// (ngspice's `rshunt`). Off by default; it gives a DC solution to circuits with
     /// nodes that only capacitors connect.
@@ -45,6 +51,7 @@ impl Default for SimOptions {
             method: IntegrationMethod::Trapezoidal,
             trtol: 7.0,
             chgtol: 1e-14,
+            strict_steps: false,
             rshunt: None,
             solver: SolverKind::Auto,
         }

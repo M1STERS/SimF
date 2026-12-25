@@ -15,7 +15,7 @@ use simf_schematic::Document;
     about = "SimF electronics simulator: the window"
 )]
 struct Cli {
-    /// A schematic (`.simf`) to open, or waveforms (`.raw`) to view.
+    /// A schematic (`.simf`) to open, or waveforms (`.raw`, `.simr`) to view.
     file: Option<PathBuf>,
     /// A folder to look in for components and included files after the schematic's
     /// own, as with `simf run --lib`. Can be given several times.

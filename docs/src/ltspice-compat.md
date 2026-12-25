@@ -160,12 +160,12 @@ Runs use LTspice's idiom, `.step param run 1 N 1`.
 
 | Situation | LTspice | SimF |
 | --- | --- | --- |
-| Saved signals of a subcircuit instance | Only `Ix(x1:pin)`, the current into each pin. Nodes and devices inside are not saved by default. | Every node and device inside, as `V(x1:node)` and `I(X1:R1)`. No pin currents. |
+| Saved signals of a subcircuit instance | Only `Ix(x1:pin)`, the current into each pin. Nodes and devices inside are not saved by default. | Every node and device inside, as `V(x1:node)` and `I(X1:R1)`. Pin currents on request: `.save Ix(X1:out)` reports the current into the pin, named `I(X1:out)`. |
 | Where `.include` and `.lib` files are found | Next to the netlist, and in its own installation's library folders | Next to the file that names them, then in the folders given with `--lib`. SimF never looks in another simulator's folders. |
-| `.lib file section` and `.endl` | Supported | Rejected: not implemented yet |
+| `.lib file section` and `.endl` | Supported | Supported. A file divided into sections and included whole is an error that says how to choose one. |
 | Newer vendor models, with behavioral sources, `VSWITCH` switches and resistor models (TI's LMx58B/LM2904B) | Read | Read |
 | Resistor models: `.model name RES(R= TC1= TC2= TCE= T_ABS= T_MEASURED= T_REL_GLOBAL=)` and `Rname a b name value` | Read: `R` scales the value, and `TC1` applies from `T_ABS` to the nominal 27 °C | The value times `R` times PSpice's temperature factor, `1 + TC1·ΔT + TC2·ΔT²` or `1.01^(TCE·ΔT)`, at SimF's fixed 27 °C. `T_REL_LOCAL` (relative to an AKO model) is rejected. |
-| Operating points of the LMx58B that Newton's method does not reach from scratch (a follower into 100 Ω on 5 V; a gain-11 stage near ground; two amplifiers saturated at once) | Found only by its pseudo-transient fallback | Not found: SimF has gmin and source stepping but no pseudo-transient fallback yet |
+| Operating points of the LMx58B that Newton's method does not reach from scratch (a follower into 100 Ω on 5 V; a gain-11 stage near ground; two amplifiers saturated at once) | Found only by its pseudo-transient fallback | Found by its own pseudo-transient (see [Architecture](architecture.md#newton-raphson)). The follower into 100 Ω was the one that needed it; the other two converge without it with the values we tried. |
 | `POLY` sources | The same | SPICE2's coefficient order |
 
 ## Waveforms
@@ -188,8 +188,24 @@ Runs use LTspice's idiom, `.step param run 1 N 1`.
 | `AC` without a magnitude (`V1 in 0 AC`) | An error: "Expected DevParamVector here" | Magnitude 1, phase 0 |
 | A `dec` or `oct` sweep whose stop is not a step, such as `.ac dec 2 1 50` | Appends the stop frequency: 5 points, the last at 50 Hz | Only the steps of the ratio: 4 points, the last at 31.6 Hz |
 | The frequencies of a `dec` or `oct` sweep | Each is the previous one times the ratio, so rounding accumulates: 10.000000000000002 Hz one decade above 1 Hz | Each is computed from the start: `fstart·10^(k/N)`, or `fstart·2^(k/N)` for `oct` |
+| `.ac list f1 f2 ...` | Supported | Supported; they run in rising order, each once, whatever the order written |
 | Small-signal conductance of a junction | Uses its thermal voltage (see [Diodes](#diodes)) | `k·T/q` |
 | An `S` switch that is off | Keeps the hidden 1e-12 S in parallel (see [Switches](#switches)) | `ROFF` alone |
+
+## `.save`, `.noise`, `.tf` and `.four`
+
+| Situation | LTspice | SimF |
+| --- | --- | --- |
+| A name in `.save` that matches nothing | — | An error that names the line; a pattern (`V(x1:*)`) that matches nothing is a warning |
+| `.save V(a,b)` | — | An error: save `V(a)` and `V(b)` |
+| `.save I(Q1)` | — | All the transistor's currents |
+| `.save` inside a subcircuit | — | An error: write it at the top level, with the instance's name |
+| `.save` with `.noise` or `.tf` | — | Not applied: they keep all their results |
+| `.save` in the window | — | The window keeps every signal, so that any can be probed |
+| Flicker noise of a level-1 MOSFET | — | `KF·Id^AF/(f·Cox·Leff²)` (see [Architecture](architecture.md#transfer-functions-and-noise)) |
+| `inoise` where the gain is 0 | — | Infinite |
+| `.four` in a live run (**Play**) | — | Ignored: a live run has no end |
+| `.four` with few points in a cycle of the highest harmonic | — | A warning below 10 points |
 
 ## `.step`
 
@@ -214,8 +230,8 @@ steps.
 LTspice also lists each run's step values in a `.log` file next to the `.raw`, and
 its viewer offers "Select Steps" only when that file is there. Opened on its own, a
 stepped `.raw` shows every run at once, whether LTspice or SimF wrote it. SimF does
-not write LTspice's `.log`; `simf run` prints the step values with each run. The step
-values are to travel in SimF's own results format, which is planned.
+not write LTspice's `.log`; `simf run` prints the step values with each run, and SimF's
+own results file (`simf run --simr out.simr`) carries them.
 
 ## Integration and output
 
@@ -230,7 +246,23 @@ values are to travel in SimF's own results format, which is planned.
 | Gate current after an input edge, default method (`modtrap`) | A constant current can remain after the edge; it is zero with `method=gear` | Zero with Gear-2. With the trapezoidal rule the charging current of a nonlinear charge can alternate around zero after an edge. |
 | First point after a ramp corner, `method=gear` | Gear keeps its history across the corner: a capacitor current overshoots at the first point | One Backward-Euler step after every corner |
 | The first time step | `1e-5·tmax`, then doubling | SPICE3's: `min(tstop/100, tstep)/10`, at most `tmax`, a tenth of `tstop/50` and of the gap to the first breakpoint, divided by 10 (see [Architecture](architecture.md#transient-analysis)) |
-| Step size where a current rises steeply (a rectifier diode turning on) | Smaller steps than SPICE3's truncation-error rule allows | SPICE3's truncation-error rule (`CKTterr`) |
+| Step size where a current rises steeply (a rectifier diode turning on) | Smaller steps than SPICE3's truncation-error rule allows | SPICE3's truncation-error rule (`CKTterr`). `.options steps=strict` takes smaller steps there (below). |
+
+`.options steps=strict` is SimF's own option. On six circuits, the largest error against
+a run with a much smaller `reltol`, as a fraction of the signal's peak, and the points:
+
+| Circuit | Default | `steps=strict` |
+| --- | --- | --- |
+| Half-wave rectifier | 0.343, 71 points | 0.017, 240 points |
+| Diode turning on | 0.189, 69 points | 0.037, 91 points |
+| Full-wave rectifier | 0.443, 74 points | 0.025, 320 points |
+| BJT switch | 0.210, 130 points | 0.024, 294 points |
+| Diode reverse recovery | 0.336, 118 points | 0.136, 213 points |
+| CMOS inverter | 0.507, 122 points | 0.426, 140 points |
+
+The largest errors are at steep edges, where a small shift in time is a large difference
+in value. The option helps rectifiers most and the inverter little; a smaller `tmax` or
+`reltol` remains the way to more accuracy everywhere.
 
 ## Digital parts (`A` devices)
 

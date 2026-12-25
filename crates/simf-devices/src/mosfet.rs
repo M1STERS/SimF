@@ -2,17 +2,22 @@
 
 use simf_core::{
     AcContext, AcSolution, AcStamper, Complex64, DcEdge, Device, Iteration, LoadContext, Mode,
-    NodeId, SetupContext, SimError, Slot, Solution, Stamper, StateHistory,
+    NodeId, NoiseSources, SetupContext, SimError, Slot, Solution, Stamper, StateHistory,
 };
 
 use crate::branch::{Branch, Port, admittance, close, predict};
 use crate::constants::{CHARGE, TEMPERATURE, THERMAL_VOLTAGE};
+use crate::diode::shot_and_flicker;
+use crate::flicker_parameters;
 use crate::limit::{critical_voltage, fetlim, limvds, pnjlim};
 
 /// Permittivity of free space, F/m, as SPICE3 writes it.
 const EPSILON_0: f64 = 8.854214871e-12;
 /// Relative permittivity of silicon dioxide.
 const EPSILON_OX: f64 = 3.9;
+/// SPICE's default oxide thickness in meters, for the flicker noise of a model without
+/// `TOX`.
+const NOISE_TOX: f64 = 1e-7;
 /// Relative permittivity of silicon.
 const EPSILON_SI: f64 = 11.7;
 /// Intrinsic carrier density of silicon at 300 K, per cm³.
@@ -95,6 +100,10 @@ pub struct MosModel {
     pub uo: f64,
     /// Coefficient for forward-bias depletion capacitance `FC`.
     pub fc: f64,
+    /// Flicker noise coefficient `KF`.
+    pub kf: f64,
+    /// Flicker noise exponent `AF`.
+    pub af: f64,
 }
 
 impl MosModel {
@@ -129,11 +138,12 @@ impl MosModel {
             ld: 0.0,
             uo: 600.0,
             fc: 0.5,
+            kf: 0.0,
+            af: 1.0,
         }
     }
 
-    /// Sets a parameter by its SPICE name (any case). `LEVEL` must be 1. `KF` and `AF`
-    /// only matter for noise, so they are accepted and have no effect yet.
+    /// Sets a parameter by its SPICE name (any case). `LEVEL` must be 1.
     pub fn set(&mut self, name: &str, value: f64) -> Result<(), String> {
         match name.to_ascii_lowercase().as_str() {
             "level" if value == 1.0 => {}
@@ -169,7 +179,8 @@ impl MosModel {
             "ld" => self.ld = value,
             "uo" | "u0" => self.uo = value,
             "fc" => self.fc = value,
-            "kf" | "af" => {}
+            "kf" => self.kf = value,
+            "af" => self.af = value,
             "tnom" if value == 27.0 => {}
             "tnom" => {
                 return Err(
@@ -187,6 +198,7 @@ impl MosModel {
 
     /// Checks that every parameter is in range.
     pub fn validate(&self) -> Result<(), String> {
+        flicker_parameters(self.kf, self.af)?;
         let finite = [
             ("VTO", self.vto.unwrap_or(0.0)),
             ("LAMBDA", self.lambda),
@@ -524,6 +536,15 @@ struct GateHistory {
 /// - Meyer's gate capacitances (when `TOX` is given) plus the constant overlaps, with
 ///   SPICE3's integration of the gate charge.
 /// - `RD`/`RS` (or `RSH` with `NRD`/`NRS`) through internal nodes.
+/// - Noise: the channel's thermal and flicker noise, and the thermal noise of `RD` and
+///   `RS`. The channel's thermal noise is that of a long channel (van der Ziel):
+///   `4·k·T·(2/3)·β·(Vgs - Von)·(1 + α + α²)/(1 + α)`, with `α` = `1 - Vds/Vdsat` in the
+///   linear region and 0 in saturation. In saturation this is SPICE2's `(8/3)·k·T·gm`;
+///   at `Vds = 0` it is the `4·k·T·gds` of the resistor the channel is there, where
+///   SPICE2's formula gives none. The flicker noise is
+///   `KF·|Id|^AF/(f·Cox·Leff²)`, one of the forms in use (simulators differ, and no
+///   edition of a source was at hand to cite), with `Cox` per area from `TOX`, or from
+///   SPICE's default oxide of 100 nm without it.
 ///
 /// The reported currents `Id`, `Ig`, `Is`, `Ib` flow into the terminals.
 #[derive(Debug, Clone)]
@@ -544,6 +565,8 @@ pub struct Mosfet {
     vto: f64,
     /// `VTO - γ·√φ` as for an NMOS.
     vbi: f64,
+    /// `Cox·Leff²`, which the flicker noise is divided by.
+    flicker_area: f64,
     /// Oxide capacitance of the channel `Cox·W·Leff`, and the overlap capacitances.
     oxide_cap: f64,
     overlap: [f64; 3],
@@ -628,6 +651,12 @@ impl Mosfet {
             phi: p.phi,
             vto: p.vto,
             vbi: sign * p.vto - p.gamma * p.phi.sqrt(),
+            flicker_area: if p.cox > 0.0 {
+                p.cox
+            } else {
+                EPSILON_OX * EPSILON_0 / NOISE_TOX
+            } * leff
+                * leff,
             oxide_cap: p.cox * leff * g.w,
             overlap: [m.cgso * g.w, m.cgdo * g.w, m.cgbo * leff],
             source_junction: BulkJunction::new(is_s, bottom(m.cbs, g.r#as), m.cjsw * g.ps, m),
@@ -893,6 +922,17 @@ impl Mosfet {
         op
     }
 
+    /// The conductance whose thermal noise is the channel's at `op` (see [`Mosfet`]).
+    fn noise_conductance(&self, op: &OperatingPoint) -> f64 {
+        if op.vdsat <= 0.0 {
+            return 0.0;
+        }
+        let vds = op.vds.abs();
+        let alpha = (1.0 - vds / op.vdsat).max(0.0);
+        let shape = (1.0 + alpha + alpha * alpha) / (1.0 + alpha);
+        2.0 / 3.0 * self.beta * (1.0 + self.lambda * vds) * op.vdsat * shape
+    }
+
     /// The full operating point with charges at `x`, for accepting a time point.
     fn charges_at(&self, ctx: &LoadContext<'_>, initial: bool) -> OperatingPoint {
         let mut op = self.evaluate_dc(self.voltages(ctx.x), ctx.gmin);
@@ -1020,6 +1060,20 @@ impl Device for Mosfet {
 
     fn currents(&self, ctx: &LoadContext<'_>, out: &mut Vec<f64>) {
         out.extend_from_slice(&self.terminal_currents(ctx));
+    }
+
+    fn noise(&self, ctx: &AcContext<'_>, sources: &mut NoiseSources) {
+        if self.gd > 0.0 {
+            sources.thermal(self.drain, self.drain_prime, self.gd);
+        }
+        if self.gs > 0.0 {
+            sources.thermal(self.source, self.source_prime, self.gs);
+        }
+        let op = self.evaluate_dc(self.voltages(ctx.op), 0.0);
+        let (d, s) = (self.drain_prime, self.source_prime);
+        sources.thermal(d, s, self.noise_conductance(&op));
+        let (_, flicker) = shot_and_flicker(op.ids, self.model.kf, self.model.af);
+        sources.current(d, s, 0.0, flicker / self.flicker_area);
     }
 
     fn load_ac(&self, ctx: &AcContext<'_>, s: &mut AcStamper<'_>) {

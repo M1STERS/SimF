@@ -19,6 +19,7 @@ mod digital;
 mod elaborate;
 mod mcu;
 mod models;
+mod outputs;
 mod parser;
 mod results;
 mod step;
@@ -36,6 +37,7 @@ pub use build::{
 };
 pub use elaborate::{ParameterProblem, check_parameters};
 pub use mcu::DEFAULT_BOARD;
+pub use outputs::{FourierCommand, SaveEntry};
 pub use parser::{
     ParseError, ParseOptions, included_files, parse, parse_file, parse_file_with,
     parse_file_with_libraries, parse_with,

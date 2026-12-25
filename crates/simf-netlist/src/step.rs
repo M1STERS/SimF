@@ -274,10 +274,11 @@ pub(crate) fn run(netlist: &Netlist, settings: &RunSettings) -> Result<Simulatio
         statistics: Statistics::default(),
     };
     for (values, result) in combinations.iter().zip(results) {
-        let (datasets, warnings, statistics) = result?;
+        let (datasets, fourier, warnings, statistics) = result?;
         simulation.runs.push(Run {
             step: named(&netlist.steps, values),
             datasets,
+            fourier,
         });
         for warning in warnings {
             if !simulation.warnings.contains(&warning) {

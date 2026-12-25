@@ -13,10 +13,12 @@ use crate::{
 
 mod ac;
 mod newton;
+mod small_signal;
 mod transient;
 
-pub use ac::{AcScale, AcSweep};
+pub use ac::{AcScale, AcSweep, FrequencySweep};
 pub use newton::DcStrategy;
+pub use small_signal::{Noise, Output, TransferFunction};
 pub use transient::{NetworkEvent, Progress, Transient, TransientRun};
 
 /// Largest number of points a single DC sweep may have.
@@ -92,6 +94,12 @@ struct Point<'a> {
     source_scale: f64,
     /// Conductance from every node to ground during gmin stepping, in siemens.
     diag_gmin: f64,
+    /// The unknowns of the pseudo-transient's last time point: `diag_gmin` then goes from
+    /// each node to its voltage there instead of to ground, as the companion model of a
+    /// capacitor with Backward Euler does.
+    held: Option<&'a [f64]>,
+    /// Independent sources have their DC values whatever the mode.
+    dc_sources: bool,
 }
 
 impl Point<'_> {
@@ -102,6 +110,8 @@ impl Point<'_> {
         forced: &[],
         source_scale: 1.0,
         diag_gmin: 0.0,
+        held: None,
+        dc_sources: false,
     };
 }
 
@@ -170,6 +180,9 @@ pub struct Simulator {
     settling: Settling,
     /// How many signals the subsystems report, after the node voltages.
     subsystem_signals: usize,
+    /// Which signals the analyses record, by their place among all of them; `None`: all
+    /// (see [`Simulator::record_where`]).
+    keep: Option<Vec<bool>>,
     /// Work space for the subsystems' output changes.
     changes: Vec<(usize, Segment)>,
     stats: Statistics,
@@ -370,6 +383,7 @@ impl Simulator {
             watch_values,
             settling: Settling::FromScratch,
             subsystem_signals,
+            keep: None,
             changes: Vec::new(),
             stats,
             control: None,
@@ -395,6 +409,38 @@ impl Simulator {
         if let Some(control) = &self.control {
             control.set_fraction(fraction);
         }
+    }
+
+    /// The names of the signals an analysis can record, in the order of its results: the
+    /// node voltages, the subsystems' signals, the devices' currents.
+    pub fn signal_names(&self) -> Vec<String> {
+        self.unknowns[..self.named_nodes]
+            .iter()
+            .map(|u| u.name.clone())
+            .chain(self.subsystem_signal_names())
+            .chain(self.current_names.iter().cloned())
+            .collect()
+    }
+
+    /// Makes the operating points, sweeps, transients and AC analyses run from now on
+    /// record only the signals whose name `keep` accepts, which saves memory. The axis is
+    /// always recorded. It changes nothing else: the recorded values are the same.
+    pub fn record_where(&mut self, keep: impl Fn(&str) -> bool) {
+        self.keep = Some(self.signal_names().iter().map(|name| keep(name)).collect());
+    }
+
+    /// Those of `signals`, one for each signal there is, that are recorded.
+    fn recorded(&self, signals: impl Iterator<Item = Signal>) -> Vec<Signal> {
+        self.recorded_values(signals).collect()
+    }
+
+    /// Those of `values`, one for each signal there is, whose signal is recorded.
+    fn recorded_values<T>(&self, values: impl Iterator<Item = T>) -> impl Iterator<Item = T> {
+        let keep = self.keep.as_deref();
+        values
+            .enumerate()
+            .filter(move |(k, _)| keep.is_none_or(|keep| keep[*k]))
+            .map(|(_, value)| value)
     }
 
     /// The work done so far, over every analysis this simulator ran.
@@ -424,7 +470,7 @@ impl Simulator {
     }
 
     /// Adds `warning` to [`Simulator::warnings`], unless it is there already.
-    fn warn(&mut self, warning: String) {
+    pub fn warn(&mut self, warning: String) {
         if !self.warnings.contains(&warning) {
             self.warnings.push(warning);
         }
@@ -899,6 +945,11 @@ impl Simulator {
                 stamper.add(slot, shunt);
             }
         }
+        if let Some(held) = point.held {
+            for (rhs, volts) in self.system.rhs[..self.diagonal.len()].iter_mut().zip(held) {
+                *rhs += point.diag_gmin * volts;
+            }
+        }
         for &(row, volts) in point.forced {
             for &entry in &self.row_entries[row] {
                 self.system.values[entry] = 0.0;
@@ -1004,13 +1055,14 @@ impl Simulator {
         Dataset {
             analysis,
             axis,
-            signals: voltages
-                .chain(
-                    self.subsystem_signal_names()
-                        .map(|name| Signal::new(name, SignalKind::Voltage)),
-                )
-                .chain(currents)
-                .collect(),
+            signals: self.recorded(
+                voltages
+                    .chain(
+                        self.subsystem_signal_names()
+                            .map(|name| Signal::new(name, SignalKind::Voltage)),
+                    )
+                    .chain(currents),
+            ),
             events: Vec::new(),
         }
     }
@@ -1024,33 +1076,24 @@ impl Simulator {
     }
 
     /// Appends one point: every node voltage, the subsystems' signals, then every device
-    /// current.
+    /// current, of those that are recorded.
     fn record(&self, x: &[f64], point: &Point<'_>, dataset: &mut Dataset) {
-        let (voltages, rest) = dataset.signals.split_at_mut(self.named_nodes);
-        let (own, currents) = rest.split_at_mut(self.subsystem_signals);
-        for (signal, &value) in voltages.iter_mut().zip(x) {
-            signal.values.push(value);
-        }
-        if !own.is_empty() {
-            let mut values = Vec::with_capacity(own.len());
-            for subsystem in self.circuit.subsystems() {
-                subsystem.record(point.time, Solution::new(x), &mut values);
-            }
-            for (signal, value) in own.iter_mut().zip(values) {
-                signal.values.push(value);
-            }
+        let expected = self.subsystem_signals + self.current_names.len();
+        let mut values = Vec::with_capacity(expected);
+        for subsystem in self.circuit.subsystems() {
+            subsystem.record(point.time, Solution::new(x), &mut values);
         }
         let ctx = self.context(x, point, Iteration::Next);
-        let mut values = Vec::with_capacity(currents.len());
         for device in self.circuit.devices() {
             device.currents(&ctx, &mut values);
         }
         debug_assert_eq!(
             values.len(),
-            currents.len(),
-            "a device reported the wrong number of currents"
+            expected,
+            "a device or a subsystem reported the wrong number of values"
         );
-        for (signal, value) in currents.iter_mut().zip(values) {
+        let all = x[..self.named_nodes].iter().chain(&values);
+        for (signal, &value) in dataset.signals.iter_mut().zip(self.recorded_values(all)) {
             signal.values.push(value);
         }
     }
@@ -1136,6 +1179,7 @@ fn load_context<'a>(
         reltol: options.reltol,
         abstol: options.abstol,
         mode: point.mode,
+        dc_sources: point.dc_sources,
         time: point.time,
         integration: point.integration,
         states,

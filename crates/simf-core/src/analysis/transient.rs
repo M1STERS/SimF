@@ -1284,7 +1284,7 @@ impl Simulator {
             .fold(f64::INFINITY, f64::min)
     }
 
-    fn accept(&mut self, x: &[f64], point: &Point<'_>) {
+    pub(super) fn accept(&mut self, x: &[f64], point: &Point<'_>) {
         let ctx = load_context(&self.options, &self.states, x, point, Iteration::Next);
         for device in self.circuit.devices_mut() {
             device.accept(&ctx);

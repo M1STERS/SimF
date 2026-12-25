@@ -126,11 +126,11 @@ impl RawPlot {
             vec!["real", "double"]
         };
         match dataset.analysis {
-            AnalysisKind::OperatingPoint => {}
+            AnalysisKind::OperatingPoint | AnalysisKind::TransferFunction => {}
             AnalysisKind::DcSweep => flags.extend(["forward", "linear"]),
             AnalysisKind::Transient => flags.push("forward"),
             // The flag tells a viewer which frequency axis to start with.
-            AnalysisKind::Ac => {
+            AnalysisKind::Ac | AnalysisKind::Noise => {
                 let linear = dataset
                     .axis
                     .as_ref()
@@ -260,6 +260,12 @@ fn kind_name(kind: SignalKind) -> &'static str {
         SignalKind::Frequency => "frequency",
         SignalKind::Voltage => "voltage",
         SignalKind::Current => "device_current",
+        // The names ngspice uses.
+        SignalKind::Ratio => "notype",
+        SignalKind::Resistance => "impedance",
+        SignalKind::Conductance => "admittance",
+        SignalKind::VoltageNoise => "voltage-density",
+        SignalKind::CurrentNoise => "current-density",
     }
 }
 

@@ -89,7 +89,8 @@ Each analysis's results go to the viewer, a `.step`'s runs as one family of curv
 Running again (after an edit, say) keeps the panes and the traces that were shown,
 by name, with the new values. **File → Save results as…** writes the last run's
 results as `simf run --raw` would: one `.raw` file, or one per analysis
-(`out.tran.raw`, `out.ac.raw`, ...) when there are several.
+(`out.tran.raw`, `out.ac.raw`, ...) when there are several. With a name that ends in
+`.simr` it writes everything in one file, with the step values, the events and the warnings.
 
 ## Values on the schematic
 

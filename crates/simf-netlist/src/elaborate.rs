@@ -27,6 +27,7 @@ use crate::ast::{
 };
 use crate::behavioral::{self, is_behavioral};
 use crate::mcu::Firmwares;
+use crate::outputs::{self, SaveEntry};
 use crate::parser::{
     Line, ParseError, ParseOptions, parse_command, parse_element, parse_model, tokenize,
 };
@@ -100,7 +101,8 @@ pub(crate) struct Source {
     firmwares: Firmwares,
     /// The parameters the caller made live for the run ([`ParseOptions::live`]).
     live: Vec<LiveRequest>,
-    /// The pins whose currents the caller asked for ([`ParseOptions::pin_currents`]).
+    /// The pins whose currents the caller asked for ([`ParseOptions::pin_currents`]), then
+    /// those of the `.save` lines.
     pins: Vec<PinRequest>,
 }
 
@@ -200,15 +202,54 @@ fn live_requests(names: &[String]) -> Result<Vec<LiveRequest>, ParseError> {
         .collect()
 }
 
-/// A pin whose current the caller asked for: `instance.pin`, such as `x1.a`.
+/// A pin whose current is wanted: the caller asked for `instance.pin`, such as `x1.a`,
+/// or a `.save` line for `Ix(instance:pin)`.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct PinRequest {
-    /// As the caller wrote it.
+    /// As the caller or the netlist wrote it.
     given: String,
     /// The instance path, lowercased, such as `x1` or `x1:x2`.
     instance: String,
-    /// The pin, lowercased.
+    /// The pin, lowercased. In a `.save` line, `*` and `?` stand for any characters.
     pin: String,
+    /// The `.save` line it comes from: the line of the main netlist, the line in its
+    /// file, and the file.
+    saved: Option<(usize, usize, Option<String>)>,
+}
+
+impl PinRequest {
+    /// An error about the request, at its line if it has one.
+    fn error(&self, message: String) -> ParseError {
+        let (line, file) = match &self.saved {
+            Some((_, line, file)) => (*line, file.clone()),
+            None => (0, None),
+        };
+        ParseError {
+            line,
+            file,
+            message,
+        }
+    }
+}
+
+/// The pins that the `Ix(...)` of the top level's `.save` lines name.
+fn saved_pin_requests(top: &Scope) -> Result<Vec<PinRequest>, ParseError> {
+    let mut requests = Vec::new();
+    for line in top.lines.iter().filter(|l| l.command() == ".save") {
+        for (instance, pin) in outputs::saved_pins(&line.tokens).map_err(|e| line.error(e))? {
+            requests.push(PinRequest {
+                given: format!("Ix({instance}:{pin})"),
+                instance: instance.to_ascii_lowercase(),
+                pin: pin.to_ascii_lowercase(),
+                saved: Some((
+                    line.anchor,
+                    line.number,
+                    line.file.as_deref().map(str::to_string),
+                )),
+            });
+        }
+    }
+    Ok(requests)
 }
 
 /// Reads the caller's `instance.pin` names; a pin named twice counts once.
@@ -236,6 +277,7 @@ fn pin_requests(names: &[String]) -> Result<Vec<PinRequest>, ParseError> {
                 given: given.clone(),
                 instance: instance.to_string(),
                 pin: pin.to_string(),
+                saved: None,
             });
         }
     }
@@ -243,7 +285,7 @@ fn pin_requests(names: &[String]) -> Result<Vec<PinRequest>, ParseError> {
 }
 
 /// Puts an ammeter on each pin of the instance `prefix` (such as `X1:`) whose current
-/// the caller asked for: a 0 V source named `X1:a`, from the caller's node to a new
+/// is wanted, one however often it is asked for: a 0 V source named `X1:a`, from the caller's node to a new
 /// node `X1:a` that the instance's pin `a` connects to instead. Its current, `I(X1:a)`,
 /// is the current flowing into the pin. `pins` are the instance's pins as its
 /// definition names them; `ports` maps them, lowercased, to the caller's nodes.
@@ -252,31 +294,58 @@ fn ammeters(
     pins: &[String],
     ports: &mut HashMap<String, String>,
     requests: &[PinRequest],
+    used_at: &SourceLine,
     anchor: usize,
     netlist: &mut Netlist,
-) -> Result<(), String> {
+) -> Result<(), ParseError> {
     let instance = prefix.trim_end_matches(':').to_ascii_lowercase();
+    let mut measured: Vec<&String> = Vec::new();
     for request in requests.iter().filter(|r| r.instance == instance) {
-        let Some(pin) = pins.iter().find(|p| p.eq_ignore_ascii_case(&request.pin)) else {
-            return Err(format!(
+        let mut found = false;
+        for pin in pins {
+            let wanted = match request.saved {
+                Some(_) => outputs::matches(&request.pin, pin),
+                None => pin.eq_ignore_ascii_case(&request.pin),
+            };
+            if !wanted {
+                continue;
+            }
+            found = true;
+            let inner = format!("{prefix}{pin}");
+            if let Some((line, ..)) = request.saved {
+                netlist.saves.push(SaveEntry {
+                    line,
+                    signal: format!("I({inner})"),
+                });
+            }
+            if measured.contains(&pin) {
+                continue;
+            }
+            measured.push(pin);
+            let outer = ports.insert(pin.to_ascii_lowercase(), inner.clone());
+            netlist.elements.push(Element {
+                line: anchor,
+                name: inner.clone(),
+                kind: ElementKind::VoltageSource {
+                    p: outer.unwrap_or_default(),
+                    n: inner,
+                    value: SourceSpec::dc(0.0),
+                },
+            });
+        }
+        if !found {
+            let message = format!(
                 "`{}`: `{}` has no pin `{}`; its pins are {}",
                 request.given,
                 prefix.trim_end_matches(':'),
                 request.pin,
                 pins.join(", ")
-            ));
-        };
-        let inner = format!("{prefix}{pin}");
-        let outer = ports.insert(request.pin.clone(), inner.clone());
-        netlist.elements.push(Element {
-            line: anchor,
-            name: inner.clone(),
-            kind: ElementKind::VoltageSource {
-                p: outer.unwrap_or_default(),
-                n: inner,
-                value: SourceSpec::dc(0.0),
-            },
-        });
+            );
+            return Err(match request.saved {
+                Some(_) => request.error(message),
+                None => used_at.error(message),
+            });
+        }
     }
     Ok(())
 }
@@ -341,6 +410,8 @@ fn read(source: &str, dir: &Path, options: &ParseOptions) -> Result<Source, Pars
     let top = group(read_lines(source, dir, libraries)?.0)?;
     let seed = seed(&top)?;
     let components = Components::find(&top, dir, libraries);
+    let mut pins = pin_requests(&options.pin_currents)?;
+    pins.extend(saved_pin_requests(&top)?);
     Ok(Source {
         title,
         top,
@@ -348,7 +419,7 @@ fn read(source: &str, dir: &Path, options: &ParseOptions) -> Result<Source, Pars
         components,
         firmwares: Firmwares::new(options.firmware.clone(), options.cargo.clone()),
         live: live_requests(&options.live)?,
-        pins: pin_requests(&options.pin_currents)?,
+        pins,
     })
 }
 
@@ -402,6 +473,8 @@ pub(crate) fn evaluate(
         initial_conditions: Vec::new(),
         nodesets: Vec::new(),
         models: Vec::new(),
+        saves: Vec::new(),
+        fourier: Vec::new(),
         steps: Vec::new(),
         states: Vec::new(),
         rules: Vec::new(),
@@ -459,19 +532,15 @@ pub(crate) fn evaluate(
     // A pin of an instance that exists was checked where it is expanded.
     if let Some(request) = source.pins.iter().find(|r| {
         let name = format!("{}:{}", r.instance, r.pin);
-        !netlist
-            .elements
-            .iter()
-            .any(|e| e.name.eq_ignore_ascii_case(&name))
+        !netlist.elements.iter().any(|e| match r.saved {
+            Some(_) => outputs::matches(&name, &e.name),
+            None => e.name.eq_ignore_ascii_case(&name),
+        })
     }) {
-        return Err(ParseError {
-            line: 0,
-            file: None,
-            message: format!(
-                "`{}`: there is no instance `{}` of a subcircuit or component in the netlist",
-                request.given, request.instance
-            ),
-        });
+        return Err(request.error(format!(
+            "`{}`: there is no instance `{}` of a subcircuit or component in the netlist",
+            request.given, request.instance
+        )));
     }
     netlist.random = draws.count() > 0;
     Ok(netlist)
@@ -504,15 +573,16 @@ fn read_lines(
         files: Vec::new(),
         lines: Vec::new(),
     };
-    reader.load(source, dir, None, None)?;
+    reader.load(source, dir, None, None, None)?;
     Ok((reader.lines, reader.files))
 }
 
 struct Reader<'a> {
     /// Folders searched for included files that are not next to the including file.
     libraries: &'a [PathBuf],
-    /// The included files being read, outermost first, to detect one including itself.
-    open: Vec<PathBuf>,
+    /// The included files being read, outermost first, each with the section read of it
+    /// (lowercased), to detect one including itself.
+    open: Vec<(PathBuf, Option<String>)>,
     /// Every included file read so far.
     files: Vec<PathBuf>,
     lines: Vec<SourceLine>,
@@ -521,11 +591,15 @@ struct Reader<'a> {
 impl Reader<'_> {
     /// Reads the logical lines of `source`. The first line of the main netlist is its
     /// title; an included file (`file` is `Some`) has none. Reading stops at `.end`.
+    ///
+    /// In a library file, `.lib name` ... `.endl` encloses a section. With `section`, only
+    /// the lines of the sections of that name are read; without, such a file is an error.
     fn load(
         &mut self,
         source: &str,
         dir: &Path,
         file: Option<&Arc<str>>,
+        section: Option<&str>,
         anchor: Option<usize>,
     ) -> Result<(), ParseError> {
         let mut logical: Vec<(usize, String)> = Vec::new();
@@ -552,31 +626,117 @@ impl Reader<'_> {
         }
 
         let folder: Arc<Path> = Arc::from(dir);
-        for (number, text) in logical {
-            let tokens = tokenize(&text);
-            if tokens.is_empty() {
-                continue;
-            }
-            let line = SourceLine {
+        let lines: Vec<SourceLine> = logical
+            .into_iter()
+            .map(|(number, text)| SourceLine {
                 number,
                 file: file.cloned(),
                 dir: Arc::clone(&folder),
                 anchor: anchor.unwrap_or(number),
+                tokens: tokenize(&text),
                 text,
-                tokens,
-            };
-            match line.command().as_str() {
-                ".end" => break,
-                ".include" | ".inc" | ".lib" => self.include(&line, dir)?,
-                ".endl" => {
-                    return Err(line.error(
-                        "library sections (`.lib name` ... `.endl`) are not supported yet",
-                    ));
+            })
+            .filter(|line| !line.tokens.is_empty())
+            .take_while(|line| line.command() != ".end")
+            .collect();
+
+        // The names of the file's sections, and the one being read.
+        let mut names: Vec<String> = Vec::new();
+        let mut inside: Option<String> = None;
+        let wanted = |name: &str| section.is_some_and(|s| s.eq_ignore_ascii_case(name));
+        for (k, line) in lines.iter().enumerate() {
+            let command = line.command();
+            if inside.is_none()
+                && command == ".lib"
+                && file.is_some()
+                && let Some(name) = self.opened_section(line, &lines[k + 1..], dir)
+            {
+                if section.is_none() {
+                    return Err(line.error(format!(
+                        "this file has library sections: name the one to read, as in `.lib {} {name}`",
+                        file.map_or("file", |f| f)
+                    )));
                 }
-                _ => self.lines.push(line),
+                if !names.iter().any(|n| n.eq_ignore_ascii_case(&name)) {
+                    names.push(name.clone());
+                }
+                inside = Some(name);
+                continue;
+            }
+            if command == ".endl" {
+                let Some(name) = inside.take() else {
+                    return Err(line.error("`.endl` without a library section (`.lib name`)"));
+                };
+                if let Some(other) = line.tokens.get(1)
+                    && !other.eq_ignore_ascii_case(&name)
+                {
+                    return Err(line.error(format!("`.endl {other}` closes the section `{name}`")));
+                }
+                continue;
+            }
+            // Of a file read for one section, the rest is left out.
+            if section.is_some() && !inside.as_deref().is_some_and(wanted) {
+                continue;
+            }
+            match command.as_str() {
+                ".include" | ".inc" | ".lib" => self.include(line, dir)?,
+                _ => self.lines.push(line.clone()),
             }
         }
+        if let Some(section) = section
+            && !names.iter().any(|n| wanted(n))
+        {
+            return Err(ParseError {
+                line: 0,
+                file: None,
+                message: if names.is_empty() {
+                    format!(
+                        "has no library sections, so no `{section}`; leave the section out to read it whole"
+                    )
+                } else {
+                    format!(
+                        "has no library section `{section}`; its sections are {}",
+                        names.join(", ")
+                    )
+                },
+            });
+        }
         Ok(())
+    }
+
+    /// The section that a `.lib` line of a library file in `dir` opens; `None` if the line
+    /// names a file to read. Both are written `.lib name`: it is a section when the next
+    /// `.endl` of the file, among the lines `after` it, closes it (`.endl name`, or
+    /// `.endl` alone). An `.endl` alone may close a later `.lib name` instead: then a line
+    /// that names a file there is reads that file.
+    fn opened_section(
+        &self,
+        line: &SourceLine,
+        after: &[SourceLine],
+        dir: &Path,
+    ) -> Option<String> {
+        let [_, name] = &line.tokens[..] else {
+            return None;
+        };
+        let end = after.iter().position(|l| l.command() == ".endl")?;
+        let opens = match after[end].tokens.get(1) {
+            Some(closed) => closed.eq_ignore_ascii_case(name),
+            None => {
+                let later = after[..end]
+                    .iter()
+                    .any(|l| l.command() == ".lib" && l.tokens.len() == 2);
+                !later || self.find(name, dir).is_none()
+            }
+        };
+        opens.then(|| name.clone())
+    }
+
+    /// The file `name`: next to the including file, in `dir`, or in a library folder.
+    fn find(&self, name: &str, dir: &Path) -> Option<PathBuf> {
+        std::iter::once(dir)
+            .chain(self.libraries.iter().map(PathBuf::as_path))
+            .map(|folder| folder.join(name))
+            .find(|path| path.is_file())
     }
 
     /// Splices in the file named by an `.include` or `.lib` line of a file in `dir`.
@@ -584,9 +744,11 @@ impl Reader<'_> {
         let command = line.command();
         let arguments = line.arguments();
         // The file name, in quotes if it has spaces, and whatever follows it.
-        let (name, rest) = if let Some(quoted) = arguments.strip_prefix('"') {
+        let quote = arguments.chars().next().filter(|c| matches!(c, '"' | '\''));
+        let (name, rest) = if let Some(quote) = quote {
+            let quoted = &arguments[1..];
             let end = quoted
-                .find('"')
+                .find(quote)
                 .ok_or_else(|| line.error(format!("missing closing quote after `{command}`")))?;
             (&quoted[..end], quoted[end + 1..].trim())
         } else {
@@ -598,17 +760,12 @@ impl Reader<'_> {
         if name.is_empty() {
             return Err(line.error(format!("expected `{command} filename`")));
         }
-        if !rest.is_empty() {
-            return Err(line.error(if command == ".lib" {
-                format!("library sections (`.lib file {rest}`) are not supported yet")
-            } else {
-                format!("unexpected `{rest}` after `{command} {name}`")
-            }));
+        let section = (command == ".lib" && !rest.is_empty()).then_some(rest);
+        if (section.is_none() && !rest.is_empty()) || rest.contains(char::is_whitespace) {
+            return Err(line.error(format!("unexpected `{rest}` after `{command} {name}`")));
         }
 
-        // Next to the including file first, then in the library folders.
-        let folders = std::iter::once(dir).chain(self.libraries.iter().map(PathBuf::as_path));
-        let Some(path) = folders.map(|f| f.join(name)).find(|p| p.is_file()) else {
+        let Some(path) = self.find(name, dir) else {
             let mut places = format!("`{}`", dir.join(name).display());
             for library in self.libraries {
                 places.push_str(&format!(", `{}`", library.join(name).display()));
@@ -620,19 +777,40 @@ impl Reader<'_> {
         let bytes = std::fs::read(&path)
             .map_err(|e| line.error(format!("cannot read `{}`: {e}", path.display())))?;
         let identity = path.canonicalize().unwrap_or_else(|_| path.clone());
+        // A section may read another one of its own file.
+        let identity = (identity, section.map(str::to_ascii_lowercase));
         if self.open.contains(&identity) {
-            return Err(line.error(format!("`{name}` includes itself")));
+            return Err(line.error(match section {
+                Some(section) => format!("the section `{section}` of `{name}` includes itself"),
+                None => format!("`{name}` includes itself"),
+            }));
         }
         if self.open.len() >= MAX_DEPTH {
             return Err(line.error("files are included too deeply"));
         }
         self.open.push(identity);
-        self.files.push(path.clone());
+        if !self.files.contains(&path) {
+            self.files.push(path.clone());
+        }
         let label: Arc<str> = Arc::from(name);
         let inner_dir = path.parent().unwrap_or(dir).to_path_buf();
-        let result = self.load(&decode(&bytes), &inner_dir, Some(&label), Some(line.anchor));
+        let result = self.load(
+            &decode(&bytes),
+            &inner_dir,
+            Some(&label),
+            section,
+            Some(line.anchor),
+        );
         self.open.pop();
-        result
+        // A section that is not there is an error of the line that names it.
+        result.map_err(|e| match e {
+            ParseError {
+                line: 0,
+                file: None,
+                message,
+            } => line.error(format!("`{name}` {message}")),
+            e => e,
+        })
     }
 }
 
@@ -1295,10 +1473,10 @@ fn instance(
         &subcircuit.ports,
         &mut ports,
         ctx.pins,
+        source,
         anchor,
         netlist,
-    )
-    .map_err(|e| source.error(e))?;
+    )?;
     let models = ModelNames {
         prefix: prefix.clone(),
         kinds: local_models(&subcircuit.body),
@@ -1485,8 +1663,9 @@ fn component_instance(
         .collect();
     let prefix = format!("{}{name}:", ctx.prefix);
     let anchor = ctx.anchor.unwrap_or(source.anchor);
-    ammeters(&prefix, &def.pins, &mut ports, ctx.pins, anchor, netlist)
-        .map_err(|e| source.error(e))?;
+    ammeters(
+        &prefix, &def.pins, &mut ports, ctx.pins, source, anchor, netlist,
+    )?;
     let instance = Instance {
         def,
         env: &env,
@@ -3089,6 +3268,87 @@ X1 p q s
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// A library with the corners of a process, as foundries write them: a section reads
+    /// another one of its own file, and one of a file next to it.
+    #[test]
+    fn library_sections() {
+        let dir = std::env::temp_dir().join(format!("simf-sections-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("inner")).unwrap();
+        std::fs::write(
+            dir.join("corners.lib"),
+            "* the corners
+.param unread=1/0
+Rnone a 0 1
+.LIB TT
+.param r=1k
+.lib 'corners.lib' common
+.endl tt
+.lib ff
+.param r=500
+.lib corners.lib common
+.include \"inner/plain.inc\"
+.endl
+.lib common
+.lib inner/more.lib Loads
+.endl common
+.end
+.lib tt
+Rafter a 0 1
+.endl
+",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("inner/more.lib"),
+            ".lib loads\n.lib plain.inc\nR1 a 0 {r}\n.endl loads\n.lib other\nR9 a 0 1\n.endl\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("inner/plain.inc"), "R2 a 0 7\n").unwrap();
+        let parts = |line: &str| -> Vec<(String, f64)> {
+            std::fs::write(dir.join("main.cir"), format!("t\n{line}\n")).unwrap();
+            let netlist =
+                parse_file(dir.join("main.cir")).unwrap_or_else(|e| panic!("{line}: {e}"));
+            netlist
+                .elements
+                .iter()
+                .map(|e| match e.kind {
+                    ElementKind::Resistor { resistance, .. } => (e.name.clone(), resistance),
+                    _ => panic!("{e:?}"),
+                })
+                .collect()
+        };
+        let part = |name: &str, ohms: f64| (name.to_string(), ohms);
+        assert_eq!(
+            parts(".lib corners.lib tt"),
+            [part("R2", 7.0), part("R1", 1e3)]
+        );
+        assert_eq!(
+            parts(".lib \"corners.lib\" FF"),
+            [part("R2", 7.0), part("R1", 500.0), part("R2", 7.0)]
+        );
+        // A plain file read before the first section is not one, though its `.lib` line is
+        // written as a section's.
+        std::fs::write(
+            dir.join("mixed.lib"),
+            ".lib inner/plain.inc\n.lib tt\nR3 a 0 3\n.lib inner/plain.inc\n.endl\n.lib ff\nR4 a 0 4\n.endl\n",
+        )
+        .unwrap();
+        assert_eq!(
+            parts(".lib mixed.lib tt"),
+            [part("R3", 3.0), part("R2", 7.0)]
+        );
+        assert_eq!(parts(".lib mixed.lib ff"), [part("R4", 4.0)]);
+        // Each file once, in the order they are read.
+        std::fs::write(dir.join("main.cir"), "t\n.lib corners.lib ff\n").unwrap();
+        let files: Vec<_> = crate::included_files(dir.join("main.cir"), &[])
+            .unwrap()
+            .iter()
+            .map(|f| f.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(files, ["corners.lib", "more.lib", "plain.inc"]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn include_errors() {
         let dir = folder("include-errors");
@@ -3111,12 +3371,20 @@ X1 p q s
             "loop.lib line 1: `loop.lib` includes itself",
         );
         check(
-            "t\n.lib sections.lib fast\n",
-            "line 2: library sections (`.lib file fast`)",
+            "t\n.lib sections.lib slow\n",
+            "line 2: `sections.lib` has no library section `slow`; its sections are fast",
         );
         check(
             "t\n.lib sections.lib\n",
-            "sections.lib line 1: cannot find the file `fast`",
+            "sections.lib line 1: this file has library sections: name the one to read, as in `.lib sections.lib fast`",
+        );
+        check(
+            "t\n.lib bad.lib fast\n",
+            "line 2: `bad.lib` has no library sections, so no `fast`",
+        );
+        check(
+            "t\n.lib sections.lib fast slow\n",
+            "unexpected `fast slow` after `.lib sections.lib`",
         );
         check(
             "t\n.include open.lib\n",
@@ -3128,7 +3396,21 @@ X1 p q s
             "t\n.include bad.lib extra\n",
             "unexpected `extra` after `.include bad.lib`",
         );
-        check("t\n.endl\n", "library sections");
+        check("t\n.endl\n", "line 2: `.endl` without a library section");
+        std::fs::write(
+            dir.join("itself.lib"),
+            ".lib a\n.lib itself.lib b\n.endl a\n.lib b\n.lib itself.lib a\n.endl b\n",
+        )
+        .unwrap();
+        check(
+            "t\n.lib itself.lib a\n",
+            "itself.lib line 5: the section `a` of `itself.lib` includes itself",
+        );
+        std::fs::write(dir.join("open.lib"), ".lib a\nR1 a 0 1k\n").unwrap();
+        check(
+            "t\n.lib open.lib a\n",
+            "`open.lib` has no library sections, so no `a`",
+        );
         let missing = parse_file(dir.join("nothing.cir")).unwrap_err();
         assert_eq!(missing.line, 0);
         assert!(missing.to_string().starts_with("cannot read "), "{missing}");

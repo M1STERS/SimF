@@ -113,6 +113,17 @@ pub enum SimError {
     #[error("`{0}` is not an independent voltage or current source, so it cannot be swept")]
     NotSweepable(String),
 
+    /// The input of a `.tf` or `.noise` is not an independent source.
+    #[error("`{0}` is not an independent voltage or current source, so it cannot be the input")]
+    NotASource(String),
+
+    /// An output `I(device)` names a device whose current is not an unknown of the
+    /// circuit.
+    #[error(
+        "the output `I({0})` needs a device with a current of its own, such as a voltage source; put a 0 V source in series with `{0}` and use its current"
+    )]
+    NoBranchCurrent(String),
+
     /// The sweep range is invalid.
     #[error("invalid sweep: {0}")]
     InvalidSweep(String),

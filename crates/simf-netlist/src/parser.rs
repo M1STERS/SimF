@@ -1,7 +1,7 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use simf_core::{AcScale, AcSweep, DcSweep, Transient};
+use simf_core::{AcScale, AcSweep, DcSweep, FrequencySweep, Noise, TransferFunction, Transient};
 
 use crate::ast::{
     Analysis, AnalysisCommand, Element, ElementKind, InitialCondition, InitialTarget, ModelDef,
@@ -9,6 +9,7 @@ use crate::ast::{
 };
 use simf_expr::parse_value;
 
+use crate::outputs;
 use crate::uart::Uart;
 
 /// A syntax error, or a feature the parser does not support yet.
@@ -1003,6 +1004,55 @@ fn waveform(line: &Line, function: &str, args: Vec<f64>) -> Result<WaveformSpec,
     })
 }
 
+/// The frequencies of an `.ac` or `.noise` line: `dec|oct|lin N fstart fstop` or
+/// `list f1 f2 ...`. `form` says what the whole line looks like.
+fn frequencies(
+    line: &Line,
+    command: &str,
+    tokens: &[String],
+    form: &str,
+) -> Result<FrequencySweep, ParseError> {
+    let malformed = || ParseError::new(line.number, form);
+    let scale = match tokens.first().map(|s| s.to_ascii_lowercase()).as_deref() {
+        Some("dec") => AcScale::Decade,
+        Some("oct") => AcScale::Octave,
+        Some("lin") => AcScale::Linear,
+        Some("list") if tokens.len() > 1 => {
+            return Ok(FrequencySweep::List(
+                tokens[1..]
+                    .iter()
+                    .map(|f| number(line, f, "frequency"))
+                    .collect::<Result<_, _>>()?,
+            ));
+        }
+        Some("list") | None => return Err(malformed()),
+        Some(other) => {
+            return Err(ParseError::new(
+                line.number,
+                format!("{form}; `{other}` is not `dec`, `oct`, `lin` or `list`"),
+            ));
+        }
+    };
+    let [points, start, stop] = &tokens[1..] else {
+        return Err(malformed());
+    };
+    let count = number(line, points, "number of points")?;
+    if !(count >= 1.0 && count.fract() == 0.0 && count <= f64::from(u32::MAX)) {
+        return Err(ParseError::new(
+            line.number,
+            format!(
+                "the number of points of `{command}` must be a whole number of at least 1, found `{points}`"
+            ),
+        ));
+    }
+    Ok(FrequencySweep::Spaced(AcSweep {
+        scale,
+        points: count as usize,
+        start: number(line, start, "start frequency")?,
+        stop: number(line, stop, "stop frequency")?,
+    }))
+}
+
 pub(crate) fn parse_command(
     command: &str,
     line: &Line,
@@ -1126,49 +1176,47 @@ pub(crate) fn parse_command(
         // LTspice writes this into netlists exported from schematics; it has no effect.
         ".backanno" => {}
         ".ac" => {
-            let form = "expected `.ac dec|oct|lin N fstart fstop`";
-            let scale = match t.get(1).map(|s| s.to_ascii_lowercase()).as_deref() {
-                Some("dec") => AcScale::Decade,
-                Some("oct") => AcScale::Octave,
-                Some("lin") => AcScale::Linear,
-                Some("list") => return Err(unsupported(line, "`.ac list` is")),
-                Some(other) => {
-                    return Err(ParseError::new(
-                        line.number,
-                        format!("{form}; `{other}` is not `dec`, `oct` or `lin`"),
-                    ));
-                }
-                None => return Err(ParseError::new(line.number, form)),
-            };
-            let [points, start, stop] = &t[2..] else {
-                return Err(ParseError::new(line.number, form));
-            };
-            let count = number(line, points, "number of points")?;
-            if !(count >= 1.0 && count.fract() == 0.0 && count <= f64::from(u32::MAX)) {
-                return Err(ParseError::new(
-                    line.number,
-                    format!(
-                        "the number of points of `.ac` must be a whole number of at least 1, found `{points}`"
-                    ),
-                ));
-            }
+            let form = "expected `.ac dec|oct|lin N fstart fstop` or `.ac list f1 f2 ...`";
             netlist.analyses.push(Analysis {
                 line: line.number,
-                command: AnalysisCommand::Ac(AcSweep {
-                    scale,
-                    points: count as usize,
-                    start: number(line, start, "start frequency")?,
-                    stop: number(line, stop, "stop frequency")?,
+                command: AnalysisCommand::Ac(frequencies(line, command, &t[1..], form)?),
+            });
+        }
+        ".noise" => {
+            let form = "expected `.noise V(node) SOURCE dec|oct|lin N fstart fstop` or `.noise V(node) SOURCE list f1 f2 ...`; the output can also be `V(node,node)` or `I(source)`";
+            let Some((output, [source, sweep @ ..])) = outputs::output(&t[1..]) else {
+                return Err(ParseError::new(line.number, form));
+            };
+            netlist.analyses.push(Analysis {
+                line: line.number,
+                command: AnalysisCommand::Noise(Noise {
+                    output,
+                    source: source.clone(),
+                    frequencies: frequencies(line, command, sweep, form)?,
                 }),
             });
         }
-        ".noise" | ".tf" => {
-            return Err(unsupported(line, &format!("`{command}` is")));
+        ".tf" => {
+            let Some((output, [source])) = outputs::output(&t[1..]) else {
+                return Err(ParseError::new(
+                    line.number,
+                    "expected `.tf V(node) SOURCE`; the output can also be `V(node,node)` or `I(source)`",
+                ));
+            };
+            netlist.analyses.push(Analysis {
+                line: line.number,
+                command: AnalysisCommand::Tf(TransferFunction {
+                    output,
+                    source: source.clone(),
+                }),
+            });
         }
+        ".save" => netlist.saves.extend(outputs::save(line)?),
+        ".four" => netlist.fourier.push(outputs::four(line)?),
         ".global" => {
             return Err(unsupported(line, &format!("`{command}` is")));
         }
-        ".step" | ".meas" | ".measure" | ".four" | ".temp" | ".save" => {
+        ".step" | ".meas" | ".measure" | ".temp" => {
             return Err(unsupported(line, &format!("`{command}` is")));
         }
         _ => {
@@ -1184,6 +1232,7 @@ pub(crate) fn parse_command(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use simf_core::Output;
 
     fn element(netlist: &Netlist, i: usize) -> &ElementKind {
         &netlist.elements[i].kind
@@ -1212,6 +1261,7 @@ V6 g 0 3
 .ac dec 10 1 1Meg
 .ac OCT 3 100 1.6k
 .ac lin 101 1k 2k
+.ac LIST 1k 10 2Meg
 ",
         )
         .unwrap();
@@ -1238,11 +1288,13 @@ V6 g 0 3
                 other => panic!("not an AC analysis: {other:?}"),
             })
             .collect();
-        let sweep = |scale, points, start, stop| AcSweep {
-            scale,
-            points,
-            start,
-            stop,
+        let sweep = |scale, points, start, stop| {
+            FrequencySweep::Spaced(AcSweep {
+                scale,
+                points,
+                start,
+                stop,
+            })
         };
         assert_eq!(
             sweeps,
@@ -1250,6 +1302,68 @@ V6 g 0 3
                 (9, sweep(AcScale::Decade, 10, 1.0, 1e6)),
                 (10, sweep(AcScale::Octave, 3, 100.0, 1.6e3)),
                 (11, sweep(AcScale::Linear, 101, 1e3, 2e3)),
+                (12, FrequencySweep::List(vec![1e3, 10.0, 2e6])),
+            ]
+        );
+    }
+
+    #[test]
+    fn noise_and_transfer_function_lines() {
+        let netlist = parse(
+            "t
+.noise V(out) V1 dec 10 1 100k
+.NOISE v(a,b) I1 list 50 1k
+.noise I(Vs) V1 lin 3 1 5
+.tf V(out) V1
+.tf v(a,b) I1
+.tf I(Vs) V1
+",
+        )
+        .unwrap();
+        let voltage = |p: &str, n: Option<&str>| Output::Voltage {
+            p: p.into(),
+            n: n.map(String::from),
+        };
+        let current = || Output::Current("Vs".into());
+        let noise = |output, source: &str, frequencies| {
+            AnalysisCommand::Noise(Noise {
+                output,
+                source: source.into(),
+                frequencies,
+            })
+        };
+        let spaced = |scale, points, start, stop| {
+            FrequencySweep::Spaced(AcSweep {
+                scale,
+                points,
+                start,
+                stop,
+            })
+        };
+        let tf = |output, source: &str| {
+            AnalysisCommand::Tf(TransferFunction {
+                output,
+                source: source.into(),
+            })
+        };
+        let commands: Vec<_> = netlist.analyses.into_iter().map(|a| a.command).collect();
+        assert_eq!(
+            commands,
+            [
+                noise(
+                    voltage("out", None),
+                    "V1",
+                    spaced(AcScale::Decade, 10, 1.0, 1e5)
+                ),
+                noise(
+                    voltage("a", Some("b")),
+                    "I1",
+                    FrequencySweep::List(vec![50.0, 1e3])
+                ),
+                noise(current(), "V1", spaced(AcScale::Linear, 3, 1.0, 5.0)),
+                tf(voltage("out", None), "V1"),
+                tf(voltage("a", Some("b")), "I1"),
+                tf(current(), "V1"),
             ]
         );
     }
@@ -1774,7 +1888,11 @@ V3 d 0 PWL(0 0 1m 1 2m 1)
                 "only one waveform",
             ),
             ("t\nV1 a 0 AC 1 AC 2\n", 2, "only one AC value"),
-            ("t\n.ac 10 1 1k\n", 2, "`10` is not `dec`, `oct` or `lin`"),
+            (
+                "t\n.ac 10 1 1k\n",
+                2,
+                "`10` is not `dec`, `oct`, `lin` or `list`",
+            ),
             ("t\n.ac\n", 2, "expected `.ac dec|oct|lin N fstart fstop`"),
             (
                 "t\n.ac dec 10 1\n",
@@ -1798,17 +1916,24 @@ V3 d 0 PWL(0 0 1m 1 2m 1)
             ),
             ("t\n.ac dec ten 1 1k\n", 2, "number of points"),
             ("t\n.ac dec 10 1 fast\n", 2, "stop frequency"),
+            ("t\n.ac list\n", 2, "or `.ac list f1 f2 ...`"),
+            ("t\n.ac list 1 fast\n", 2, "a number for the frequency"),
+            ("t\n.noise\n", 2, "expected `.noise V(node) SOURCE"),
+            ("t\n.noise V(out) V1\n", 2, "expected `.noise V(node)"),
             (
-                "t\n.ac list 1 10 100\n",
+                "t\n.noise V(out) V1 log 10 1 1k\n",
                 2,
-                "`.ac list` is not supported yet",
+                "`log` is not `dec`, `oct`, `lin` or `list`",
             ),
             (
-                "t\n.noise V(out) V1 dec 10 1 1k\n",
+                "t\n.noise V(out) V1 dec 0 1 1k\n",
                 2,
-                "`.noise` is not supported yet",
+                "points of `.noise` must be",
             ),
-            ("t\n.tf V(out) V1\n", 2, "`.tf` is not supported yet"),
+            ("t\n.noise P(out) V1 dec 1 1 1k\n", 2, "expected `.noise"),
+            ("t\n.tf V(out)\n", 2, "expected `.tf V(node) SOURCE`"),
+            ("t\n.tf V(a,b,c) V1\n", 2, "expected `.tf V(node) SOURCE`"),
+            ("t\n.tf V(out) V1 V2\n", 2, "expected `.tf V(node) SOURCE`"),
             ("t\nV1 a 0 1 Rser=1\n", 2, "source parameter `Rser`"),
             ("t\nE1 a 0 value={V(b)*nope}\n", 2, "`nope` is not defined"),
             (

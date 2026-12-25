@@ -5,8 +5,8 @@ use std::sync::Mutex;
 use super::{Quantity, finite};
 use crate::events::FormulaScratch;
 use crate::{
-    AcContext, AcSolution, Complex64, DcEdge, Device, Formula, LoadContext, NodeId, SetupContext,
-    SimError, Slot, Stamper,
+    AcContext, AcSolution, Complex64, DcEdge, Device, Formula, LoadContext, NodeId, NoiseSources,
+    SetupContext, SimError, Slot, Stamper,
 };
 
 /// A switch between two nodes that is closed while a formula of state variables is
@@ -124,5 +124,9 @@ impl Device for StateSwitch {
         out: &mut Vec<Complex64>,
     ) {
         out.push((x.voltage(self.p) - x.voltage(self.n)) / self.resistance(ctx.states));
+    }
+
+    fn noise(&self, ctx: &AcContext<'_>, sources: &mut NoiseSources) {
+        sources.thermal(self.p, self.n, 1.0 / self.resistance(ctx.states));
     }
 }

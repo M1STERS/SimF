@@ -6,8 +6,8 @@ use simf_core::elements::{
 use std::sync::Arc;
 
 use simf_core::{
-    Circuit, Condition, Dataset, Device, Formula, IntegrationMethod, Rule, RunControl, SimError,
-    SimOptions, Simulator, SolverKind, Statistics, Transient,
+    Circuit, Condition, Dataset, Device, Formula, FourierTable, IntegrationMethod, Rule,
+    RunControl, SimError, SimOptions, Simulator, SolverKind, Statistics, Transient,
 };
 use simf_devices::{Bjt, Diode, MosGeometry, Mosfet, SmoothSwitch, Switch, SwitchKind};
 
@@ -38,7 +38,9 @@ pub enum RunError {
     #[error(transparent)]
     Build(#[from] BuildError),
     /// There is nothing to run.
-    #[error("the netlist has no analysis command; add `.op`, `.dc`, `.tran` or `.ac`")]
+    #[error(
+        "the netlist has no analysis command; add `.op`, `.dc`, `.tran`, `.ac`, `.noise` or `.tf`"
+    )]
     NoAnalysis,
     /// An `.options` value could not be read.
     #[error("line {line}: option `{name}` needs {expected}")]
@@ -60,6 +62,14 @@ pub enum RunError {
         line: usize,
         /// Why it failed.
         error: SimError,
+    },
+    /// A `.save` or `.four` line asks for something the netlist cannot give.
+    #[error("line {line}: {reason}")]
+    InvalidCommand {
+        /// Its line.
+        line: usize,
+        /// Why it cannot.
+        reason: String,
     },
     /// A `.step` line names something it cannot step.
     #[error("line {line}: `.step {target}`: {reason}")]
@@ -117,6 +127,8 @@ pub struct Run {
     pub step: Vec<(String, f64)>,
     /// One dataset per analysis, in file order.
     pub datasets: Vec<Dataset>,
+    /// The Fourier components the `.four` lines ask for, in file order.
+    pub fourier: Vec<FourierTable>,
 }
 
 impl Run {
@@ -217,6 +229,13 @@ impl Netlist {
                 "itl1" => options.dc_max_iterations = value()?.round() as usize,
                 "itl4" => options.tran_max_iterations = value()?.round() as usize,
                 "rshunt" => options.rshunt = Some(value()?),
+                "steps" => {
+                    options.strict_steps = match entry.value.as_deref() {
+                        Some(v) if v.eq_ignore_ascii_case("strict") => true,
+                        Some(v) if v.eq_ignore_ascii_case("spice") => false,
+                        _ => return Err(invalid("one of spice or strict")),
+                    };
+                }
                 "method" => {
                     let method = entry.value.as_deref().unwrap_or_default();
                     options.method = match method.to_ascii_lowercase().as_str() {
@@ -727,6 +746,8 @@ pub struct RunSettings {
     /// [`stage`](RunControl::stage), and each finished run of a `.step` is counted. Once
     /// stopped, the run ends with [`RunError::Stopped`]. The results do not depend on it.
     pub control: Option<Arc<RunControl>>,
+    /// Record every signal, whatever the netlist's `.save` lines say, as the window does.
+    pub all_signals: bool,
 }
 
 /// Builds the circuit and runs every analysis in file order, once per combination of
@@ -740,20 +761,22 @@ pub fn simulate_with(netlist: &Netlist, settings: &RunSettings) -> Result<Simula
     if !netlist.steps.is_empty() {
         return crate::step::run(netlist, settings);
     }
-    let (datasets, warnings, statistics) = run_once(netlist, settings, true)?;
+    let (datasets, fourier, warnings, statistics) = run_once(netlist, settings, true)?;
     Ok(Simulation {
         steps: Vec::new(),
         runs: vec![Run {
             step: Vec::new(),
             datasets,
+            fourier,
         }],
         warnings,
         statistics,
     })
 }
 
-/// The results of one run: one dataset per analysis, the warnings and the statistics.
-pub(crate) type Results = (Vec<Dataset>, Vec<String>, Statistics);
+/// The results of one run: one dataset per analysis, the tables of the `.four` lines,
+/// the warnings and the statistics.
+pub(crate) type Results = (Vec<Dataset>, Vec<FourierTable>, Vec<String>, Statistics);
 
 /// Builds the circuit and runs every analysis once, whatever the `.step` lines say.
 /// With `stages`, the index of the analysis running is the control's stage.
@@ -763,6 +786,7 @@ pub(crate) fn run_once(
     stages: bool,
 ) -> Result<Results, RunError> {
     let mut simulator = prepare(netlist, settings)?;
+    netlist.check_fourier(&simulator)?;
     let datasets = netlist
         .analyses
         .iter()
@@ -775,7 +799,9 @@ pub(crate) fn run_once(
                 AnalysisCommand::Op => simulator.op(),
                 AnalysisCommand::Dc(sweep) => simulator.dc_sweep(sweep),
                 AnalysisCommand::Tran(spec) => simulator.transient(&netlist.with_ic(spec)),
-                AnalysisCommand::Ac(sweep) => simulator.ac(sweep),
+                AnalysisCommand::Ac(sweep) => simulator.ac_over(sweep),
+                AnalysisCommand::Noise(noise) => simulator.noise(noise),
+                AnalysisCommand::Tf(tf) => simulator.transfer_function(tf),
             };
             result.map_err(|error| match error {
                 SimError::Stopped => RunError::Stopped,
@@ -785,16 +811,17 @@ pub(crate) fn run_once(
                 },
             })
         })
-        .collect::<Result<_, _>>()?;
+        .collect::<Result<Vec<Dataset>, _>>()?;
+    let (fourier, inaccurate) = netlist.fourier_tables(&datasets)?;
     // The netlist's, then those its subsystems gave as it ran, such as a program writing
     // to a peripheral SimF does not model.
     let mut warnings = netlist.warnings();
-    for warning in simulator.warnings() {
+    for warning in simulator.warnings().iter().chain(&inaccurate) {
         if !warnings.contains(warning) {
             warnings.push(warning.clone());
         }
     }
-    Ok((datasets, warnings, *simulator.stats()))
+    Ok((datasets, fourier, warnings, *simulator.stats()))
 }
 
 /// Builds the netlist's circuit and prepares its simulator as [`simulate_with`] does
@@ -830,6 +857,9 @@ pub fn prepare(netlist: &Netlist, settings: &RunSettings) -> Result<Simulator, R
         .map_or(0, |n| n.line);
         RunError::Build(BuildError { line, error })
     })?;
+    if !settings.all_signals {
+        netlist.apply_saves(&mut simulator)?;
+    }
     Ok(simulator)
 }
 

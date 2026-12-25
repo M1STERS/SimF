@@ -1,5 +1,6 @@
 //! Results turned into plots for the viewer: each plot of a `.raw` file (SimF's or
-//! LTspice's) becomes its signals and its runs, each run a [`Table`].
+//! LTspice's), or each analysis of a `.simr` file, becomes its signals and its runs, each
+//! run a [`Table`].
 //!
 //! - A complex (AC) signal becomes two columns: its magnitude in dB and its phase in
 //!   degrees ([`scale::decibels`], [`scale::degrees`]).
@@ -7,12 +8,13 @@
 //!   ([`RawPlot::runs`]). The runs are named by the `.step` lines of an LTspice log of
 //!   the same name beside the file when their count matches, else `run 1`, `run 2`….
 //! - A sweep that runs downwards is turned round (the line drawn is the same).
-//! - An operating point has no axis: its points are listed, not drawn.
+//! - An operating point (and a `.tf`) has no axis: its points are listed, not drawn. So are
+//!   the harmonics of a `.four` line.
 
 use std::path::{Path, PathBuf};
 
-use simf_core::{AnalysisKind, Dataset};
-use simf_io::{RawData, RawPlot, read_raw};
+use simf_core::{Dataset, FourierTable, Signal};
+use simf_io::{RawData, RawPlot, is_results, read_raw, read_results};
 use simf_netlist::{Run as SimRun, Simulation};
 
 use super::scale;
@@ -27,7 +29,7 @@ pub enum PlotKind {
     Ac,
     /// `.dc` (and any other swept plot).
     Sweep,
-    /// `.op`: no axis, a list of values.
+    /// `.op`, `.tf`, or the harmonics of a `.four`: no axis, a list of values.
     OperatingPoint,
 }
 
@@ -36,7 +38,7 @@ pub enum PlotKind {
 pub struct SignalInfo {
     /// Its name, such as `V(out)`.
     pub name: String,
-    /// Its unit: `V`, `A`, `s`, `Hz`, or empty.
+    /// Its unit, such as `V`, `A`, `s` or `Hz`, or empty.
     pub unit: String,
 }
 
@@ -112,18 +114,36 @@ pub struct Waves {
 }
 
 impl Waves {
-    /// Reads a `.raw` file, and the `.step` lines of an LTspice log beside it.
+    /// Reads a `.simr` file, or a `.raw` file and the `.step` lines of an LTspice log beside
+    /// it.
     pub fn open(path: &Path) -> Result<Self, String> {
         let bytes = std::fs::read(path).map_err(|e| format!("cannot read the file: {e}"))?;
+        let source: String = path.file_name().map_or_else(
+            || path.display().to_string(),
+            |n| n.to_string_lossy().into(),
+        );
+        if is_results(&bytes) {
+            let results = read_results(&bytes).map_err(|e| e.to_string())?;
+            let runs: Vec<SimRun> = results
+                .runs
+                .into_iter()
+                .map(|run| SimRun {
+                    step: run.step,
+                    datasets: run.datasets,
+                    fourier: run.fourier,
+                })
+                .collect();
+            return Ok(Self {
+                path: Some(path.to_path_buf()),
+                ..Self::from_runs(&runs, &source)
+            });
+        }
         let raw = read_raw(&bytes).map_err(|e| e.to_string())?;
         let labels = log_beside(path)
             .map(|text| step_labels(&text))
             .unwrap_or_default();
         Ok(Self {
-            source: path.file_name().map_or_else(
-                || path.display().to_string(),
-                |n| n.to_string_lossy().into(),
-            ),
+            source,
             path: Some(path.to_path_buf()),
             plots: raw.iter().map(|p| plot(p, &labels)).collect(),
         })
@@ -187,23 +207,44 @@ impl Waves {
     }
 
     /// The results of a simulation: a plot per analysis, in the netlist's order, whose
-    /// runs are those of its `.step` lines, named as SimF names them (`r=2000`).
+    /// runs are those of its `.step` lines, named as SimF names them (`r=2000`); then one
+    /// per signal of its `.four` lines, a list of harmonics.
     pub fn from_simulation(simulation: &Simulation, source: &str) -> Self {
-        let analyses = simulation.runs.first().map_or(0, |r| r.datasets.len());
-        let stepped = !simulation.steps.is_empty();
+        Self::from_runs(&simulation.runs, source)
+    }
+
+    /// [`Waves::from_simulation`], from its runs.
+    fn from_runs(runs: &[SimRun], source: &str) -> Self {
+        let analyses = runs.first().map_or(0, |r| r.datasets.len());
+        let stepped = runs.first().is_some_and(|r| !r.step.is_empty());
         let labels: Vec<String> = if stepped {
-            simulation.runs.iter().map(SimRun::label).collect()
+            runs.iter().map(SimRun::label).collect()
         } else {
             Vec::new()
         };
-        let plots = (0..analyses)
+        let mut plots: Vec<Plot> = (0..analyses)
             .map(|index| {
                 let raw = |run: &SimRun| RawPlot::from_dataset(&run.datasets[index], source);
-                let first = &simulation.runs[0];
-                if first.datasets[index].analysis == AnalysisKind::OperatingPoint {
+                let first = &runs[0];
+                // A file may say anything: runs that do not hold the same are not shown
+                // as one plot.
+                if let Some(other) = runs.iter().position(|r| {
+                    r.datasets
+                        .get(index)
+                        .is_none_or(|d| !alike(d, &first.datasets[index]))
+                }) {
+                    let mut only = plot(&raw(first), &[]);
+                    only.runs.truncate(1);
+                    only.problem = Some(format!(
+                        "run {} does not have the same signals as the first",
+                        other + 1
+                    ));
+                    return only;
+                }
+                if first.datasets[index].analysis.is_one_point() {
                     // One point per run, listed with the run's label.
-                    let runs: Vec<RawPlot> = simulation.runs.iter().map(raw).collect();
-                    return match RawPlot::stepped(runs) {
+                    let points: Vec<RawPlot> = runs.iter().map(raw).collect();
+                    return match RawPlot::stepped(points) {
                         Ok(joined) => plot(&joined, &labels),
                         Err(e) => Plot {
                             problem: Some(e.to_string()),
@@ -215,7 +256,7 @@ impl Waves {
                 // never depends on where its axis returns to its first value.
                 let mut joined = plot(&raw(first), &[]);
                 joined.runs.truncate(1);
-                for (r, run) in simulation.runs.iter().enumerate().skip(1) {
+                for (r, run) in runs.iter().enumerate().skip(1) {
                     let one = plot(&raw(run), &[]);
                     if let Some(problem) = one.problem {
                         joined.problem = Some(problem);
@@ -231,6 +272,12 @@ impl Waves {
                 joined
             })
             .collect();
+        let tables = runs.first().map_or(0, |r| r.fourier.len());
+        plots.extend((0..tables).map(|k| {
+            let of_runs: Vec<&FourierTable> =
+                runs.iter().filter_map(|r| r.fourier.get(k)).collect();
+            harmonics(&of_runs, &labels)
+        }));
         Self {
             source: source.to_string(),
             path: None,
@@ -293,7 +340,15 @@ pub fn step_labels(log: &str) -> Vec<String> {
 /// A unit from a raw file's variable type.
 fn unit(kind: &str) -> &'static str {
     let kind = kind.to_ascii_lowercase();
-    if kind.contains("current") {
+    if kind == "voltage-density" {
+        "V/√Hz"
+    } else if kind == "current-density" {
+        "A/√Hz"
+    } else if kind == "impedance" {
+        "Ω"
+    } else if kind == "admittance" {
+        "S"
+    } else if kind.contains("current") {
         "A"
     } else if kind.contains("voltage") {
         "V"
@@ -318,7 +373,7 @@ pub fn plot(raw: &RawPlot, labels: &[String]) -> Plot {
     let complex = matches!(raw.data, RawData::Complex(_));
     let name = raw.plotname.clone();
     let lower = name.to_ascii_lowercase();
-    let kind = if lower.contains("operating point") {
+    let kind = if lower.contains("operating point") || lower == "transfer function" {
         PlotKind::OperatingPoint
     } else if complex || lower.contains("ac analysis") {
         PlotKind::Ac
@@ -398,6 +453,80 @@ pub fn plot(raw: &RawPlot, labels: &[String]) -> Plot {
         }
     }
     result
+}
+
+/// Whether two runs' results of an analysis have the same signals.
+fn alike(a: &Dataset, b: &Dataset) -> bool {
+    let shape = |s: &Signal| (s.name.clone(), s.kind, s.is_complex());
+    a.analysis == b.analysis
+        && a.axis.as_ref().map(shape) == b.axis.as_ref().map(shape)
+        && a.signals.iter().map(shape).eq(b.signals.iter().map(shape))
+}
+
+/// The harmonics of one signal of a `.four` line, listed as an operating point is: one
+/// point for each run (`runs`, at least one, whose names are `labels` if it is stepped).
+/// A `.step` may change the frequency, which is then not in the names, and the number of
+/// harmonics: a run without one has no value there.
+fn harmonics(runs: &[&FourierTable], labels: &[String]) -> Plot {
+    let first = runs[0];
+    let info = |name: String, unit: &str| SignalInfo {
+        name,
+        unit: unit.to_string(),
+    };
+    let unit = if first.signal.starts_with(['i', 'I']) {
+        "A"
+    } else {
+        "V"
+    };
+    let same = runs
+        .iter()
+        .all(|t| t.fourier.frequency == first.fourier.frequency);
+    let frequency = |n: usize| scale::engineering(first.fourier.frequency * n as f64, "Hz");
+    let count = runs.iter().map(|t| t.fourier.harmonics.len()).max();
+    let count = count.unwrap_or(0);
+    let mut signals = vec![info("mean value".into(), unit)];
+    for n in 1..=count {
+        let at = if same {
+            format!(" ({})", frequency(n))
+        } else {
+            String::new()
+        };
+        signals.push(info(format!("harmonic {n}{at}"), unit));
+        signals.push(info(format!("phase {n}"), "°"));
+    }
+    signals.push(info("total harmonic distortion".into(), "%"));
+    let values = |table: &FourierTable| -> Vec<Vec<f64>> {
+        let f = &table.fourier;
+        std::iter::once(f.dc)
+            .chain((0..count).flat_map(|k| {
+                f.harmonics
+                    .get(k)
+                    .map_or([f64::NAN; 2], |h| [h.amplitude, h.phase])
+            }))
+            .chain([f.distortion().map_or(f64::NAN, |d| 100.0 * d)])
+            .map(|v| vec![v])
+            .collect()
+    };
+    Plot {
+        name: if same {
+            format!("Fourier of {} at {}", first.signal, frequency(1))
+        } else {
+            format!("Fourier of {}", first.signal)
+        },
+        kind: PlotKind::OperatingPoint,
+        axis: info("point".into(), ""),
+        log_axis: false,
+        signals,
+        runs: runs
+            .iter()
+            .enumerate()
+            .map(|(r, table)| Run {
+                label: labels.get(r).cloned().unwrap_or_default(),
+                table: Table::new(vec![0.0], values(table)).expect("one point"),
+            })
+            .collect(),
+        problem: None,
+    }
 }
 
 /// A table of one run, turned round if its axis runs downwards.
@@ -486,6 +615,10 @@ mod tests {
         assert_eq!(unit("time"), "s");
         assert_eq!(unit("frequency"), "Hz");
         assert_eq!(unit("param"), "");
+        assert_eq!(unit("voltage-density"), "V/√Hz");
+        assert_eq!(unit("current-density"), "A/√Hz");
+        assert_eq!(unit("impedance"), "Ω");
+        assert_eq!(unit("admittance"), "S");
     }
 
     #[test]

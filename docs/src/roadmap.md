@@ -23,7 +23,7 @@ microcontrollers depend on it.
 | 14 | A code editor in the window, with libraries | A sketch and a Cargo project written, given a library and run without leaving SimF | **Done** ([the Code tab](gui-code.md): an editor with colours, errors at their lines and new programs made from the part; Arduino libraries and crates found and added in the window; completion through clangd and rust-analyzer. The exit check: typing in a 2,000-line sketch at 7 to 12 ms a frame, a live run at 0.998 of real time while typing) |
 | 15 | The ESP32-C3 completed: RMT, typing into every Serial port, GDMA, an I2C slave, ADC2 | The DevKit's RGB LED lights; the three esp-hal examples that cannot run today pass | **Done** (the RGB LED lights in the window from `esp-hal-smartled`; every Serial port takes typing, the native USB one too; six more of esp-hal's examples pass, fourteen with those of Phase 10; ADC2 converts and is warned of, as the real one does not work properly; on a laptop on its adaptor a program that redraws the RGB LED 50 times a second plays at 1.00 of real time, with [a small margin](performance.md#the-esp32-c3s-new-peripherals-phase-15)) |
 | 16 | Wi-Fi, with a web view of the chip's page (it started with a measurement, as Phase 11 did) | A simulated chip serves a web page that the user works while the circuit runs | **Done** (an ESP32-C3's Wi-Fi programs, as an access point or a station, in a network SimF simulates; the chip's page in the system's browser, and on Windows inside the window; see [A chip's page](gui-live.md#a-chips-page). The exit check: on the start page's example, the page's button lights an LED with the current its values give (0.5 % allowed), the page shows three positions of a knob exactly, and 100 presses all count) |
-| 17 | The engine completed: `.save`, pin currents, `.lib` sections, a DC fallback, `.noise`, `.tf`, `.ac list`, `.four`, its own results format | Each against a closed form | |
+| 17 | The engine completed: `.save`, pin currents, `.lib` sections, a DC fallback, `.noise`, `.tf`, `.ac list`, `.four`, its own results format | Each against a closed form | **Done** (each new analysis agrees with hand calculations or published formulas; TI's LMx58B follower into 100 Ω on 5 V finds an operating point; the circuits of `tests/circuits` give the same results as before to the last bit; see [Phase 17](#phase-17-the-engine-completed)) |
 | 18 | The window polished: a light theme, the model downloader | | |
 | 19 | More microcontrollers: more AVRs, then STM32 (Cortex-M), then the classic ESP32 (Xtensa) | Each against its datasheet | |
 | 20 | The ecosystem: KiCad import, Verilog-A through OSDI, WASM component plugins, devices evaluated in parallel | | |
@@ -140,29 +140,24 @@ did not hold up the path to the MVP:
 
 ### Phase 17: the engine completed
 
-- **A stricter time-step control option.** By default SimF sizes transient steps with
-  SPICE3's truncation-error rule. Where a current rises steeply (a rectifier diode
-  turning on) that rule allows larger steps, and so larger local errors. An opt-in option will tighten the steps there; the
-  default stays SPICE3's.
-- **Subcircuit pin currents.** LTspice reports `Ix(x1:pin)`, the current into each pin
-  of an instance. SimF flattens subcircuits and reports the devices inside instead.
-- **`.save`**, to choose which signals are stored. Today every node and device inside
-  every instance is reported.
-- **`.lib file section`** (library files divided into sections). It is rejected with a
-  clear message today.
-- **A pseudo-transient fallback for DC.** When Newton, gmin stepping and source
-  stepping all fail, LTspice (and ngspice's `optran`) find the operating point by
-  running a transient from rest until it settles. TI's LMx58B model has operating
-  points that only this finds (a follower into 100 Ω on 5 V, for example).
-- **More small-signal analyses: `.noise`, `.tf` and `.ac list`.** Noise analysis,
-  DC small-signal transfer functions, and AC sweeps over a list of frequencies. All
-  three build on the linearization at the operating point that `.ac` already does. Today each is rejected
-  with a message that it is not supported yet.
-- **Fourier analysis** (`.four`).
-- **SimF's own results format.** Its own file extension, carrying what a `.raw` file
-  cannot: the step values of each run of a `.step`, the simulation's log and
-  warnings. The LTspice-format `.raw` stays as an export for other viewers, without
-  the `.log` that LTspice's viewer needs to offer step selection.
+Done:
+
+- **A stricter time-step control**, `.options steps=strict`, for where a current rises
+  steeply. The default stays SPICE3's (see
+  [Integration and output](ltspice-compat.md#integration-and-output)).
+- **`.save`**, to choose which signals are stored, and **subcircuit pin currents** with
+  it: `.save Ix(X1:pin)`.
+- **`.lib file section`** and `.endl`.
+- **A pseudo-transient fallback for DC**, when Newton, gmin stepping and source stepping
+  all fail (see [Newton-Raphson](architecture.md#newton-raphson)).
+- **`.noise`, `.tf` and `.ac list`** (see
+  [Transfer functions and noise](architecture.md#transfer-functions-and-noise)).
+- **Fourier analysis**, `.four`.
+- **SimF's own results file**, `.simr`: the runs of a `.step` with their values, the
+  events, the warnings and the Fourier tables. The `.raw` files stay for other viewers.
+
+Left out: tabs for `.noise` and `.tf` in the window's analysis dialog (they are typed as
+text), `.four` in live runs, and noise from behavioral sources.
 
 ### Phase 18: the window polished
 
