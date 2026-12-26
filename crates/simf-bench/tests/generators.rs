@@ -160,7 +160,7 @@ fn a_twenty_four_stage_inverter_chain_runs_with_tiny_output_steps() {
     for tstep in ["1e-13", "1e-14"] {
         let netlist =
             inverter_chain(n).replace(".tran 0 ", &format!(".tran {tstep} 3e-9 0 1e-10\n* "));
-        for solver in [SolverKind::Dense, SolverKind::Sparse] {
+        for solver in [SolverKind::Dense, SolverKind::Sparse, SolverKind::Auto] {
             let tran = run_with(&netlist, solver);
             let first = last(&tran, "V(c1)");
             assert!(

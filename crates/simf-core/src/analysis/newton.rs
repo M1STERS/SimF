@@ -47,6 +47,11 @@ const BACKWARD_ERROR_LIMIT: f64 = 4.0;
 /// run time in most circuits, mostly for the residual (see `docs/src/performance.md`).
 const BADLY_SCALED: f64 = 1e-6;
 
+/// How many points solved by the solver that [`FixedPivotLu`](crate::solver::FixedPivotLu)
+/// falls back to are checked for bad scaling. The first few tell of the circuit, and a
+/// circuit that falls back every time would pay for a check each time.
+const FALLBACKS_CHECKED: u32 = 64;
+
 /// How a DC solution from scratch was found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DcStrategy {
@@ -100,9 +105,7 @@ impl Simulator {
             let limited = self.load(x, point, iteration);
             // A nonlinear device can overflow far from the solution: that attempt has
             // failed, but the circuit is not broken.
-            if self.nonlinear
-                && !(self.system.values.iter().all(|v| v.is_finite())
-                    && self.system.rhs.iter().all(|v| v.is_finite()))
+            if self.nonlinear && !(all_finite(&self.system.values) && all_finite(&self.system.rhs))
             {
                 break;
             }
@@ -124,6 +127,11 @@ impl Simulator {
             match self.solve(&mut next) {
                 Ok(()) => {}
                 Err(SolverError::NonFinite) if self.nonlinear => break,
+                // As from the factorization: a solver may hand the matrix to another here.
+                Err(e @ SolverError::Singular { .. }) if self.nonlinear => {
+                    self.singular_failure = Some(self.solver_error(e));
+                    break;
+                }
                 Err(e) => return Err(self.solver_error(e)),
             }
             if refined {
@@ -207,13 +215,7 @@ impl Simulator {
         if self.badly_scaled {
             return Ok(());
         }
-        let mut work = std::mem::take(&mut self.refinement);
-        work.correction.resize(x.len(), 0.0);
-        let backward_error = self
-            .system
-            .residual(x, &mut work.correction, &mut work.scratch);
-        self.refinement = work;
-        if backward_error <= BADLY_SCALED {
+        if !self.is_poorly_solved(x) {
             return Ok(());
         }
         self.badly_scaled = true;
@@ -226,6 +228,36 @@ impl Simulator {
             Err(_) => x.copy_from_slice(&plain),
         }
         Ok(())
+    }
+
+    /// [`Simulator::check_scaling`] of `x`, a solution found after the first, if the solver
+    /// fell back to another since it had fallen back `before` times: the first check says
+    /// nothing of a solver that did not solve that point.
+    pub(super) fn check_fallback(
+        &mut self,
+        before: u64,
+        x: &mut [f64],
+        point: &Point<'_>,
+        analysis: &str,
+    ) -> Result<(), SimError> {
+        if self.badly_scaled
+            || self.solver.fallbacks() == before
+            || self.fallbacks_checked == FALLBACKS_CHECKED
+        {
+            return Ok(());
+        }
+        self.fallbacks_checked += 1;
+        self.check_scaling(x, point, analysis)
+    }
+
+    /// Whether `x` misses one of the equations just solved by more than [`BADLY_SCALED`].
+    fn is_poorly_solved(&mut self, x: &[f64]) -> bool {
+        let work = &mut self.refinement;
+        work.correction.resize(x.len(), 0.0);
+        let backward_error = self
+            .system
+            .residual(x, &mut work.correction, &mut work.scratch);
+        backward_error > BADLY_SCALED
     }
 
     /// Whether every device's own currents have converged at the new iterate `x`.
@@ -291,8 +323,9 @@ impl Simulator {
     ) -> Result<(), SimError> {
         let saved = x.to_vec();
         let iterations = self.options.dc_max_iterations;
+        let fallbacks = self.solver.fallbacks();
         match self.newton(x, point, iterations, Iteration::FromSolution, analysis) {
-            Ok(_) => Ok(()),
+            Ok(_) => self.check_fallback(fallbacks, x, point, analysis),
             Err(SimError::NoConvergence { .. }) => {
                 x.copy_from_slice(&saved);
                 self.solve_dc(x, point, analysis)
@@ -515,5 +548,165 @@ impl Simulator {
             analysis: analysis.to_string(),
             iterations: self.options.dc_max_iterations,
         })
+    }
+}
+
+/// Whether every value is finite. Looks at all of them, with no early exit, so that the
+/// compiler can take several at a time: they nearly always are.
+fn all_finite(values: &[f64]) -> bool {
+    const EXPONENT: u64 = 0x7ff0_0000_0000_0000;
+    !values
+        .iter()
+        .fold(false, |bad, v| bad | (v.to_bits() & EXPONENT == EXPONENT))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::elements::{PolyInputs, PolyOutput, PolySource, Resistor, VoltageSource};
+    use crate::solver::{DenseLu, LinearSolver};
+    use crate::{Circuit, NodeId, Transient};
+
+    /// A solver that hands every matrix to another, whose solutions miss by `error` after the
+    /// first `sound` ones, or which finds the first `singular` matrices singular only when it solves.
+    #[derive(Debug)]
+    struct Poor {
+        inner: DenseLu,
+        error: f64,
+        sound: u32,
+        singular: u32,
+        fallbacks: u64,
+    }
+
+    impl LinearSolver for Poor {
+        fn analyze(&mut self, _: usize, _: &[(usize, usize)]) -> Result<(), SolverError> {
+            unreachable!("done before it is put in place")
+        }
+
+        fn factor(&mut self, values: &[f64]) -> Result<(), SolverError> {
+            self.fallbacks += 1;
+            self.inner.factor(values)
+        }
+
+        fn solve(&mut self, rhs: &mut [f64]) -> Result<(), SolverError> {
+            if self.singular > 0 {
+                self.singular -= 1;
+                return Err(SolverError::Singular { unknown: 0 });
+            }
+            self.inner.solve(rhs)?;
+            if self.sound > 0 {
+                self.sound -= 1;
+                return Ok(());
+            }
+            for (k, x) in rhs.iter_mut().enumerate() {
+                *x *= 1.0 + self.error * (k + 1) as f64;
+            }
+            Ok(())
+        }
+
+        fn fallbacks(&self) -> u64 {
+            self.fallbacks
+        }
+    }
+
+    /// 10 V into 1 kΩ and `last` to ground, solved by a [`Poor`] solver.
+    fn poorly_solved(
+        last: impl FnOnce(NodeId) -> Box<dyn crate::Device>,
+        error: f64,
+        (sound, singular): (u32, u32),
+    ) -> Simulator {
+        let mut c = Circuit::new();
+        let (a, b) = (c.node("a"), c.node("b"));
+        c.add_device(VoltageSource::new("V1", a, NodeId::GROUND, 10.0).unwrap())
+            .unwrap();
+        c.add_device(Resistor::new("R1", a, b, 1e3).unwrap())
+            .unwrap();
+        c.add_boxed(last(b)).unwrap();
+        let mut sim = Simulator::new(c).unwrap();
+        let mut inner = DenseLu::new();
+        inner.analyze(sim.system.size, &sim.system.pattern).unwrap();
+        sim.solver = Box::new(Poor {
+            inner,
+            error,
+            sound,
+            singular,
+            fallbacks: 0,
+        });
+        sim
+    }
+
+    #[test]
+    fn the_solutions_of_the_solver_fallen_back_to_are_checked() {
+        // With `uic` no operating point is there to check the scaling at.
+        let load = |b| -> Box<dyn crate::Device> {
+            Box::new(Resistor::new("R2", b, NodeId::GROUND, 1e3).unwrap())
+        };
+        let mut sim = poorly_solved(load, 1e-4, (0, 0));
+        let spec = Transient {
+            uic: true,
+            ..Transient::new(1e-3, 1e-2)
+        };
+        let tran = sim.transient(&spec).unwrap();
+        for v in &tran.signal("V(b)").unwrap().values[1..] {
+            // Two corrections, each 2e-4 of the last.
+            assert!((v - 5.0).abs() < 1e-9, "{v}");
+        }
+        assert!(sim.stats().fallbacks > 0, "and they are counted");
+    }
+
+    /// A load that draws V(b)² mA: with 1 kΩ before it, V(b)² + V(b) = V(a).
+    fn squared(b: NodeId) -> Box<dyn crate::Device> {
+        let source = PolySource::new(
+            "G1",
+            (b, NodeId::GROUND),
+            PolyOutput::Current,
+            PolyInputs::Voltages(vec![(b, NodeId::GROUND)]),
+            &[0.0, 0.0, 1e-3],
+        );
+        Box::new(source.unwrap())
+    }
+
+    #[test]
+    fn so_are_those_of_a_sweep_after_its_first_point() {
+        let sweep = |stop| crate::DcSweep {
+            source: "V1".into(),
+            start: 6.0,
+            stop,
+            step: 6.0,
+        };
+        // The first point, which is checked always, is solved well.
+        let mut first = poorly_solved(squared, 0.0, (0, 0));
+        first.dc_sweep(&sweep(6.0)).unwrap();
+        let sound = first.stats().solves as u32;
+        let mut sim = poorly_solved(squared, 1e-4, (sound, 0));
+        let dc = sim.dc_sweep(&sweep(12.0)).unwrap();
+        let v = &dc.signal("V(b)").unwrap().values;
+        assert!(
+            (v[0] - 2.0).abs() < 1e-5 && (v[1] - 3.0).abs() < 1e-5,
+            "{v:?}"
+        );
+    }
+
+    #[test]
+    fn a_matrix_found_singular_by_the_solve_ends_the_attempt_only() {
+        let mut sim = poorly_solved(squared, 0.0, (0, 1));
+        let op = sim.op().unwrap();
+        let v = op.signal("V(b)").unwrap().values[0];
+        let exact = (41_f64.sqrt() - 1.0) / 2.0;
+        assert!((v - exact).abs() < 1e-3, "{v}, not {exact}");
+        assert_ne!(sim.last_dc_strategy(), Some(DcStrategy::Newton));
+    }
+
+    #[test]
+    fn one_value_that_is_not_finite_is_found_anywhere() {
+        let good = [0.0, -0.0, 1.5, -f64::MAX, f64::MIN_POSITIVE, 5e-324, 3.0];
+        assert!(all_finite(&good) && all_finite(&[]));
+        for k in 0..good.len() {
+            for bad in [f64::NAN, -f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+                let mut values = good;
+                values[k] = bad;
+                assert!(!all_finite(&values), "{bad} at {k}");
+            }
+        }
     }
 }

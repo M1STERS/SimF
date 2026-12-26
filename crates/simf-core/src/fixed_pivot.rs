@@ -1,6 +1,6 @@
-//! Sparse LU of complex matrices with a pivot order chosen once: the solver of an AC
-//! sweep, whose matrices `G + jω·C` share one pattern and change little from one
-//! frequency to the next.
+//! Sparse LU with a pivot order chosen once, for matrices that share one pattern and
+//! change little from one to the next: those of an AC sweep, `G + jω·C`, and those of
+//! Newton's iterations, from one iterate and one time step to the next.
 //!
 //! [`SparseLu`] chooses its pivots again in every factorization. [`FixedPivotLu`] chooses
 //! them in the first one, balancing fill against size (Markowitz's rule among the
@@ -9,7 +9,8 @@
 //! run that list on the new values, with no search and no sorting, as KLU's
 //! refactorization does.
 //!
-//! An order chosen for one frequency may be bad at another, so nothing is taken on trust:
+//! An order chosen for one frequency or time step may be bad at another, so nothing is
+//! taken on trust:
 //!
 //! 1. each pivot is compared with what is left of its column ([`PIVOT_FLOOR`]) and with
 //!    the singular test of the other solvers. If one is too small, a new order is chosen
@@ -22,9 +23,7 @@
 
 use std::collections::BTreeSet;
 
-use num_complex::Complex64;
-
-use crate::solver::{LinearSolver, SolverError, SparseLu, is_singular_pivot};
+use crate::solver::{LinearSolver, Scalar, SolverError, SparseLu, is_singular_pivot};
 
 /// A pivot is chosen among the entries of at least this fraction of the largest left in
 /// their column: smaller ones would let rounding grow.
@@ -49,13 +48,15 @@ const RESIDUAL_LIMIT: f64 = 1e-9;
 /// At most this many corrections are solved for before the system is given up.
 const CORRECTIONS: usize = 2;
 
-const ZERO: Complex64 = Complex64::new(0.0, 0.0);
+/// What choosing an order costs of a solver's credit ([`FixedPivotLu::for_newton`]): it is
+/// worth about this many factorizations with an order already chosen.
+const CHOICE: u32 = 40;
 
-/// The size of a number without a square root: `|re| + |im|`, between its modulus and
-/// √2 times it.
-fn size1(z: Complex64) -> f64 {
-    z.re.abs() + z.im.abs()
-}
+/// The credit it starts with, and the most it saves up, one for each factorization with the
+/// order it had. A solver that cannot pay for a new order stops choosing: ten in a row, or
+/// more than one in [`CHOICE`] factorizations for long, cost more than the fixed order saves.
+/// TI's LMx58B model asks for one in nearly every factorization of its operating point.
+const CREDIT: u32 = 10 * CHOICE;
 
 /// The larger of two sizes; a NaN is ignored if it is `b`. (`f64::max` ignores either,
 /// and is slower.)
@@ -93,10 +94,10 @@ struct Order {
     places: usize,
 }
 
-/// Sparse LU with a fixed pivot order, for the complex matrices of an AC sweep (see the
-/// module's description).
+/// Sparse LU with a fixed pivot order, for real (`FixedPivotLu<f64>`) or complex matrices
+/// that change little from one to the next (see the module's description).
 #[derive(Debug, Default)]
-pub struct FixedPivotLu {
+pub struct FixedPivotLu<T: Scalar> {
     size: usize,
     pattern: Vec<(usize, usize)>,
     /// The matrix's entries by row, (place, column), and where each row ends in it: the
@@ -106,34 +107,73 @@ pub struct FixedPivotLu {
     /// The pivot order, once chosen.
     order: Option<Order>,
     /// The matrix last factored, as given.
-    matrix: Vec<Complex64>,
+    matrix: Vec<T>,
     /// Its factors, by place: the multipliers below the pivots, and the pivots and the
     /// rows right of them.
-    values: Vec<Complex64>,
+    values: Vec<T>,
     /// One over each pivot.
-    inverses: Vec<Complex64>,
+    inverses: Vec<T>,
     column_max: Vec<f64>,
     /// The solution in the making, by unknown, and the last correction to it.
-    solution: Vec<Complex64>,
-    work: Vec<Complex64>,
+    solution: Vec<T>,
+    work: Vec<T>,
     /// The right-hand side in elimination, or the residual, by equation.
-    rows: Vec<Complex64>,
+    rows: Vec<T>,
     /// The solver of the systems this one gives up, made when first needed.
-    other: Option<SparseLu<Complex64>>,
+    other: Option<SparseLu<T>>,
     /// The last factorization is `other`'s.
     given_up: bool,
     factored: bool,
     fallbacks: u64,
+    /// How many orders it has chosen.
+    orders_chosen: u64,
+    /// What is left to spend on choosing orders ([`CREDIT`]); none counted for a solver
+    /// that always chooses.
+    credit: Option<u32>,
+    /// It could not pay for an order: every matrix goes to `other`.
+    stopped: bool,
     /// [`RESIDUAL_LIMIT`], which a test lowers.
     residual_limit: f64,
 }
 
-impl FixedPivotLu {
+impl<T: Scalar> FixedPivotLu<T> {
     /// Creates a solver; [`LinearSolver::analyze`] must be called before use.
     pub fn new() -> Self {
         Self {
             residual_limit: RESIDUAL_LIMIT,
             ..Self::default()
+        }
+    }
+
+    /// Creates a solver for the matrices of Newton's iterations. Where they keep refusing
+    /// the order chosen last, it leaves them all to [`SparseLu`] from then on (see
+    /// `CREDIT` in the source).
+    pub fn for_newton() -> Self {
+        Self {
+            credit: Some(CREDIT),
+            ..Self::new()
+        }
+    }
+
+    /// Takes [`CHOICE`] from the credit, or stops for good if there is not as much left.
+    fn spend(&mut self) {
+        if let Some(credit) = &mut self.credit {
+            match credit.checked_sub(CHOICE) {
+                Some(left) => *credit = left,
+                None => self.stopped = true,
+            }
+        }
+    }
+
+    /// Chooses an order for the matrix, if there is credit for it.
+    fn choose_again(&mut self) {
+        self.spend();
+        if self.stopped {
+            return;
+        }
+        self.orders_chosen += 1;
+        if let Some(order) = choose(self.size, &self.pattern, &self.matrix) {
+            self.order = Some(order);
         }
     }
 
@@ -146,7 +186,7 @@ impl FixedPivotLu {
         let values = &mut self.values;
         values.clear();
         values.extend_from_slice(&self.matrix);
-        values.resize(order.places, ZERO);
+        values.resize(order.places, T::default());
         self.inverses.clear();
         let mut targets = order.targets.iter();
         for pivot in &order.pivots {
@@ -155,15 +195,15 @@ impl FixedPivotLu {
             let right = &order.right[pivot.right.clone()];
             let largest = below
                 .iter()
-                .fold(size1(p), |m, &(place, _)| larger(m, size1(values[place])));
+                .fold(p.size1(), |m, &(place, _)| larger(m, values[place].size1()));
             // Written so that a NaN is refused.
-            let large_enough = size1(p) >= PIVOT_FLOOR * largest;
+            let large_enough = p.size1() >= PIVOT_FLOOR * largest;
             if !large_enough
-                || is_singular_pivot(size1(p), self.column_max[pivot.column], self.size)
+                || is_singular_pivot(p.size1(), self.column_max[pivot.column], self.size)
             {
                 return false;
             }
-            let inverse = p.inv();
+            let inverse = p.inverse();
             self.inverses.push(inverse);
             for &(place, _) in below {
                 let factor = values[place] * inverse;
@@ -188,7 +228,7 @@ impl FixedPivotLu {
             }
         }
         self.work.clear();
-        self.work.resize(self.size, ZERO);
+        self.work.resize(self.size, T::default());
         for (pivot, &inverse) in order.pivots.iter().zip(&self.inverses).rev() {
             let mut y = rows[pivot.row];
             for &(place, column) in &order.right[pivot.right.clone()] {
@@ -200,7 +240,7 @@ impl FixedPivotLu {
 
     /// Solves for `rhs` into `solution`, corrected as long as an equation is not
     /// satisfied. False if one still is not.
-    fn solve_fixed(&mut self, rhs: &[Complex64]) -> bool {
+    fn solve_fixed(&mut self, rhs: &[T]) -> bool {
         self.rows.clear();
         self.rows.extend_from_slice(rhs);
         self.substitute();
@@ -219,26 +259,35 @@ impl FixedPivotLu {
 
     /// Whether `solution` satisfies every equation for `rhs`; leaves the residual in
     /// `rows`.
-    fn satisfied(&mut self, rhs: &[Complex64]) -> bool {
+    fn satisfied(&mut self, rhs: &[T]) -> bool {
         let mut satisfied = true;
         let mut start = 0;
         for ((&end, &b), row) in self.row_ends.iter().zip(rhs).zip(&mut self.rows) {
-            let (mut left, mut terms) = (b, size1(b));
+            let (mut left, mut terms) = (b, b.size1());
             for &(place, column) in &self.by_row[start..end] {
                 let term = self.matrix[place] * self.solution[column];
                 left -= term;
-                terms += size1(term);
+                terms += term.size1();
             }
             start = end;
             *row = left;
-            // Written so that a NaN does not satisfy; an infinity's residual is one.
-            satisfied &= size1(left) <= self.residual_limit * terms;
+            // Written so that a NaN does not satisfy. An infinity would: the terms are
+            // infinite with it.
+            satisfied &= terms.is_finite() && left.size1() <= self.residual_limit * terms;
         }
         satisfied
     }
 
     /// Factors the matrix with the other solver.
     fn give_up(&mut self) -> Result<(), SolverError> {
+        let matrix = std::mem::take(&mut self.matrix);
+        let handed = self.hand_over(&matrix);
+        self.matrix = matrix;
+        handed
+    }
+
+    /// Factors the matrix with these values with the other solver.
+    fn hand_over(&mut self, values: &[T]) -> Result<(), SolverError> {
         let other = match &mut self.other {
             Some(other) => other,
             None => {
@@ -248,13 +297,13 @@ impl FixedPivotLu {
             }
         };
         self.fallbacks += 1;
-        other.factor(&self.matrix)?;
+        other.factor(values)?;
         self.given_up = true;
         Ok(())
     }
 }
 
-impl LinearSolver<Complex64> for FixedPivotLu {
+impl<T: Scalar> LinearSolver<T> for FixedPivotLu<T> {
     fn analyze(&mut self, size: usize, pattern: &[(usize, usize)]) -> Result<(), SolverError> {
         let mut places: Vec<usize> = (0..pattern.len()).collect();
         places.sort_by_key(|&k| pattern[k]);
@@ -265,12 +314,13 @@ impl LinearSolver<Complex64> for FixedPivotLu {
             row_ends: ends.collect(),
             by_row: places.iter().map(|&k| (k, pattern[k].1)).collect(),
             residual_limit: self.residual_limit,
+            credit: self.credit.map(|_| CREDIT),
             ..Self::default()
         };
         Ok(())
     }
 
-    fn factor(&mut self, values: &[Complex64]) -> Result<(), SolverError> {
+    fn factor(&mut self, values: &[T]) -> Result<(), SolverError> {
         assert_eq!(
             values.len(),
             self.pattern.len(),
@@ -278,19 +328,24 @@ impl LinearSolver<Complex64> for FixedPivotLu {
         );
         self.factored = false;
         self.given_up = false;
+        if self.stopped {
+            self.hand_over(values)?;
+            self.factored = true;
+            return Ok(());
+        }
         self.matrix.clear();
         self.matrix.extend_from_slice(values);
         self.column_max.clear();
         self.column_max.resize(self.size, 0.0);
         for (&(_, column), &value) in self.pattern.iter().zip(values) {
-            self.column_max[column] = larger(self.column_max[column], size1(value));
+            self.column_max[column] = larger(self.column_max[column], value.size1());
         }
-        if !self.eliminate() {
+        if self.eliminate() {
+            self.credit = self.credit.map(|c| CREDIT.min(c + 1));
+        } else {
             // The first matrix, or one that the order does not suit.
-            if let Some(order) = choose(self.size, &self.pattern, values) {
-                self.order = Some(order);
-            }
-            if !self.eliminate() {
+            self.choose_again();
+            if self.stopped || !self.eliminate() {
                 self.give_up()?;
             }
         }
@@ -298,7 +353,7 @@ impl LinearSolver<Complex64> for FixedPivotLu {
         Ok(())
     }
 
-    fn solve(&mut self, rhs: &mut [Complex64]) -> Result<(), SolverError> {
+    fn solve(&mut self, rhs: &mut [T]) -> Result<(), SolverError> {
         assert_eq!(rhs.len(), self.size, "right-hand side has the wrong length");
         if !self.factored {
             return Err(SolverError::NotFactored);
@@ -308,6 +363,8 @@ impl LinearSolver<Complex64> for FixedPivotLu {
                 rhs.copy_from_slice(&self.solution);
                 return Ok(());
             }
+            // As dear as an order: this solver's work is lost, and the other's added.
+            self.spend();
             self.give_up()?;
         }
         match &mut self.other {
@@ -322,17 +379,17 @@ impl LinearSolver<Complex64> for FixedPivotLu {
 }
 
 /// The matrix left to eliminate, while the order is chosen.
-struct Left {
+struct Left<T> {
     /// Each column's entries: (row, place).
     columns: Vec<Vec<(usize, usize)>>,
     /// Each row's columns.
     rows: Vec<Vec<usize>>,
-    values: Vec<Complex64>,
+    values: Vec<T>,
     /// The columns left, by their number of entries.
     by_count: BTreeSet<(usize, usize)>,
 }
 
-impl Left {
+impl<T: Scalar> Left<T> {
     /// The best pivot among the first columns of `by_count`: (row, column, place). The
     /// fewest entries it may fill in, (entries in its row − 1) × (in its column − 1),
     /// then the largest against its column. None if a column looked at is zero, so that
@@ -347,12 +404,12 @@ impl Left {
             let entries = &self.columns[column];
             let largest = entries
                 .iter()
-                .fold(0.0_f64, |m, &(_, place)| m.max(size1(self.values[place])));
+                .fold(0.0_f64, |m, &(_, place)| m.max(self.values[place].size1()));
             if !(largest > 0.0 && largest.is_finite()) {
                 return None;
             }
             for &(row, place) in entries {
-                let relative = size1(self.values[place]) / largest;
+                let relative = self.values[place].size1() / largest;
                 if relative < THRESHOLD {
                     continue;
                 }
@@ -368,7 +425,7 @@ impl Left {
 }
 
 /// The pivot order for the matrix with these values; None if it is singular.
-fn choose(size: usize, pattern: &[(usize, usize)], values: &[Complex64]) -> Option<Order> {
+fn choose<T: Scalar>(size: usize, pattern: &[(usize, usize)], values: &[T]) -> Option<Order> {
     let mut left = Left {
         columns: vec![Vec::new(); size],
         rows: vec![Vec::new(); size],
@@ -400,7 +457,7 @@ fn choose(size: usize, pattern: &[(usize, usize)], values: &[Complex64]) -> Opti
                 order.below.push((p, r));
             }
         }
-        let inverse = left.values[place].inv();
+        let inverse = left.values[place].inverse();
         for &(p, _) in &order.below[first_below..] {
             left.values[p] *= inverse;
         }
@@ -423,7 +480,7 @@ fn choose(size: usize, pattern: &[(usize, usize)], values: &[Complex64]) -> Opti
                     Some(i) => entries[i].1,
                     None => {
                         let target = left.values.len();
-                        left.values.push(ZERO);
+                        left.values.push(T::default());
                         entries.push((r, target));
                         left.rows[r].push(c);
                         target
@@ -455,7 +512,10 @@ fn choose(size: usize, pattern: &[(usize, usize)], values: &[Complex64]) -> Opti
 
 #[cfg(test)]
 mod tests {
+    use num_complex::Complex64;
+
     use super::*;
+    use crate::solver::DenseLu;
 
     fn c(re: f64, im: f64) -> Complex64 {
         Complex64::new(re, im)
@@ -579,6 +639,104 @@ mod tests {
         assert!(chosen_again > 10, "chosen again {chosen_again} times");
     }
 
+    #[test]
+    fn it_agrees_with_the_dense_solver_as_the_time_step_changes() {
+        // The matrices of Backward Euler, `G + C/h`, from the shortest steps to long ones
+        // and back: the conductances of the capacitances go from the largest entries to
+        // the smallest.
+        let mut random = Random(0x5EED_1234_ABCD_0019);
+        for round in 0..200 {
+            let nodes = 3 + random.below(55);
+            let sources = random.below(nodes.min(6));
+            let size = nodes + sources;
+            let (pattern, g, f) = circuit(&mut random, nodes, sources);
+            let mut fixed = FixedPivotLu::<f64>::new();
+            let mut dense = DenseLu::<f64>::new();
+            fixed.analyze(size, &pattern).unwrap();
+            dense.analyze(size, &pattern).unwrap();
+            let rhs: Vec<f64> = (0..size).map(|_| random.next() - 0.5).collect();
+            for decade in (-12..=-3).chain((-12..-3).rev()) {
+                let h = 10f64.powi(decade);
+                let a: Vec<f64> = g.iter().zip(&f).map(|(&g, &f)| g + f / h).collect();
+                let (mut x, mut y) = (rhs.clone(), rhs.clone());
+                fixed.factor(&a).unwrap();
+                fixed.solve(&mut x).unwrap();
+                dense.factor(&a).unwrap();
+                dense.solve(&mut y).unwrap();
+                let scale = y.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+                // At short steps the capacitances' conductances dwarf the others, whose
+                // rounding then tells more and more: in proportion to 1/h, whatever the
+                // solver (`SparseLu` is as far from the dense one there).
+                let limit = 1e-9 * (1e-8 / h).max(1.0) * scale;
+                for (i, (x, y)) in x.iter().zip(&y).enumerate() {
+                    assert!(
+                        (x - y).abs() <= limit,
+                        "round {round}, h = {h}: x[{i}] is {x}, not {y}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn matrices_that_suit_no_order_go_to_the_sparse_solver_for_good() {
+        // Two matrices by turns, each refusing the other's first pivot.
+        let matrices = [[1.0, 1e-9, 1e-9, 1.0], [1e-9, 1.0, 1.0, 1e-9]];
+        let chosen = |mut solver: FixedPivotLu<f64>| {
+            solver.analyze(2, &FULL_2X2).unwrap();
+            for k in 0..10_000 {
+                let a = matrices[k % 2];
+                let mut x = [2.0, 1.0];
+                solver.factor(&a).unwrap();
+                solver.solve(&mut x).unwrap();
+                let determinant = a[0] * a[3] - a[1] * a[2];
+                let expected = [
+                    (2.0 * a[3] - a[1]) / determinant,
+                    (a[0] - 2.0 * a[2]) / determinant,
+                ];
+                for (x, e) in x.iter().zip(expected) {
+                    assert!((x - e).abs() < 1e-12, "{k}: {x} instead of {e}");
+                }
+            }
+            (solver.orders_chosen, solver.fallbacks())
+        };
+        // An AC sweep's goes on choosing.
+        assert_eq!(chosen(FixedPivotLu::new()), (10_000, 0));
+        let (orders, fallbacks) = chosen(FixedPivotLu::for_newton());
+        assert!(orders < 20, "{orders}");
+        assert!(fallbacks > 9_900, "{fallbacks}");
+    }
+
+    #[test]
+    fn solutions_refused_again_and_again_stop_it_too() {
+        let mut solver = FixedPivotLu::<f64>::for_newton();
+        solver.residual_limit = -1.0;
+        solver.analyze(2, &FULL_2X2).unwrap();
+        for _ in 0..20 {
+            assert!(!solver.stopped);
+            solver.factor(&[2.0, 1.0, 1.0, 3.0]).unwrap();
+            let mut x = [5.0, 10.0];
+            solver.solve(&mut x).unwrap();
+            assert!((x[0] - 1.0).abs() < 1e-12 && (x[1] - 3.0).abs() < 1e-12);
+            if solver.stopped {
+                return;
+            }
+        }
+        panic!("it goes on");
+    }
+
+    #[test]
+    fn a_new_order_now_and_then_is_no_reason_to_stop() {
+        // The same, but each matrix comes a hundred times in a row.
+        let matrices = [[1.0, 1e-9, 1e-9, 1.0], [1e-9, 1.0, 1.0, 1e-9]];
+        let mut solver = FixedPivotLu::<f64>::for_newton();
+        solver.analyze(2, &FULL_2X2).unwrap();
+        for k in 0..10_000 {
+            solver.factor(&matrices[k / 100 % 2]).unwrap();
+        }
+        assert_eq!((solver.orders_chosen, solver.fallbacks()), (100, 0));
+    }
+
     const FULL_2X2: [(usize, usize); 4] = [(0, 0), (0, 1), (1, 0), (1, 1)];
 
     #[test]
@@ -634,7 +792,7 @@ mod tests {
 
     /// Solves `[[a, b], [c, d]]·x = rhs` for real numbers with `solver`.
     fn solve2(
-        solver: &mut FixedPivotLu,
+        solver: &mut FixedPivotLu<Complex64>,
         a: [f64; 4],
         rhs: [f64; 2],
     ) -> Result<[f64; 2], SolverError> {
@@ -716,7 +874,10 @@ mod tests {
             solver.analyze(2, pattern).unwrap();
             assert_eq!(solver.factor(&a), Err(expected), "{a:?}");
             // Nothing is left to solve with.
-            assert_eq!(solver.solve(&mut [ZERO; 2]), Err(SolverError::NotFactored));
+            assert_eq!(
+                solver.solve(&mut [c(0.0, 0.0); 2]),
+                Err(SolverError::NotFactored)
+            );
         }
     }
 
@@ -729,6 +890,16 @@ mod tests {
             assert!(solve2(&mut solver, [bad, 1.0, 1.0, 2.0], [1.0, 1.0]).is_err());
             solve2(&mut solver, [1.0, 1.0, 1.0, 2.0], [1.0, 1.0]).unwrap();
             assert!(solve2(&mut solver, [1.0, 1.0, 1.0, bad], [1.0, 1.0]).is_err());
+        }
+    }
+
+    #[test]
+    fn a_solution_that_overflows_is_an_error() {
+        // 1e-6·x = 1e306: a sound matrix, and no double is its solution.
+        for mut solver in [FixedPivotLu::new(), FixedPivotLu::for_newton()] {
+            solver.analyze(1, &[(0, 0)]).unwrap();
+            solver.factor(&[1e-6]).unwrap();
+            assert_eq!(solver.solve(&mut [1e306]), Err(SolverError::NonFinite));
         }
     }
 
@@ -752,6 +923,9 @@ mod tests {
         solver.factor(&[]).unwrap();
         assert_eq!(solver.solve(&mut []), Ok(()));
         solver.analyze(1, &[(0, 0)]).unwrap();
-        assert_eq!(solver.solve(&mut [ZERO]), Err(SolverError::NotFactored));
+        assert_eq!(
+            solver.solve(&mut [c(0.0, 0.0)]),
+            Err(SolverError::NotFactored)
+        );
     }
 }

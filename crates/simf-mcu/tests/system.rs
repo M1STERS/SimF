@@ -539,6 +539,32 @@ fn the_pins_resistances_and_thresholds_follow_the_supply() {
 }
 
 #[test]
+fn a_supply_that_moves_during_a_run_is_followed() {
+    // 5 V falls to 3 V over 100-200 µs. 2.2 V on pin 1 reads low at first (below 0.6 of
+    // 5 V) and high in the end (above 0.48 of 3 V). At 300 µs the toy copies it to pin 0,
+    // whose high level is then 3 V through 100/3 Ω into 1 kΩ, not through 5 V's 20 Ω.
+    let vcc = pwl(&[(0.0, 5.0), (100e-6, 5.0), (200e-6, 3.0)]);
+    let program = vec![
+        Op::Copy { from: 0, to: 0 },
+        Op::Wait(299),
+        Op::Copy { from: 0, to: 0 },
+        Op::Sleep {
+            input: 1,
+            high: false,
+        },
+    ];
+    let (mut sim, activity) = supplied(vcc, 2.2, Toy::new(program, MHZ, 2, 2));
+    let tran = sim.transient(&Transient::new(0.0, 400e-6)).unwrap();
+    assert_eq!(
+        snapshot_of(&activity).changes,
+        [change(2, 0, Drive::Low), change(602, 0, Drive::High)]
+    );
+    let level = 3.0 * 1e3 / (1e3 + 100.0 / 3.0);
+    let v = *values(&tran, "V(p0)").last().unwrap();
+    assert!((v - level).abs() < 1e-9, "{v}, not {level}");
+}
+
+#[test]
 fn an_input_may_read_a_supply_against_fixed_thresholds() {
     // The supply rises to 5 V over 100 µs and falls back over 200–300 µs: input 1
     // reads high from 2 V, at 40 µs (tick 80), and low from 1.5 V, at 270 µs (tick

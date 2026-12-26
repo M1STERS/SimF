@@ -44,6 +44,11 @@ fn a_badly_scaled_circuit_is_refined_to_its_exact_solution() {
         let current = value(&simulation, "I(E1)");
         assert!(current.abs() < 1e-16, "{solver:?}: I(E1) = {current}");
     }
+    // The default solver puts its solutions back into the equations, and this one needs no
+    // refinement: it is right to a rounding of its largest terms, far within `abstol`.
+    let auto = run(BADLY_SCALED, SolverKind::Auto);
+    assert_eq!(value(&auto, "V(n)"), 0.0);
+    assert!(value(&auto, "I(E1)").abs() < 1e-15);
     // The sparse solver's plain solve was the one that missed.
     let sparse = run(BADLY_SCALED, SolverKind::Sparse);
     assert!(sparse.statistics.refinements > 0);
@@ -52,7 +57,7 @@ fn a_badly_scaled_circuit_is_refined_to_its_exact_solution() {
 #[test]
 fn a_well_scaled_circuit_is_not_refined() {
     let divider = "* divider\nV1 a 0 10\nR1 a b 1k\nR2 b 0 3k\n.op\n.end\n";
-    for solver in [SolverKind::Dense, SolverKind::Sparse] {
+    for solver in [SolverKind::Dense, SolverKind::Sparse, SolverKind::Auto] {
         let simulation = run(divider, solver);
         assert_eq!(value(&simulation, "V(b)"), 7.5);
         assert_eq!(simulation.statistics.refinements, 0, "{solver:?}");

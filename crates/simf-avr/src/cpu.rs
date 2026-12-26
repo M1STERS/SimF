@@ -374,7 +374,7 @@ pub type Avr2560 = Core<M2560>;
 /// A chip's core, memories and ports, and its peripherals.
 ///
 /// A copy (`clone`) is a snapshot: the flash is shared, everything else is copied (about
-/// 2.5 KB for an ATmega328P).
+/// 7 KB for an ATmega328P and 20 KB for an ATmega2560, most of it the RAM and the ports).
 #[derive(Debug, Clone)]
 pub struct Core<M: Model> {
     flash: Arc<Flash>,

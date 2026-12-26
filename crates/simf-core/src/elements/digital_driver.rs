@@ -1,9 +1,13 @@
 use super::{Capacitor, finite};
 use crate::subsystem::Segment;
 use crate::{
-    AcContext, AcSolution, AcStamper, Complex64, DcEdge, Device, LoadContext, NodeId, SetupContext,
-    SimError, Slot, Stamper,
+    AcContext, AcSolution, AcStamper, Complex64, DcEdge, Device, LoadContext, Mode, NodeId,
+    SetupContext, SimError, Slot, Stamper,
 };
+
+/// The past edges an output keeps, at least: a change may be dated a little before the last
+/// time point. Up to twice as many wait to be forgotten together.
+const EDGES_KEPT: usize = 32;
 
 /// The outputs of an event-driven part on analog nodes, against its common terminal
 /// `com`: on each, a level that changes in time behind a conductance, from `com` to the
@@ -49,6 +53,12 @@ impl Output {
     /// The segment that holds at `time`: the last one to start at or before it, or the
     /// first one.
     fn segment(&self, time: f64) -> Option<&Segment> {
+        // Nearly always the last one.
+        if let Some(last) = self.segments.last()
+            && last.start <= time
+        {
+            return Some(last);
+        }
         let k = self.segments.partition_point(|s| s.start <= time);
         self.segments.get(k.saturating_sub(1))
     }
@@ -176,9 +186,15 @@ impl Device for DigitalDriver {
                 let g = segment.conductance;
                 if self.supply.is_some() {
                     // A CMOS stage: g·r to the supply, g·(1 − r) to the common.
+                    // Most drive one side only: a conductance of 0 adds nothing.
                     let r = segment.level(ctx.time);
-                    s.conductance(&output.slots, g * (1.0 - r));
-                    s.conductance(&output.supply_slots, g * r);
+                    let (low, high) = (g * (1.0 - r), g * r);
+                    if low != 0.0 {
+                        s.conductance(&output.slots, low);
+                    }
+                    if high != 0.0 {
+                        s.conductance(&output.supply_slots, high);
+                    }
                 } else {
                     // A level behind a conductance: its Norton equivalent, a current
                     // g·level from com into the output's node.
@@ -230,6 +246,11 @@ impl Device for DigitalDriver {
             if let Some(capacitor) = &mut output.capacitor {
                 capacitor.accept(ctx);
             }
+            // The time never goes back: a long run would keep every edge there was.
+            if ctx.mode == Mode::Transient && output.segments.len() >= 2 * EDGES_KEPT {
+                let past = output.segments.partition_point(|s| s.start <= ctx.time);
+                output.segments.drain(..past.saturating_sub(EDGES_KEPT));
+            }
         }
     }
 
@@ -246,6 +267,11 @@ impl Device for DigitalDriver {
             .iter()
             .filter_map(|output| {
                 let segments = &output.segments;
+                // Nearly always the last one holds, with nothing after it.
+                let last = segments.last()?;
+                if last.start <= time {
+                    return last.end().filter(|&end| end > time);
+                }
                 let k = segments.partition_point(|s| s.start <= time);
                 let current_end = k
                     .checked_sub(1)
@@ -298,5 +324,109 @@ impl Device for DigitalDriver {
 
     fn as_driver_mut(&mut self) -> Option<&mut DigitalDriver> {
         Some(self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Iteration, Solution};
+
+    /// A driver that has switched every microsecond up to `count` µs, accepted at each.
+    fn switched(count: usize) -> DigitalDriver {
+        let mut driver = DigitalDriver::new("U1", NodeId::GROUND);
+        driver.add_output(NodeId::GROUND, 0.0).unwrap();
+        for k in 0..count {
+            let time = k as f64 * 1e-6;
+            driver.push(0, edge(k));
+            driver.accept(&at(Mode::Transient, time));
+            // What it drives now, and drove at each of the last edges.
+            for past in k.saturating_sub(EDGES_KEPT - 1)..=k {
+                let level = (past % 2) as f64;
+                assert_eq!(driver.drive(0, edge(past).start), Some((level, 0.01)));
+            }
+        }
+        driver
+    }
+
+    fn edge(k: usize) -> Segment {
+        Segment {
+            start: k as f64 * 1e-6,
+            ..Segment::constant((k % 2) as f64, 0.01)
+        }
+    }
+
+    fn at(mode: Mode, time: f64) -> LoadContext<'static> {
+        LoadContext {
+            x: Solution::new(&[]),
+            iteration: Iteration::Next,
+            source_scale: 1.0,
+            gmin: 1e-12,
+            reltol: 1e-3,
+            abstol: 1e-12,
+            mode,
+            dc_sources: false,
+            time,
+            integration: None,
+            states: &[],
+        }
+    }
+
+    #[test]
+    fn a_long_run_does_not_keep_every_edge() {
+        let mut driver = switched(10_000);
+        assert!(driver.outputs[0].segments.len() <= 2 * EDGES_KEPT);
+        // It drives what the last ones say, and a change dated a little before the
+        // time point accepted last still finds what it replaces.
+        let last = 9_999;
+        assert_eq!(driver.drive(0, 1.0), Some((1.0, 0.01)));
+        assert_eq!(
+            driver.drive(0, (last as f64 - 0.5) * 1e-6),
+            Some((0.0, 0.01))
+        );
+        let as_before = Segment {
+            start: edge(last - 1).start,
+            ..edge(last - 2)
+        };
+        assert!(!driver.push(0, as_before));
+        // What is still to come stays.
+        driver.push(0, edge(last + 5));
+        driver.push(0, edge(last + 6));
+        driver.accept(&at(Mode::Transient, last as f64 * 1e-6));
+        assert_eq!(
+            driver.next_breakpoint(last as f64 * 1e-6),
+            Some(edge(last + 5).start)
+        );
+    }
+
+    #[test]
+    fn the_end_of_a_ramp_is_a_corner() {
+        let mut driver = DigitalDriver::new("U1", NodeId::GROUND);
+        driver.add_output(NodeId::GROUND, 0.0).unwrap();
+        let ramp = Segment {
+            start: 1.0,
+            to: 5.0,
+            duration: 0.5,
+            ..Segment::constant(0.0, 0.01)
+        };
+        driver.push(0, ramp);
+        assert_eq!(driver.next_breakpoint(0.0), Some(1.0));
+        assert_eq!(driver.next_breakpoint(1.0), Some(1.5));
+        assert_eq!(driver.next_breakpoint(1.25), Some(1.5));
+        assert_eq!(driver.next_breakpoint(1.5), None);
+        // Cut short by another segment, it ends there.
+        driver.push(0, edge(1_200_000));
+        assert_eq!(driver.next_breakpoint(1.0), Some(1.2));
+    }
+
+    #[test]
+    fn a_dc_point_forgets_no_edge() {
+        let mut driver = DigitalDriver::new("U1", NodeId::GROUND);
+        driver.add_output(NodeId::GROUND, 0.0).unwrap();
+        for k in 0..1000 {
+            driver.push(0, edge(k));
+        }
+        driver.accept(&at(Mode::Dc, 1.0));
+        assert_eq!(driver.outputs[0].segments.len(), 1000);
     }
 }

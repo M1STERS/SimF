@@ -433,7 +433,7 @@ fn a_resonator_without_losses_is_singular_with_every_solver() {
         let mut sim = Simulator::with_options(circuit, options).unwrap();
         sim.ac(&at(f)).ok();
         let result = sim.ac(&at(f)).map(|ds| phasor(&ds, "V(a)", 0));
-        (result, sim.stats().ac_fallbacks)
+        (result, sim.stats().fallbacks)
     };
     let kinds = [SolverKind::Auto, SolverKind::Dense, SolverKind::Sparse];
     let errors = kinds.map(|kind| {

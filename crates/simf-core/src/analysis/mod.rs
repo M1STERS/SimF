@@ -152,6 +152,8 @@ pub struct Simulator {
     /// A DC solution showed the circuit's matrix to be badly scaled, so every solve is
     /// refined (see `Simulator::check_scaling`).
     badly_scaled: bool,
+    /// How many solutions of the solver fallen back to were checked for it.
+    fallbacks_checked: u32,
     /// The values of the state variables now, in the order of [`Circuit::states`].
     states: Vec<f64>,
     /// The rules that fired in the last analysis.
@@ -331,7 +333,7 @@ impl Simulator {
                 row_entries[row].push(index);
             }
         }
-        let mut solver = options.solver.create::<f64>();
+        let mut solver = options.solver.create_newton();
         solver
             .analyze(system.size, &system.pattern)
             .map_err(|e| SimError::Solver(e.to_string()))?;
@@ -372,6 +374,7 @@ impl Simulator {
             singular_failure: None,
             refinement: Refinement::default(),
             badly_scaled: false,
+            fallbacks_checked: 0,
             states,
             events: Vec::new(),
             fresh_events: None,
@@ -891,21 +894,26 @@ impl Simulator {
             self.stats.reused_factorizations += 1;
             return Ok(());
         }
-        self.factored = None;
+        let mut factored_values = self.factored.take().unwrap_or_default();
         let started = Instant::now();
+        let before = self.solver.fallbacks();
         let factored = self.solver.factor(&self.system.values);
         self.stats.factor_time += started.elapsed();
+        self.stats.fallbacks += self.solver.fallbacks() - before;
         self.stats.factorizations += 1;
         factored.map_err(|e| self.solver_error(e))?;
-        self.factored = Some(self.system.values.clone());
+        factored_values.clone_from(&self.system.values);
+        self.factored = Some(factored_values);
         Ok(())
     }
 
     /// Solves with the last factorization, replacing `rhs` by the solution.
     fn solve(&mut self, rhs: &mut [f64]) -> Result<(), SolverError> {
         let started = Instant::now();
+        let before = self.solver.fallbacks();
         let solved = self.solver.solve(rhs);
         self.stats.solve_time += started.elapsed();
+        self.stats.fallbacks += self.solver.fallbacks() - before;
         self.stats.solves += 1;
         solved
     }
@@ -926,14 +934,15 @@ impl Simulator {
         // mutably while it is alive.
         let ctx = load_context(&self.options, &self.states, x, point, iteration);
         let mut limited = false;
+        let mut started = Instant::now();
         if self.nonlinear {
-            let started = Instant::now();
             for device in self.circuit.devices_mut() {
                 limited |= device.linearize(&ctx);
             }
-            self.stats.linearize_time += started.elapsed();
+            let done = Instant::now();
+            self.stats.linearize_time += done - started;
+            started = done;
         }
-        let started = Instant::now();
         self.system.clear();
         let mut stamper = self.system.stamper();
         for device in self.circuit.devices() {

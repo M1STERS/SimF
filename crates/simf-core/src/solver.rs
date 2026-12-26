@@ -9,17 +9,19 @@
 //! - [`SparseLu`] stores only the entries a circuit can make non-zero, and orders the
 //!   columns so that elimination creates few new ones. Circuit matrices have a few
 //!   entries per row, so its cost grows roughly in proportion to the size.
-//! - [`FixedPivotLu`] is a sparse solver for the many matrices of an AC sweep: it
-//!   keeps the pivots it chose while they suit, and checks every result.
+//! - [`FixedPivotLu`] is a sparse solver for many matrices that change little from one to
+//!   the next, those of an AC sweep or of Newton's iterations: it keeps the pivots it chose
+//!   while they suit, and checks every result.
 //!
-//! [`SolverKind`] chooses between them. By default that is [`FixedPivotLu`] for AC
-//! analysis and [`SparseLu`] for the others; the sparse one was never measured slower
-//! than the dense one, and is far faster on large circuits.
+//! [`SolverKind`] chooses between them. By default that is [`FixedPivotLu`], which hands
+//! the matrices that do not suit it to [`SparseLu`]. The sparse one was never measured
+//! slower than the dense one, and is far faster on large circuits.
 //!
 //! The solvers work on real numbers (DC and transient analyses) or on complex numbers
 //! (AC analysis): see [`Scalar`].
 
 use std::fmt;
+use std::ops::{Add, AddAssign, Mul, Sub, SubAssign};
 
 use faer::col::ColMut;
 use faer::dyn_stack::{MemBuffer, MemStack};
@@ -35,15 +37,42 @@ use num_complex::Complex64;
 pub use crate::fixed_pivot::FixedPivotLu;
 
 /// A number a [`LinearSolver`] works with: `f64` or [`Complex64`].
-pub trait Scalar: ComplexField + Copy + fmt::Debug + Send + 'static {
+pub trait Scalar:
+    ComplexField
+    + Copy
+    + Default
+    + fmt::Debug
+    + Send
+    + 'static
+    + Add<Output = Self>
+    + Sub<Output = Self>
+    + Mul<Output = Self>
+    + AddAssign
+    + SubAssign
+{
     /// The absolute value (the modulus of a complex number). NaN or infinite if any
     /// part is.
     fn magnitude(self) -> f64;
+
+    /// Its size without a square root: `|re| + |im|`, between the absolute value and √2
+    /// times it.
+    fn size1(self) -> f64;
+
+    /// One over it.
+    fn inverse(self) -> Self;
 }
 
 impl Scalar for f64 {
     fn magnitude(self) -> f64 {
         self.abs()
+    }
+
+    fn size1(self) -> f64 {
+        self.abs()
+    }
+
+    fn inverse(self) -> Self {
+        self.recip()
     }
 }
 
@@ -55,6 +84,14 @@ impl Scalar for Complex64 {
         } else {
             self.norm()
         }
+    }
+
+    fn size1(self) -> f64 {
+        self.re.abs() + self.im.abs()
+    }
+
+    fn inverse(self) -> Self {
+        self.inv()
     }
 }
 
@@ -94,7 +131,7 @@ pub trait LinearSolver<T: Scalar = f64>: fmt::Debug + Send {
     fn solve(&mut self, rhs: &mut [T]) -> Result<(), SolverError>;
 
     /// How many times this solver handed a matrix to another one, because its own
-    /// method did not suit it. Zero for the solvers that never do.
+    /// method did not suit it, or no longer suits the circuit. Zero for the solvers that never do.
     fn fallbacks(&self) -> u64 {
         0
     }
@@ -423,8 +460,10 @@ impl<T: Scalar> LinearSolver<T> for SparseLu<T> {
 /// Which linear solver factors a circuit's equations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SolverKind {
-    /// The engine's choice, the default: today [`FixedPivotLu`] for AC analysis (see
-    /// [`create_ac`](Self::create_ac)), else [`SparseLu`] at every size. On the
+    /// The engine's choice, the default: today [`FixedPivotLu`] for the equations of every
+    /// analysis (see [`create_newton`](Self::create_newton) and
+    /// [`create_ac`](Self::create_ac)), and [`SparseLu`] at every size for matrices with
+    /// nothing in common but their pattern. On the
     /// grid matrices of `simf-bench` it factors as fast as [`DenseLu`] from 9 to 36
     /// unknowns and faster at every other size; on the test circuits it is
     /// faster at every size (see `docs/src/performance.md`). A solver added later can
@@ -446,11 +485,20 @@ impl SolverKind {
         }
     }
 
+    /// A new solver of this kind for the matrices of Newton's iterations, at one operating
+    /// or time point after another.
+    pub fn create_newton(self) -> Box<dyn LinearSolver<f64>> {
+        match self {
+            SolverKind::Auto => Box::new(FixedPivotLu::<f64>::for_newton()),
+            SolverKind::Dense | SolverKind::Sparse => self.create(),
+        }
+    }
+
     /// A new solver of this kind for the matrices of an AC sweep, which change little
     /// from one frequency to the next.
     pub fn create_ac(self) -> Box<dyn LinearSolver<Complex64>> {
         match self {
-            SolverKind::Auto => Box::new(FixedPivotLu::new()),
+            SolverKind::Auto => Box::new(FixedPivotLu::<Complex64>::new()),
             SolverKind::Dense | SolverKind::Sparse => self.create(),
         }
     }
@@ -754,13 +802,17 @@ mod tests {
     }
 
     #[test]
-    fn auto_chooses_the_sparse_solver_and_fixed_pivots_for_ac() {
+    fn auto_chooses_fixed_pivots_for_every_analysis() {
         let name = |kind: SolverKind| format!("{:?}", kind.create::<f64>());
         assert!(name(SolverKind::Auto).starts_with("SparseLu"));
         assert!(name(SolverKind::Dense).starts_with("DenseLu"));
         assert!(name(SolverKind::Sparse).starts_with("SparseLu"));
         let ac = |kind: SolverKind| format!("{:?}", kind.create_ac());
         assert!(ac(SolverKind::Auto).starts_with("FixedPivotLu"));
+        let newton = |kind: SolverKind| format!("{:?}", kind.create_newton());
+        assert!(newton(SolverKind::Auto).starts_with("FixedPivotLu"));
+        assert!(newton(SolverKind::Sparse).starts_with("SparseLu"));
+        assert!(newton(SolverKind::Dense).starts_with("DenseLu"));
         assert!(ac(SolverKind::Dense).starts_with("DenseLu"));
         assert!(ac(SolverKind::Sparse).starts_with("SparseLu"));
         assert_eq!("Sparse".parse(), Ok(SolverKind::Sparse));

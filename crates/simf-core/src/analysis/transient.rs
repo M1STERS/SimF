@@ -318,8 +318,12 @@ impl TransientRun {
     /// point, unless `tstart` is after it), with the signals of [`Simulator::transient`]'s results. The run keeps
     /// none of them, so a long run's memory is the caller's.
     pub fn take_points(&mut self) -> Dataset {
-        // A transient's signals are real.
-        let empty = |s: &Signal| Signal::new(s.name.clone(), s.kind);
+        // A transient's signals are real. The next points are about as many: each signal
+        // gets room for them at once.
+        let empty = |s: &Signal| Signal {
+            values: Vec::with_capacity(s.values.len()),
+            ..Signal::new(s.name.clone(), s.kind)
+        };
         let empty = Dataset {
             analysis: self.points.analysis,
             axis: self.points.axis.as_ref().map(empty),
@@ -1053,6 +1057,7 @@ impl Simulator {
         let first = self.badly_scaled;
         for refined in [first, true] {
             x.copy_from_slice(start);
+            let fallbacks = self.solver.fallbacks();
             match self.newton_with(
                 x,
                 point,
@@ -1061,7 +1066,10 @@ impl Simulator {
                 "transient",
                 refined,
             ) {
-                Ok(_) => return Ok(true),
+                Ok(_) => {
+                    self.check_fallback(fallbacks, x, point, "transient")?;
+                    return Ok(true);
+                }
                 Err(SimError::NoConvergence { .. }) if !first => {}
                 Err(SimError::NoConvergence { .. }) => return Ok(false),
                 Err(e) => return Err(e),

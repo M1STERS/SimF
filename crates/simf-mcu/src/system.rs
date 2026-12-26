@@ -1026,7 +1026,13 @@ impl<M: Mcu> McuSystem<M> {
     /// watches' thresholds. Returns whether a pin's conductances changed.
     fn apply_samples(&mut self, values: &[f64]) -> bool {
         let mut changed = false;
+        let mut moved = false;
         for domain in &mut self.domains {
+            // Most supplies stay where they are from one time point to the next.
+            if values[domain.supply] == domain.volts {
+                continue;
+            }
+            moved = true;
             let now = (domain.electrical)(values[domain.supply]);
             let differs =
                 |a: f64, b: f64| (a - b).abs() > RESAMPLE_TOLERANCE * a.abs().max(b.abs());
@@ -1049,6 +1055,9 @@ impl<M: Mcu> McuSystem<M> {
         }
         if !self.analog.is_empty() {
             self.latest = Some(self.analog.iter().map(|&k| values[k]).collect());
+        }
+        if !moved {
+            return changed;
         }
         for (watch, &(_, domain)) in self.watches.iter_mut().zip(&self.watch_inputs) {
             if let Some(d) = domain {

@@ -947,7 +947,7 @@ CL out 0 50f
 .options reltol=1e-5 method=gear
 ";
         let netlist = parse(source).unwrap();
-        for solver in [SolverKind::Dense, SolverKind::Sparse] {
+        for solver in [SolverKind::Dense, SolverKind::Sparse, SolverKind::Auto] {
             let simulation = simulate_with(
                 &netlist,
                 &RunSettings {

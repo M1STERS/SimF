@@ -34,10 +34,11 @@ pub struct Statistics {
     /// so a correction was solved for and added (see the Newton section of the
     /// architecture guide). Each is also one of the [`solves`](Self::solves).
     pub refinements: u64,
-    /// Matrices of AC analyses whose fixed pivot order was not good enough, so that
+    /// Matrices that the fixed pivot order was not good enough for, so that
     /// the solver that chooses its pivots every time factored them (see
-    /// [`FixedPivotLu`](crate::solver::FixedPivotLu)).
-    pub ac_fallbacks: u64,
+    /// [`FixedPivotLu`](crate::solver::FixedPivotLu)). Once it has stopped choosing orders
+    /// for a circuit, every matrix is one.
+    pub fallbacks: u64,
     /// Rules that fired (see [`crate::events`]), and analog voltages that crossed a
     /// threshold of a part simulated by events (see [`crate::subsystem`]).
     pub events: u64,
@@ -66,7 +67,7 @@ impl std::ops::AddAssign for Statistics {
         self.accepted_steps += other.accepted_steps;
         self.rejected_steps += other.rejected_steps;
         self.refinements += other.refinements;
-        self.ac_fallbacks += other.ac_fallbacks;
+        self.fallbacks += other.fallbacks;
         self.events += other.events;
         self.linearize_time += other.linearize_time;
         self.load_time += other.load_time;
@@ -93,8 +94,8 @@ impl fmt::Display for Statistics {
         if self.refinements > 0 {
             writeln!(f, "  refinements        {}", self.refinements)?;
         }
-        if self.ac_fallbacks > 0 {
-            writeln!(f, "  AC fallbacks       {}", self.ac_fallbacks)?;
+        if self.fallbacks > 0 {
+            writeln!(f, "  solver fallbacks   {}", self.fallbacks)?;
         }
         if self.accepted_steps + self.rejected_steps > 0 {
             writeln!(

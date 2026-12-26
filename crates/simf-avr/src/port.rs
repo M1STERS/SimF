@@ -108,10 +108,26 @@ pub(crate) struct Override {
 
 /// A level in time: `base` until the first change of `changes`, each (tick, level) from
 /// its tick on, in time order.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 pub(crate) struct Schedule {
     base: bool,
     changes: VecDeque<(Ticks, bool)>,
+}
+
+/// As derived, but quick when it holds no change, as most do: an ATmega2560 in a circuit has 88
+/// of them or more in each snapshot.
+impl Clone for Schedule {
+    #[inline]
+    fn clone(&self) -> Self {
+        Self {
+            base: self.base,
+            changes: if self.changes.is_empty() {
+                VecDeque::new()
+            } else {
+                self.changes.clone()
+            },
+        }
+    }
 }
 
 impl Schedule {
@@ -237,7 +253,25 @@ impl Schedule {
     }
 }
 
+/// The levels of a port's eight pins at `t`.
+#[inline]
+fn levels_at(schedules: &[Schedule; 8], t: Option<Ticks>) -> u8 {
+    schedules
+        .iter()
+        .enumerate()
+        .fold(0, |m, (bit, s)| m | u8::from(s.at(t)) << bit)
+}
+
+/// What a port not joined to a circuit drives its pins with, in time.
+#[derive(Debug, Clone, Default)]
+struct Own {
+    directions: [Schedule; 8],
+    outputs: [Schedule; 8],
+}
+
 /// A port's registers and what drives its pins from outside.
+///
+/// What few chips need is apart, so that a snapshot need not copy it for every port.
 #[derive(Debug, Clone)]
 pub(crate) struct Port {
     pub(crate) ddr: u8,
@@ -251,17 +285,14 @@ pub(crate) struct Port {
     serial: [Override; 8],
     /// The pins with a serial override, for a quick look.
     serial_pins: u8,
-    /// On its own (not joined): each pin's direction and output level in time, from the
-    /// ends of the instructions that wrote them and the timers' changes.
-    directions: [Schedule; 8],
-    outputs: [Schedule; 8],
+    /// On its own (none when joined): each pin's direction and output level in time, from
+    /// the ends of the instructions that wrote them and the timers' changes.
+    own: Option<Box<Own>>,
     /// Whether the instruction executing has written DDR or PORT.
     written: bool,
     /// The pins that are I/O pins: PC7 does not exist, and an oscillator or the RESET
     /// pin may take others. Their bits read 0 and ignore writes.
     pub(crate) mask: u8,
-    /// Joined to a circuit: every pin reads its node, outputs too.
-    joined: bool,
     external: [Schedule; 8],
     /// The ticks at which a pin's level may change that the interrupt logic has not
     /// sampled yet (outside changes and the ends of writes), in time order.
@@ -273,16 +304,14 @@ pub(crate) struct Port {
     /// PB7, Table 14-4), and when each was taken or given back: taken, a pin's bits of
     /// DDRx, PORTx and PINx read 0 and ignore writes.
     taken: u8,
-    taken_at: [Schedule; 8],
-    /// Whether a pin has been taken since the reset: until then nothing is looked up.
-    ever_taken: bool,
+    /// None until a pin is taken.
+    taken_at: Option<Box<[Schedule; 8]>>,
     /// The pins whose digital input DIDR0 or DIDR1 disables now (§24.9.5, §23.3.3), and
     /// when each was disabled or enabled: disabled, a pin reads 0 to the synchronizer
     /// (PINx, the interrupts, the peripherals that read it), whatever drives it.
     disabled: u8,
-    disabled_at: [Schedule; 8],
-    /// Whether a pin's input has been disabled since the reset.
-    ever_disabled: bool,
+    /// None until a pin's input is disabled.
+    disabled_at: Option<Box<[Schedule; 8]>>,
 }
 
 impl Port {
@@ -294,20 +323,17 @@ impl Port {
             compare: 0,
             serial: [Override::default(); 8],
             serial_pins: 0,
-            directions: Default::default(),
-            outputs: Default::default(),
+            // Joined to a circuit, every pin reads its node, outputs too.
+            own: (!joined).then(Box::default),
             written: false,
             mask,
-            joined,
             external: Default::default(),
             unsampled: VecDeque::new(),
             last_change: [None; 8],
             taken: 0,
-            taken_at: Default::default(),
-            ever_taken: false,
+            taken_at: None,
             disabled: 0,
-            disabled_at: Default::default(),
-            ever_disabled: false,
+            disabled_at: None,
         }
     }
 
@@ -327,10 +353,12 @@ impl Port {
         if changed == 0 {
             return;
         }
-        self.ever_disabled = true;
         self.disabled = bits & self.mask;
+        let schedules = self.disabled_at.get_or_insert_default();
         for bit in (0..8).filter(|b| changed & 1 << b != 0) {
-            self.disabled_at[bit as usize].set(at, bits & 1 << bit != 0);
+            schedules[bit as usize].set(at, bits & 1 << bit != 0);
+        }
+        for bit in (0..8).filter(|b| changed & 1 << b != 0) {
             self.note_change(bit, at);
         }
         self.may_change_at(at);
@@ -339,10 +367,7 @@ impl Port {
     /// The pins whose input is disabled at tick `t` (`None`: before reset).
     #[inline(never)]
     fn disabled_at(&self, t: Option<Ticks>) -> u8 {
-        if !self.ever_disabled {
-            return 0;
-        }
-        (0..8).fold(0, |m, bit| m | u8::from(self.disabled_at[bit].at(t)) << bit)
+        self.disabled_at.as_deref().map_or(0, |s| levels_at(s, t))
     }
 
     /// The pins that read their level at tick `t`: the port's, neither taken by a
@@ -350,7 +375,7 @@ impl Port {
     fn readable_at(&self, t: Option<Ticks>) -> u8 {
         let readable = self.mask & !self.taken_at(t);
         // (The check here, the rest out of line: the common case stays small.)
-        if self.ever_disabled {
+        if self.disabled_at.is_some() {
             readable & !self.disabled_at(t)
         } else {
             readable
@@ -368,7 +393,6 @@ impl Port {
     /// first sample after `at`. A pin that read 1 then reads 0: a change like any other.
     #[inline]
     pub(crate) fn take(&mut self, bits: u8, at: Ticks) {
-        self.ever_taken = true;
         self.taken |= bits;
         self.ddr &= !bits;
         self.port &= !bits;
@@ -385,7 +409,7 @@ impl Port {
 
     fn hand_over(&mut self, bits: u8, taken: bool, at: Ticks) {
         for bit in (0..8).filter(|b| bits & 1 << b != 0) {
-            self.taken_at[bit as usize].set(at, taken);
+            self.taken_at.get_or_insert_default()[bit as usize].set(at, taken);
             self.record_bit(bit, at);
             self.note_change(bit, at);
         }
@@ -394,10 +418,7 @@ impl Port {
 
     /// The pins taken at tick `t` (`None`: before reset).
     fn taken_at(&self, t: Option<Ticks>) -> u8 {
-        if !self.ever_taken {
-            return 0;
-        }
-        (0..8).fold(0, |m, bit| m | u8::from(self.taken_at[bit].at(t)) << bit)
+        self.taken_at.as_deref().map_or(0, |s| levels_at(s, t))
     }
 
     /// Notes that a pin's level may change at `t`.
@@ -502,16 +523,17 @@ impl Port {
     /// time: a timer's change may be recorded after another timer's later change of
     /// another pin, which it must not date earlier.
     fn record_bit(&mut self, bit: u8, at: Ticks) {
-        if self.joined || self.mask & 1 << bit == 0 {
+        if self.own.is_none() || self.mask & 1 << bit == 0 {
             return;
         }
         let k = bit as usize;
         let direction = self.is_output(bit);
         let output = self.output_level(bit);
+        let Some(own) = &mut self.own else { return };
         let mut changed = false;
         for (schedule, level) in [
-            (&mut self.directions[k], direction),
-            (&mut self.outputs[k], output),
+            (&mut own.directions[k], direction),
+            (&mut own.outputs[k], output),
         ] {
             if schedule.at(Some(at)) != level {
                 schedule.set(at, level);
@@ -613,25 +635,13 @@ impl Port {
 
     /// The levels of the pins at tick `t` (`None`: before reset).
     fn levels(&self, t: Option<Ticks>) -> u8 {
-        let mut external = 0;
-        for (bit, schedule) in self.external.iter().enumerate() {
-            external |= u8::from(schedule.at(t)) << bit;
-        }
+        let external = levels_at(&self.external, t);
         let pins = self.readable_at(t);
-        if self.joined {
+        let Some(own) = &self.own else {
             return external & pins;
-        }
-        let mut levels = 0;
-        for bit in 0..8 {
-            let output = self.directions[bit].at(t);
-            let high = if output {
-                self.outputs[bit].at(t)
-            } else {
-                external & 1 << bit != 0
-            };
-            levels |= u8::from(high) << bit;
-        }
-        levels & pins
+        };
+        let driven = levels_at(&own.directions, t);
+        (external & !driven | levels_at(&own.outputs, t) & driven) & pins
     }
 
     /// The register PINx as an instruction starting at `now` reads it: the levels at the
@@ -646,26 +656,21 @@ impl Port {
         value
     }
 
+    /// Every history it keeps.
+    fn schedules(&mut self) -> impl Iterator<Item = &mut Schedule> {
+        let own = self.own.iter_mut();
+        self.external
+            .iter_mut()
+            .chain(own.flat_map(|own| own.directions.iter_mut().chain(&mut own.outputs)))
+            .chain(self.taken_at.iter_mut().flat_map(|s| s.iter_mut()))
+            .chain(self.disabled_at.iter_mut().flat_map(|s| s.iter_mut()))
+    }
+
     /// Folds the outside changes at or before `t` into the levels they leave: nothing
     /// reads or latches the pins before `t` any more.
     pub(crate) fn forget_until(&mut self, t: Ticks) {
-        for schedule in self
-            .external
-            .iter_mut()
-            .chain(&mut self.directions)
-            .chain(&mut self.outputs)
-        {
+        for schedule in self.schedules() {
             schedule.prune(t);
-        }
-        if self.ever_taken {
-            for schedule in &mut self.taken_at {
-                schedule.prune(t);
-            }
-        }
-        if self.ever_disabled {
-            for schedule in &mut self.disabled_at {
-                schedule.prune(t);
-            }
         }
     }
 
@@ -674,23 +679,8 @@ impl Port {
     /// falling edge after `to`, which reads the level they leave, and the interrupt logic
     /// has taken them at their own ticks already.
     pub(crate) fn squash(&mut self, after: Ticks, to: Ticks) {
-        for schedule in self
-            .external
-            .iter_mut()
-            .chain(&mut self.directions)
-            .chain(&mut self.outputs)
-        {
+        for schedule in self.schedules() {
             schedule.squash(after, to);
-        }
-        if self.ever_taken {
-            for schedule in &mut self.taken_at {
-                schedule.squash(after, to);
-            }
-        }
-        if self.ever_disabled {
-            for schedule in &mut self.disabled_at {
-                schedule.squash(after, to);
-            }
         }
     }
 
@@ -700,11 +690,11 @@ impl Port {
         let k = bit as usize;
         let at = Some(t);
         if self.readable_at(at) & 1 << bit == 0 {
-            false
-        } else if self.joined || !self.directions[k].at(at) {
-            self.external[k].at(at)
-        } else {
-            self.outputs[k].at(at)
+            return false;
+        }
+        match &self.own {
+            Some(own) if own.directions[k].at(at) => own.outputs[k].at(at),
+            _ => self.external[k].at(at),
         }
     }
 
@@ -714,17 +704,15 @@ impl Port {
         let k = bit as usize;
         let external = self.external[k].first_from(from);
         let disabling = self
-            .ever_disabled
-            .then(|| self.disabled_at[k].first_from(from))
-            .flatten();
-        let own = if self.joined {
-            [None, None]
-        } else {
+            .disabled_at
+            .as_ref()
+            .and_then(|s| s[k].first_from(from));
+        let own = self.own.as_ref().map_or([None, None], |own| {
             [
-                self.directions[k].first_from(from),
-                self.outputs[k].first_from(from),
+                own.directions[k].first_from(from),
+                own.outputs[k].first_from(from),
             ]
-        };
+        });
         [external, disabling].into_iter().chain(own).flatten().min()
     }
 

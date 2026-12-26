@@ -124,7 +124,8 @@ struct RunArgs {
     #[arg(long)]
     events: bool,
     /// The linear solver: `dense`, `sparse`, or `auto` for the engine's choice (today
-    /// the sparse one, with pivots kept from one frequency to the next in `.ac` analyses). It changes the speed, not the results.
+    /// a sparse one that keeps its pivots from one matrix to the next while they suit, where
+    /// `sparse` chooses them again each time). It changes the speed, not the results.
     #[arg(long, value_name = "SOLVER", default_value = "auto")]
     solver: SolverKind,
     /// How many threads run the steps of a `.step` (default: one per logical core).

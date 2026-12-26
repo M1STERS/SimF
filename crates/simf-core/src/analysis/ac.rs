@@ -296,7 +296,7 @@ impl Simulator {
             self.stats.solves += 1;
             solved
         });
-        self.stats.ac_fallbacks += solver.fallbacks() - before;
+        self.stats.fallbacks += solver.fallbacks() - before;
         solved.map_err(|e| self.solver_error(e))
     }
 }

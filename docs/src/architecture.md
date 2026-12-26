@@ -961,28 +961,35 @@ Three solvers implement it. The first two are built on faer and generic over the
   simplicial LU, choosing each pivot row by partial pivoting. It reuses the buffers
   of the previous factors. Circuit matrices have a few entries per row, so its cost
   grows roughly in proportion to the size.
-- `FixedPivotLu` is for the matrices of one AC sweep, `G + jω·C`, which differ only in
-  ω. It chooses its pivots at the first one, by Markowitz's rule: among the four columns
-  with the fewest entries, of the entries that are at least a tenth of the largest in
-  their column, the one that could fill in least. It keeps the elimination as a list of
-  operations, and later frequencies run that list on their own values.
+- `FixedPivotLu`, generic too, is for matrices that change little from one to the next:
+  those of an AC sweep, `G + jω·C`, which differ only in ω, and those of Newton's
+  iterations, from one iteration or time step to the next. It chooses its pivots at the
+  first one, by Markowitz's rule: among the four columns with the fewest entries, of the
+  entries that are at least a tenth of the largest in their column, the one that could
+  fill in least. It keeps the elimination as a list of operations, and later matrices run
+  that list on their own values.
 
-An order chosen at one frequency may not suit another, so `FixedPivotLu` checks itself:
+An order chosen for one matrix may not suit another, so `FixedPivotLu` checks itself:
 
 1. A pivot below 1/1000 of the largest entry left in its column, or one the singular
    test refuses, makes it choose a new order from the matrix at hand.
 2. Each solution is put back into the equations. One that misses an equation by more than
    1e-9 of that equation's own terms is corrected with the same factors, at most twice.
 3. If a new order fails as well, or two corrections are not enough, `SparseLu` solves that
-   frequency, and any error reported is its own. `--stats` shows how often, as
-   `AC fallbacks`.
+   matrix, and any error reported is its own. `--stats` shows how often, as
+   `solver fallbacks`.
+4. Choosing an order takes as long as many eliminations. In DC and transient analyses, a
+   circuit whose matrices keep refusing the order chosen last (some op-amp macromodels)
+   soon goes to `SparseLu` for good: a new order costs 40 of a credit of 400, and each
+   matrix that keeps the order gives 1 back. From then on `--stats` counts every matrix
+   as a fallback. The first 64 time points or sweep points solved this way are checked
+   for bad scaling, as the operating point is.
 
 Every run of a `.step` chooses its own order, so the results do not depend on how the
 runs are shared among threads.
 
 `SimOptions::solver` chooses between them (`simf run --solver`). The default, `Auto`,
-is the engine's choice: today `FixedPivotLu` for AC analysis and `SparseLu` for the
-others, at every size. The dense solver is faster than `SparseLu` at no size:
+is the engine's choice: today `FixedPivotLu` for every analysis, at every size. The dense solver is faster than `SparseLu` at no size:
 
 - On the test circuits, the sparse solver factors 1.7 to 6.5 times faster,
   from 2 unknowns up.
@@ -1937,7 +1944,8 @@ against its own datasheet (DS40002211A).
   reads its node, an output too (Figure 14-2), so a pin pulled the other way by its
   load reads that.
 - **Snapshots**: the flash is shared behind an `Arc`, so a copy of a processor is
-  cheap (about 2.5 KB), which the scheduler that joins it to the circuit uses to run
+  cheap (about 7 KB for an ATmega328P, 20 KB for an ATmega2560, most of it the RAM and the
+  ports), which the scheduler that joins it to the circuit uses to run
   ahead and roll back.
 
 ### The chip

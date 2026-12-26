@@ -183,6 +183,9 @@ Done:
   the ADCs, the PWM, the UARTs, I2C, SPI, the RMT and the flash. Done: 114 instructions' results,
   and the buses' edges, compared with a real board's. Left out: Wi-Fi and Bluetooth, the analog
   outputs, touch, the pulse counter, I2S, MCPWM, CAN, sleep and the watchdogs (see [The ESP32](microcontrollers.md#the-esp32)).
+- **Faster transients**, for the Mega's sake: fixed pivots in every analysis, and less work
+  around each step. Done: the Mega and Uno example keeps up with real time, from 0.4
+  (see [Performance](performance.md#fixed-pivots-in-every-analysis-and-less-work-around-each-step-phase-19)).
 - **STM32 (Cortex-M)** last.
 
 ### Phase 20: the ecosystem
@@ -205,8 +208,8 @@ Done:
   - The devices' convergence tests and time-step estimates in parallel too.
   - Devices of one type stored together (structure of arrays).
 
-  Factoring is still about 40 % to 50 % of the nonlinear transients. A faster or parallel
-  factorization would gain more than any of these.
+  When this was measured, factoring was about 40 % to 50 % of the nonlinear transients; Phase
+  19's fixed pivots have made it cheaper since.
 
 ## Decisions so far
 
