@@ -25,7 +25,7 @@ microcontrollers depend on it.
 | 16 | Wi-Fi, with a web view of the chip's page (it started with a measurement, as Phase 11 did) | A simulated chip serves a web page that the user works while the circuit runs | **Done** (an ESP32-C3's Wi-Fi programs, as an access point or a station, in a network SimF simulates; the chip's page in the system's browser, and on Windows inside the window; see [A chip's page](gui-live.md#a-chips-page). The exit check: on the start page's example, the page's button lights an LED with the current its values give (0.5 % allowed), the page shows three positions of a knob exactly, and 100 presses all count) |
 | 17 | The engine completed: `.save`, pin currents, `.lib` sections, a DC fallback, `.noise`, `.tf`, `.ac list`, `.four`, its own results format | Each against a closed form | **Done** (each new analysis agrees with hand calculations or published formulas; TI's LMx58B follower into 100 Ω on 5 V finds an operating point; the circuits of `tests/circuits` give the same results as before to the last bit; see [Phase 17](#phase-17-the-engine-completed)) |
 | 18 | The window polished: themes, and a cleaner interface | In the smallest window and in each theme, a test goes from the start page to a played circuit whose meter reads what hand arithmetic gives, with no text cut off, overlapping or hard to read | **Done** (five themes, and your own; the test passes in each; see [Phase 18](#phase-18-the-window-polished)) |
-| 19 | More microcontrollers: the Arduino Nano and Mega 2560, then the classic ESP32 (Xtensa), then STM32 (Cortex-M) | Each against its datasheet, and a board where there is one | The Nano, the Mega and the ESP32 DevKit run (see [Phase 19](#phase-19-more-microcontrollers)) |
+| 19 | More microcontrollers: the Arduino Nano and Mega 2560, then the classic ESP32 (Xtensa) | Each against its datasheet, and a board where there is one | **Done** (the Nano, the Mega and the ESP32 DevKit run, the last two compared with real boards; see [Phase 19](#phase-19-more-microcontrollers)) |
 | 20 | The ecosystem: a downloader for vendor models, KiCad import, Verilog-A through OSDI, WASM component plugins, devices evaluated in parallel | | |
 | 21 | Bluetooth LE for the ESP32-C3 | A phone's app, or a program in its place, talks to a simulated chip | |
 
@@ -184,9 +184,9 @@ Done:
   and the buses' edges, compared with a real board's. Left out: Wi-Fi and Bluetooth, the analog
   outputs, touch, the pulse counter, I2S, MCPWM, CAN, sleep and the watchdogs (see [The ESP32](microcontrollers.md#the-esp32)).
 - **Faster transients**, for the Mega's sake: fixed pivots in every analysis, and less work
-  around each step. Done: the Mega and Uno example keeps up with real time, from 0.4
+  around each step. Done: the Mega and Uno example plays at about 0.8 of real time in the window, from 0.4
   (see [Performance](performance.md#fixed-pivots-in-every-analysis-and-less-work-around-each-step-phase-19)).
-- **STM32 (Cortex-M)** last.
+- **STM32 (Cortex-M)** was planned here as the last one. It may come later, in a phase of its own.
 
 ### Phase 20: the ecosystem
 

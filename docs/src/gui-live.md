@@ -28,9 +28,8 @@ shows how it goes:
 when it keeps up.
 
 On a laptop on its adaptor, the start page's Nano, ESP32 and Mega examples keep up with real time
-(measured with no window to draw). The Mega's, with an Uno beside it and a PWM each, has almost
-nothing to spare, and may show a little less than 1.00×: every edge of a PWM
-is some 34 steps, here of a circuit three to four times as large, and there are two chips to
+when there is no window to draw. In the window, the Mega's, with an Uno beside it and a PWM each,
+plays at about 0.8×: every edge of a PWM is some 34 steps, here of a circuit three to four times as large, and there are two chips to
 run. On a slower computer it plays slower; what the parts do is the same.
 
 **Pause** (F6) takes Play's place and holds the run; **Resume** (F6, or F5) goes on from

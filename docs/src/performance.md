@@ -841,7 +841,7 @@ versions in turn, the best of 3 to 7 runs:
 | `lm358_tran` | 138 | 314 ms | 313 ms | 1.0 |
 
 Live, with no window open, the three examples play at 1.00 of real time over 10 s; the
-Mega's first second reached 0.95.
+Mega's first second reached 0.95. In the window, the Mega's was seen at 0.79, 32 s into a run.
 
 - **An LM358 gains nothing.** Its matrices refuse one order after another, and after about
   ten the solver stops choosing.
