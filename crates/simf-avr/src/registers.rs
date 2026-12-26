@@ -11,6 +11,7 @@
 
 use std::fmt;
 
+use crate::model::{M328p, Model};
 use crate::port::Ticks;
 
 /// What an unmodeled register belongs to.
@@ -20,6 +21,10 @@ pub enum Peripheral {
     Oscillator,
     /// Self-programming: SPMCSR (§27.9.1).
     SelfProgramming,
+    /// The external memory interface: XMCRA and XMCRB (the ATmega2560's §9.1).
+    ExternalMemory,
+    /// The on-chip debugger: OCDR (the ATmega2560's §27).
+    Debugger,
 }
 
 impl Peripheral {
@@ -34,6 +39,8 @@ impl fmt::Display for Peripheral {
         f.write_str(match self {
             Peripheral::Oscillator => "the oscillator's calibration",
             Peripheral::SelfProgramming => "self-programming",
+            Peripheral::ExternalMemory => "the external memory interface",
+            Peripheral::Debugger => "the on-chip debugger",
         })
     }
 }
@@ -75,7 +82,7 @@ const fn reg(
 
 use Peripheral::*;
 
-/// Every register of 0x20–0xFF that SimF does not model, by address, with its reset
+/// Every register of the ATmega328P's 0x20–0xFF that SimF does not model, by address, with its reset
 /// value and bits from its description in DS40002061B (the page of each in the
 /// comments).
 pub const UNMODELED: [Register; 2] = [
@@ -83,40 +90,81 @@ pub const UNMODELED: [Register; 2] = [
     reg(0x66, "OSCCAL", Oscillator, 0, 0xff),      // device specific; p. 46
 ];
 
-/// The unmodeled register at data address `address`, if there is one.
+/// The ATmega2560's, from DS40002211A.
+pub const UNMODELED_2560: [Register; 5] = [
+    reg(0x51, "OCDR", Debugger, 0, 0xff),
+    reg(0x57, "SPMCSR", SelfProgramming, 0, 0xbf), // RWWSB read-only
+    reg(0x66, "OSCCAL", Oscillator, 0, 0xff),
+    reg(0x74, "XMCRA", ExternalMemory, 0, 0xff),
+    reg(0x75, "XMCRB", ExternalMemory, 0, 0x87),
+];
+
+/// The unmodeled register at data address `address` of the ATmega328P, if there is one.
 pub fn unmodeled(address: u16) -> Option<&'static Register> {
-    UNMODELED
-        .binary_search_by_key(&address, |r| r.address)
-        .ok()
-        .map(|k| &UNMODELED[k])
+    M328p::CHIP.unmodeled(address)
 }
 
-/// Whether data address `address` is reserved (§36): no register is there.
+/// The ATmega328P's reserved addresses (§36), first and last of each run.
+pub(crate) const RESERVED_328P: [(u16, u16); 21] = [
+    (0x20, 0x22),
+    (0x2c, 0x34),
+    (0x38, 0x3a),
+    (0x49, 0x49),
+    (0x4f, 0x4f),
+    (0x51, 0x52),
+    (0x56, 0x56),
+    (0x58, 0x5c),
+    (0x62, 0x63),
+    (0x65, 0x65),
+    (0x67, 0x67),
+    (0x6a, 0x6a),
+    (0x71, 0x77),
+    (0x7d, 0x7d),
+    (0x83, 0x83),
+    (0x8c, 0xaf),
+    (0xb5, 0xb5),
+    (0xb7, 0xb7),
+    (0xbe, 0xbf),
+    (0xc3, 0xc3),
+    (0xc7, 0xff),
+];
+
+/// The ATmega2560's (DS40002211A §33).
+pub(crate) const RESERVED_2560: [(u16, u16); 28] = [
+    (0x49, 0x49),
+    (0x4f, 0x4f),
+    (0x52, 0x52),
+    (0x56, 0x56),
+    (0x58, 0x5a),
+    (0x62, 0x63),
+    (0x67, 0x67),
+    (0x76, 0x77),
+    (0x83, 0x83),
+    (0x8e, 0x8f),
+    (0x93, 0x93),
+    (0x9e, 0x9f),
+    (0xa3, 0xa3),
+    (0xae, 0xaf),
+    (0xb5, 0xb5),
+    (0xb7, 0xb7),
+    (0xbe, 0xbf),
+    (0xc3, 0xc3),
+    (0xc7, 0xc7),
+    (0xcb, 0xcb),
+    (0xcf, 0xcf),
+    (0xd3, 0xd3),
+    (0xd7, 0xff),
+    (0x10c, 0x11f),
+    (0x123, 0x123),
+    (0x12e, 0x12f),
+    (0x133, 0x133),
+    (0x137, 0x1ff),
+];
+
+/// Whether data address `address` is reserved on the ATmega328P (§36): no register is
+/// there.
 pub fn is_reserved(address: u16) -> bool {
-    matches!(
-        address,
-        0x20..=0x22
-            | 0x2c..=0x34
-            | 0x38..=0x3a
-            | 0x49
-            | 0x4f
-            | 0x51..=0x52
-            | 0x56
-            | 0x58..=0x5c
-            | 0x62..=0x63
-            | 0x65
-            | 0x67
-            | 0x6a
-            | 0x71..=0x77
-            | 0x7d
-            | 0x83
-            | 0x8c..=0xaf
-            | 0xb5
-            | 0xb7
-            | 0xbe..=0xbf
-            | 0xc3
-            | 0xc7..=0xff
-    )
+    M328p::CHIP.is_reserved(address)
 }
 
 /// What a program did that SimF does not model, found as it ran.

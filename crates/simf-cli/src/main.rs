@@ -368,7 +368,8 @@ fn netlist(args: &NetlistArgs) -> Result<()> {
     Ok(())
 }
 
-/// `simf build`: compiles firmware and writes its `.hex`, beside its source or where
+/// `simf build`: compiles firmware and writes its `.hex` (an ESP32's `.merged.bin`, the
+/// whole flash), beside its source or where
 /// `-o` says, so that a board runs the very program SimF runs.
 fn build(args: &BuildArgs) -> Result<()> {
     let input = args.input.as_path();
@@ -405,8 +406,12 @@ fn build(args: &BuildArgs) -> Result<()> {
             input.display(),
             compiled.summary()
         );
-        let target = args.output.clone().unwrap_or_else(|| beside(input));
-        write_hex(&compiled.hex, &target)?;
+        let (file, extension) = product(&compiled);
+        let target = args
+            .output
+            .clone()
+            .unwrap_or_else(|| beside(input, extension));
+        write_program(&file, &target)?;
         return Ok(());
     }
     if args.board.is_some() {
@@ -433,8 +438,9 @@ fn build(args: &BuildArgs) -> Result<()> {
             continue;
         };
         chips += 1;
-        let firmware = match &**spec {
-            McuSpec::Atmega328p { firmware, .. } => firmware,
+        let source = match &**spec {
+            McuSpec::Avr { firmware, .. } => firmware.path(),
+            McuSpec::Esp32 { firmware, .. } => firmware.path(),
             McuSpec::Esp32c3 { firmware, .. } => {
                 // cargo built it as the netlist was read, its ELF in the project's
                 // `target` folder.
@@ -454,15 +460,15 @@ fn build(args: &BuildArgs) -> Result<()> {
                 continue;
             }
         };
-        match firmware.build() {
+        match spec.compiled() {
             None => println!(
                 "{} runs `{}`, which needs no build",
                 element.name,
-                firmware.path().display()
+                source.display()
             ),
-            Some(compiled) => {
+            Some((_, compiled)) => {
                 if !built.iter().any(|(_, b)| b.hex == compiled.hex) {
-                    built.push((firmware.path().to_path_buf(), compiled));
+                    built.push((source.to_path_buf(), compiled));
                 }
             }
         }
@@ -481,7 +487,12 @@ fn build(args: &BuildArgs) -> Result<()> {
     }
     let targets: Vec<PathBuf> = built
         .iter()
-        .map(|(source, _)| args.output.clone().unwrap_or_else(|| beside(source)))
+        .map(|(source, build)| {
+            let extension = product(build).1;
+            args.output
+                .clone()
+                .unwrap_or_else(|| beside(source, extension))
+        })
         .collect();
     // Two programs for one file: a source compiled for two boards.
     let absolute = |p: &Path| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
@@ -500,28 +511,43 @@ fn build(args: &BuildArgs) -> Result<()> {
         }
     }
     for ((_, compiled), target) in built.iter().zip(&targets) {
-        write_hex(&compiled.hex, target)?;
+        write_program(&product(compiled).0, target)?;
     }
     Ok(())
 }
 
-/// Where `simf build` writes the `.hex` of `source` by default: beside it, named after
-/// it (a sketch folder's inside it, after the folder).
-fn beside(source: &Path) -> PathBuf {
+/// The file of `build` that holds the program, and its extension: the `.hex`, or an
+/// ESP32's whole flash.
+fn product(build: &arduino::Build) -> (PathBuf, &'static str) {
+    if build.mcu.as_deref().is_some_and(|m| m.starts_with("esp")) {
+        (build.flash_image(), "merged.bin")
+    } else {
+        (build.hex.clone(), "hex")
+    }
+}
+
+/// Where `simf build` writes the program of `source` by default: beside it, named after
+/// it with `extension` (a sketch folder's inside it, after the folder).
+fn beside(source: &Path, extension: &str) -> PathBuf {
     if source.is_dir() {
         // Its name from its absolute path: `.` has none.
         let absolute = std::path::absolute(source).unwrap_or_else(|_| source.to_path_buf());
         let name = absolute.file_name().unwrap_or_default().to_string_lossy();
-        source.join(format!("{name}.hex"))
+        source.join(format!("{name}.{extension}"))
     } else {
-        source.with_extension("hex")
+        source.with_extension(extension)
     }
 }
 
-/// Copies arduino-cli's `.hex` to `target`, byte for byte.
-fn write_hex(hex: &Path, target: &Path) -> Result<()> {
-    std::fs::copy(hex, target)
-        .with_context(|| format!("cannot write {} (from {})", target.display(), hex.display()))?;
+/// Copies the program arduino-cli wrote, `file`, to `target`, byte for byte.
+fn write_program(file: &Path, target: &Path) -> Result<()> {
+    std::fs::copy(file, target).with_context(|| {
+        format!(
+            "cannot write {} (from {})",
+            target.display(),
+            file.display()
+        )
+    })?;
     println!("wrote {}", target.display());
     Ok(())
 }

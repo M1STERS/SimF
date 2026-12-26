@@ -153,17 +153,27 @@ pub struct ChipLine {
     /// Its name on its tab: as in the chip's events (`UART0`), after the chip's path in
     /// a part of several (`helper:chip USART0`).
     pub tab: String,
+    /// Whether its receive pin is a setting ([`MonitorSettings::rx`]): an ESP32-C3's
+    /// UART1's.
+    pub any_pin: bool,
 }
 
 /// The lines of a chip of the model `model`, each with the word of its settings' keys
-/// and its name: an ESP32-C3's USB Serial/JTAG, UART0 and UART1; any other's USART0, the
-/// ATmega328P's.
+/// and its name: an ESP32-C3's USB Serial/JTAG, UART0 and UART1; an ESP32's three UARTs; an ATmega2560's four
+/// USARTs; any other's USART0, the ATmega328P's.
 fn model_lines(model: &str) -> Vec<(&'static str, &'static str)> {
     if model.eq_ignore_ascii_case("esp32c3") {
         LINE_KEYS
             .into_iter()
             .zip(simf_esp32c3::SERIAL_LINES)
             .collect()
+    } else if model.eq_ignore_ascii_case("esp32") {
+        ESP32_KEYS
+            .into_iter()
+            .zip(simf_esp32::SERIAL_LINES)
+            .collect()
+    } else if model.eq_ignore_ascii_case("atmega2560") {
+        USART_KEYS.into_iter().zip(USARTS).collect()
     } else {
         vec![("", USART0)]
     }
@@ -182,6 +192,8 @@ pub fn chip_lines(def: &ComponentDef) -> Vec<ChipLine> {
     for (k, (path, model)) in mcus.iter().enumerate() {
         for (key, line) in model_lines(model) {
             lines.push(ChipLine {
+                any_pin: model.eq_ignore_ascii_case("esp32c3")
+                    && line == simf_esp32c3::SERIAL_LINES[2],
                 chip: path.clone(),
                 line: line.to_string(),
                 key: if k == 0 {
@@ -232,12 +244,13 @@ fn gpio_of(pin: &str) -> Option<u8> {
 
 /// Whether `line` is an ESP32-C3's UART1, which has no pin of its own.
 pub fn is_uart1(line: &ChipLine) -> bool {
-    line.line == simf_esp32c3::SERIAL_LINES[2]
+    line.any_pin
 }
 
 /// The path of the chip `def`'s `[serial]` types into: of those that have its `channel`,
-/// the one whose receive pin (an ATmega328P's PD0, an ESP32-C3's GPIO20) is on its pin;
-/// else an ESP32-C3 with any GPIO there (its lines can be on any); else the first.
+/// the one whose receive pin (an ATmega328P's PD0, an ATmega2560's PE0, an ESP32-C3's
+/// GPIO20, an ESP32's GPIO3) is on its pin; else an ESP32-C3 with any GPIO there (its lines can be on any);
+/// else the first.
 fn typed_chip(def: &ComponentDef) -> Option<String> {
     let serial = def.serial.as_ref()?;
     let has = |model: &str| {
@@ -246,10 +259,14 @@ fn typed_chip(def: &ComponentDef) -> Option<String> {
             .any(|(_, l)| l.eq_ignore_ascii_case(&serial.channel))
     };
     let pins = def.mcu_pins(&serial.pin);
-    let receives = |pin: &str| {
-        ["pd0", "gpio20"]
-            .iter()
-            .any(|r| r.eq_ignore_ascii_case(pin))
+    let receives = |model: &str, pin: &str| {
+        let own = match model.to_ascii_lowercase().as_str() {
+            "atmega2560" => "pe0",
+            "esp32c3" => "gpio20",
+            "esp32" => "gpio3",
+            _ => "pd0",
+        };
+        own.eq_ignore_ascii_case(pin)
     };
     // Not any pin: `mcu_pins` may give one that the model has not.
     let gpio = |pin: &str| {
@@ -258,7 +275,7 @@ fn typed_chip(def: &ComponentDef) -> Option<String> {
             .is_some_and(|n| n.parse::<u8>().is_ok())
     };
     pins.iter()
-        .filter(|p| has(&p.model) && receives(&p.pin))
+        .filter(|p| has(&p.model) && receives(&p.model, &p.pin))
         .chain(pins.iter().filter(|p| has(&p.model) && gpio(&p.pin)))
         .map(|p| p.path.clone())
         .next()
@@ -394,24 +411,27 @@ pub fn lamp(last: Option<f64>, now: f64) -> bool {
 
 impl Terminal {
     /// Takes the bytes sent, and the times of those received, in `events`: an
-    /// ATmega328P's USART0, an ESP32-C3's UART0, UART1 and USB Serial/JTAG.
+    /// AVR's USARTs, an ESP32's UARTs, an ESP32-C3's UART0, UART1 and USB Serial/JTAG.
     pub fn feed(&mut self, events: &[Event]) {
         for event in events {
-            if let Some((who, data)) = simf_avr::usart_sent(&event.what) {
+            let what = event.what.as_str();
+            let sent = |unit| Some((unit, simf_avr::usart_sent_by(what, unit)?));
+            let received = |unit| Some((unit, simf_avr::usart_received_by(what, unit)?));
+            if let Some((unit, (who, data))) = USARTS.into_iter().find_map(sent) {
                 // Its event is at the frame's end.
-                self.sent(who, USART0, data, event.time, true);
-            } else if let Some((who, _)) = simf_avr::usart_received(&event.what) {
-                self.port_mut(who, USART0).received = Some(event.time);
-            } else if let Some(e) = simf_esp32c3::serial_event(&event.what) {
+                self.sent(who, unit, data, event.time, true);
+            } else if let Some((unit, (who, _))) = USARTS.into_iter().find_map(received) {
+                self.port_mut(who, unit).received = Some(event.time);
+            } else if let Some(e) = simf_esp32c3::serial_event(&event.what)
+                .or_else(|| simf_esp32::serial_event(&event.what))
+            {
                 if e.sent {
                     // Its event is at the frame's start.
                     self.sent(e.who, e.line, u16::from(e.byte), event.time, false);
                 } else {
                     self.port_mut(e.who, e.line).received = Some(event.time);
                 }
-            } else if let Some((who, line, framing)) =
-                Framing::read(&event.what, &[USART0, "UART0", "UART1"])
-            {
+            } else if let Some((who, line, framing)) = Framing::read(&event.what, &LINES) {
                 self.port_mut(who, line).framing = Some(framing);
             } else if let Some((who, pad)) = simf_esp32c3::uart1_receives(&event.what) {
                 self.port_mut(who, simf_esp32c3::SERIAL_LINES[2])
@@ -788,12 +808,35 @@ impl Ending {
 /// The keys of the lines of a chip of several (an ESP32-C3's): `serial.uart0.view`.
 const LINE_KEYS: [&str; 3] = ["usb", "uart0", "uart1"];
 
+/// The keys of an ESP32's lines.
+const ESP32_KEYS: [&str; 3] = ["uart0", "uart1", "uart2"];
+
+/// An ATmega2560's USARTs, and the keys of each: USART0's are those of a chip of one line
+/// (`serial.view`), the others' have their own (`serial.usart1.view`).
+const USARTS: [&str; 4] = [USART0, "USART1", "USART2", "USART3"];
+const USART_KEYS: [&str; 4] = ["", "usart1", "usart2", "usart3"];
+
+/// The names of the lines that say how they frame what they send.
+const LINES: [&str; 7] = [
+    USART0, "USART1", "USART2", "USART3", "UART0", "UART1", "UART2",
+];
+
+/// Whether `key` is the word of a line's settings, of any chip.
+fn is_line_key(key: &str) -> bool {
+    LINE_KEYS
+        .iter()
+        .chain(&ESP32_KEYS)
+        .chain(&USART_KEYS[1..])
+        .any(|k| k.eq_ignore_ascii_case(key))
+}
+
 /// Whether `name` is a chip's line's name alone, with no chip before it.
 pub fn is_line(name: &str) -> bool {
-    name.eq_ignore_ascii_case(USART0)
-        || simf_esp32c3::SERIAL_LINES
-            .iter()
-            .any(|l| l.eq_ignore_ascii_case(name))
+    USARTS
+        .iter()
+        .chain(&simf_esp32c3::SERIAL_LINES)
+        .chain(&simf_esp32::SERIAL_LINES)
+        .any(|l| l.eq_ignore_ascii_case(name))
 }
 
 impl MonitorSettings {
@@ -847,8 +890,7 @@ impl MonitorSettings {
                 // Another line's: its own reading tells of its mistakes. A key of no
                 // line is told with the part's; one of a chip (`helper:chip:usart0`) that
                 // the part has not, by [`unused_keys`].
-                let known =
-                    line.contains(':') || LINE_KEYS.iter().any(|k| k.eq_ignore_ascii_case(line));
+                let known = line.contains(':') || is_line_key(line);
                 if key.is_empty() && !known {
                     problems.push(format!(
                         "`{name}` is not a Serial monitor setting (view, echo, ending, baud, shown)"
@@ -976,16 +1018,25 @@ pub fn unused_keys(map: &BTreeMap<String, String>, lines: &[ChipLine]) -> Vec<St
         match field.split_once('.') {
             None if many && field != "shown" => found.push(format!(
                 "`{name}` is read by no line of this chip: each has its own \
-                 (`serial.uart0.{field}`, `serial.usb.{field}`, …)"
+                 (`serial.uart0.{field}`, `serial.{}.{field}`, …)",
+                if read("usb") { "usb" } else { "uart1" }
             )),
             Some((line, _)) if line.contains(':') && !read(line) => {
                 found.push(format!("`{name}` is of no line of this part's chips"));
             }
+            Some((line, _)) if !many && lines.len() > 1 && is_line_key(line) && !read(line) => {
+                found.push(format!("`{name}` is of no line of this part's chips"));
+            }
             Some((line, field))
-                if !many && LINE_KEYS.iter().any(|k| k.eq_ignore_ascii_case(line)) =>
+                if !many
+                    && !read(line)
+                    && LINE_KEYS
+                        .iter()
+                        .chain(&ESP32_KEYS)
+                        .any(|k| k.eq_ignore_ascii_case(line)) =>
             {
                 found.push(format!(
-                    "`{name}` is an ESP32-C3's line's setting: this chip has one line, set \
+                    "`{name}` is a setting of an ESP32's lines: this chip has one line, set \
                      as `serial.{field}`"
                 ));
             }
@@ -1485,6 +1536,49 @@ mod tests {
         };
         assert_eq!(with_baud("arduino_uno"), [USART0]);
         assert_eq!(with_baud("esp32c3_devkit"), ["UART0", "UART1"]);
+        assert_eq!(with_baud("esp32_devkit_v1"), ["UART0", "UART1", "UART2"]);
+        assert_eq!(with_baud("arduino_nano"), [USART0]);
+        assert_eq!(with_baud("arduino_mega"), USARTS);
+    }
+
+    #[test]
+    fn a_mega_has_four_lines_and_is_typed_into_on_its_first() {
+        for name in ["arduino_mega", "atmega2560"] {
+            let lines = of(name);
+            let keys: Vec<(&str, &str)> = lines.iter().map(|l| (&*l.key, &*l.tab)).collect();
+            assert_eq!(
+                keys,
+                [
+                    ("", "USART0"),
+                    ("usart1", "USART1"),
+                    ("usart2", "USART2"),
+                    ("usart3", "USART3"),
+                ],
+                "{name}"
+            );
+            let library = simf_components::Library::new(Vec::new());
+            let def = library.load(name).unwrap().unwrap();
+            assert_eq!(typed_line(&def, &lines), Some(&lines[0]), "{name}");
+        }
+    }
+
+    #[test]
+    fn each_line_of_a_mega_keeps_its_own_bytes() {
+        let mut terminal = Terminal::default();
+        terminal.feed(&[
+            at(1.0, "XM:mcu:chip USART0 sent 0x61 'a'"),
+            at(1.1, "XM:mcu:chip USART3 sent 0x62 'b'"),
+            at(1.2, "XM:mcu:chip USART1 sent 0x63 'c'"),
+            at(1.3, "XM:mcu:chip USART3 sent 0x64 'd'"),
+            at(1.4, "XM:mcu:chip USART2 received 0x65 'e'"),
+        ]);
+        let bytes = |line| terminal.bytes("XM", line);
+        assert_eq!(bytes("USART0"), b"a");
+        assert_eq!(bytes("USART1"), b"c");
+        assert_eq!(bytes("USART2"), b"");
+        assert_eq!(bytes("USART3"), b"bd");
+        assert_eq!(terminal.last_received("XM", "USART2"), Some(1.4));
+        assert_eq!(terminal.last_received("XM", "USART0"), None);
     }
 
     #[test]
@@ -1875,6 +1969,10 @@ mod tests {
             at(5.0, "XDevKit1:c3:chip UART0 received 0x42 'B'"),
             at(6.0, "XDevKit1:c3:chip SPI2 sent 0x12"),
         ]);
+        // An ESP32 has a third.
+        let mut third = Terminal::default();
+        third.feed(&[at(1.0, "X1:chip UART2 sent 0x7a 'z'")]);
+        assert_eq!(third.text("X1", "UART2"), "z");
         assert_eq!(terminal.text("DevKit1", "UART0"), "h");
         assert_eq!(terminal.text("devkit1", "usb serial/jtag"), "i");
         assert_eq!(terminal.text("DevKit1", "UART1"), "");
@@ -1978,6 +2076,7 @@ mod tests {
             chip: String::new(),
             line: String::new(),
             tab: String::new(),
+            any_pin: false,
         };
         assert_eq!(
             unused_keys(&map, &[line(""), line("b:chip:usart0")]),
@@ -2059,6 +2158,15 @@ mod tests {
         for c3 in ["esp32c3", "esp32c3_devkit"] {
             assert_eq!(tabs(c3), ["USB Serial/JTAG", "UART0", "UART1"]);
         }
+        for esp32 in ["esp32", "esp32_devkit_v1"] {
+            assert_eq!(tabs(esp32), ["UART0", "UART1", "UART2"]);
+            let library = simf_components::Library::new(Vec::new());
+            let def = library.load(esp32).unwrap().unwrap();
+            let lines = of(esp32);
+            assert_eq!(typed_line(&def, &lines), Some(&lines[0]));
+            // None has a pin to choose: UART1 and UART2 are only listened to.
+            assert!(!lines.iter().any(is_uart1));
+        }
         for avr in ["atmega328p", "arduino_uno"] {
             assert_eq!(tabs(avr), ["USART0"]);
         }
@@ -2067,6 +2175,8 @@ mod tests {
         // have their own (`serial.uart0.view`).
         let keys: Vec<String> = of("esp32c3").into_iter().map(|l| l.key).collect();
         assert_eq!(keys, ["usb", "uart0", "uart1"]);
+        let keys: Vec<String> = of("esp32").into_iter().map(|l| l.key).collect();
+        assert_eq!(keys, ["uart0", "uart1", "uart2"]);
         assert_eq!(of("atmega328p")[0].key, "");
     }
 
@@ -2090,13 +2200,21 @@ mod tests {
               (`serial.uart0.baud`, `serial.usb.baud`, …)"
             ]
         );
+        // An ESP32 has UART0 to UART2.
+        assert_eq!(
+            unused_keys(&map, &of("esp32")),
+            [
+                "`serial.baud` is read by no line of this chip: each has its own \
+              (`serial.uart0.baud`, `serial.uart1.baud`, …)"
+            ]
+        );
         // An ATmega328P has one line: the lines' keys are an ESP32-C3's.
         assert_eq!(
             unused_keys(&map, &of("atmega328p")),
             [
-                "`serial.uart0.view` is an ESP32-C3's line's setting: this chip has one \
+                "`serial.uart0.view` is a setting of an ESP32's lines: this chip has one \
                  line, set as `serial.view`",
-                "`serial.usb.echo` is an ESP32-C3's line's setting: this chip has one line, \
+                "`serial.usb.echo` is a setting of an ESP32's lines: this chip has one line, \
                  set as `serial.echo`",
             ]
         );

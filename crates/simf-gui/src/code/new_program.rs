@@ -1,5 +1,5 @@
 //! A new program for a board, made beside the schematic: an empty sketch for an
-//! ATmega328P, a small Rust project for an ESP32-C3 (from the example's files, with the
+//! ATmega328P, an ATmega2560 or an ESP32, a small Rust project for an ESP32-C3 (from the example's files, with the
 //! crates it pins).
 
 use std::io::ErrorKind;
@@ -61,7 +61,7 @@ impl Kind {
     pub fn of(def: &ComponentDef) -> Option<Self> {
         match def.mcus().as_slice() {
             [(_, "esp32c3")] => Some(Self::Cargo),
-            [(_, "atmega328p")] => Some(Self::Sketch),
+            [(_, "atmega328p" | "atmega328p_tqfp" | "atmega2560" | "esp32")] => Some(Self::Sketch),
             _ => None,
         }
     }
@@ -304,7 +304,12 @@ mod tests {
         let library = Library::new(Vec::new());
         for (component, kind) in [
             ("arduino_uno", Some(Kind::Sketch)),
+            ("arduino_nano", Some(Kind::Sketch)),
+            ("arduino_mega", Some(Kind::Sketch)),
+            ("atmega2560", Some(Kind::Sketch)),
             ("atmega328p", Some(Kind::Sketch)),
+            ("esp32", Some(Kind::Sketch)),
+            ("esp32_devkit_v1", Some(Kind::Sketch)),
             ("esp32c3", Some(Kind::Cargo)),
             ("esp32c3_devkit", Some(Kind::Cargo)),
             ("led", None),

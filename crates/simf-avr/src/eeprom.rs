@@ -1,4 +1,4 @@
-//! The EEPROM (DS40002061B §8.4, §8.6): 1 KB written a byte at a time through EEAR, EEDR
+//! The EEPROM (DS40002061B §8.4, §8.6): 1 KB (4 KB on the ATmega2560) written a byte at a time through EEAR, EEDR
 //! and EECR.
 //!
 //! - **A write** needs EEMPE set, then EEPE set "within four clock cycles" (§8.6.3); it
@@ -28,19 +28,14 @@ pub(crate) const EEDR: u16 = 0x40;
 pub(crate) const EEARL: u16 = 0x41;
 pub(crate) const EEARH: u16 = 0x42;
 
-/// EE_READY's vector: Table 12-6's No. 23, at word 0x002C.
-pub(crate) const VECTOR: usize = 22;
-
 const EERE: u8 = 1 << 0;
 const EEPE: u8 = 1 << 1;
 const EEMPE: u8 = 1 << 2;
 const EERIE: u8 = 1 << 3;
 const EEPM: u8 = 0b11 << 4;
 
-/// The EEPROM's size.
-const BYTES: usize = crate::hex::EEPROM_BYTES;
-
 /// Whether `address` is one of the EEPROM's registers.
+#[inline]
 pub(crate) fn owns(address: u16) -> bool {
     (EECR..=EEARH).contains(&address)
 }
@@ -74,7 +69,7 @@ pub(crate) enum Problem {
 #[derive(Debug, Clone)]
 pub(crate) struct Eeprom {
     /// The contents: shared by snapshots until one writes.
-    bytes: Arc<[u8; BYTES]>,
+    bytes: Arc<[u8]>,
     eear: u16,
     eedr: u8,
     /// EEPM1:0 and EERIE, as stored in EECR.
@@ -85,10 +80,17 @@ pub(crate) struct Eeprom {
     writing: Option<Writing>,
 }
 
-impl Default for Eeprom {
-    fn default() -> Self {
+impl Eeprom {
+    /// Of `size` bytes (a power of two), erased.
+    #[inline]
+    pub(crate) fn new(size: usize) -> Self {
+        Self::holding(vec![0xff; size].into())
+    }
+
+    /// Its registers as a power-up leaves them, with the contents `bytes`.
+    fn holding(bytes: Arc<[u8]>) -> Self {
         Self {
-            bytes: Arc::new([0xff; BYTES]),
+            bytes,
             eear: 0,
             eedr: 0,
             eepm: 0,
@@ -97,10 +99,9 @@ impl Default for Eeprom {
             writing: None,
         }
     }
-}
 
-impl Eeprom {
     /// The contents.
+    #[inline]
     pub(crate) fn bytes(&self) -> &[u8] {
         &self.bytes[..]
     }
@@ -109,36 +110,40 @@ impl Eeprom {
     ///
     /// # Panics
     ///
-    /// If `bytes` is not [`crate::EEPROM_BYTES`] long.
+    /// If `bytes` is not as long as the EEPROM.
+    #[inline]
     pub(crate) fn load(&mut self, bytes: &[u8]) {
         assert_eq!(
             bytes.len(),
-            BYTES,
-            "the EEPROM's image must be {BYTES} bytes, not {}",
+            self.bytes.len(),
+            "the EEPROM's image must be {} bytes, not {}",
+            self.bytes.len(),
             bytes.len()
         );
-        let mut image = [0; BYTES];
-        image.copy_from_slice(bytes);
-        self.bytes = Arc::new(image);
+        self.bytes = bytes.into();
     }
 
     /// Whether a write runs at `t`.
+    #[inline]
     pub(crate) fn busy(&self, t: Ticks) -> bool {
         self.writing.is_some_and(|w| t < w.end)
     }
 
     /// Where a write under way ends, if one does at or after `t`.
+    #[inline]
     pub(crate) fn busy_until(&self, t: Ticks) -> Option<Ticks> {
         self.writing.map(|w| w.end).filter(|&end| t < end)
     }
 
     /// Whether EE_READY is requested at `t`.
+    #[inline]
     pub(crate) fn requests(&self, t: Ticks) -> bool {
         self.eerie && !self.busy(t)
     }
 
     /// When EE_READY will be requested, if it is not at `t` and will be: the end of the
     /// write under way, with EERIE set.
+    #[inline]
     pub(crate) fn next_request(&self, t: Ticks) -> Option<Ticks> {
         if self.eerie { self.busy_until(t) } else { None }
     }
@@ -193,10 +198,11 @@ impl Eeprom {
                          change the EEAR Register\" then (§8.6.3); SimF keeps EEAR",
                     ));
                 } else if address == EEARL {
-                    self.eear = self.eear & 0x300 | u16::from(self.eear as u8 & !mask | written);
+                    self.eear = self.eear & 0xff00 | u16::from(self.eear as u8 & !mask | written);
                 } else {
                     let high = (self.eear >> 8) as u8 & !mask | written;
-                    self.eear = self.eear & 0xff | u16::from(high & 0x03) << 8;
+                    self.eear =
+                        (self.eear & 0xff | u16::from(high) << 8) & (self.bytes.len() - 1) as u16;
                 }
             }
             _ => {
@@ -274,6 +280,7 @@ impl Eeprom {
     /// which completes "provided that the power supply voltage is sufficient" (§8.4.2),
     /// with EEPM kept ("unless the EEPROM is busy programming", §8.6.3). The contents
     /// stay.
+    #[inline]
     pub(crate) fn reset(&mut self, at: Ticks) {
         let busy = self.busy(at);
         self.eear = 0;
@@ -288,17 +295,15 @@ impl Eeprom {
 
     /// The registers as a power-up leaves them, the contents kept: for a processor reset
     /// on its own, which starts its time again.
+    #[inline]
     pub(crate) fn power_up(&mut self) {
-        let bytes = Arc::clone(&self.bytes);
-        *self = Self {
-            bytes,
-            ..Self::default()
-        };
+        *self = Self::holding(Arc::clone(&self.bytes));
     }
 }
 
 /// `seconds` in ticks, `per_second` of them in a second: the first tick at or after it
 /// (a time within rounding of a tick is that tick).
+#[inline]
 pub(crate) fn ticks_of(seconds: f64, per_second: f64) -> Ticks {
     let x = seconds * per_second;
     let nearest = x.round();

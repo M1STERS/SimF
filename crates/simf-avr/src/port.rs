@@ -1,4 +1,4 @@
-//! The I/O ports B, C and D (DS40002061B §14): direction, output or pull-up, and the
+//! The I/O ports (DS40002061B §14, the ATmega328P's B, C and D): direction, output or pull-up, and the
 //! input synchronizer.
 //!
 //! Each pin's level is what drives it from outside: on its own, what it drives when it
@@ -25,15 +25,22 @@ pub use simf_mcu::Drive;
 /// is at 2k + 1.
 pub type Ticks = simf_mcu::Ticks;
 
-/// One of the ATmega328P's ports.
+/// An I/O port: the ATmega328P has B, C and D (PC0–PC6), the ATmega2560 all of them
+/// (PG0–PG5), eight pins each but where noted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[allow(missing_docs)] // The letters say it.
 pub enum PortId {
-    /// Port B, PB0–PB7.
+    A,
     B,
-    /// Port C, PC0–PC6.
     C,
-    /// Port D, PD0–PD7.
     D,
+    E,
+    F,
+    G,
+    H,
+    J,
+    K,
+    L,
 }
 
 /// A pin of a port.
@@ -46,39 +53,30 @@ pub struct Pin {
 }
 
 impl Pin {
+    /// Pin `bit` of `port`.
+    pub const fn new(port: PortId, bit: u8) -> Self {
+        Self { port, bit }
+    }
+
     /// PBn.
     pub const fn b(bit: u8) -> Self {
-        Self {
-            port: PortId::B,
-            bit,
-        }
+        Self::new(PortId::B, bit)
     }
 
     /// PCn.
     pub const fn c(bit: u8) -> Self {
-        Self {
-            port: PortId::C,
-            bit,
-        }
+        Self::new(PortId::C, bit)
     }
 
     /// PDn.
     pub const fn d(bit: u8) -> Self {
-        Self {
-            port: PortId::D,
-            bit,
-        }
+        Self::new(PortId::D, bit)
     }
 }
 
 impl fmt::Display for Pin {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let port = match self.port {
-            PortId::B => 'B',
-            PortId::C => 'C',
-            PortId::D => 'D',
-        };
-        write!(f, "P{port}{}", self.bit)
+        write!(f, "P{:?}{}", self.port, self.bit)
     }
 }
 
@@ -118,6 +116,7 @@ pub(crate) struct Schedule {
 
 impl Schedule {
     /// The level at `t`, or before any change if `t` is `None` (before reset).
+    #[inline]
     pub(crate) fn at(&self, t: Option<Ticks>) -> bool {
         let Some(t) = t else {
             return self.base;
@@ -149,6 +148,7 @@ impl Schedule {
     }
 
     /// The first tick after `t` at which the level is not what it is at `t`.
+    #[inline]
     pub(crate) fn next_change(&self, t: Ticks) -> Option<Ticks> {
         let level = self.at(Some(t));
         let k = self.changes.partition_point(|&(at, _)| at <= t);
@@ -160,18 +160,21 @@ impl Schedule {
     }
 
     /// The ticks after `t` at which the level changes, in order.
+    #[inline]
     pub(crate) fn changes_after(&self, t: Ticks) -> impl Iterator<Item = (Ticks, bool)> + '_ {
         let k = self.changes.partition_point(|&(at, _)| at <= t);
         self.changes.iter().skip(k).copied()
     }
 
     /// Its changes at or after `from`, in order.
+    #[inline]
     pub(crate) fn changes_from(&self, from: Ticks) -> impl Iterator<Item = (Ticks, bool)> + '_ {
         let k = self.changes.partition_point(|&(at, _)| at < from);
         self.changes.iter().skip(k).copied()
     }
 
     /// The tick of its first change at or after `from`.
+    #[inline]
     pub(crate) fn first_from(&self, from: Ticks) -> Option<Ticks> {
         let k = self.changes.partition_point(|&(at, _)| at < from);
         self.changes.get(k).map(|&(at, _)| at)
@@ -179,6 +182,7 @@ impl Schedule {
 
     /// From `at` on, the level is `high` (until a later change); a change already at that
     /// tick is replaced.
+    #[inline]
     pub(crate) fn set(&mut self, at: Ticks, high: bool) {
         let k = self.changes.partition_point(|&(t, _)| t < at);
         if self.changes.get(k).is_some_and(|&(t, _)| t == at) {
@@ -189,12 +193,14 @@ impl Schedule {
     }
 
     /// The level from before every change.
+    #[inline]
     pub(crate) fn set_base(&mut self, high: bool) {
         self.base = high;
     }
 
     /// Folds the changes at or before `t` into `base`: nothing reads the level before
     /// `t` any more.
+    #[inline]
     pub(crate) fn prune(&mut self, t: Ticks) {
         while let Some(&(at, level)) = self.changes.front() {
             if at > t {
@@ -208,6 +214,7 @@ impl Schedule {
     /// Keeps only the last of its changes in (`after`, `to`]: nothing reads the level
     /// between them any more, only from the last on, and a search for the next change
     /// from `after` on finds that one.
+    #[inline]
     pub(crate) fn squash(&mut self, after: Ticks, to: Ticks) {
         let first = self.changes.partition_point(|&(at, _)| at <= after);
         let end = self.changes.partition_point(|&(at, _)| at <= to);
@@ -218,11 +225,13 @@ impl Schedule {
 
     /// How many changes it holds.
     #[cfg(test)]
+    #[inline]
     pub(crate) fn len(&self) -> usize {
         self.changes.len()
     }
 
     /// Whether it holds no change.
+    #[inline]
     pub(crate) fn is_empty(&self) -> bool {
         self.changes.is_empty()
     }
@@ -304,6 +313,7 @@ impl Port {
 
     /// The pins whose digital input is disabled now, for the tests.
     #[cfg(test)]
+    #[inline]
     pub(crate) fn disabled(&self) -> u8 {
         self.disabled
     }
@@ -311,6 +321,7 @@ impl Port {
     /// From `at` on, the digital inputs of the pins `bits` are disabled, and the others'
     /// enabled: a pin that read 1 reads 0 from the first sample at or after `at` (and
     /// back), a change like any other.
+    #[inline]
     pub(crate) fn set_disabled(&mut self, bits: u8, at: Ticks) {
         let changed = (self.disabled ^ bits) & self.mask;
         if changed == 0 {
@@ -347,6 +358,7 @@ impl Port {
     }
 
     /// The pins that are the port's now: those writes reach.
+    #[inline]
     pub(crate) fn pins(&self) -> u8 {
         self.mask & !self.taken
     }
@@ -354,6 +366,7 @@ impl Port {
     /// From `at` on, a peripheral takes the pins `bits` from the port: their DDRx and
     /// PORTx bits are cleared (they float, without pull-ups) and they read 0, from the
     /// first sample after `at`. A pin that read 1 then reads 0: a change like any other.
+    #[inline]
     pub(crate) fn take(&mut self, bits: u8, at: Ticks) {
         self.ever_taken = true;
         self.taken |= bits;
@@ -364,6 +377,7 @@ impl Port {
 
     /// From `at` on, the peripheral gives the pins `bits` back: inputs without pull-ups,
     /// as the take left their registers.
+    #[inline]
     pub(crate) fn give(&mut self, bits: u8, at: Ticks) {
         self.taken &= !bits;
         self.hand_over(bits, false, at);
@@ -412,6 +426,7 @@ impl Port {
 
     /// The levels at `t`, the first tick not sampled yet, where they are taken with no
     /// clock (asleep: the interrupt logic's asynchronous detection).
+    #[inline]
     pub(crate) fn take_at(&mut self, t: Ticks) -> u8 {
         while self.unsampled.front().is_some_and(|&at| at <= t) {
             self.unsampled.pop_front();
@@ -420,16 +435,19 @@ impl Port {
     }
 
     /// The first tick at which a pin's level may change that is not sampled yet.
+    #[inline]
     pub(crate) fn first_unsampled(&self) -> Option<Ticks> {
         self.unsampled.front().copied()
     }
 
     /// Before an instruction writes DDR or PORT.
+    #[inline]
     pub(crate) fn before_write(&mut self) {
         self.written = true;
     }
 
     /// At the end of an instruction that wrote DDR or PORT, at `end`.
+    #[inline]
     pub(crate) fn commit(&mut self, end: Ticks) {
         if self.written {
             self.written = false;
@@ -514,17 +532,20 @@ impl Port {
 
     /// Whether pin `bit` may change at or after `from`: if not, there is nothing to
     /// sample from there.
+    #[inline]
     pub(crate) fn changed_since(&self, bit: u8, from: Ticks) -> bool {
         self.last_change[bit as usize].is_some_and(|t| t >= from)
     }
 
     /// Whether a timer's compare output drives one of its pins that is an output.
+    #[inline]
     pub(crate) fn compare_drives_an_output(&self) -> bool {
         self.overridden != 0 && self.overridden & self.outputs_now() != 0
     }
 
     /// From `at` on, a serial interface overrides pin `bit` as `o` says (all `None`:
     /// gives it back to the port).
+    #[inline]
     pub(crate) fn set_serial(&mut self, bit: u8, o: Override, at: Ticks) {
         let m = 1 << bit;
         self.serial[bit as usize] = o;
@@ -538,6 +559,7 @@ impl Port {
 
     /// From `at` on, a timer's compare output drives pin `bit` at `level` instead of
     /// PORTx, or gives it back (`None`).
+    #[inline]
     pub(crate) fn set_override(&mut self, bit: u8, level: Option<bool>, at: Ticks) {
         let m = 1 << bit;
         match level {
@@ -573,6 +595,7 @@ impl Port {
     /// As the program starts at `t0`, whose synchronizer latched the pins last at
     /// `latch` (the falling edge before it): forgets what came before, and returns the
     /// levels there.
+    #[inline]
     pub(crate) fn start(&mut self, latch: Ticks) -> u8 {
         self.forget_while_held(latch);
         self.levels(Some(latch))
@@ -580,6 +603,7 @@ impl Port {
 
     /// Held in reset, nothing latches the pins: forgets their changes at or before `t`,
     /// but the levels they leave.
+    #[inline]
     pub(crate) fn forget_while_held(&mut self, t: Ticks) {
         while self.unsampled.front().is_some_and(|&at| at <= t) {
             self.unsampled.pop_front();
@@ -612,6 +636,7 @@ impl Port {
 
     /// The register PINx as an instruction starting at `now` reads it: the levels at the
     /// falling edge before it.
+    #[inline]
     pub(crate) fn read_pins(&mut self, now: Ticks, clock: &Clock) -> u8 {
         let t = clock.falling_before(now);
         let value = self.levels(t);
@@ -670,6 +695,7 @@ impl Port {
     }
 
     /// Pin `bit`'s level at tick `t`: what [`Port::levels`] gives for it.
+    #[inline]
     pub(crate) fn level(&self, bit: u8, t: Ticks) -> bool {
         let k = bit as usize;
         let at = Some(t);
@@ -704,12 +730,14 @@ impl Port {
 
     /// The level that drives pin `bit` from outside at `t`, whether the port has the pin
     /// or not.
+    #[inline]
     pub(crate) fn outside_level(&self, bit: u8, t: Ticks) -> bool {
         self.external[bit as usize].at(Some(t))
     }
 
     /// What drives pin `bit` from outside, its changes from `from` to `to`, whether the
     /// port has the pin or not (a peripheral that took it reads it so).
+    #[inline]
     pub(crate) fn outside_changes(&self, bit: u8, from: Ticks, to: Ticks) -> Vec<(Ticks, bool)> {
         self.external[bit as usize]
             .changes_from(from)
@@ -718,6 +746,7 @@ impl Port {
     }
 
     /// The levels of the pins at `now`, without forgetting anything.
+    #[inline]
     pub(crate) fn peek_pins(&self, now: Ticks) -> u8 {
         self.levels(Some(now))
     }
@@ -743,11 +772,13 @@ impl Port {
 
     /// How many outside changes the port still holds, for the tests.
     #[cfg(test)]
+    #[inline]
     pub(crate) fn held_changes(&self) -> usize {
         self.external.iter().map(Schedule::len).sum()
     }
 
     /// From `at` on, pin `bit` is driven `high` (or low) from outside.
+    #[inline]
     pub(crate) fn set_external(&mut self, bit: u8, high: bool, at: Ticks) {
         self.external[bit as usize].set(at, high);
         self.may_change_at(at);
@@ -756,6 +787,7 @@ impl Port {
 
     /// Pin `bit` was driven `high` (or low) from outside from before the start: no
     /// change, nothing to latch.
+    #[inline]
     pub(crate) fn set_base(&mut self, bit: u8, high: bool) {
         self.external[bit as usize].set_base(high);
     }

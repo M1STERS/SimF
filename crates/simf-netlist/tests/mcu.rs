@@ -851,8 +851,8 @@ fn config_of(netlist: &Netlist) -> simf_avr::Config {
         .iter()
         .find_map(|e| match &e.kind {
             ElementKind::Mcu(spec) => match &**spec {
-                McuSpec::Atmega328p { config, .. } => Some(*config),
-                McuSpec::Esp32c3 { .. } => None,
+                McuSpec::Avr { config, .. } => Some(*config),
+                McuSpec::Esp32c3 { .. } | McuSpec::Esp32 { .. } => None,
             },
             _ => None,
         })
@@ -1292,8 +1292,8 @@ fn firmware_of(netlist: &Netlist) -> &simf_netlist::Firmware {
         .iter()
         .find_map(|e| match &e.kind {
             ElementKind::Mcu(spec) => match &**spec {
-                McuSpec::Atmega328p { firmware, .. } => Some(firmware),
-                McuSpec::Esp32c3 { .. } => None,
+                McuSpec::Avr { firmware, .. } => Some(firmware),
+                McuSpec::Esp32c3 { .. } | McuSpec::Esp32 { .. } => None,
             },
             _ => None,
         })

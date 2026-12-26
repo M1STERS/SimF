@@ -14,6 +14,10 @@
 //!   starts (the byte moves to the shift register); each bit lasts one transmitter
 //!   clock; TXC0 sets at the end of the last stop bit, unless a byte waits, which
 //!   follows with no gap. TXB80 is taken as the byte moves to the shift register.
+//! - The ATmega2560's datasheet is as silent, but a board was measured (an Arduino Mega
+//!   2560, asynchronous frames at UBRR0 = 3 and 16 with U2X0 and 8 without, written at 48
+//!   moments of the counter): there an idle transmitter starts the frame at the next tick
+//!   of the counter, and its bits are counted from that tick.
 //! - Each bit is sent with the frame format of that moment: a change during a frame
 //!   (warned of) acts at once, as the datasheet says it corrupts the frame.
 //! - The receiver samples RXD at every tick of the counter (16 samples a bit, 8 with
@@ -52,10 +56,11 @@ use std::collections::VecDeque;
 
 use simf_mcu::Framing;
 
-use crate::port::{Override, Pin, Ticks};
-use crate::serial::{Fault, Inputs, SerialReport, SerialWarning, USART_RX, USART_TX, USART_UDRE};
+use crate::port::{Override, Pin, PortId, Ticks};
+use crate::serial::{Fault, Inputs, SerialReport, SerialWarning};
 
 // Data addresses (Register Summary, p. 621).
+// USART0's; the others have theirs in the same order from another base ([`Unit::base`]).
 pub(crate) const UCSR0A: u16 = 0xc0;
 pub(crate) const UCSR0B: u16 = 0xc1;
 pub(crate) const UCSR0C: u16 = 0xc2;
@@ -100,27 +105,100 @@ enum Mode {
     Mspim,
 }
 
-/// TXD, RXD and XCK.
-const TXD: Pin = Pin::d(1);
-const RXD: Pin = Pin::d(0);
-const XCK: Pin = Pin::d(4);
-
-/// Whether `address` is one of USART0's registers.
-pub(crate) fn owns(address: u16) -> bool {
-    matches!(address, UCSR0A..=UCSR0C | UBRR0L..=UDR0)
+/// What is fixed about a USART: where it is, and its names.
+#[derive(Debug)]
+pub(crate) struct Unit {
+    /// USARTn, as events and warnings name it.
+    pub(crate) name: &'static str,
+    /// The data address of UCSRnA; the others follow as USART0's follow UCSR0A.
+    pub(crate) base: u16,
+    /// UCSRnA, UCSRnB, UCSRnC, UBRRnL, UBRRnH and UDRn.
+    pub(crate) registers: [&'static str; 6],
+    pub(crate) rxd: Pin,
+    pub(crate) txd: Pin,
+    pub(crate) xck: Pin,
+    /// The vectors of receive complete, data register empty and transmit complete.
+    pub(crate) vectors: [usize; 3],
+    /// Its bit in PRR (PRR0), or 8 places to the left in PRR1.
+    pub(crate) power: u16,
+    /// Whether a frame written while the transmitter is idle starts at the counter's next
+    /// tick, which restarts the transmitter's divider; else at the divider's next clock.
+    pub(crate) starts_at_a_tick: bool,
 }
 
-/// The register at `address`, by name.
-pub(crate) fn name(address: u16) -> &'static str {
-    match address {
-        UCSR0A => "UCSR0A",
-        UCSR0B => "UCSR0B",
-        UCSR0C => "UCSR0C",
-        UBRR0L => "UBRR0L",
-        UBRR0H => "UBRR0H",
-        _ => "UDR0",
+impl Unit {
+    /// Whether `address` is one of its registers.
+    #[inline]
+    pub(crate) fn owns(&self, address: u16) -> bool {
+        matches!(address.wrapping_sub(self.base), 0..=2 | 4..=6)
+    }
+
+    /// The register at `address`, by name.
+    #[inline]
+    pub(crate) fn register(&self, address: u16) -> &'static str {
+        match address - self.base {
+            k @ 0..=2 => self.registers[k as usize],
+            k => self.registers[k as usize - 1],
+        }
     }
 }
+
+/// The ATmega328P's (Tables 12-6 and 14-9).
+pub(crate) const USART0: Unit = Unit {
+    name: "USART0",
+    base: UCSR0A,
+    registers: ["UCSR0A", "UCSR0B", "UCSR0C", "UBRR0L", "UBRR0H", "UDR0"],
+    rxd: Pin::d(0),
+    txd: Pin::d(1),
+    xck: Pin::d(4),
+    vectors: [18, 19, 20],
+    power: 0x02,
+    starts_at_a_tick: false,
+};
+
+// The ATmega2560's (DS40002211A Table 14-1, and §13.3's alternate functions of ports D, E,
+// H and J).
+pub(crate) const MEGA_USART0: Unit = Unit {
+    rxd: Pin::new(PortId::E, 0),
+    txd: Pin::new(PortId::E, 1),
+    xck: Pin::new(PortId::E, 2),
+    vectors: [25, 26, 27],
+    starts_at_a_tick: true,
+    ..USART0
+};
+pub(crate) const MEGA_USART1: Unit = Unit {
+    name: "USART1",
+    base: 0xc8,
+    registers: ["UCSR1A", "UCSR1B", "UCSR1C", "UBRR1L", "UBRR1H", "UDR1"],
+    rxd: Pin::d(2),
+    txd: Pin::d(3),
+    xck: Pin::d(5),
+    vectors: [36, 37, 38],
+    power: 0x01 << 8,
+    starts_at_a_tick: true,
+};
+pub(crate) const MEGA_USART2: Unit = Unit {
+    name: "USART2",
+    base: 0xd0,
+    registers: ["UCSR2A", "UCSR2B", "UCSR2C", "UBRR2L", "UBRR2H", "UDR2"],
+    rxd: Pin::new(PortId::H, 0),
+    txd: Pin::new(PortId::H, 1),
+    xck: Pin::new(PortId::H, 2),
+    vectors: [51, 52, 53],
+    power: 0x02 << 8,
+    starts_at_a_tick: true,
+};
+pub(crate) const MEGA_USART3: Unit = Unit {
+    name: "USART3",
+    base: 0x130,
+    registers: ["UCSR3A", "UCSR3B", "UCSR3C", "UBRR3L", "UBRR3H", "UDR3"],
+    rxd: Pin::new(PortId::J, 0),
+    txd: Pin::new(PortId::J, 1),
+    xck: Pin::new(PortId::J, 2),
+    vectors: [54, 55, 56],
+    power: 0x04 << 8,
+    starts_at_a_tick: true,
+};
 
 /// The baud rate counter (§20.3.1): its ticks are at `base + k·period`, k ≥ 1, and
 /// `count` ticks have been counted (since the dividers' last restart) at `base`. After
@@ -135,6 +213,7 @@ pub(crate) struct BaudCounter {
 
 impl BaudCounter {
     /// Restarted at edge `at` with `ubrr`: the dividers too.
+    #[inline]
     pub(crate) fn restart(at: u64, ubrr: u16) -> Self {
         Self {
             base: at as i64,
@@ -144,6 +223,7 @@ impl BaudCounter {
     }
 
     /// The ticks counted up to edge `e`, `e`'s own included.
+    #[inline]
     pub(crate) fn count_until(&self, e: u64) -> u64 {
         let after = e as i64 - self.base;
         if after <= 0 {
@@ -154,18 +234,21 @@ impl BaudCounter {
     }
 
     /// The edge of the tick that makes the count `c` (more than at `base`).
+    #[inline]
     pub(crate) fn edge_of(&self, c: u64) -> u64 {
         (self.base + ((c - self.count) * self.period) as i64) as u64
     }
 
     /// The first tick after edge `e` whose count is a multiple of `d`: a clock of the
     /// divider by `d`.
+    #[inline]
     pub(crate) fn next_divided_after(&self, e: u64, d: u64) -> u64 {
         self.edge_of((self.count_until(e) / d + 1) * d)
     }
 
     /// The counter reloads `ubrr` after its first tick after edge `e`: from then on it
     /// ticks every `ubrr + 1` cycles.
+    #[inline]
     pub(crate) fn reload_after(&mut self, e: u64, ubrr: u16) {
         let c = self.count_until(e) + 1;
         let first = self.edge_of(c);
@@ -191,6 +274,8 @@ struct Transmitter {
     buffer: Option<u8>,
     shift: Option<Shift>,
     txc: bool,
+    /// The counter's tick from which the frame's bits are counted.
+    phase: u64,
     /// Whether it drives TXD, and at which level.
     driving: bool,
     level: bool,
@@ -287,6 +372,7 @@ impl Default for Receiver {
 /// USART0.
 #[derive(Debug, Clone)]
 pub(crate) struct Usart {
+    unit: &'static Unit,
     /// UCSR0A's U2X0 and MPCM0; UCSR0B but RXB80; UCSR0C; UBRR0 (12 bits).
     a: u8,
     b: u8,
@@ -302,9 +388,11 @@ pub(crate) struct Usart {
     done: u64,
 }
 
-impl Default for Usart {
-    fn default() -> Self {
+impl Usart {
+    /// As a reset leaves it.
+    pub(crate) fn new(unit: &'static Unit) -> Self {
         Self {
+            unit,
             a: 0,
             b: 0,
             // Asynchronous, no parity, one stop bit, 8 bits (§20.11.4).
@@ -349,6 +437,16 @@ pub(crate) fn data_text(data: u16, bits: u32) -> String {
 /// kept beside it so that the two cannot drift apart.
 pub fn usart_sent(words: &str) -> Option<(&str, u16)> {
     usart_event(words, "USART0 sent 0x")
+}
+
+/// As [`usart_sent`] for the USART named `unit`, such as `USART1`.
+pub fn usart_sent_by<'a>(words: &'a str, unit: &str) -> Option<(&'a str, u16)> {
+    usart_event(words, &format!("{unit} sent 0x"))
+}
+
+/// As [`usart_received`] for the USART named `unit`, such as `USART1`.
+pub fn usart_received_by<'a>(words: &'a str, unit: &str) -> Option<(&'a str, u16)> {
+    usart_event(words, &format!("{unit} received 0x"))
 }
 
 /// What a "USART0 received" event says: who received it and the frame's data, as
@@ -454,20 +552,22 @@ impl Usart {
     }
 
     /// Whether it has work under way: a frame on its way, or a byte waiting to be sent.
+    #[inline]
     pub(crate) fn busy(&self) -> bool {
         self.in_frame() || self.tx.buffer.is_some()
     }
 
     /// The pins of port D it reads now, as a mask: RXD while the receiver is on, and XCK
     /// as a synchronous slave.
+    #[inline]
     pub(crate) fn input_pins(&self) -> u8 {
         let rxd = if matches!(self.rx.state, Rx::Off) {
             0
         } else {
-            1 << RXD.bit
+            1 << self.unit.rxd.bit
         };
         let xck = if self.mode() == Mode::SyncSlave {
-            1 << XCK.bit
+            1 << self.unit.xck.bit
         } else {
             0
         };
@@ -475,6 +575,7 @@ impl Usart {
     }
 
     /// DDRD4, the last the core told it.
+    #[inline]
     pub(crate) fn xck_output(&self) -> bool {
         self.xck_output
     }
@@ -493,7 +594,7 @@ impl Usart {
         }
         let xck = &mut self.xck;
         xck.seen = inputs.latch(edge);
-        xck.heard = inputs.level(XCK, xck.seen);
+        xck.heard = inputs.level(self.unit.xck, xck.seen);
         xck.pending = xck.pending.map(|(e, level)| (e + stopped, level));
         xck.last = xck.last.map(|e| e.map(|e| e + stopped));
     }
@@ -511,6 +612,21 @@ impl Usart {
             Mode::SyncSlave => return None,
         };
         let busy = shifting || self.tx.buffer.is_some();
+        if self.unit.starts_at_a_tick && self.mode() == Mode::Async {
+            return busy.then(|| {
+                let next = self.counter.count_until(self.done) + 1;
+                let count = if shifting {
+                    // The next whole number of bits after the frame's first tick.
+                    let ticks = next.wrapping_sub(self.tx.phase);
+                    self.tx
+                        .phase
+                        .wrapping_add(ticks.div_ceil(division) * division)
+                } else {
+                    next
+                };
+                self.counter.edge_of(count.max(next))
+            });
+        }
         busy.then(|| self.counter.next_divided_after(self.done, division))
     }
 
@@ -578,7 +694,7 @@ impl Usart {
                 level: Some(level),
                 pull_up: None,
             };
-            out.pins.push((e, XCK, xck));
+            out.pins.push((e, self.unit.xck, xck));
         }
     }
 
@@ -619,7 +735,7 @@ impl Usart {
                 continue;
             }
             let next = inputs
-                .next_change(XCK, self.xck.seen + 1)
+                .next_change(self.unit.xck, self.xck.seen + 1)
                 .map(|t| inputs.first_edge_reading(t));
             let Some(e) = next.filter(|&e| e <= until) else {
                 // Seen later, if at all: its event is due then.
@@ -629,7 +745,7 @@ impl Usart {
             };
             let latch = inputs.latch(e);
             self.xck.seen = latch;
-            let level = inputs.level(XCK, latch);
+            let level = inputs.level(self.unit.xck, latch);
             if level == self.xck.heard {
                 continue;
             }
@@ -671,7 +787,7 @@ impl Usart {
         let Rx::Sync { bit, data, parity } = self.rx.state else {
             return;
         };
-        let high = inputs.level(RXD, inputs.latch(e));
+        let high = inputs.level(self.unit.rxd, inputs.latch(e));
         let bits = self.data_bits();
         let parity_bit = self.parity().is_some();
         let next = |data, parity| Rx::Sync {
@@ -755,7 +871,7 @@ impl Usart {
         if k == 16 {
             let data = shift.data;
             out.events
-                .push((e, format!("USART0 sent {}", data_text(data, 8))));
+                .push((e, format!("{} sent {}", self.unit.name, data_text(data, 8))));
             self.tx.shift = None;
             match self.tx.buffer.take() {
                 Some(byte) => self.spi_load(byte, true),
@@ -773,7 +889,7 @@ impl Usart {
         let Rx::Spi { data } = self.rx.state else {
             return;
         };
-        let high = inputs.level(RXD, inputs.latch(e));
+        let high = inputs.level(self.unit.rxd, inputs.latch(e));
         let data = if j == 0 {
             if self.rx.fifo.len() == 2 {
                 self.rx.waiting = None;
@@ -803,6 +919,7 @@ impl Usart {
 
     /// DDRD4 becomes `output` at edge `edge` (DDR_XCK tells a synchronous master from a
     /// slave, §20.3).
+    #[inline]
     pub(crate) fn set_xck_output(
         &mut self,
         output: bool,
@@ -823,7 +940,7 @@ impl Usart {
             Mode::Async => {
                 let seen = inputs.latch(edge);
                 Rx::Idle {
-                    high: inputs.level(RXD, seen),
+                    high: inputs.level(self.unit.rxd, seen),
                     seen,
                 }
             }
@@ -853,7 +970,7 @@ impl Usart {
             if now == Mode::SyncSlave {
                 let seen = inputs.latch(edge);
                 self.xck = Xck {
-                    heard: inputs.level(XCK, seen),
+                    heard: inputs.level(self.unit.xck, seen),
                     seen,
                     ..self.xck
                 };
@@ -864,7 +981,7 @@ impl Usart {
         if now == Mode::Async {
             if self.xck.driving {
                 self.xck.driving = false;
-                out.pins.push((edge, XCK, Override::default()));
+                out.pins.push((edge, self.unit.xck, Override::default()));
             }
         } else if self.tx.shift.is_none() {
             self.drive_xck(self.xck_idle(), edge, out);
@@ -910,17 +1027,17 @@ impl Usart {
                             // (`seen` may be past the change, not past the sample);
                             // else at the first sample that reads the next one.
                             let next = inputs.latch(edge);
-                            self.rx.idle_due = if inputs.level(RXD, next) != high {
+                            self.rx.idle_due = if inputs.level(self.unit.rxd, next) != high {
                                 Some(edge)
                             } else {
                                 inputs
-                                    .next_change(RXD, next + 1)
+                                    .next_change(self.unit.rxd, next + 1)
                                     .map(|t| self.edge_of_count(self.count_reading(t, inputs)))
                             };
                             return;
                         }
                         let latch = inputs.latch(edge);
-                        let level = inputs.level(RXD, latch);
+                        let level = inputs.level(self.unit.rxd, latch);
                         self.rx.state = Rx::Idle { high, seen: latch };
                         if level != high {
                             self.rx.state = if high {
@@ -941,7 +1058,7 @@ impl Usart {
                             };
                             break;
                         }
-                        match inputs.next_change(RXD, latch + 1) {
+                        match inputs.next_change(self.unit.rxd, latch + 1) {
                             Some(t) => count = self.count_reading(t, inputs),
                             None => {
                                 let seen = inputs.latch(until).max(latch);
@@ -966,7 +1083,7 @@ impl Usart {
                         return;
                     }
                     let latch = inputs.latch(edge);
-                    let level = inputs.level(RXD, latch);
+                    let level = inputs.level(self.unit.rxd, latch);
                     let highs = highs + u8::from(level);
                     if let Rx::Frame {
                         read: r, highs: h, ..
@@ -1074,7 +1191,11 @@ impl Usart {
     /// `frame` moves to the FIFO at edge `edge`: RXC0 is set, and the event given.
     fn move_to_fifo(&mut self, mut frame: Received, edge: u64, out: &mut SerialReport) {
         frame.dor = std::mem::take(&mut self.rx.overrun);
-        let mut words = format!("USART0 received {}", data_text(frame.data, frame.bits));
+        let mut words = format!(
+            "{} received {}",
+            self.unit.name,
+            data_text(frame.data, frame.bits)
+        );
         for (flag, what) in [
             (frame.fe, " (frame error)"),
             (frame.upe, " (parity error)"),
@@ -1103,14 +1224,17 @@ impl Usart {
             self.tx.shift = None;
             let bits = self.data_bits();
             let data = data & ((1 << bits) - 1);
-            out.events
-                .push((e, format!("USART0 sent {}", data_text(data, bits))));
+            out.events.push((
+                e,
+                format!("{} sent {}", self.unit.name, data_text(data, bits)),
+            ));
             if self.mode() == Mode::Async {
-                out.framing = Some(self.framing());
+                out.framing.push((0, self.framing()));
             }
         }
         if self.tx.shift.is_none() {
             if let Some(byte) = self.tx.buffer.take() {
+                self.tx.phase = self.counter.count_until(e);
                 let ninth = u16::from(self.b & TXB80 != 0) << 8;
                 self.tx.shift = Some(Shift {
                     data: u16::from(byte) | ninth,
@@ -1130,7 +1254,7 @@ impl Usart {
         if self.b & TXEN0 == 0 && !busy {
             if self.tx.driving {
                 self.tx.driving = false;
-                out.pins.push((e, TXD, Override::default()));
+                out.pins.push((e, self.unit.txd, Override::default()));
             }
             return;
         }
@@ -1148,7 +1272,7 @@ impl Usart {
                 level: Some(level),
                 pull_up: Some(false),
             };
-            out.pins.push((e, TXD, txd));
+            out.pins.push((e, self.unit.txd, txd));
         }
     }
 
@@ -1185,7 +1309,8 @@ impl Usart {
         inputs: &impl Inputs,
         out: &mut SerialReport,
     ) -> Result<(), Fault> {
-        let register = name(address);
+        let register = self.unit.register(address);
+        let address = address - self.unit.base + UCSR0A;
         let merged = |old: u8, bits: u8| old & !(mask & bits) | value & mask & bits;
         match address {
             UCSR0A => {
@@ -1250,6 +1375,7 @@ impl Usart {
                 // received keeps its place in its bit.
                 let before = self.counter.count_until(edge) as i64;
                 self.counter = BaudCounter::restart(edge, self.ubrr);
+                self.tx.phase = 0;
                 if let Rx::Frame { first, .. } = &mut self.rx.state {
                     *first -= before;
                 }
@@ -1302,13 +1428,13 @@ impl Usart {
                 level: None,
                 pull_up: None,
             };
-            out.pins.push((edge, RXD, input));
+            out.pins.push((edge, self.unit.rxd, input));
         } else {
             rx.state = Rx::Off;
             rx.fifo.clear();
             rx.waiting = None;
             rx.overrun = false;
-            out.pins.push((edge, RXD, Override::default()));
+            out.pins.push((edge, self.unit.rxd, Override::default()));
         }
     }
 
@@ -1318,10 +1444,17 @@ impl Usart {
         let mspim = self.mode() == Mode::Mspim;
         if mspim && self.b & TXEN0 != 0 && !self.xck_output {
             out.warnings.push(SerialWarning {
-                register: "UDR0",
-                what: "with DDRD4 = 0 in Master SPI mode: \"DDR_XCKn must therefore be set to \
-                       one (i.e. as output) for the USART in MSPIM to operate correctly\" \
-                       (§21.3); SimF runs the transfer, with no clock on PD4",
+                register: self.unit.registers[5],
+                what: if self.unit.xck == Pin::d(4) {
+                    "with DDRD4 = 0 in Master SPI mode: \"DDR_XCKn must therefore be set to \
+                     one (i.e. as output) for the USART in MSPIM to operate correctly\" \
+                     (§21.3); SimF runs the transfer, with no clock on PD4"
+                } else {
+                    "with its clock pin XCKn an input (DDRx) in Master SPI mode: the \
+                     datasheet says that it must be an output for the USART to operate \
+                     correctly in this mode; SimF runs the transfer, with no clock on the \
+                     pin"
+                },
             });
         }
         if mspim && self.b & TXEN0 != 0 && self.tx.shift.is_none() && self.tx.buffer.is_none() {
@@ -1329,13 +1462,13 @@ impl Usart {
             self.drive_txd(edge, out);
         } else if self.b & TXEN0 == 0 {
             out.warnings.push(SerialWarning {
-                register: "UDR0",
+                register: self.unit.registers[5],
                 what: "while TXEN0 was 0: the transmitter takes data only when it is enabled \
                        (§20.11.1); SimF ignores the byte",
             });
         } else if self.tx.buffer.is_some() {
             out.warnings.push(SerialWarning {
-                register: "UDR0",
+                register: self.unit.registers[5],
                 what: "while UDRE0 was 0: \"Data written to UDRn when the UDREn Flag is not \
                        set, will be ignored by the USART Transmitter\" (§20.11.1)",
             });
@@ -1347,8 +1480,9 @@ impl Usart {
     /// Its register at `address` as an instruction starting at edge `edge` reads it; it
     /// has been brought up to it. Reading UDR0 takes the FIFO's first frame, and a frame
     /// waiting in the shift register moves in.
+    #[inline]
     pub(crate) fn read(&mut self, address: u16, edge: u64, out: &mut SerialReport) -> u8 {
-        if address != UDR0 {
+        if address - self.unit.base + UCSR0A != UDR0 {
             return self.peek(address, edge);
         }
         if let Some(frame) = self.rx.fifo.pop_front() {
@@ -1363,7 +1497,7 @@ impl Usart {
     /// Its register at `address`, without side effects.
     pub(crate) fn peek(&self, address: u16, _edge: u64) -> u8 {
         let front = self.rx.fifo.front();
-        match address {
+        match address - self.unit.base + UCSR0A {
             UCSR0A => {
                 let udre = if self.tx.buffer.is_none() { UDRE0 } else { 0 };
                 let txc = if self.tx.txc { TXC0 } else { 0 };
@@ -1386,24 +1520,26 @@ impl Usart {
 
     /// The interrupts it requests, bit k for vector k: RXC0, UDRE0 and TXC0 while
     /// enabled (§20.11.3).
-    pub(crate) fn requests(&self) -> u32 {
+    pub(crate) fn requests(&self) -> u64 {
+        let [received, empty, sent] = self.unit.vectors;
         let mut requests = 0;
         if self.b & RXCIE0 != 0 && !self.rx.fifo.is_empty() {
-            requests |= 1 << USART_RX;
+            requests |= 1 << received;
         }
         if self.b & UDRIE0 != 0 && self.tx.buffer.is_none() {
-            requests |= 1 << USART_UDRE;
+            requests |= 1 << empty;
         }
         if self.b & TXCIE0 != 0 && self.tx.txc {
-            requests |= 1 << USART_TX;
+            requests |= 1 << sent;
         }
         requests
     }
 
     /// The core enters `vector`: TXC0 "is automatically cleared when a transmit complete
     /// interrupt is executed" (§20.11.2).
+    #[inline]
     pub(crate) fn enter(&mut self, vector: usize) {
-        if vector == USART_TX {
+        if vector == self.unit.vectors[2] {
             self.tx.txc = false;
         }
     }

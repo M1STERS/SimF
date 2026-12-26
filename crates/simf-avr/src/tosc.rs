@@ -26,6 +26,7 @@ impl TimerOscillator {
     /// An oscillator of `period` ticks, or `None` if that is not a positive number. A
     /// period within 1e-12 of a fraction with a denominator up to 2^24 is that fraction
     /// (`2·8e6 / 32.768e3` is 15625/32 however the frequencies were rounded).
+    #[inline]
     pub(crate) fn new(period: f64) -> Option<Self> {
         if !(period.is_finite() && period > 0.0) {
             return None;
@@ -35,18 +36,21 @@ impl TimerOscillator {
     }
 
     /// The tick of rising edge `k` (k ≥ 1): the first tick at or after k periods.
+    #[inline]
     pub(crate) fn edge(&self, k: u64) -> Ticks {
         let q = u128::from(self.q);
         ((u128::from(k) * u128::from(self.p)).div_ceil(q)) as Ticks
     }
 
     /// How many rising edges there are up to tick `t`, `t` included.
+    #[inline]
     pub(crate) fn edges_until(&self, t: Ticks) -> u64 {
         (u128::from(t) * u128::from(self.q) / u128::from(self.p)) as u64
     }
 
     /// Whether a CPU cycle of `cycle` ticks is shorter than a quarter of its period: the
     /// CPU clock is "more than four times the Oscillator frequency" (§18.9).
+    #[inline]
     pub(crate) fn allows_cycle(&self, cycle: Ticks) -> bool {
         u128::from(self.p) > 4 * u128::from(cycle) * u128::from(self.q)
     }
@@ -110,6 +114,7 @@ pub(crate) struct ExternalClock {
 
 impl ExternalClock {
     /// A rising edge at `t`, after every edge it holds.
+    #[inline]
     pub(crate) fn push(&mut self, t: Ticks) {
         debug_assert!(self.last.is_none_or(|l| l < t));
         self.ticks.push_back(t);
@@ -117,22 +122,26 @@ impl ExternalClock {
     }
 
     /// The tick of edge `k`, if it is known (and not forgotten).
+    #[inline]
     pub(crate) fn edge(&self, k: u64) -> Option<Ticks> {
         let i = k.checked_sub(self.forgotten + 1)?;
         self.ticks.get(usize::try_from(i).ok()?).copied()
     }
 
     /// How many rising edges there are up to tick `t`, of those known.
+    #[inline]
     pub(crate) fn edges_until(&self, t: Ticks) -> u64 {
         self.forgotten + self.ticks.partition_point(|&e| e <= t) as u64
     }
 
     /// The tick of the latest edge known, if any.
+    #[inline]
     pub(crate) fn last(&self) -> Option<Ticks> {
         self.last
     }
 
     /// Forgets the edges up to number `k`.
+    #[inline]
     pub(crate) fn forget_through(&mut self, k: u64) {
         while self.forgotten < k && self.ticks.pop_front().is_some() {
             self.forgotten += 1;

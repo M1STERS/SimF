@@ -43,6 +43,7 @@ pub(crate) struct Clock {
 
 impl Clock {
     /// The clock divided by `division` from rising edge `origin` on.
+    #[inline]
     pub(crate) fn new(origin: Ticks, division: u32) -> Self {
         Self {
             stretches: vec![Stretch {
@@ -98,6 +99,7 @@ impl Clock {
 
     /// Its period, if no edge from the rising edge `t` on is known to break it: not
     /// stopped, no change of division ahead.
+    #[inline]
     pub(crate) fn steady_from(&self, t: Ticks) -> Option<Ticks> {
         let last = self.stretches.last()?;
         (last.start <= t && last.period != 0).then_some(last.period)
@@ -105,6 +107,7 @@ impl Clock {
 
     /// The clock stops at its rising edge `at` (the SLEEP into Power-down or Power-save
     /// ends there): no edge after it until [`Clock::restart`].
+    #[inline]
     pub(crate) fn stop(&mut self, at: Ticks) {
         let k = self.find(at);
         self.stretches.truncate(k + 1);
@@ -118,6 +121,7 @@ impl Clock {
 
     /// The stopped clock starts again at `r`, divided by `division`, its edges every
     /// 2·`division` ticks from `r`, where the system clock prescaler counts from.
+    #[inline]
     pub(crate) fn restart(&mut self, r: Ticks, division: u32) {
         let first = self.stretches.last().map_or(0, |s| s.first) + 1;
         self.stretches.push(Stretch {
@@ -131,6 +135,7 @@ impl Clock {
     /// The falling edge of the cycle that ends at rising edge `end`, or `None` before
     /// tick 0. A cycle that ends where the clock starts again has none: the last falling
     /// edge before it.
+    #[inline]
     pub(crate) fn falling_before(&self, end: Ticks) -> Option<Ticks> {
         let k = self.find(end);
         let s = self.stretches[k];
@@ -224,6 +229,7 @@ impl Clock {
     }
 
     /// The first rising edge at or after `t`.
+    #[inline]
     pub(crate) fn edge_from(&self, t: Ticks) -> Ticks {
         match t.checked_sub(1) {
             Some(before) => self.rising_after(before, 1),
@@ -254,6 +260,7 @@ impl Clock {
     }
 
     /// Rising edge number `index` (the origin is 0).
+    #[inline]
     pub(crate) fn edge(&self, index: u64) -> Ticks {
         let k = self
             .stretches
@@ -265,6 +272,7 @@ impl Clock {
 
     /// The number of the last rising edge at or before `t`: the edges after the origin up
     /// to `t` (0 before the origin).
+    #[inline]
     pub(crate) fn edges_until(&self, t: Ticks) -> u64 {
         let s = self.stretches[self.find(t)];
         if t < s.start {
@@ -278,6 +286,7 @@ impl Clock {
 
     /// Forgets the stretches that end at or before `t`, but the one before the stretch
     /// `t` lies in.
+    #[inline]
     pub(crate) fn forget_before(&mut self, t: Ticks) {
         let k = self.find(t);
         if k > 1 {

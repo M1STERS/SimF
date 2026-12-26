@@ -27,6 +27,11 @@ shows how it goes:
 `live: 1.23 s, 0.31× real time` (measured over the last second), `1.00× real time`
 when it keeps up.
 
+On a laptop on its adaptor, the start page's Nano and ESP32 examples play at 1.00×. Its Mega
+and Uno, with a PWM each, play at about 0.4×: every edge of a PWM is some 34 steps, here of a
+circuit three to four times as large, and there are two chips to run. What the parts do is the
+same, only slower.
+
 **Pause** (F6) takes Play's place and holds the run; **Resume** (F6, or F5) goes on from
 there. **Stop** (Esc), to its left, ends it; its points stay in the viewer. A run that fails (a circuit that stops
 converging) ends with its points kept and its error in Messages, as a batch run's
@@ -61,7 +66,7 @@ part's name. The shipped ones:
 | `potentiometer` (`position`) | knob | A click on it opens its **slider**, beside it: drag its handle, or click where it should go; ten times finer with Shift. Once the slider is clicked, the arrow keys turn it 1 % at a time, Home and End to its ends. Or the wheel, over the slider or the part: 1 % a notch (the wheel does not zoom there). |
 | `push_button` (`pressed`) | press | Pressed while the left button is held on it; released when the button is let go or the pointer leaves it. |
 | `toggle_switch` (`on`) | toggle | A click flips it. |
-| `esp32c3_devkit` (`rst`, `boot`) | press | Each button is pressed while the left button is held on it, on the board's symbol: only there, so the pins beside them stay clear. |
+| `esp32c3_devkit` (`rst`, `boot`), `esp32_devkit_v1` (EN is `rst`, `boot`) | press | Each button is pressed while the left button is held on it, on the board's symbol: only there, so the pins beside them stay clear. |
 
 A click outside a slider and its part closes it (an Alt+click only probes), and a click on another knob opens
 that one's in its place: one part at a time has its slider open. It goes under its part, or
@@ -180,7 +185,7 @@ not fit at 360 px each the row scrolls sideways. **Show** below them chooses whi
 shown. A pane shows:
 
 - **the bytes its chip sent on its serial line** (an ATmega328P's USART0; an
-  ESP32-C3's line of the tab chosen, below), read from the run's events (as
+  ATmega2560's or ESP32-C3's line of the tab chosen, below), read from the run's events (as
   [Microcontrollers](microcontrollers.md#talking-to-the-chip) describes them), in cyan.
   In **Text**, `\n` ends a line and tabs are shown as they are, `\r` is dropped (so
   `\r\n` is one line break), and any other byte that is not printable ASCII is shown as
@@ -196,10 +201,21 @@ shown. A pane shows:
 - **Clear**, which empties the pane, and **Pop out**, which puts the pane in a window of
   its own (**Dock**, or closing that window, brings it back).
 
+**An Arduino Mega's lines.** The pane of an ATmega2560 has a tab for each of its four
+serial ports, **USART0** to **USART3** (`Serial` to `Serial3` in a sketch). Typing goes into
+USART0, the port of the board's USB connector. The pane shows it unless only others have sent, or
+another tab was chosen. Each port has its own baud, 9600 at first: at another than the sketch's, its
+bytes come out wrong. The settings of USART0 are kept as an
+ATmega328P's (`serial.view`), the others' with the port's name (`serial.usart1.view`).
+
+**An ESP32's lines.** Its pane has a tab for each of its three serial ports, **UART0**
+(`Serial`), **UART1** and **UART2**, whichever pins the program puts them on. Typing goes into UART0, the
+port of the board's USB connector; the others only listen.
+
 **An ESP32-C3's lines.** Its pane has a tab for each of its lines, **USB Serial/JTAG**,
-**UART0** and **UART1**, a tab in bold once its line has sent. It opens on the tab
-chosen last, or else on the first line that sent, or else (before any did) on the line
-its `[serial]` types into, UART0. Each tab has its own screen, Text or Hex, Echo,
+**UART0** and **UART1**, a tab in bold once its line has sent. It shows the tab
+chosen last, or else UART0, the line its `[serial]` types into, unless only others have sent: then
+the first that did. A pane that was typed into, set or cleared stays on its line. Each tab has its own screen, Text or Hex, Echo,
 ending and baud. The DevKit prints on UART0 (its USB connector goes to a USB-to-UART
 bridge); a bare chip with `usb=1` prints on its USB Serial/JTAG, as esp-println does when
 a host is plugged in. Each line is typed into in its own way, and where one cannot be,
@@ -308,8 +324,8 @@ in it, `X1 a:chip`) or a `uart()` source of the netlist (typing only),
 with the ending and Send as above. It has no baud there: a chip's bytes show as they were
 sent.
 
-What the monitor does not do yet: typing into an ESP32-C3's USB Serial/JTAG or UART1,
-USART1 and other chips with several USARTs, SoftwareSerial on
+What the monitor does not do yet: typing into a Mega's USART1 to USART3 or an ESP32's UART1 and
+UART2, SoftwareSerial on
 other pins, a warning when two chips' baud rates differ (the receiving chip gets wrong
 bytes or frame errors, listed in the run's events), times in each pane, and logging to
 a file.
@@ -385,7 +401,7 @@ A component's parameter that names a file (`file = true` in its component file: 
 `esp32c3_devkit`'s `firmware`) has buttons in the property pane:
 
 - **Edit code** (for source code) shows the program in the [Code tab](gui-code.md).
-- **New…** (beside the `firmware` of an ATmega328P, an ESP32-C3 or their boards) makes a
+- **New…** (beside the `firmware` of an ATmega328P, an ATmega2560, an ESP32, an ESP32-C3 or their boards) makes a
   new program beside the schematic (see [A program from
   nothing](gui-code.md#a-program-from-nothing)).
 - **Browse…** picks the file: a sketch's `.ino`, a `.cpp` or `.c`, a `.hex` or `.eep`.

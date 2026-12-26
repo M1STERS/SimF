@@ -1,7 +1,8 @@
 //! Decoding: each word of flash becomes an [`Op`] once, when a program is loaded.
 //!
 //! The encodings are the AVR Instruction Set Manual's (DS40002198C). An encoding the
-//! ATmega328P (AVRe+) does not have decodes as [`Op::Invalid`], and a form whose result
+//! chip does not have (the ATmega328P is AVRe+; the ATmega2560, with a program counter of
+//! more than 16 bits, also has ELPM, EIJMP and EICALL) decodes as [`Op::Invalid`], and a form whose result
 //! the manual leaves undefined (`LD r26, X+`) as [`Op::Undefined`]: executing either
 //! stops the program with an error.
 
@@ -15,6 +16,7 @@ pub(crate) enum Ptr {
 
 impl Ptr {
     /// The register number of its low byte.
+    #[inline]
     pub(crate) fn low(self) -> usize {
         match self {
             Ptr::X => 26,
@@ -120,7 +122,12 @@ pub(crate) enum Op {
     Sleep,
     Wdr,
     Break,
-    /// Not an ATmega328P instruction; the note says what it is, if anything.
+    /// As LPM, from RAMPZ:Z.
+    Elpm(u8, bool),
+    /// As IJMP and ICALL, to EIND:Z.
+    Eijmp,
+    Eicall,
+    /// Not an instruction of the chip; the note says what it is, if anything.
     Invalid(&'static str),
     /// A form whose result the manual leaves undefined.
     Undefined(&'static str),
@@ -128,7 +135,8 @@ pub(crate) enum Op {
 
 impl Op {
     /// How many words it takes in flash: 2 for LDS, STS, JMP and CALL.
-    pub(crate) fn words(self) -> u16 {
+    #[inline]
+    pub(crate) fn words(self) -> u32 {
         match self {
             Op::Lds(..) | Op::Sts(..) | Op::Jmp(_) | Op::Call(_) => 2,
             _ => 1,
@@ -167,8 +175,9 @@ fn signed(v: u16, n: u32) -> i16 {
     ((v << shift) as i16) >> shift
 }
 
-/// Decodes the word `w`, with `next` the word after it (for 2-word instructions).
-pub(crate) fn decode(w: u16, next: u16) -> Op {
+/// Decodes the word `w`, with `next` the word after it (for 2-word instructions), on a
+/// chip that has the instructions of a `long` program counter or not.
+pub(crate) fn decode(w: u16, next: u16, long: bool) -> Op {
     if w == 0xffff {
         return Op::Invalid(
             "erased flash: the program ran past its end, or jumped where nothing was loaded",
@@ -210,7 +219,7 @@ pub(crate) fn decode(w: u16, next: u16) -> Op {
                 Op::Std(ptr, q, d)
             }
         }
-        0x9 => decode_9(w, next),
+        0x9 => decode_9(w, next, long),
         0xb => {
             let a = (bits(w, 10, 9) << 4 | bits(w, 3, 0)) as u8;
             if bits(w, 11, 11) == 0 {
@@ -297,7 +306,7 @@ fn store(ptr: Ptr, mode: Mode, r: u8) -> Op {
     Op::St(ptr, mode, r)
 }
 
-fn decode_9(w: u16, next: u16) -> Op {
+fn decode_9(w: u16, next: u16, long: bool) -> Op {
     let d = d5(w);
     match bits(w, 11, 9) {
         // 1001 000d dddd xxxx: loads.
@@ -313,6 +322,8 @@ fn decode_9(w: u16, next: u16) -> Op {
                     Op::Lpm(d, true)
                 }
             }
+            0x7 if long && d >= 30 => Op::Undefined("`ELPM r30, Z+` or `ELPM r31, Z+`"),
+            v @ (0x6 | 0x7) if long => Op::Elpm(d, v == 0x7),
             0x6 | 0x7 => Op::Invalid("ELPM, which the ATmega328P does not have"),
             0x9 => load(d, Ptr::Y, Mode::PostIncrement),
             0xa => load(d, Ptr::Y, Mode::PreDecrement),
@@ -337,7 +348,7 @@ fn decode_9(w: u16, next: u16) -> Op {
             _ => Op::Invalid(""),
         },
         // 1001 010x xxxx xxxx: one-operand and the rest.
-        0b010 => decode_94(w, next),
+        0b010 => decode_94(w, next, long),
         // 1001 011x: ADIW, SBIW.
         0b011 => {
             let d = 24 + 2 * bits(w, 5, 4) as u8;
@@ -364,7 +375,7 @@ fn decode_9(w: u16, next: u16) -> Op {
     }
 }
 
-fn decode_94(w: u16, next: u16) -> Op {
+fn decode_94(w: u16, next: u16, long: bool) -> Op {
     let d = d5(w);
     match bits(w, 3, 0) {
         0x0 => Op::Com(d),
@@ -382,6 +393,7 @@ fn decode_94(w: u16, next: u16) -> Op {
             0x9598 => Op::Break,
             0x95a8 => Op::Wdr,
             0x95c8 => Op::Lpm(0, false),
+            0x95d8 if long => Op::Elpm(0, false),
             0x95d8 => Op::Invalid("ELPM, which the ATmega328P does not have"),
             0x95e8 => Op::Spm,
             0x95f8 => Op::Invalid("SPM Z+, which only AVRxm and AVRxt cores have"),
@@ -398,6 +410,8 @@ fn decode_94(w: u16, next: u16) -> Op {
         0x9 => match w {
             0x9409 => Op::Ijmp,
             0x9509 => Op::Icall,
+            0x9419 if long => Op::Eijmp,
+            0x9519 if long => Op::Eicall,
             0x9419 => Op::Invalid("EIJMP, which the ATmega328P does not have"),
             0x9519 => Op::Invalid("EICALL, which the ATmega328P does not have"),
             _ => Op::Invalid(""),

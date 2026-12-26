@@ -37,10 +37,6 @@ pub(crate) const ADCSRA: u16 = 0x7a;
 pub(crate) const ADCSRB: u16 = 0x7b;
 pub(crate) const ADMUX: u16 = 0x7c;
 
-/// The ADC's interrupt vector: Table 12-6's ADC at word 0x002A (the core numbers vector k
-/// at word 2k).
-pub(crate) const ADC_VECTOR: usize = 0x2a / 2;
-
 const ADEN: u8 = 0x80;
 const ADSC: u8 = 0x40;
 const ADATE: u8 = 0x20;
@@ -49,9 +45,12 @@ const ADIE: u8 = 0x08;
 /// ADCSRA's bits kept as written: ADEN, ADATE, ADIE and ADPS2:0 (ADSC and ADIF are the
 /// conversions').
 const ADCSRA_KEPT: u8 = ADEN | ADATE | ADIE | 0x07;
-/// ADMUX's R/W bits (bit 4 is reserved) and ADCSRB's (ACME, ADTS2:0).
+/// ADMUX's R/W bits (bit 4 is reserved) and ADCSRB's (ACME, ADTS2:0); the ATmega2560
+/// has MUX4 in the one and MUX5 in the other.
 const ADMUX_BITS: u8 = 0xef;
 const ADCSRB_BITS: u8 = 0x47;
+const MUX4: u8 = 0x10;
+const MUX5: u8 = 0x08;
 const ADLAR: u8 = 0x20;
 
 /// SimF's simulation temperature, °C: SPICE's 27 °C, which SimF does not let a netlist
@@ -64,14 +63,52 @@ const SENSOR: [(f64, f64); 3] = [(-45.0, 0.242), (25.0, 0.314), (85.0, 0.380)];
 /// The internal bandgap reference, typical (Table 29-11, Table 29-15's VINT): 1.1 V.
 pub(crate) const BANDGAP: f64 = 1.1;
 
-/// The voltages the ADC reads, in the order the core gives them: ADC0 to ADC5 (PC0 to
-/// PC5), AREF, AVCC.
-pub(crate) type Volts = [f64; 8];
-const AREF: usize = 6;
-const AVCC: usize = 7;
+/// The ATmega2560's second internal reference, typical (DS40002211A Table 31-9's VINT):
+/// 2.56 V.
+const REFERENCE_2V56: f64 = 2.56;
+
+/// The voltages the ADC reads: its inputs from ADC0 on (0 for those the package does not
+/// have), AREF and AVCC.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Volts {
+    pub(crate) inputs: [f64; 16],
+    pub(crate) aref: f64,
+    pub(crate) avcc: f64,
+}
+
+impl Volts {
+    pub(crate) const ZERO: Volts = Volts {
+        inputs: [0.0; 16],
+        aref: 0.0,
+        avcc: 0.0,
+    };
+
+    /// From the voltages of `inputs` inputs, then AREF's and AVCC's; `None` if there are
+    /// fewer.
+    #[inline]
+    pub(crate) fn from_slice(volts: &[f64], inputs: usize) -> Option<Self> {
+        let mut v = Self::ZERO;
+        v.aref = *volts.get(inputs)?;
+        v.avcc = *volts.get(inputs + 1)?;
+        v.inputs[..inputs].copy_from_slice(&volts[..inputs]);
+        Some(v)
+    }
+}
+
+/// What is fixed about a chip's ADC and comparator.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Kind {
+    /// The ADC inputs the package has, from ADC0 on, and those the silicon has.
+    pub(crate) inputs: usize,
+    pub(crate) channels: usize,
+    /// As the ATmega2560's: MUX5:0 (Table 26-4) instead of MUX3:0, and the references of
+    /// its Table 26-3.
+    pub(crate) wide: bool,
+}
 
 /// The temperature sensor's voltage at `celsius`: Table 24-2 between its points, the
 /// nearest point's outside them.
+#[inline]
 pub(crate) fn sensor(celsius: f64) -> f64 {
     let [(t0, v0), (t1, v1), (t2, v2)] = SENSOR;
     if celsius <= t0 {
@@ -113,6 +150,7 @@ impl Source {
     }
 
     /// The timer whose flag it is, with the flag's bit in TIFRn.
+    #[inline]
     pub(crate) fn timer_flag(self) -> Option<(usize, u8)> {
         match self {
             Source::Timer0CompareA => Some((0, 0x02)),
@@ -131,7 +169,7 @@ struct Conversion {
     /// The edges of its sample and of its end.
     hold: u64,
     end: u64,
-    /// MUX3:0 and REFS1:0 as read at its start.
+    /// MUX3:0 (MUX5:0) and REFS1:0 as read at its start.
     channel: u8,
     refs: u8,
     /// The voltages at its sample, with the tick they were taken at.
@@ -146,8 +184,10 @@ pub(crate) struct AdcReport {
     pub(crate) blocked: bool,
     /// The conversions it started, each (edge, division), for the clock warning.
     pub(crate) started: Vec<(u64, u64)>,
-    /// A conversion of a channel the DIP package does not have: the error's words.
+    /// A conversion of a channel the package does not have: the error's words.
     pub(crate) forbidden: Option<String>,
+    /// A conversion SimF does not model.
+    pub(crate) not_modeled: Option<&'static str>,
     /// A register read or written while PRR stops it.
     pub(crate) frozen: Option<&'static str>,
 }
@@ -155,6 +195,7 @@ pub(crate) struct AdcReport {
 /// The ADC: see the module documentation.
 #[derive(Debug, Clone)]
 pub(crate) struct Adc {
+    kind: Kind,
     admux: u8,
     /// ADCSRA's kept bits ([`ADCSRA_KEPT`]), and ADIF.
     adcsra: u8,
@@ -179,9 +220,11 @@ pub(crate) struct Adc {
     frozen: Option<u64>,
 }
 
-impl Default for Adc {
-    fn default() -> Self {
+impl Adc {
+    /// As a reset leaves it.
+    pub(crate) fn new(kind: Kind) -> Self {
         Self {
+            kind,
             admux: 0,
             adcsra: 0,
             adif: false,
@@ -200,11 +243,13 @@ impl Default for Adc {
 }
 
 /// Whether the register at data address `address` is the ADC's.
+#[inline]
 pub(crate) fn owns(address: u16) -> bool {
     (ADCL..=ADMUX).contains(&address)
 }
 
 /// The register's name.
+#[inline]
 pub(crate) fn name(address: u16) -> &'static str {
     match address {
         ADCL => "ADCL",
@@ -235,29 +280,59 @@ fn check_admux(admux: u8) -> Result<(), String> {
     Ok(())
 }
 
-/// The words of the error for a channel the DIP package does not have, if `channel` is
-/// one (ADC6, ADC7): `what` is what reads it.
-pub(crate) fn missing_channel(channel: u8, what: &str) -> Option<String> {
-    matches!(channel, 6 | 7).then(|| {
+/// The words of the error for input ADC`input`, if the 28-pin package does not have it
+/// (ADC6, ADC7): `what` is what reads it.
+#[inline]
+pub(crate) fn missing_channel(input: usize, kind: &Kind, what: &str) -> Option<String> {
+    (kind.inputs..kind.channels).contains(&input).then(|| {
         format!(
-            "{what} ADC{channel}, an input the 28-pin DIP package SimF models does not \
-             have (only the TQFP and VQFN packages do, §1)"
+            "{what} ADC{input}, an input the 28-pin DIP package does not have (only the \
+             TQFP and VQFN packages do, §1)"
         )
     })
 }
 
+/// What the ATmega2560's MUX5:0 select (DS40002211A Table 26-4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Wide {
+    Input(usize),
+    Bandgap,
+    Ground,
+    Differential,
+    Reserved,
+}
+
+impl Wide {
+    fn of(mux: u8) -> Self {
+        match mux {
+            0b000000..=0b000111 => Wide::Input(mux.into()),
+            0b100000..=0b100111 => Wide::Input(usize::from(mux) - 0b100000 + 8),
+            0b011110 => Wide::Bandgap,
+            0b011111 => Wide::Ground,
+            0b111110 | 0b111111 => Wide::Reserved,
+            _ => Wide::Differential,
+        }
+    }
+}
+
 /// The result of converting `volts` on `channel` against `refs`: V·1024/VREF rounded to
 /// the nearest code, 1023 from 1022.5 LSB up, 0 below 0.5 LSB.
-fn code(volts: &Volts, channel: u8, refs: u8) -> u16 {
+fn code(volts: &Volts, channel: u8, refs: u8, kind: &Kind) -> u16 {
     let v = match channel {
-        0..=5 => volts[channel as usize],
+        _ if kind.wide => match Wide::of(channel) {
+            Wide::Input(k) => volts.inputs[k],
+            Wide::Bandgap => BANDGAP,
+            _ => 0.0,
+        },
+        0..=7 => volts.inputs[channel as usize],
         0b1000 => sensor(TEMPERATURE),
         0b1110 => BANDGAP,
         _ => 0.0,
     };
     let vref = match refs {
-        0 => volts[AREF],
-        1 => volts[AVCC],
+        0 => volts.aref,
+        1 => volts.avcc,
+        3 if kind.wide => REFERENCE_2V56,
         _ => BANDGAP,
     };
     if v >= vref {
@@ -280,27 +355,32 @@ impl Adc {
     }
 
     /// The selected trigger source.
+    #[inline]
     pub(crate) fn source(&self) -> Source {
         Source::of(self.adcsrb)
     }
 
     /// ADCSRB's ACME, for the comparator.
+    #[inline]
     pub(crate) fn acme(&self) -> bool {
         self.adcsrb & 0x40 != 0
     }
 
-    /// ADMUX's MUX2:0, for the comparator.
-    pub(crate) fn mux(&self) -> u8 {
-        self.admux & 0x07
+    /// The input MUX2:0 (and MUX5) select for the comparator.
+    #[inline]
+    pub(crate) fn mux(&self) -> usize {
+        usize::from(self.admux & 0x07 | self.adcsrb & MUX5)
     }
 
     /// Whether ADEN is set, for the comparator.
+    #[inline]
     pub(crate) fn is_enabled(&self) -> bool {
         self.enabled()
     }
 
     /// The source whose flag's rising edges it takes now, if any: auto triggering, other
     /// than free running.
+    #[inline]
     pub(crate) fn listens_to(&self) -> Option<Source> {
         let source = self.source();
         (self.enabled() && self.auto() && source != Source::FreeRunning && self.frozen.is_none())
@@ -312,6 +392,7 @@ impl Adc {
     }
 
     /// Whether a conversion is under way (or about to start) and PRR does not stop it.
+    #[inline]
     pub(crate) fn converting(&self) -> bool {
         self.busy() && self.frozen.is_none()
     }
@@ -324,6 +405,7 @@ impl Adc {
 
     /// The edge of its next event, if one is coming: a conversion's start, sample or
     /// end, or a trigger.
+    #[inline]
     pub(crate) fn next_event(&self) -> Option<u64> {
         if self.frozen.is_some() {
             return None;
@@ -340,6 +422,7 @@ impl Adc {
 
     /// The edge of the sample it needs and does not have, if any (while stopped, none
     /// that the stop will move).
+    #[inline]
     pub(crate) fn hold_needed(&self) -> Option<u64> {
         self.conversion
             .filter(|c| c.sample.is_none() && self.frozen.is_none_or(|since| c.hold <= since))
@@ -347,6 +430,7 @@ impl Adc {
     }
 
     /// The voltages of the sample under way, taken at `tick` (the tick of its edge now).
+    #[inline]
     pub(crate) fn give_sample(&mut self, tick: Ticks, volts: Volts) {
         if let Some(c) = &mut self.conversion {
             c.sample = Some((tick, volts));
@@ -355,12 +439,14 @@ impl Adc {
 
     /// The sample given to the conversion under way: its edge and the tick it was
     /// taken at.
+    #[inline]
     pub(crate) fn given(&self) -> Option<(u64, Ticks)> {
         self.conversion
             .and_then(|c| c.sample.map(|(t, _)| (c.hold, t)))
     }
 
     /// Forgets the sample given to the conversion under way.
+    #[inline]
     pub(crate) fn forget_sample(&mut self) {
         if let Some(c) = &mut self.conversion {
             c.sample = None;
@@ -376,10 +462,26 @@ impl Adc {
             (false, true) => (start + 2 * d, start + 27 * d / 2),
             (true, true) => (start + 14 * d, start + 51 * d / 2),
         };
-        let channel = self.admux & 0x0f;
-        if let Some(words) = missing_channel(channel, "the ADC converts") {
-            out.forbidden.get_or_insert(words);
-        }
+        let channel = if self.kind.wide {
+            let channel = self.admux & 0x1f | (self.adcsrb & MUX5) << 2;
+            match Wide::of(channel) {
+                Wide::Differential => {
+                    out.not_modeled = Some("converting a differential input of the ADC");
+                }
+                Wide::Reserved => {
+                    let words = format!("the ADC converts the reserved MUX5:0 value {channel:06b}");
+                    out.forbidden.get_or_insert(words);
+                }
+                _ => {}
+            }
+            channel
+        } else {
+            let channel = self.admux & 0x0f;
+            if let Some(words) = missing_channel(channel.into(), &self.kind, "the ADC converts") {
+                out.forbidden.get_or_insert(words);
+            }
+            channel
+        };
         self.conversion = Some(Conversion {
             hold,
             end,
@@ -437,7 +539,7 @@ impl Adc {
             let c = self.conversion.take().unwrap();
             let (_, volts) = c.sample.unwrap();
             if !self.locked {
-                self.result = code(&volts, c.channel, c.refs);
+                self.result = code(&volts, c.channel, c.refs, &self.kind);
             }
             self.adif = true;
             self.first = false;
@@ -450,6 +552,7 @@ impl Adc {
 
     /// A rising edge of `source`'s flag at edge `at`: a trigger if it is the source it
     /// listens to.
+    #[inline]
     pub(crate) fn raise(&mut self, source: Source, at: u64) {
         if self.listens_to() == Some(source) {
             let k = self.triggers.partition_point(|&e| e <= at);
@@ -474,8 +577,15 @@ impl Adc {
         }
         match address {
             ADMUX => {
-                let admux = (self.admux & !mask | value & mask) & ADMUX_BITS;
-                check_admux(admux)?;
+                let bits = if self.kind.wide {
+                    ADMUX_BITS | MUX4
+                } else {
+                    ADMUX_BITS
+                };
+                let admux = (self.admux & !mask | value & mask) & bits;
+                if !self.kind.wide {
+                    check_admux(admux)?;
+                }
                 self.admux = admux;
             }
             ADCSRA => {
@@ -500,7 +610,12 @@ impl Adc {
             }
             ADCSRB => {
                 let before = self.signal(level);
-                self.adcsrb = (self.adcsrb & !mask | value & mask) & ADCSRB_BITS;
+                let bits = if self.kind.wide {
+                    ADCSRB_BITS | MUX5
+                } else {
+                    ADCSRB_BITS
+                };
+                self.adcsrb = (self.adcsrb & !mask | value & mask) & bits;
                 let source = self.source();
                 self.triggers.clear();
                 // From a clear source to a set one is an edge; to free running none.
@@ -531,6 +646,7 @@ impl Adc {
     /// Its register `address` as an instruction reads it (it has been brought up to
     /// the read's edge): reading ADCL locks the data registers, reading ADCH unlocks
     /// them.
+    #[inline]
     pub(crate) fn read(&mut self, address: u16, out: &mut AdcReport) -> u8 {
         if self.frozen.is_some() {
             out.frozen = Some(name(address));
@@ -567,17 +683,20 @@ impl Adc {
     }
 
     /// Whether it requests its interrupt: ADIF and ADIE.
+    #[inline]
     pub(crate) fn requests(&self) -> bool {
         self.adif && self.adcsra & ADIE != 0
     }
 
     /// Its interrupt is entered: ADIF is cleared.
+    #[inline]
     pub(crate) fn enter(&mut self) {
         self.adif = false;
     }
 
     /// The chip enters Idle sleep at edge `edge`: a conversion starts as if ADSC were
     /// written there, if ADEN is set, auto triggering off and none runs (§24.6).
+    #[inline]
     pub(crate) fn sleep(&mut self, edge: u64) {
         if self.enabled() && !self.auto() && !self.busy() && self.frozen.is_none() {
             self.pending = Some(edge);
@@ -618,10 +737,8 @@ impl Adc {
 
 // --- The analog comparator (§23) ---
 
-/// ACSR's data address, and the comparator's interrupt vector: Table 12-6's
-/// ANALOG_COMP at word 0x002E.
+/// ACSR's data address.
 pub(crate) const ACSR: u16 = 0x50;
-pub(crate) const COMPARATOR_VECTOR: usize = 0x2e / 2;
 
 const ACD: u8 = 0x80;
 const ACBG: u8 = 0x40;
@@ -632,11 +749,9 @@ const ACIC: u8 = 0x04;
 /// ACSR's bits kept as written: all but ACO and ACI.
 const ACSR_KEPT: u8 = 0xcf;
 
-/// The comparisons a circuit gives it: positive input 0 (AIN0) or 1 (the bandgap)
-/// against negative input 0 (AIN1) or 1 to 6 (ADC0 to ADC5), comparison `7·p + m`.
-pub(crate) const COMPARISONS: usize = 14;
-
-/// The comparator (§23): it reads one of [`COMPARISONS`] comparisons, as ACBG, ACME,
+/// The comparator (§23): it reads one of the comparisons a circuit gives it, comparison
+/// `(n + 1)·p + m` positive input `p`, 0 (AIN0) or 1 (the bandgap), against negative input
+/// `m`, 0 (AIN1) or 1 to n (the ADC's n inputs), as ACBG, ACME,
 /// ADEN, PRADC and MUX2:0 select it (Table 23-1), and outputs 0 while ACD is set. Its
 /// output goes through a synchronizer: latched at the falling edge of the CPU clock at
 /// or after a change, seen in ACO and by the edge detector that sets ACI from the
@@ -648,7 +763,7 @@ pub(crate) struct Comparator {
     acsr: u8,
     aci: bool,
     /// What each comparison reads, from outside.
-    inputs: [Schedule; COMPARISONS],
+    inputs: Vec<Schedule>,
     /// The comparison read from each tick on (None: ACD, output 0), in order, and the
     /// one read before the first.
     selection: VecDeque<(Ticks, Option<usize>)>,
@@ -668,12 +783,13 @@ pub(crate) struct Comparator {
     resume: Option<Ticks>,
 }
 
-impl Default for Comparator {
-    fn default() -> Self {
+impl Comparator {
+    /// As a reset leaves it, with `inputs` of the ADC's inputs to compare with.
+    pub(crate) fn new(inputs: usize) -> Self {
         Self {
             acsr: 0,
             aci: false,
-            inputs: Default::default(),
+            inputs: vec![Schedule::default(); 2 * (inputs + 1)],
             selection: VecDeque::new(),
             selected: Some(0),
             acic: Schedule::default(),
@@ -697,12 +813,14 @@ pub(crate) struct AcsrWrite {
 
 impl Comparator {
     /// From `at` on, comparison `k` reads `high`.
+    #[inline]
     pub(crate) fn set_input(&mut self, k: usize, high: bool, at: Ticks) {
         self.inputs[k].set(at, high);
         self.held = true;
     }
 
     /// Comparison `k` read `high` from before the start: no change.
+    #[inline]
     pub(crate) fn set_initial(&mut self, k: usize, high: bool) {
         self.inputs[k].set_base(high);
         if self.selected == Some(k) && self.selection.is_empty() {
@@ -712,6 +830,7 @@ impl Comparator {
 
     /// A reset at `at`: ACSR to 0 (AIN0 against AIN1, enabled), ACIC off; the inputs
     /// stay, and the synchronizer goes on.
+    #[inline]
     pub(crate) fn reset(&mut self, at: Ticks) {
         self.acsr = 0;
         self.aci = false;
@@ -723,6 +842,7 @@ impl Comparator {
 
     /// A sleep mode stops its clock (brought up to date first): from here on its
     /// synchronizer latches nothing.
+    #[inline]
     pub(crate) fn freeze(&mut self) {
         self.frozen = true;
     }
@@ -730,6 +850,7 @@ impl Comparator {
     /// Let go at rising edge `r` of the CPU clock: what the output did while it stood
     /// still is not latched, but its first latch from `r` on reads the output, and a
     /// level that differs from the one seen before is seen there as a change.
+    #[inline]
     pub(crate) fn thaw(&mut self, r: Ticks, clock: &Clock) {
         if !std::mem::take(&mut self.frozen) {
             return;
@@ -762,12 +883,14 @@ impl Comparator {
     }
 
     /// Its output at `t`, before the synchronizer.
+    #[inline]
     pub(crate) fn output(&self, t: Ticks) -> bool {
         self.selected_at(t)
             .is_some_and(|k| self.inputs[k].at(Some(t)))
     }
 
     /// A tick at or after `from` where its output may change, if any is known.
+    #[inline]
     pub(crate) fn next_output_change(&self, from: Ticks) -> Option<Ticks> {
         let input = self
             .selected_at(from)
@@ -800,6 +923,7 @@ impl Comparator {
     }
 
     /// The tick at which the synchronizer next shows a change, if one is known.
+    #[inline]
     pub(crate) fn next_event(&self, clock: &Clock) -> Option<Ticks> {
         self.next_seen(clock).map(|(_, seen, _)| seen)
     }
@@ -839,6 +963,7 @@ impl Comparator {
     /// With no clock edge in (`after`, `to`] (the oscillator stopped, asleep), keeps only
     /// the last change there of each input: the synchronizer latches them all at the
     /// first falling edge after `to`, which reads the level they leave.
+    #[inline]
     pub(crate) fn squash(&mut self, after: Ticks, to: Ticks) {
         for input in &mut self.inputs {
             input.squash(after, to);
@@ -847,11 +972,13 @@ impl Comparator {
 
     /// How many changes of its inputs it still holds, for the tests.
     #[cfg(test)]
+    #[inline]
     pub(crate) fn held_inputs(&self) -> usize {
         self.inputs.iter().map(Schedule::len).sum()
     }
 
     /// Whether it holds changes of its inputs, its selection or ACIC.
+    #[inline]
     pub(crate) fn holds_changes(&self) -> bool {
         self.held
     }
@@ -880,32 +1007,38 @@ impl Comparator {
     }
 
     /// Whether ACIC routes it to Timer1's capture at `t`, and whether it ever has.
+    #[inline]
     pub(crate) fn captures_at(&self, t: Ticks) -> bool {
         self.ever_acic && self.acic.at(Some(t))
     }
 
+    #[inline]
     pub(crate) fn ever_captures(&self) -> bool {
         self.ever_acic
     }
 
     /// The first change of ACIC at or after `from`.
+    #[inline]
     pub(crate) fn acic_change_from(&self, from: Ticks) -> Option<Ticks> {
         self.acic.first_from(from)
     }
 
     /// The comparison it reads, as the registers say: off with ACD; the bandgap or
     /// AIN0; ADC`mux` (`acme`: ACME set, the ADC off and not stopped) or AIN1.
-    pub(crate) fn chosen(&self, acme: Option<u8>) -> Option<usize> {
+    #[inline]
+    pub(crate) fn chosen(&self, acme: Option<usize>) -> Option<usize> {
         if self.acsr & ACD != 0 {
             return None;
         }
         let plus = usize::from(self.acsr & ACBG != 0);
-        let minus = acme.map_or(0, |m| 1 + usize::from(m));
-        Some(7 * plus + minus.min(6))
+        let minus = acme.map_or(0, |m| 1 + m);
+        let stride = self.inputs.len() / 2;
+        Some(stride * plus + minus.min(stride - 1))
     }
 
     /// From `at` on, it reads what the registers say (`acme` as [`Comparator::chosen`]).
-    pub(crate) fn reselect(&mut self, acme: Option<u8>, at: Ticks) {
+    #[inline]
+    pub(crate) fn reselect(&mut self, acme: Option<usize>, at: Ticks) {
         let k = self.chosen(acme);
         self.select(k, at);
     }
@@ -946,26 +1079,31 @@ impl Comparator {
     }
 
     /// ACSR as an instruction reads it (brought up to the read).
+    #[inline]
     pub(crate) fn read(&self) -> u8 {
         self.acsr | if self.synced { ACO } else { 0 } | if self.aci { ACI } else { 0 }
     }
 
     /// ACI now.
+    #[inline]
     pub(crate) fn flag(&self) -> bool {
         self.aci
     }
 
     /// Whether ACIE is set: its interrupt may be requested.
+    #[inline]
     pub(crate) fn enabled(&self) -> bool {
         self.acsr & ACIE != 0
     }
 
     /// Whether it requests its interrupt: ACI and ACIE.
+    #[inline]
     pub(crate) fn requests(&self) -> bool {
         self.aci && self.enabled()
     }
 
     /// Its interrupt is entered: ACI is cleared.
+    #[inline]
     pub(crate) fn enter(&mut self) {
         self.aci = false;
     }

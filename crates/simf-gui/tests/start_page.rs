@@ -85,6 +85,9 @@ fn every_example_opens_as_a_copy_whose_netlist_is_the_command_line_s() {
             "divider_pot.simf",
             "uno_pot_led.simf",
             "pot_led.simf",
+            "nano_knob.simf",
+            "mega_uno.simf",
+            "esp32_knob.simf",
             "c3_devkit_blink.simf",
             "c3_web.simf",
             "symbols.simf"

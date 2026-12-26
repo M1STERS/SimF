@@ -7,23 +7,41 @@ mod common;
 
 use common::circuit::*;
 use common::*;
-use simf_avr::{Atmega328p, Fuses, POR_INPUT, Pin, Program};
+use simf_avr::model::Model;
+use simf_avr::{
+    Atmega328p, Atmega2560, AvrChip, Config, FLASH_BYTES_2560, Fuses, POR_INPUT, Pin, Program,
+};
 use simf_mcu::{Change, Mcu, Ticks};
 
 /// A small generator of repeatable random numbers (xorshift64*).
-struct Rng(u64);
+///
+/// `mega`: the programs it makes are an ATmega2560's: past its first 64 K words, with its
+/// vectors, and off its extended I/O registers (0x100 to 0x1ff), which are SRAM on an
+/// ATmega328P.
+struct Rng {
+    state: u64,
+    mega: bool,
+}
 
 impl Rng {
     fn new(seed: u64) -> Self {
-        Self(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1)
+        Self {
+            state: seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1,
+            mega: false,
+        }
+    }
+
+    /// The word address where a program's `main` starts.
+    fn base(&self) -> u32 {
+        if self.mega { 0x1_0100 } else { 0x40 }
     }
 
     /// Below `n`.
     fn below(&mut self, n: u64) -> u64 {
-        self.0 ^= self.0 >> 12;
-        self.0 ^= self.0 << 25;
-        self.0 ^= self.0 >> 27;
-        (self.0.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 33) % n
+        self.state ^= self.state >> 12;
+        self.state ^= self.state << 25;
+        self.state ^= self.state >> 27;
+        (self.state.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 33) % n
     }
 
     fn byte(&mut self) -> u8 {
@@ -50,7 +68,7 @@ struct Shown {
 
 /// Runs `chip` to `until` as a scheduler does: taking its changes at each stop, giving
 /// the ADC's samples `volts`.
-fn advance(chip: &mut Atmega328p, until: Ticks, volts: f64) -> Shown {
+fn advance<M: Model>(chip: &mut AvrChip<M>, until: Ticks, volts: f64) -> Shown {
     let mut shown = Shown::default();
     loop {
         let result = chip.run(until);
@@ -67,18 +85,24 @@ fn advance(chip: &mut Atmega328p, until: Ticks, volts: f64) -> Shown {
         if let Some(at) = chip.sample_needed()
             && at <= chip.now()
         {
-            let mut v = [volts; 8];
-            v[6] = 5.0;
-            v[7] = 5.0;
+            // AVCC and AREF after the inputs.
+            let inputs = if is_mega(chip) { 16 } else { 6 };
+            let mut v = vec![volts; inputs + 2];
+            v[inputs..].fill(5.0);
             chip.set_sample(at, &v);
         }
     }
 }
 
+/// Whether it is an ATmega2560, by its pins.
+fn is_mega<M: Model>(chip: &AvrChip<M>) -> bool {
+    chip.inputs() > INPUTS
+}
+
 /// The two chips are in the same state (`all`: SRAM too).
-fn same(fast: &Atmega328p, slow: &Atmega328p, all: bool, what: &str) {
+fn same<M: Model>(fast: &AvrChip<M>, slow: &AvrChip<M>, all: bool, what: &str) {
     let (f, s) = (fast.core(), slow.core());
-    let clock = |c: &Atmega328p| {
+    let clock = |c: &AvrChip<M>| {
         let core = c.core();
         (c.now(), core.cycle(), core.pc(), core.is_sleeping())
     };
@@ -89,7 +113,11 @@ fn same(fast: &Atmega328p, slow: &Atmega328p, all: bool, what: &str) {
         "{what}: the first input it takes"
     );
     assert_eq!(fast.next_step(), slow.next_step(), "{what}: the next step");
-    let end = if all { 0x900 } else { 0x100 };
+    let end = match (all, is_mega(fast)) {
+        (true, true) => 0x2200,
+        (true, false) => 0x900,
+        (false, _) => 0x100,
+    };
     for a in 0..end {
         assert_eq!(f.data(a), s.data(a), "{what}: data address {a:#05x}");
     }
@@ -121,7 +149,7 @@ struct Drive<'a> {
 
 /// Runs `chip` with and without the fast path in the same random slices, with the same
 /// random inputs, comparing them after each; returns the fast one.
-fn compare(chip: &Atmega328p, seed: u64, drive: &Drive<'_>, what: &str) -> Atmega328p {
+fn compare<M: Model>(chip: &AvrChip<M>, seed: u64, drive: &Drive<'_>, what: &str) -> AvrChip<M> {
     let mut fast = chip.clone();
     let mut slow = chip.clone();
     slow.set_fast(false);
@@ -213,6 +241,7 @@ fn random_instruction(rng: &mut Rng, words: &mut Vec<u16>, routine: u32) {
     let (d, r) = (rng.below(26) as u8, rng.below(32) as u8);
     let high = 16 + rng.below(10) as u8;
     let k = rng.byte();
+    let sram = if rng.mega { 0x200 } else { 0x100 };
     let bit = rng.below(8) as u8;
     let low_io = rng.pick(&[3u8, 5, 6, 9, 0x0b, 0x15, 0x16, 0x17, 0x1b, 0x1c, 0x1e, 0x1f]);
     match rng.below(44) {
@@ -243,15 +272,15 @@ fn random_instruction(rng: &mut Rng, words: &mut Vec<u16>, routine: u32) {
         24 => words.extend([push(r), pop(d)]),
         25 => words.extend(call(routine)),
         26 => words.extend([ldi(30, k), ldi(31, k & 0x3f), lpm_z(d, true)]),
-        27 => words.extend(lds(d, 0x100 + 8 * u16::from(k))),
-        28 => words.extend(sts(0x100 + 8 * u16::from(k), r)),
+        27 => words.extend(lds(d, sram + 8 * u16::from(k))),
+        28 => words.extend(sts(sram + 8 * u16::from(k), r)),
         29 => words.push(ld(d, P::X, rng_mode(k))),
         30 => words.push(st(P::X, rng_mode(k), r)),
         31 => words.push(ldd(d, P::Y, k & 63)),
         32 => words.push(std(P::Y, k & 63, r)),
         // X or Y somewhere else, the I/O registers' space and SRAM's end among it.
         33 => {
-            let (low, page) = (k, rng.pick(&[0u8, 1, 2, 5, 7]));
+            let (low, page) = (k, rng.pick(&[0u8, if rng.mega { 3 } else { 1 }, 2, 5, 7]));
             let low = if page == 0 { 0x20 + (low & 0x1f) } else { low };
             let at = rng.pick(&[26, 28]);
             // (A pointer to the ports only: a store elsewhere could stop the program.)
@@ -311,7 +340,8 @@ fn random_program_with(rng: &mut Rng, first: &[u16], each: &[u16]) -> Program {
     // The routine the calls reach, jumped over.
     main.extend([rjmp(3), inc(20), push(20), pop(21)]);
     main.push(ret());
-    let routine = 0x40 + main.len() as u32 - 4;
+    let base = rng.base();
+    let routine = base + main.len() as u32 - 4;
     // (`rjmp 3` lands on RET: one more word over it.)
     let at = main.len() - 5;
     main[at] = rjmp(4);
@@ -327,9 +357,9 @@ fn random_program_with(rng: &mut Rng, first: &[u16], each: &[u16]) -> Program {
     main.extend(each);
     // Two NOPs for a last skip to land on.
     main.extend([nop(), nop()]);
-    main.extend(jmp(0x40 + top as u32));
+    main.extend(jmp(base + top as u32));
     // The timers' vectors have two words each: they jump to a handler after `main`.
-    let handler = 0x40 + main.len() as u32;
+    let handler = base + main.len() as u32;
     main.extend([
         push(16),
         in_(16, 0x3f),
@@ -345,6 +375,16 @@ fn random_program_with(rng: &mut Rng, first: &[u16], each: &[u16]) -> Program {
         reti(),
     ]);
     let jump = jmp(handler);
+    if rng.mega {
+        // Reset jumps to `main`; the 56 interrupts of Table 14-1, to the handler.
+        let mut words = vec![nop(); FLASH_BYTES_2560 / 2];
+        words[..2].copy_from_slice(&jmp(base));
+        for vector in 1..57 {
+            words[2 * vector..][..2].copy_from_slice(&jump);
+        }
+        words[base as usize..][..main.len()].copy_from_slice(&main);
+        return Program::from_words_in(&words, FLASH_BYTES_2560);
+    }
     let handlers: Vec<(usize, &[u16])> = (1..26).map(|v| (v, &jump[..])).collect();
     layout(&main, &handlers)
 }
@@ -366,6 +406,41 @@ fn random_programs_run_the_same() {
             },
             "random program",
         );
+        cycles += ran.core().cycle();
+        fast += ran.fast_cycles();
+    }
+    // (Else they compare nothing.)
+    assert!(cycles > 300 * 15_000, "only {cycles} cycles ran");
+    assert!(fast * 4 > cycles, "{fast} of {cycles} cycles were fast");
+}
+
+#[test]
+fn random_programs_run_the_same_on_a_mega() {
+    let (mut cycles, mut fast) = (0, 0);
+    for seed in 1..=300 {
+        let mut rng = Rng::new(seed);
+        rng.mega = true;
+        let program = random_program(&mut rng);
+        let config = Config {
+            fuses: Fuses {
+                // An external clock with the shortest start-up (CKSEL = 0000, SUT = 00).
+                low: 0xc0,
+                ..Fuses::MEGA
+            },
+            ..Config::mega()
+        };
+        let mut chip = Atmega2560::new(&program, config).unwrap();
+        // VCC up, RESET high and the pins pulled up.
+        for input in 0..chip.inputs() {
+            chip.set_initial_input(input, true);
+        }
+        let drive = Drive {
+            until: 60_000,
+            slice: if seed % 3 == 0 { 20 } else { 2000 },
+            inputs: &[],
+            every: 1,
+        };
+        let ran = compare(&chip, seed, &drive, "random program on a Mega");
         cycles += ran.core().cycle();
         fast += ran.fast_cycles();
     }

@@ -1,0 +1,195 @@
+# ESP32 DevKit V1: the 30-pin ESP32 board (DOIT's "ESP32 DEVKIT V1", with an ESP32-WROOM-32
+# module), its header pins named as on the board, powered as from USB, with its EN and BOOT
+# buttons.
+#
+# The pins are those printed on the board: D2 is GPIO2, and so on; VP is GPIO36, VN
+# GPIO39, TX0 and RX0 are UART0 (GPIO1 and GPIO3), TX2 and RX2 UART2 (GPIO17 and GPIO16).
+# GPIO0 is only on the BOOT button. D34, D35, VP and VN are inputs without pulls. D12 has to
+# be low when the real chip starts (it sets the flash's voltage), which SimF does not check.
+#
+# Inside: the `esp32` component, wired as on the board:
+#
+# - EN has 10 kΩ to 3V3 and 1 µF to GND, and the EN button shorts it to GND. The board has
+#   no schematic of its maker that we could read: the two values are the ESP32-C3
+#   DevKit's (an assumption), so the chip starts about 14 ms after power-up.
+# - The BOOT button shorts GPIO0 to GND; the pad's own pull-up holds it high. Held while the
+#   chip starts, the chip enters its download mode and the program does not run.
+# - An ideal 5 V source between VIN and GND stands for USB (on the board a diode takes a
+#   little of it), and an ideal 3.3 V source between 3V3 and GND for the regulator. The two
+#   GND pins are one.
+# - The red power light and the blue light of D2 are lamps on the symbol (`[[lamp]]`), drawn
+#   by the window and not simulated: the board's LED takes a little current from D2.
+# - The serial line (`[serial]`): the window's Serial monitor types into RX0 as the board's
+#   USB chip does, through 100 Ω (the ESP32-C3 DevKit's value: an assumption).
+#
+# Not modeled: the USB chip itself and its two transistors on EN and GPIO0, which let the PC
+# upload without the buttons.
+#
+#   XDevKit1 en vp vn d34 d35 d32 d33 d25 d26 d27 d14 d12 d13 gnd vin
+#   + d23 d22 tx0 rx0 d21 d19 d18 d5 tx2 rx2 d4 d2 d15 v3v3 esp32_devkit_v1 firmware="knob"
+
+format = 1
+
+[component]
+name = "esp32_devkit_v1"
+description = "ESP32 DevKit V1 board (30 pins, ESP32-WROOM-32): an ESP32 running an Arduino sketch, EN and BOOT buttons, powered with 5 V as from USB"
+title = "ESP32 DevKit V1"
+category = "Boards and chips"
+prefix = "DevKit"
+pins = ["en", "vp", "vn", "d34", "d35", "d32", "d33", "d25", "d26", "d27", "d14", "d12", "d13", "gnd", "vin", "d23", "d22", "tx0", "rx0", "d21", "d19", "d18", "d5", "tx2", "rx2", "d4", "d2", "d15", "v3v3"]
+nodes = ["io0", "io6", "io7", "io8", "io9", "io10", "io11", "io37", "io38"]
+
+[parameters]
+firmware = { type = "text", file = true, folder = true, description = "The program, relative to the file of the X line: an Arduino sketch (its folder, or a .ino, .cpp or .c file), which SimF compiles with arduino-cli, or a file with the whole flash (.merged.bin)" }
+board = { type = "text", default = "esp32:esp32:esp32doit-devkit-v1", description = "The board a sketch is compiled for (its FQBN)" }
+supply = { default = 5, unit = "V", min = 0, description = "The voltage on VIN, from USB (the chip's 3.3 V stays: the regulator is ideal)" }
+boot = { default = 0, min = 0, max = 1, live = true, control = "press", description = "Whether the BOOT button (GPIO0 to GND) is pressed (1) or not (0)" }
+rst = { default = 0, min = 0, max = 1, live = true, control = "press", description = "Whether the EN button (EN to GND) is pressed (1) or not (0)" }
+
+[[voltage_source]]
+name = "usb"
+between = ["vin", "gnd"]
+value = "supply"
+
+[[voltage_source]]
+name = "regulator"
+between = ["v3v3", "gnd"]
+value = 3.3
+
+[[resistor]]
+name = "en_pullup"
+between = ["en", "v3v3"]
+value = "10k"
+
+[[capacitor]]
+name = "en_cap"
+between = ["en", "gnd"]
+value = "1u"
+
+# The buttons' contacts, as the push button's (100 mΩ closed).
+[[switch]]
+name = "en_button"
+between = ["en", "gnd"]
+closed = "rst"
+ron = "100m"
+roff = "1T"
+
+[[switch]]
+name = "boot_button"
+between = ["io0", "gnd"]
+closed = "boot"
+ron = "100m"
+roff = "1T"
+
+[[subcomponent]]
+name = "esp32"
+component = "esp32"
+connect = { gpio1 = "tx0", gpio2 = "d2", gpio3 = "rx0", gpio4 = "d4", gpio5 = "d5", gpio12 = "d12", gpio13 = "d13", gpio14 = "d14", gpio15 = "d15", gpio16 = "rx2", gpio17 = "tx2", gpio18 = "d18", gpio19 = "d19", gpio21 = "d21", gpio22 = "d22", gpio23 = "d23", gpio25 = "d25", gpio26 = "d26", gpio27 = "d27", gpio32 = "d32", gpio33 = "d33", gpio34 = "d34", gpio35 = "d35", gpio36 = "vp", gpio39 = "vn", gpio0 = "io0", gpio6 = "io6", gpio7 = "io7", gpio8 = "io8", gpio9 = "io9", gpio10 = "io10", gpio11 = "io11", gpio37 = "io37", gpio38 = "io38", en = "en", vdd = "v3v3", gnd = "gnd" }
+parameters = { firmware = "firmware", board = "board" }
+
+# The USB chip's line into RX0, for a schematic editor's Serial monitor (the simulation
+# ignores it): in a live run, SimF's window types into it at 115200 Bd.
+[serial]
+pin = "rx0"
+r = "100"
+v = "3.3"
+channel = "UART0"
+baud = 115200
+
+[symbol]
+pin_labels = true
+pins = [
+  { name = "en", at = [0, 0], label = "EN" },
+  { name = "vp", at = [0, 1], label = "VP" },
+  { name = "vn", at = [0, 2], label = "VN" },
+  { name = "d34", at = [0, 3], label = "D34" },
+  { name = "d35", at = [0, 4], label = "D35" },
+  { name = "d32", at = [0, 5], label = "D32" },
+  { name = "d33", at = [0, 6], label = "D33" },
+  { name = "d25", at = [0, 7], label = "D25" },
+  { name = "d26", at = [0, 8], label = "D26" },
+  { name = "d27", at = [0, 9], label = "D27" },
+  { name = "d14", at = [0, 10], label = "D14" },
+  { name = "d12", at = [0, 11], label = "D12" },
+  { name = "d13", at = [0, 12], label = "D13" },
+  { name = "gnd", at = [0, 13], label = "GND" },
+  { name = "vin", at = [0, 14], label = "VIN" },
+  { name = "d23", at = [12, 0], label = "D23" },
+  { name = "d22", at = [12, 1], label = "D22" },
+  { name = "tx0", at = [12, 2], label = "TX0" },
+  { name = "rx0", at = [12, 3], label = "RX0" },
+  { name = "d21", at = [12, 4], label = "D21" },
+  { name = "d19", at = [12, 5], label = "D19" },
+  { name = "d18", at = [12, 6], label = "D18" },
+  { name = "d5", at = [12, 7], label = "D5" },
+  { name = "tx2", at = [12, 8], label = "TX2" },
+  { name = "rx2", at = [12, 9], label = "RX2" },
+  { name = "d4", at = [12, 10], label = "D4" },
+  { name = "d2", at = [12, 11], label = "D2" },
+  { name = "d15", at = [12, 12], label = "D15" },
+  { name = "v3v3", at = [12, 14], label = "3V3" },
+]
+lines = [
+  [[1, -1], [11, -1], [11, 17], [1, 17], [1, -1]],
+  [[0, 0], [1, 0]],
+  [[0, 1], [1, 1]],
+  [[0, 2], [1, 2]],
+  [[0, 3], [1, 3]],
+  [[0, 4], [1, 4]],
+  [[0, 5], [1, 5]],
+  [[0, 6], [1, 6]],
+  [[0, 7], [1, 7]],
+  [[0, 8], [1, 8]],
+  [[0, 9], [1, 9]],
+  [[0, 10], [1, 10]],
+  [[0, 11], [1, 11]],
+  [[0, 12], [1, 12]],
+  [[0, 13], [1, 13]],
+  [[0, 14], [1, 14]],
+  [[12, 0], [11, 0]],
+  [[12, 1], [11, 1]],
+  [[12, 2], [11, 2]],
+  [[12, 3], [11, 3]],
+  [[12, 4], [11, 4]],
+  [[12, 5], [11, 5]],
+  [[12, 6], [11, 6]],
+  [[12, 7], [11, 7]],
+  [[12, 8], [11, 8]],
+  [[12, 9], [11, 9]],
+  [[12, 10], [11, 10]],
+  [[12, 11], [11, 11]],
+  [[12, 12], [11, 12]],
+  [[12, 14], [11, 14]],
+  # The EN and BOOT buttons.
+  [[3, 15], [5.4, 15], [5.4, 16.4], [3, 16.4], [3, 15]],
+  [[6.6, 15], [9, 15], [9, 16.4], [6.6, 16.4], [6.6, 15]],
+]
+texts = [
+  { at = [6, 6], text = "ESP32 DevKit V1", size = 0.8 },
+  { at = [6, 7.1], text = "USB to UART0", size = 0.5 },
+  { at = [4.2, 15.7], text = "EN", size = 0.5 },
+  { at = [7.8, 15.7], text = "BOOT", size = 0.5 },
+]
+controls = [
+  { parameter = "rst", from = [3, 15], to = [5.4, 16.4] },
+  { parameter = "boot", from = [6.6, 15], to = [9, 16.4] },
+]
+name = { at = [1, -2.6] }
+value = { at = [1, -1.6] }
+
+# The board's lights, as lamps on the symbol (for the window; the simulation ignores them).
+[[lamp]]
+name = "power"
+at = [4.2, 3]
+label = "PWR"
+between = ["v3v3", "gnd"]
+above = 2
+color = "#e8231e"
+
+[[lamp]]
+name = "led"
+at = [7.2, 3]
+label = "D2"
+between = ["d2", "gnd"]
+above = 1.65
+color = "#2f7bff"

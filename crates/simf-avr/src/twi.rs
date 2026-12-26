@@ -41,8 +41,9 @@
 //!   (The datasheet says both that SCL "is held low", §22.5.5, and that its "low period
 //!   is stretched", §22.9.2; held at once, the master would lose a clock pulse.)
 
-use crate::port::{Override, Pin};
-use crate::serial::{Inputs, SerialReport, TWI, Watch};
+use crate::model::TwiPins;
+use crate::port::Override;
+use crate::serial::{Inputs, SerialReport, Watch};
 
 // Data addresses (Register Summary, p. 622).
 pub(crate) const TWBR: u16 = 0xb8;
@@ -63,19 +64,17 @@ const TWIE: u8 = 0x01;
 /// TWCR's bits a write stores.
 const STORED: u8 = TWEA | TWSTA | TWSTO | TWEN | TWIE;
 
-/// SDA and SCL: PC4 and PC5.
-const SDA: Pin = Pin::c(4);
-const SCL: Pin = Pin::c(5);
-
 /// "No relevant state information available" (Table 22-6).
 const IDLE: u8 = 0xf8;
 
 /// Whether `address` is one of TWI's registers.
+#[inline]
 pub(crate) fn owns(address: u16) -> bool {
     (TWBR..=TWAMR).contains(&address)
 }
 
 /// The register at `address`, by name.
+#[inline]
 pub(crate) fn name(address: u16) -> &'static str {
     match address {
         TWBR => "TWBR",
@@ -256,6 +255,9 @@ impl Follow {
 /// TWI.
 #[derive(Debug, Clone)]
 pub(crate) struct Twi {
+    pins: &'static TwiPins,
+    /// Its interrupt vector.
+    vector: usize,
     twbr: u8,
     twps: u8,
     twar: u8,
@@ -283,9 +285,12 @@ pub(crate) struct Twi {
     due: Option<u64>,
 }
 
-impl Default for Twi {
-    fn default() -> Self {
+impl Twi {
+    /// As a reset leaves it, on `pins`, with the interrupt `vector`.
+    pub(crate) fn new(pins: &'static TwiPins, vector: usize) -> Self {
         Self {
+            pins,
+            vector,
             twbr: 0,
             twps: 0,
             // Table B.1's reset values: TWAR 0xFE, TWDR 0xFF, TWSR 0xF8.
@@ -313,6 +318,7 @@ impl Default for Twi {
 
 impl Twi {
     /// Whether TWEN is set: it drives and reads SDA and SCL.
+    #[inline]
     pub(crate) fn enabled(&self) -> bool {
         self.twcr & TWEN != 0
     }
@@ -343,8 +349,8 @@ impl Twi {
         }
         self.last_rise = self.last_rise.map(|e| e + stopped);
         if self.enabled() {
-            self.sda = Watch::start(SDA, edge, inputs);
-            self.scl = Watch::start(SCL, edge, inputs);
+            self.sda = Watch::start(self.pins.sda, edge, inputs);
+            self.scl = Watch::start(self.pins.scl, edge, inputs);
             // A master waiting for its SCL to rise that finds it high: the rise counts
             // as seen at `edge` (else, unseen, it would wait for good).
             if let Some(m) = &mut self.master
@@ -359,9 +365,10 @@ impl Twi {
     }
 
     /// The pins of port C it reads now, as a mask: SDA and SCL while enabled.
+    #[inline]
     pub(crate) fn input_pins(&self) -> u8 {
         if self.enabled() {
-            1 << SDA.bit | 1 << SCL.bit
+            1 << self.pins.sda.bit | 1 << self.pins.scl.bit
         } else {
             0
         }
@@ -382,6 +389,7 @@ impl Twi {
 
     /// The CPU clock edge of its next event: a master's next action, or the next edge
     /// seen on SDA or SCL.
+    #[inline]
     pub(crate) fn next_event(&self) -> Option<u64> {
         [self.master_action(), self.due].into_iter().flatten().min()
     }
@@ -394,8 +402,8 @@ impl Twi {
                 self.due = None;
                 return;
             }
-            let sda = self.sda.peek(SDA, inputs);
-            let scl = self.scl.peek(SCL, inputs);
+            let sda = self.sda.peek(self.pins.sda, inputs);
+            let scl = self.scl.peek(self.pins.scl, inputs);
             let action = self.master_action();
             let mut next: Option<(u64, u8)> = None;
             for (which, at) in [(0, sda.map(|s| s.0)), (1, scl.map(|s| s.0)), (2, action)] {
@@ -433,6 +441,7 @@ impl Twi {
 
     /// Whether it takes part in a transfer that goes on without the program: as a master
     /// or a slave, TWINT clear (with TWINT set it waits for the program).
+    #[inline]
     pub(crate) fn transferring(&self) -> bool {
         !self.twint && (self.master.is_some() || self.follow.kind != Kind::Ignore)
     }
@@ -541,7 +550,7 @@ impl Twi {
             return;
         }
         f.rises += 1;
-        let bit = inputs.level(SDA, inputs.latch(e));
+        let bit = inputs.level(self.pins.sda, inputs.latch(e));
         if f.rises <= 8 {
             f.value = f.value << 1 | u8::from(bit);
         } else if matches!(f.kind, Kind::Send { .. }) {
@@ -744,7 +753,7 @@ impl Twi {
         let Op::Byte { address, receive } = m.op else {
             return;
         };
-        let level = inputs.level(SDA, inputs.latch(e));
+        let level = inputs.level(self.pins.sda, inputs.latch(e));
         if m.bit < 8 {
             let sent = m.out >> (7 - m.bit) & 1 != 0;
             m.received = m.received << 1 | u8::from(level);
@@ -883,7 +892,11 @@ impl Twi {
         } else {
             [Override::default(); 2]
         };
-        for (k, (w, p)) in wanted.into_iter().zip([SDA, SCL]).enumerate() {
+        for (k, (w, p)) in wanted
+            .into_iter()
+            .zip([self.pins.sda, self.pins.scl])
+            .enumerate()
+        {
             if self.shown[k] != w {
                 self.shown[k] = w;
                 out.pins.push((e, p, w));
@@ -1027,8 +1040,8 @@ impl Twi {
                     return;
                 }
                 if !was_enabled {
-                    self.sda = Watch::start(SDA, edge, inputs);
-                    self.scl = Watch::start(SCL, edge, inputs);
+                    self.sda = Watch::start(self.pins.sda, edge, inputs);
+                    self.scl = Watch::start(self.pins.scl, edge, inputs);
                     self.busy = false;
                     self.last_rise = None;
                     self.follow = Follow::new(Kind::Ignore);
@@ -1053,6 +1066,7 @@ impl Twi {
     }
 
     /// Its register at `address`.
+    #[inline]
     pub(crate) fn peek(&self, address: u16) -> u8 {
         let flag = |set: bool, bit: u8| if set { bit } else { 0 };
         match address {
@@ -1068,9 +1082,10 @@ impl Twi {
 
     /// The interrupt it requests, bit k for vector k: TWINT while TWIE is set, "for as
     /// long as the TWINT Flag is high" (§22.9.2); the vector does not clear it.
-    pub(crate) fn requests(&self) -> u32 {
+    #[inline]
+    pub(crate) fn requests(&self) -> u64 {
         if self.twcr & TWIE != 0 && self.twint {
-            1 << TWI
+            1 << self.vector
         } else {
             0
         }

@@ -1,0 +1,13 @@
+[package]
+name = "simf-xtensa"
+description = "SimF's Xtensa LX6 core, as configured in the ESP32: windowed registers, zero-overhead loops, MAC16, single-precision floating point, interrupts and exceptions, behind a memory-bus trait"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

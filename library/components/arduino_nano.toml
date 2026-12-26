@@ -1,0 +1,153 @@
+# Arduino Nano board (3.x): its ATmega328P at 16 MHz with the header pins named as on the
+# board, powered as from USB.
+#
+# From Arduino's schematic NanoV3.3 (2019-01-23, see datasheets.md). The chip is in its
+# 32-pin TQFP, which has two inputs of the ADC more than the Uno's: A6 and A7. They are
+# analog inputs only: a digital read of them gives 0, as on the board. Wired as on the
+# board: D0–D7 are PD0–PD7, D8–D13 are PB0–PB5, A0–A5 are PC0–PC5, RESET is PC6 with the
+# board's 1 kΩ pull-up to 5V, VCC and AVCC are on 5V, and the crystal's pins (PB6, PB7) are
+# inside the board. The fuses are the board's without its boot loader (the program starts
+# at power-up, after the 65 ms start-up time they select; `lfuse=0xDF` shortens it to about
+# 1 ms). An ideal 5 V source between 5V and GND stands for the USB supply, and an ideal
+# 3.3 V source for 3V3, which on the board is the USB chip's own small regulator: do not
+# draw more from it than that chip can give. GND must be wired to ground.
+#
+# Drawn only: the "L" light on D13 and the power light. On the board the L LED and its 1 kΩ
+# are on D13 itself (the Uno has a buffer) and take about 3 mA from it, so D13 is a poor
+# input there; SimF does not put that load on it.
+#
+# Not modeled: the USB-to-serial chip and its RX/TX LEDs (a live run in SimF's window
+# stands in for it on D0, see `[serial]`), VIN and its regulator.
+#
+#   X1 d0 d1 d2 d3 d4 d5 d6 d7 d8 d9 d10 d11 d12 d13 a0 a1 a2 a3 a4 a5 a6 a7 vusb v33 0
+#   + aref reset arduino_nano firmware="sketch.ino"
+
+format = 1
+
+[component]
+name = "arduino_nano"
+description = "Arduino Nano board: an ATmega328P at 16 MHz running its program, header pins D0–D13 and A0–A7, powered with 5 V as from USB"
+title = "Arduino Nano"
+category = "Boards and chips"
+prefix = "Nano"
+pins = ["d0", "d1", "d2", "d3", "d4", "d5", "d6", "d7", "d8", "d9", "d10", "d11", "d12", "d13", "a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7", "v5", "v3v3", "gnd", "aref", "reset"]
+nodes = ["xtal1", "xtal2"]
+
+[parameters]
+firmware = { type = "text", file = true, folder = true, description = "The program, relative to the file of the X line: source code (a sketch folder, a .ino, .cpp or .c file), which SimF compiles with arduino-cli, or an Intel HEX file (.hex)" }
+board = { type = "text", default = "arduino:avr:nano", description = "The board a source is compiled for (its FQBN)" }
+eeprom = { type = "text", default = "", file = true, description = "The EEPROM's contents, relative to the file of the X line: an Intel HEX file (.eep), or empty for an erased EEPROM" }
+lfuse = { type = "text", default = "0xFF", description = "The low fuse byte, as the chip's (the board's: a crystal and the slowest start-up; 0xDF starts the program about 1 ms after power-up)" }
+hfuse = { type = "text", default = "0xDF", description = "The high fuse byte, as the chip's (the program from address 0: no boot loader)" }
+efuse = { type = "text", default = "0xFD", description = "The extended fuse byte, as the chip's (the brown-out detector at 2.7 V)" }
+supply = { default = 5, unit = "V", min = 0, description = "The voltage on 5V, from USB" }
+
+[[voltage_source]]
+name = "usb"
+between = ["v5", "gnd"]
+value = "supply"
+
+[[voltage_source]]
+name = "regulator"
+between = ["v3v3", "gnd"]
+value = 3.3
+
+[[resistor]]
+name = "reset_pullup"
+between = ["reset", "v5"]
+value = "1k"
+
+[[mcu]]
+name = "chip"
+model = "atmega328p_tqfp"
+connect = { pd0 = "d0", pd1 = "d1", pd2 = "d2", pd3 = "d3", pd4 = "d4", pd5 = "d5", pd6 = "d6", pd7 = "d7", pb0 = "d8", pb1 = "d9", pb2 = "d10", pb3 = "d11", pb4 = "d12", pb5 = "d13", pc0 = "a0", pc1 = "a1", pc2 = "a2", pc3 = "a3", pc4 = "a4", pc5 = "a5", adc6 = "a6", adc7 = "a7", pc6 = "reset", vcc = "v5", avcc = "v5", gnd = "gnd", aref = "aref", pb6 = "xtal1", pb7 = "xtal2" }
+parameters = { firmware = "firmware", board = "board", eeprom = "eeprom", lfuse = "lfuse", hfuse = "hfuse", efuse = "efuse" }
+
+# The USB-serial line, for a schematic editor's terminal (the simulation ignores it): in
+# a live run, SimF's window types into D0 through 1 kΩ, as the board's USB chip does
+# through its 1 kΩ resistor.
+[serial]
+pin = "d0"
+r = "1k"
+
+[symbol]
+pin_labels = true
+pins = [
+  { name = "d0", at = [0, 0], label = "D0" },
+  { name = "d1", at = [0, 1], label = "D1" },
+  { name = "d2", at = [0, 2], label = "D2" },
+  { name = "d3", at = [0, 3], label = "D3" },
+  { name = "d4", at = [0, 4], label = "D4" },
+  { name = "d5", at = [0, 5], label = "D5" },
+  { name = "d6", at = [0, 6], label = "D6" },
+  { name = "d7", at = [0, 7], label = "D7" },
+  { name = "d8", at = [0, 8], label = "D8" },
+  { name = "d9", at = [0, 9], label = "D9" },
+  { name = "d10", at = [0, 10], label = "D10" },
+  { name = "d11", at = [0, 11], label = "D11" },
+  { name = "d12", at = [0, 12], label = "D12" },
+  { name = "d13", at = [0, 13], label = "D13" },
+  { name = "a0", at = [10, 0], label = "A0" },
+  { name = "a1", at = [10, 1], label = "A1" },
+  { name = "a2", at = [10, 2], label = "A2" },
+  { name = "a3", at = [10, 3], label = "A3" },
+  { name = "a4", at = [10, 4], label = "A4" },
+  { name = "a5", at = [10, 5], label = "A5" },
+  { name = "a6", at = [10, 6], label = "A6" },
+  { name = "a7", at = [10, 7], label = "A7" },
+  { name = "aref", at = [10, 8], label = "AREF" },
+  { name = "reset", at = [10, 9], label = "RESET" },
+  { name = "v3v3", at = [10, 10], label = "3V3" },
+  { name = "v5", at = [10, 11], label = "5V" },
+  { name = "gnd", at = [10, 13], label = "GND" },
+]
+lines = [
+  [[1, -1], [9, -1], [9, 14], [1, 14], [1, -1]],
+  [[0, 0], [1, 0]],
+  [[0, 1], [1, 1]],
+  [[0, 2], [1, 2]],
+  [[0, 3], [1, 3]],
+  [[0, 4], [1, 4]],
+  [[0, 5], [1, 5]],
+  [[0, 6], [1, 6]],
+  [[0, 7], [1, 7]],
+  [[0, 8], [1, 8]],
+  [[0, 9], [1, 9]],
+  [[0, 10], [1, 10]],
+  [[0, 11], [1, 11]],
+  [[0, 12], [1, 12]],
+  [[0, 13], [1, 13]],
+  [[10, 0], [9, 0]],
+  [[10, 1], [9, 1]],
+  [[10, 2], [9, 2]],
+  [[10, 3], [9, 3]],
+  [[10, 4], [9, 4]],
+  [[10, 5], [9, 5]],
+  [[10, 6], [9, 6]],
+  [[10, 7], [9, 7]],
+  [[10, 8], [9, 8]],
+  [[10, 9], [9, 9]],
+  [[10, 10], [9, 10]],
+  [[10, 11], [9, 11]],
+  [[10, 13], [9, 13]],
+]
+texts = [{ at = [5, 6], text = "Arduino Nano", size = 0.9 }, { at = [5, 7.2], text = "ATmega328P", size = 0.6 }]
+name = { at = [1, -2.6] }
+value = { at = [1, -1.6] }
+
+# The board's lights, on the symbol (for the window; the simulation ignores them).
+[[lamp]]
+name = "power"
+at = [4, 0.8]
+label = "PWR"
+between = ["v5", "gnd"]
+above = 2
+color = "#30c030"
+
+[[lamp]]
+name = "l"
+at = [6, 0.8]
+label = "L"
+between = ["d13", "gnd"]
+above = 2
+color = "#f0b020"

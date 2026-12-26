@@ -8,7 +8,7 @@
 //!
 //! They go to `docs/src/images/` unless a folder is given; names (`playing`) draw only
 //! those pictures. The Serial monitor's picture
-//! and the README's Arduino build a sketch: they need arduino-cli, as the window does; the ESP32-C3's builds a
+//! and the boards' build a sketch: they need arduino-cli (and, for the ESP32's, its core), as the window does; the ESP32-C3's builds a
 //! Cargo project: it needs cargo and the Rust target `riscv32imc-unknown-none-elf`; the
 //! Code tab's needs arduino-cli and clangd.
 
@@ -143,6 +143,15 @@ fn main() {
     }
     if wanted("esp32c3-devkit") {
         devkit(&out, &work.join("c3"));
+    }
+    for (name, file) in [
+        ("arduino-nano", "nano_knob.simf"),
+        ("arduino-mega", "mega_uno.simf"),
+        ("esp32-devkit", "esp32_knob.simf"),
+    ] {
+        if wanted(name) {
+            board(&out, &work.join(name), name, file);
+        }
     }
     if wanted("code-tab") {
         code_tab(&out, &work.join("code"));
@@ -398,4 +407,22 @@ fn devkit(out: &Path, folder: &Path) {
     h.state_mut().show_drawer(Drawer::Serial);
     h.key_press(eframe::egui::Key::F);
     save(&mut h, &out.join("esp32c3-devkit.png"));
+}
+
+/// The example `file`, a board running its sketch, with its Serial monitor.
+fn board(out: &Path, folder: &Path, name: &str, file: &str) {
+    let example = EXAMPLES
+        .iter()
+        .find(|e| e.file() == file)
+        .expect("an example");
+    let path = example.copy_to(folder).expect("copied");
+    let clock = Arc::new(ManualClock::new());
+    let mut app = SimfApp::from_path(&path, Vec::new()).expect("opened");
+    app.set_live_clock(clock.clone());
+    let mut h = harness(app);
+    // arduino-cli builds the sketch first: a minute or two for the ESP32's first.
+    play_to(&mut h, &clock, 0.75);
+    h.state_mut().show_drawer(Drawer::Serial);
+    h.key_press(eframe::egui::Key::F);
+    save(&mut h, &out.join(format!("{name}.png")));
 }

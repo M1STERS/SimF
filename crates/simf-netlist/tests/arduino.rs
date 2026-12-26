@@ -1555,3 +1555,195 @@ fn timer2_wakes_a_sketch_from_power_save() {
     let later = save[0] - idle[0];
     assert!((30e-6..32e-6).contains(&later), "{later}");
 }
+
+// --- The Arduino Nano and the Mega 2560 (phase 19) ---
+
+/// The nodes of an Arduino Mega in its pins' order, each after `prefix` (GND is 0).
+fn mega_nodes(prefix: &str) -> String {
+    let digital = (0..54).map(|k| format!("{prefix}d{k}"));
+    let analog = (0..16).map(|k| format!("{prefix}a{k}"));
+    let mut nodes: Vec<String> = digital.chain(analog).collect();
+    for name in ["v5", "v33", "0", "aref", "reset"] {
+        nodes.push(if name == "0" {
+            name.into()
+        } else {
+            format!("{prefix}{name}")
+        });
+    }
+    nodes.join(" ")
+}
+
+/// A source on each of `count` analog inputs, at the middle of a code of its own, and
+/// the codes: 5 V / 1024 a code, whose first transition is at half a code (the chips'
+/// datasheets, ADC Accuracy Definitions).
+fn analog_sources(count: u32) -> (String, Vec<u16>) {
+    let codes: Vec<u16> = (0..count).map(|k| 30 + 61 * k as u16).collect();
+    let text = codes
+        .iter()
+        .enumerate()
+        .map(|(k, &c)| format!("VA{k} a{k} 0 {}\n", f64::from(c) * 5.0 / 1024.0))
+        .collect();
+    (text, codes)
+}
+
+/// The bytes that `line` (`XM:mcu:chip USART1`) says it sent.
+fn sent_on(ds: &Dataset, line: &str) -> String {
+    let start = format!("{line} sent 0x");
+    let bytes = ds.events.iter().filter_map(|e| {
+        let hex = e.what.strip_prefix(&start)?;
+        u8::from_str_radix(hex.get(..2)?, 16).ok()
+    });
+    bytes.map(char::from).collect()
+}
+
+const ALL_ANALOG: &str = "\
+// Sends analogRead of every analog input, each as its high byte then its low byte.
+void setup() {
+  Serial.begin(1000000);
+  for (byte k = 0; k < NUM_ANALOG_INPUTS; k++) {
+    int v = analogRead(A0 + k);
+    Serial.write(highByte(v));
+    Serial.write(lowByte(v));
+  }
+}
+
+void loop() {}
+";
+
+#[test]
+fn a_nano_reads_its_eight_analog_inputs() {
+    if !installed("a_nano_reads_its_eight_analog_inputs") {
+        return;
+    }
+    // A6 and A7 are on the 32-pin chip's own ADC6 and ADC7 pins, which the Uno's 28-pin
+    // chip has not.
+    let dir = folder("nano");
+    let (sources, codes) = analog_sources(8);
+    let digital: Vec<String> = (0..14).map(|k| format!("d{k}")).collect();
+    let main = format!(
+        "nano\nXN {} a0 a1 a2 a3 a4 a5 a6 a7 v5 v33 0 aref reset arduino_nano \
+         firmware=all lfuse=0xC0\n{sources}.tran 0 3m\n",
+        digital.join(" ")
+    );
+    let n = parse(&dir, &[("all/all.ino", ALL_ANALOG)], &main).unwrap_or_else(|e| panic!("{e}"));
+    let (ds, _) = run(&n);
+    assert_eq!(words(&sent(&ds)), codes);
+}
+
+#[test]
+fn a_mega_reads_its_sixteen_analog_inputs() {
+    if !installed("a_mega_reads_its_sixteen_analog_inputs") {
+        return;
+    }
+    let dir = folder("mega_analog");
+    let (sources, codes) = analog_sources(16);
+    let main = format!(
+        "mega\nXM {} arduino_mega firmware=all lfuse=0xC0\n{sources}.tran 0 4m\n",
+        mega_nodes("")
+    );
+    let n = parse(&dir, &[("all/all.ino", ALL_ANALOG)], &main).unwrap_or_else(|e| panic!("{e}"));
+    let (ds, _) = run(&n);
+    assert_eq!(words(&sent(&ds)), codes);
+}
+
+const BIG: &str = "\
+// More than 128 KB of tables, which the linker puts before the program: the program's
+// functions are past the first 64 K words, where a call needs three bytes of return
+// address and a function pointer a trampoline.
+#include <avr/pgmspace.h>
+#define TABLE(name, last) const byte name[32000] PROGMEM = {last}
+extern \"C\" {
+TABLE(t1, 11); TABLE(t2, 22); TABLE(t3, 33); TABLE(t4, 44); TABLE(t5, 55);
+}
+
+int twice(int x) { return 2 * x; }
+int (*volatile pointer)(int) = twice;
+
+void setup() {
+  Serial.begin(1000000);
+  uint32_t tables[] = {pgm_get_far_address(t1), pgm_get_far_address(t2), pgm_get_far_address(t3),
+                     pgm_get_far_address(t4), pgm_get_far_address(t5)};
+  for (uint32_t t : tables) {
+    Serial.print(pgm_read_byte_far(t));
+    Serial.print(' ');
+  }
+  Serial.print(pointer(21));
+  // The top byte of the program counter (a word address), as a call leaves it on the stack.
+  byte top;
+  asm volatile(\"rcall 1f \\n 1: pop %0 \\n pop __tmp_reg__ \\n pop __tmp_reg__\" : \"=r\"(top));
+  Serial.print(top == 1 ? \" far\" : \" near\");
+}
+
+void loop() {}
+";
+
+#[test]
+fn a_mega_runs_a_program_past_its_first_128_kbytes() {
+    if !installed("a_mega_runs_a_program_past_its_first_128_kbytes") {
+        return;
+    }
+    let dir = folder("mega_big");
+    let main = format!(
+        "mega\nXM {} arduino_mega firmware=big lfuse=0xC0\n.tran 0 2m\n",
+        mega_nodes("")
+    );
+    let n = parse(&dir, &[("big/big.ino", BIG)], &main).unwrap_or_else(|e| panic!("{e}"));
+    let (ds, _) = run(&n);
+    assert_eq!(sent_on(&ds, "XM:mcu:chip USART0"), "11 22 33 44 55 42 far");
+}
+
+const ASKS: &str = "\
+// Asks on Serial1 and tells what comes back on Serial; Serial2 and Serial3 send too.
+void setup() {
+  Serial.begin(1000000);
+  Serial1.begin(38400);
+  Serial2.begin(1000000);
+  Serial3.begin(1000000);
+  Serial1.print(\"mega\");
+  Serial2.print(\"two\");
+  Serial3.print(\"three\");
+}
+
+void loop() {
+  if (Serial1.available()) Serial.write(Serial1.read());
+}
+";
+
+const ANSWERS: &str = "\
+// Answers each letter in upper case.
+void setup() { Serial.begin(38400); }
+
+void loop() {
+  if (Serial.available()) Serial.write(Serial.read() - 32);
+}
+";
+
+#[test]
+fn a_mega_talks_to_an_uno_on_its_second_serial_port() {
+    if !installed("a_mega_talks_to_an_uno_on_its_second_serial_port") {
+        return;
+    }
+    // D18 is TX1 and D19 RX1 (the board's schematic); the Uno's D0 receives, its D1
+    // sends.
+    let dir = folder("mega_uno");
+    let uno: Vec<String> = (0..14).map(|k| format!("u{k}")).collect();
+    let mega = mega_nodes("").replace("d18 d19 ", "u0 u1 ");
+    let main = format!(
+        "two boards\nXM {mega} arduino_mega firmware=asks lfuse=0xC0\n\
+         XU {} b0 b1 b2 b3 b4 b5 w5 0 waref wreset arduino_uno firmware=answers \
+         lfuse=0xC0\n.tran 0 4m\n",
+        uno.join(" ")
+    );
+    let n = parse(
+        &dir,
+        &[("asks/asks.ino", ASKS), ("answers/answers.ino", ANSWERS)],
+        &main,
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let (ds, _) = run(&n);
+    assert_eq!(sent_on(&ds, "XU:mcu:chip USART0"), "MEGA");
+    assert_eq!(sent_on(&ds, "XM:mcu:chip USART0"), "MEGA");
+    assert_eq!(sent_on(&ds, "XM:mcu:chip USART1"), "mega");
+    assert_eq!(sent_on(&ds, "XM:mcu:chip USART2"), "two");
+    assert_eq!(sent_on(&ds, "XM:mcu:chip USART3"), "three");
+}

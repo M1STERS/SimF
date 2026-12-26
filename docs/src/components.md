@@ -526,7 +526,7 @@ A bare chip's table adds `only_if_free = true` (the `atmega328p`'s: `pin = "pd0"
 | | `v` | Optional, `"5"` at first: the line's high level in volts, a plain value above 0 (`"3.3"` for the ESP32-C3 and its DevKit). |
 | | `only_if_free` | Optional, `false` at first. `true`: the line is there only while nothing else is wired to `pin` (a USB-serial adapter clipped onto a bare chip); `false`: always (a board's USB chip, soldered to its pin). |
 | | `channel` | Optional, `"USART0"` at first: the chip's serial line that `pin` receives on, as the chip's events name it (`"UART0"` for the ESP32-C3, whose pane has a tab per line). Of several chips, the one whose receive pin (PD0, GPIO20) is on `pin`. |
-| | `baud` | Optional, 9600 at first: the Serial monitor's baud for that line until the user picks another (115200 for the ESP32-C3 and its DevKit, esp-println's and the ROM's). A whole number above 0. |
+| | `baud` | Optional, 9600 at first: the Serial monitor's baud for that line until the user picks another (115200 for the ESP32, the ESP32-C3 and their boards). A whole number above 0. |
 
 A part with `[glow]` glows with the average current into its pin (see
 [Glowing LEDs](gui-live.md#glowing-leds)); every run of a schematic records that
@@ -1171,6 +1171,25 @@ solver and in step with it, an `eeprom` file read back; the Arduino sketch tests
 its EEPROM (with and without an `eeprom` file), and run its watchdog as an interrupt
 waking Idle and as a reset loop.
 
+### `atmega2560`: microcontroller
+
+`X1 pg5 pe0 pe1 … avcc atmega2560 firmware=<text> [board=arduino:avr:mega] [clock=16Meg]
+[tosc=32.768k] [lfuse=0xFF] [hfuse=0xD9] [efuse=0xFD] [eeprom=<text>]`
+
+The ATmega2560 in its 100-pin TQFP, its pins in the order of the package's numbers (the
+component's file lists them all). One `[[mcu]]` of the model `atmega2560`, whose pins have
+the component's names. Its parameters are the [`atmega328p`](#atmega328p-microcontroller)'s,
+with an Arduino Mega's defaults, and
+[Microcontrollers](microcontrollers.md#the-atmega2560) says what the chip has and what is
+not modeled. SimF takes its supply at pins 10 (VCC), 100 (AVCC) and 11 (GND); the other
+supply pins connect to nothing inside. Its values come from Microchip's datasheet
+DS40002211A (`library/components/datasheets.md`).
+
+Checked: every interrupt vector, and the pins of the ports, timers, serial ports, SPI, TWI,
+ADC and comparator, against the datasheet's tables (`crates/simf-avr/tests/mega.rs`); and
+its cycle counts, interrupt times, PWM and serial timing against an Arduino Mega 2560
+measuring itself. What the chip shares with the ATmega328P is checked on that chip.
+
 ### `esp32c3`: microcontroller
 
 `X1 gpio0 gpio1 ... gpio21 en vdd gnd esp32c3 firmware=<text> [bin=<text>] [usb=1]
@@ -1303,6 +1322,86 @@ for bit (`fade`, and `analog` reading A0); a test checks every header pin agains
 board's pinout; D0–D5 come back on D8–D13, each with a code of its own, through a
 program that copies port D to port B; and `examples/schematics/uno_pot_led.simf` runs
 from the command line, its LED's PWM duty following the potentiometer.
+
+### `arduino_nano`: Arduino Nano board
+
+`X1 d0 … d13 a0 … a7 v5 v3v3 gnd aref reset arduino_nano firmware=sketch.ino`
+
+An Arduino Nano (3.x): the ATmega328P in its 32-pin package (the model
+`atmega328p_tqfp`), which has two analog inputs more than the Uno's, A6 and A7. They are
+analog inputs only: `digitalRead` of them gives 0, as on the board. The other pins, the
+crystal, the fuses, the parameters and the source on `v5` are the
+[Uno's](#arduino_uno-arduino-uno-board), with a 1 kΩ pull-up on RESET, sketches compiled for
+`arduino:avr:nano`, and an ideal 3.3 V source on `v3v3`.
+
+The symbol lights the L LED (D13) and the power LED. On the board the L LED is on D13
+itself, with no buffer, and takes about 3 mA from it; SimF does not put that load on the
+pin. Not modeled: the USB-to-serial chip and its lights, VIN and its regulator.
+
+Checked: the header pins against Arduino's schematic, and a sketch that reads a source of
+its own on each of A0 to A7. It was not compared with a real board.
+
+### `arduino_mega`: Arduino Mega 2560 board
+
+`X1 d0 … d53 a0 … a15 v5 v3v3 gnd aref reset arduino_mega firmware=sketch.ino`
+
+An Arduino Mega 2560 (R3): the [`atmega2560`](#atmega2560-microcontroller) (inside as
+`mcu`, so its events are named `X1:mcu:chip`) at 16 MHz with the board's fuses (without its
+boot loader), its pins under the header's names, 10 kΩ pull-ups on RESET, SDA (D20) and SCL
+(D21), and ideal sources of 5 V on `v5`, for USB, and 3.3 V on `v3v3`. Its parameters are
+the chip's `firmware`, `board`, `eeprom` and fuses, and `supply`.
+
+| | Pins |
+| --- | --- |
+| PWM (`analogWrite`) | D2 to D13, D44 to D46 |
+| `Serial`, `Serial1`, `Serial2`, `Serial3` (RX, TX) | D0, D1; D19, D18; D17, D16; D15, D14 |
+| SPI (MISO, MOSI, SCK, SS) | D50, D51, D52, D53 |
+| I²C (SDA, SCL) | D20, D21 |
+| `attachInterrupt` | D2, D3, D18 to D21 |
+
+In the window each serial port has a tab in the Serial monitor; what you type there goes
+into D0. The symbol lights the L LED and the power LED. Not modeled: the USB-to-serial chip
+and its lights, VIN and its regulator.
+
+Checked: the header pins against Arduino's schematic; sketches that read all sixteen analog
+inputs, use the four serial ports, talk to an Uno and fill more than 128 KB of flash; and a
+sketch that measures its own board, run in SimF and on a real Mega.
+
+### `esp32`: microcontroller
+
+`X1 gpio0 gpio1 gpio2 … en vdd gnd esp32 firmware=<text>
+[board=esp32:esp32:esp32doit-devkit-v1]`
+
+Espressif's classic ESP32, with two Xtensa LX6 cores, running the program `firmware`: an Arduino
+sketch, which arduino-cli compiles for `board`, or the `.merged.bin` of one, with its `.elf` beside
+it. Its pins are by name, not in the package's order (the component's file lists them all), and its
+supply pins are one, `vdd`. One `[[mcu]]` of the model `esp32`, whose pins have the component's names.
+The chip starts as the bootloader leaves it, once EN and VDD are up. Its `[serial]` types into UART0's
+RX (GPIO3) at 3.3 V and 115200 Bd. [Microcontrollers](microcontrollers.md#the-esp32) says what the chip has
+and what is not modeled, and its values come from Espressif's TRM v5.9 and datasheet v5.3
+(`library/components/datasheets.md`). The tests of `crates/simf-netlist/tests/esp32.rs` compile
+sketches and check the pins, the ADC, the PWM, the serial lines, the buses, the tasks and the restarts in
+circuits; those of `crates/simf-xtensa` run 114 instructions on inputs whose results were measured on a
+real ESP32.
+
+### `esp32_devkit_v1`: ESP32 DevKit V1 board
+
+`X1 en vp vn d34 d35 d32 d33 d25 d26 d27 d14 d12 d13 gnd vin d23 d22 tx0 rx0 d21 d19 d18 d5 tx2 rx2 d4
+d2 d15 v3v3 esp32_devkit_v1 firmware=<text> [board=esp32:esp32:esp32doit-devkit-v1]`
+
+The 30-pin ESP32 board sold as "DOIT ESP32 DEVKIT V1": the [`esp32`](#esp32-microcontroller) (inside as
+`esp32`, so its events are named `X1:esp32:chip`) with its header's pins under the board's names, down
+the left side from EN and up the right one from D23, its two GND pins as one. VP and VN are GPIO36 and
+GPIO39, TX0 and RX0 GPIO1 and GPIO3, TX2 and RX2 GPIO17 and GPIO16. An ideal 5 V source (`supply`) between
+`vin` and `gnd` stands for USB, and an ideal 3.3 V one between `v3v3` and `gnd` for the regulator.
+
+`rst` and `boot` are live: in a [live run](gui-live.md) they are the EN and BOOT buttons on the symbol.
+Its [lamps](#lamp-lights-on-the-symbol) are the red power light and the blue one on GPIO2 (the sketch's
+`LED_BUILTIN`), which is lit while the pin is above 1.65 V. Its `[serial]` types into RX0 through 100 Ω.
+
+The board has no schematic from a manufacturer: EN's 10 kΩ and 1 µF and RX0's 100 Ω are those of
+Espressif's own boards, an assumption. Not modeled: the USB chip and the two transistors with which it
+restarts the board for an upload, the load of the two lights, the regulator's limits.
 
 ### `esp32c3_devkit`: ESP32-C3 DevKit board
 

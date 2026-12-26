@@ -120,10 +120,15 @@ fn interpolate<T: Copy>(table: &[T], x: f64, point: impl Fn(T) -> (f64, f64)) ->
 
 /// The output resistances (low, high) at `supply`, held outside 1.8–5.5 V.
 fn outputs(supply: f64) -> (f64, f64) {
+    outputs_of([&VOL_3V, &VOL_5V, &VOH_3V, &VOH_5V], supply)
+}
+
+/// As [`outputs`], from the points of the levels low at 3 V and 5 V, and high at both.
+fn outputs_of([low3, low5, high3, high5]: [&[(f64, f64)]; 4], supply: f64) -> (f64, f64) {
     let v = supply.clamp(LOWEST, HIGHEST);
     let line = |at3: f64, at5: f64| at3 + (v - 3.0) * (at5 - at3) / 2.0;
-    let rlow = line(fit(&VOL_3V, |l| l), fit(&VOL_5V, |l| l));
-    let rhigh = line(fit(&VOH_3V, |l| 3.0 - l), fit(&VOH_5V, |l| 5.0 - l));
+    let rlow = line(fit(low3, |l| l), fit(low5, |l| l));
+    let rhigh = line(fit(high3, |l| 3.0 - l), fit(high5, |l| 5.0 - l));
     (rlow, rhigh)
 }
 
@@ -159,5 +164,106 @@ pub fn reset_pin(vcc: f64) -> Electrical {
         strong_pull_ups: [f64::INFINITY; 2],
         rising: interpolate(&RESET_THRESHOLDS, v, |(s, l, h)| (s, l + h)) / v,
         falling: interpolate(&RESET_THRESHOLDS, v, |(s, l, _)| (s, l)) / v,
+    }
+}
+
+/// The ATmega2560's values: typical, at 25 °C, read off the plots of DS40002211A §32 as
+/// the ATmega328P's are, and used the same way between and outside their points.
+pub mod mega {
+    use simf_mcu::Electrical;
+
+    use super::{HIGHEST, LOWEST, interpolate, outputs_of};
+
+    /// Output low at 3 V and 5 V (Figs 32-22 and 32-23, pp.385-386): (current A, level V).
+    const VOL_3V: [(f64, f64); 4] = [
+        (5e-3, 0.154),
+        (10e-3, 0.315),
+        (15e-3, 0.489),
+        (20e-3, 0.680),
+    ];
+    const VOL_5V: [(f64, f64); 4] = [
+        (5e-3, 0.114),
+        (10e-3, 0.229),
+        (15e-3, 0.346),
+        (20e-3, 0.465),
+    ];
+    /// Output high at 3 V and 5 V (Figs 32-24 and 32-25, pp.386-387).
+    const VOH_3V: [(f64, f64); 4] = [
+        (5e-3, 2.824),
+        (10e-3, 2.633),
+        (15e-3, 2.422),
+        (20e-3, 2.180),
+    ];
+    const VOH_5V: [(f64, f64); 4] = [
+        (5e-3, 4.874),
+        (10e-3, 4.743),
+        (15e-3, 4.609),
+        (20e-3, 4.471),
+    ];
+
+    /// The I/O pull-up (Figs 32-16 to 32-18, pp.382-383): the mean of the resistances that
+    /// the currents at 0 V (47.7, 74.3 and 137.7 uA) and at VCC/2 (23.7, 36.6 and 67 uA)
+    /// give. The plots do not say which of their curves is 25 °C: the middle one is taken.
+    const PULL_UP: [(f64, f64); 3] = [(1.8, 37.9e3), (2.7, 36.6e3), (5.0, 36.8e3)];
+
+    /// An I/O pin's input thresholds (VCC, VIH, VIL): Figs 32-26 and 32-27, pp.387-388.
+    const THRESHOLDS: [(f64, f64, f64); 11] = [
+        (1.8, 0.93, 0.59),
+        (2.0, 1.07, 0.72),
+        (2.5, 1.32, 1.00),
+        (2.7, 1.42, 1.10),
+        (3.0, 1.57, 1.25),
+        (3.3, 1.73, 1.39),
+        (3.5, 1.83, 1.48),
+        (4.0, 2.09, 1.72),
+        (4.5, 2.35, 1.95),
+        (5.0, 2.61, 2.19),
+        (5.5, 2.89, 2.42),
+    ];
+
+    /// The RESET pin's thresholds (VCC, VIH, VIL): Figs 32-29 and 32-30, p.389. At 5 V the
+    /// two curves meet: no hysteresis can be read there.
+    const RESET_THRESHOLDS: [(f64, f64, f64); 3] =
+        [(1.8, 1.17, 0.76), (2.7, 1.38, 1.14), (5.0, 2.13, 2.13)];
+
+    /// The RESET pin's pull-up, from its current at 0 V (Figs 32-19 to 32-21, pp.384-385:
+    /// 36.3, 56.8 and 109.2 uA).
+    const RESET_PULL_UP: [(f64, f64); 3] = [(1.8, 49.6e3), (2.7, 47.5e3), (5.0, 45.8e3)];
+
+    /// The brown-out detector's thresholds by BODLEVEL2:0 (rising, falling), from Figs
+    /// 32-32 to 32-34, pp.390-391; `None` for 111, the BOD off, and the reserved codes.
+    pub fn bod(bodlevel: u8) -> Option<(f64, f64)> {
+        match bodlevel & 0b111 {
+            0b110 => Some((1.817, 1.787)),
+            0b101 => Some((2.742, 2.670)),
+            0b100 => Some((4.317, 4.247)),
+            _ => None,
+        }
+    }
+
+    fn pin(supply: f64, pull_up: &[(f64, f64)], thresholds: &[(f64, f64, f64)]) -> Electrical {
+        let v = supply.clamp(LOWEST, HIGHEST);
+        let (rlow, rhigh) = outputs_of([&VOL_3V, &VOL_5V, &VOH_3V, &VOH_5V], supply);
+        Electrical {
+            rhigh,
+            rlow,
+            pull_up: interpolate(pull_up, supply, |p| p),
+            // No pull-down, and one output stage: a pad's values are never used.
+            pull_down: f64::INFINITY,
+            strengths: [(rhigh, rlow); 4],
+            strong_pull_ups: [f64::INFINITY; 2],
+            rising: interpolate(thresholds, v, |(s, h, _)| (s, h)) / v,
+            falling: interpolate(thresholds, v, |(s, _, l)| (s, l)) / v,
+        }
+    }
+
+    /// An I/O pin's values at a supply of `supply` volts (VCC, or AVCC for port F).
+    pub fn io_pins(supply: f64) -> Electrical {
+        pin(supply, &PULL_UP, &THRESHOLDS)
+    }
+
+    /// The RESET pin's values at VCC = `vcc`.
+    pub fn reset_pin(vcc: f64) -> Electrical {
+        pin(vcc, &RESET_PULL_UP, &RESET_THRESHOLDS)
     }
 }

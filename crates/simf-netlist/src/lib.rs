@@ -27,16 +27,16 @@ mod uart;
 mod waveform;
 
 pub use ast::{
-    Analysis, AnalysisCommand, DigitalModel, DigitalParams, DigitalSpec, DigitalSupply, Element,
-    ElementKind, Esp32c3Firmware, Firmware, InitialCondition, InitialTarget, LiveParameter,
-    McuSpec, ModelDef, Netlist, OptionEntry, PolyControls, PolyOutput, RuleDef, SourceSpec,
-    StateDef, SwitchControl, WaveformSpec,
+    Analysis, AnalysisCommand, AvrPart, DigitalModel, DigitalParams, DigitalSpec, DigitalSupply,
+    Element, ElementKind, Esp32Firmware, Esp32c3Firmware, Firmware, InitialCondition,
+    InitialTarget, LiveParameter, McuSpec, ModelDef, Netlist, OptionEntry, PolyControls,
+    PolyOutput, RuleDef, SourceSpec, StateDef, SwitchControl, WaveformSpec,
 };
 pub use build::{
     BuildError, Run, RunError, RunSettings, Simulation, prepare, simulate, simulate_with,
 };
 pub use elaborate::{ParameterProblem, check_parameters};
-pub use mcu::DEFAULT_BOARD;
+pub use mcu::{DEFAULT_BOARD, DEFAULT_ESP32_BOARD};
 pub use outputs::{FourierCommand, SaveEntry};
 pub use parser::{
     ParseError, ParseOptions, included_files, parse, parse_file, parse_file_with,

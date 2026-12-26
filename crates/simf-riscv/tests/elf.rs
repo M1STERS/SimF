@@ -369,3 +369,25 @@ fn refuses_a_broken_symbol_table() {
         "symbol 1's name lies outside the symbol names"
     );
 }
+
+/// The ESP32's programs: the same reader for machine 94 (EM_XTENSA), whose `e_flags` say
+/// nothing about RISC-V's floating point; and each reader refuses the other's files.
+#[test]
+fn reads_an_xtensa_program_from_its_file() {
+    let folder = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let path = folder.join("xtensa.elf");
+    let mut b = Builder::new();
+    b.machine = 94;
+    b.flags = 0x300;
+    std::fs::write(&path, b.bytes()).unwrap();
+    let elf = Elf::read_xtensa(&path).unwrap();
+    assert_eq!((elf.entry, elf.segments.len()), (0x4200_0020, 2));
+    assert_eq!(elf.symbol("main").unwrap().value, 0x4200_0020);
+    assert_eq!(error(&b.bytes()), "built for machine 94, not RISC-V (243)");
+
+    std::fs::write(&path, Builder::new().bytes()).unwrap();
+    let e = Elf::read_xtensa(&path).unwrap_err().to_string();
+    assert!(e.contains("xtensa.elf"), "{e}");
+    assert!(e.contains("built for machine 243, not Xtensa (94)"), "{e}");
+    std::fs::remove_file(&path).unwrap();
+}

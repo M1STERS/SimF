@@ -27,9 +27,6 @@ use crate::port::Ticks;
 /// WDTCSR's data address (§11.9.2).
 pub(crate) const WDTCSR: u16 = 0x60;
 
-/// The watchdog's vector: Table 12-6's No. 7, at word 0x000C.
-pub(crate) const VECTOR: usize = 6;
-
 const WDIF: u8 = 0x80;
 const WDIE: u8 = 0x40;
 const WDP3: u8 = 0x20;
@@ -81,6 +78,7 @@ impl Watchdog {
     }
 
     /// The clock source's ticks in a second.
+    #[inline]
     pub(crate) fn set_ticks_per_second(&mut self, per_second: f64) {
         self.per_second = per_second;
     }
@@ -113,6 +111,7 @@ impl Watchdog {
     }
 
     /// Where the next time-out is seen (`Ticks::MAX` if stopped), as [`Watchdog::seen`].
+    #[inline]
     pub(crate) fn due(&self, sync: Option<&Clock>) -> Ticks {
         if self.running {
             self.seen(sync)
@@ -124,6 +123,7 @@ impl Watchdog {
     /// Where the next time-out does something that shows while the CPU sleeps: a reset,
     /// or an interrupt it can take (I set). In interrupt mode with I clear the time-outs
     /// only set WDIF, every period: none.
+    #[inline]
     pub(crate) fn next_visible(&self, i: bool, wdrf: bool, sync: Option<&Clock>) -> Option<Ticks> {
         (self.running && (self.wde(wdrf) || i && self.wdie())).then(|| self.seen(sync))
     }
@@ -131,6 +131,7 @@ impl Watchdog {
     /// Starts counting at `t0`, the program's start after a reset, if WDRF or WDTON keep
     /// it on (the store before the reset is gone): WDRF sets WDE, which stays when WDRF
     /// is cleared (§11.9.2: "To clear WDE, WDRF must be cleared first").
+    #[inline]
     pub(crate) fn start(&mut self, t0: Ticks, wdrf: bool) {
         self.wde |= wdrf;
         self.running = false;
@@ -150,11 +151,13 @@ impl Watchdog {
     }
 
     /// MCUSR's WDRF changed at `at` (a store to MCUSR): it may have turned it on.
+    #[inline]
     pub(crate) fn wdrf_written(&mut self, at: Ticks, wdrf: bool) {
         self.sync(at, wdrf);
     }
 
     /// WDR at `at`: the count starts again (§11.8.2).
+    #[inline]
     pub(crate) fn restart(&mut self, at: Ticks) {
         if self.running {
             self.restart = at;
@@ -183,12 +186,14 @@ impl Watchdog {
     }
 
     /// Whether its interrupt is requested.
+    #[inline]
     pub(crate) fn requests(&self) -> bool {
         self.wdif && self.wdie()
     }
 
     /// Its vector is entered: WDIF cleared, and WDIE too in interrupt then reset mode
     /// (§11.9.2: "the Watchdog goes to System Reset Mode").
+    #[inline]
     pub(crate) fn enter(&mut self, wdrf: bool) {
         self.wdif = false;
         if self.wde(wdrf) {
@@ -197,6 +202,7 @@ impl Watchdog {
     }
 
     /// WDTCSR as it reads at `t` (caught up to it).
+    #[inline]
     pub(crate) fn read(&self, t: Ticks, wdrf: bool) -> u8 {
         let wdce = self.wdce_until.is_some_and(|close| t < close);
         let bit = |on: bool, mask: u8| if on { mask } else { 0 };

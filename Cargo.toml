@@ -18,6 +18,7 @@ simf-components = { path = "crates/simf-components" }
 simf-core = { path = "crates/simf-core" }
 simf-devices = { path = "crates/simf-devices" }
 simf-digital = { path = "crates/simf-digital" }
+simf-esp32 = { path = "crates/simf-esp32" }
 simf-esp32c3 = { path = "crates/simf-esp32c3" }
 simf-expr = { path = "crates/simf-expr" }
 simf-mcu = { path = "crates/simf-mcu" }
@@ -26,6 +27,7 @@ simf-io = { path = "crates/simf-io" }
 simf-netlist = { path = "crates/simf-netlist" }
 simf-riscv = { path = "crates/simf-riscv" }
 simf-schematic = { path = "crates/simf-schematic" }
+simf-xtensa = { path = "crates/simf-xtensa" }
 
 # Third-party crates
 anyhow = "1.0"
@@ -98,4 +100,13 @@ opt-level = 3
 
 [profile.dev.package.simf-esp32c3]
 # The chip around the core: its bus answers every load, store and fetch.
+opt-level = 3
+
+[profile.dev.package.simf-xtensa]
+# The same for the Xtensa core: an ESP32's two run up to 240 million instructions a simulated
+# second each.
+opt-level = 3
+
+[profile.dev.package.simf-esp32]
+# The chip around them.
 opt-level = 3

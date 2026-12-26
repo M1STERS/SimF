@@ -27,7 +27,7 @@
 ![An Arduino Uno running a sketch in SimF: a knob sets the brightness of a glowing LED, and the oscilloscope shows the PWM on pin 9](docs/src/images/arduino-live.png)
 
 SimF is a mixed-signal circuit simulator written in Rust, with its own engine. Draw a circuit, press
-**Play**, and turn its knobs while it runs. Put an Arduino Uno or an ESP32-C3 in it and SimF builds
+**Play**, and turn its knobs while it runs. Put an Arduino board or an ESP32 in it and SimF builds
 your program and runs it instruction by instruction, wired to the analog circuit around it. It also
 reads SPICE netlists from the command line.
 
@@ -49,9 +49,12 @@ reads SPICE netlists from the command line.
 
 ![An ESP32-C3 DevKit blinking an LED, with its Serial monitor](docs/src/images/esp32c3-devkit.png)
 
-- **ATmega328P** (Arduino Uno): timers and PWM, USART, SPI, TWI, ADC, comparator, EEPROM, watchdog
-  and sleep modes. It runs your Arduino sketches, which SimF compiles with arduino-cli, or `.hex`
+- **ATmega328P** (Arduino Uno and Nano) and **ATmega2560** (Arduino Mega): timers and PWM, USART, SPI, TWI, ADC, comparator, EEPROM, watchdog
+  and sleep modes. They run your Arduino sketches, which SimF compiles with arduino-cli, or `.hex`
   files.
+- **ESP32** (the 30-pin DevKit V1): both Xtensa cores running your Arduino sketches with FreeRTOS,
+  with GPIO, UARTs, LED PWM, ADC, I2C, SPI, RMT, timers and Preferences. Its Wi-Fi and Bluetooth are
+  not simulated.
 - **ESP32-C3**: a RISC-V core that boots esp-hal programs built from a Cargo project, with GPIO,
   UARTs, USB Serial/JTAG, LED PWM, RMT, ADC, I2C, SPI, DMA, timers, watchdogs and light sleep. Its
   **Wi-Fi** programs run in a network SimF simulates, and you open the chip's web page in your
@@ -106,7 +109,7 @@ cargo run --release -p simf-gui
 ```
 
 To run Arduino sketches, install [arduino-cli](https://arduino.github.io/arduino-cli/) and the
-board's core: `arduino-cli core install arduino:avr`. For ESP32-C3 programs, rustup adds
+board's core: `arduino-cli core install arduino:avr`, or `esp32:esp32` for an ESP32. For ESP32-C3 programs, rustup adds
 what the example's `rust-toolchain.toml` names; if a target is missing, SimF tells you the command.
 
 ## Quick start

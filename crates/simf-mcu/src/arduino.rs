@@ -489,7 +489,8 @@ pub struct Build {
     pub source: PathBuf,
     /// The board it was compiled for (its FQBN).
     pub board: String,
-    /// The Intel HEX file arduino-cli wrote, without a boot loader.
+    /// The Intel HEX file arduino-cli wrote, without a boot loader (Espressif's boards
+    /// have none: see [`flash_image`](Self::flash_image)).
     pub hex: PathBuf,
     /// The board's name, such as `Arduino UNO`.
     pub board_name: Option<String>,
@@ -507,6 +508,17 @@ pub struct Build {
 }
 
 impl Build {
+    /// The program's ELF file, beside its `.hex`: its functions' names and addresses.
+    pub fn elf(&self) -> PathBuf {
+        self.hex.with_extension("elf")
+    }
+
+    /// For Espressif's boards, the file with the whole flash: the bootloader, the partition
+    /// table and the program (`<sketch>.ino.merged.bin`).
+    pub fn flash_image(&self) -> PathBuf {
+        self.hex.with_extension("merged.bin")
+    }
+
     /// What it was compiled for and with, for a message after "compiled `<source>`": `for
     /// arduino:avr:uno (Arduino UNO, atmega328p at 16 MHz) with arduino-cli 1.5.1,
     /// arduino:avr 1.8.8, avr-gcc 7.3.0-atmel3.6.1-arduino7: 752 bytes of flash, 9 of
@@ -980,7 +992,8 @@ impl fmt::Display for CompileError {
                     "arduino-cli was not found, and SimF compiles source code with it: install \
                      arduino-cli (https://arduino.github.io/arduino-cli/latest/installation/) or \
                      the Arduino IDE 2, which has a copy of it, then the core of your board \
-                     (`arduino-cli core update-index` and `arduino-cli core install arduino:avr`). \
+                     (`arduino-cli core update-index`, then `arduino-cli core install arduino:avr`, or \
+                     `esp32:esp32` for an ESP32). \
                      If it is installed elsewhere, give its path with `--arduino-cli` or in the \
                      variable {VARIABLE}. SimF looked in PATH"
                 )?;

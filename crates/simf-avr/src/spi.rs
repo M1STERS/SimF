@@ -28,8 +28,9 @@
 //! - SPE = 0 stops a transfer without SPIF and gives the pins back; another change of
 //!   SPCR or SPSR during a transfer is warned of and acts at once.
 
+use crate::model::SpiPins;
 use crate::port::{Override, Pin};
-use crate::serial::{Inputs, SPI_STC, SerialReport, SerialWarning, Watch};
+use crate::serial::{Inputs, SerialReport, SerialWarning, Watch};
 
 // Data addresses (I/O 0x2C–0x2E, Register Summary).
 pub(crate) const SPCR: u16 = 0x4c;
@@ -49,19 +50,14 @@ const SPIF: u8 = 0x80;
 const WCOL: u8 = 0x40;
 const SPI2X: u8 = 0x01;
 
-/// SS, MOSI, MISO and SCK: PB2 to PB5.
-const SS: Pin = Pin::b(2);
-const MOSI: Pin = Pin::b(3);
-const MISO: Pin = Pin::b(4);
-const SCK: Pin = Pin::b(5);
-const PINS: [Pin; 4] = [SS, MOSI, MISO, SCK];
-
 /// Whether `address` is one of SPI's registers.
+#[inline]
 pub(crate) fn owns(address: u16) -> bool {
     (SPCR..=SPDR).contains(&address)
 }
 
 /// The register at `address`, by name.
+#[inline]
 pub(crate) fn name(address: u16) -> &'static str {
     match address {
         SPCR => "SPCR",
@@ -78,8 +74,11 @@ struct Transfer {
 }
 
 /// SPI.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub(crate) struct Spi {
+    pins: &'static SpiPins,
+    /// Its interrupt vector.
+    vector: usize,
     spcr: u8,
     spi2x: bool,
     spif: bool,
@@ -114,6 +113,34 @@ pub(crate) struct Spi {
 }
 
 impl Spi {
+    /// As a reset leaves it, on `pins`, with the interrupt `vector`.
+    pub(crate) fn new(pins: &'static SpiPins, vector: usize) -> Self {
+        Self {
+            pins,
+            vector,
+            spcr: 0,
+            spi2x: false,
+            spif: false,
+            wcol: false,
+            armed: 0,
+            shift: 0,
+            buffer: 0,
+            sent: 0,
+            out: false,
+            sck_level: false,
+            transfer: None,
+            selected: false,
+            started: false,
+            bits: 0,
+            ss_output: false,
+            ss: Watch::default(),
+            sck: Watch::default(),
+            last_sck: None,
+            due: None,
+            shown: [Override::default(); 4],
+        }
+    }
+
     fn enabled(&self) -> bool {
         self.spcr & SPE != 0
     }
@@ -128,6 +155,7 @@ impl Spi {
     }
 
     /// Whether a byte is on its way (a setting changed now would corrupt it).
+    #[inline]
     pub(crate) fn busy(&self) -> bool {
         self.transfer.is_some() || self.started
     }
@@ -167,20 +195,22 @@ impl Spi {
 
     /// The pins of port B it reads now, as a mask: a master's MISO, and SS if it is an
     /// input; a slave's SS, and SCK and MOSI while selected.
+    #[inline]
     pub(crate) fn input_pins(&self) -> u8 {
         let bit = |p: Pin| 1 << p.bit;
         if !self.enabled() {
             0
         } else if self.master() {
-            bit(MISO) | if self.ss_output { 0 } else { bit(SS) }
+            bit(self.pins.miso) | if self.ss_output { 0 } else { bit(self.pins.ss) }
         } else if self.selected {
-            bit(SS) | bit(SCK) | bit(MOSI)
+            bit(self.pins.ss) | bit(self.pins.sck) | bit(self.pins.mosi)
         } else {
-            bit(SS)
+            bit(self.pins.ss)
         }
     }
 
     /// DDRB2, the last the core told it.
+    #[inline]
     pub(crate) fn ss_output(&self) -> bool {
         self.ss_output
     }
@@ -188,20 +218,22 @@ impl Spi {
     /// PRR lets it go at edge `edge`, after it stood still for `stopped` edges (PRSPI):
     /// a master's transfer resumes where it was; what SS and SCK did meanwhile is lost
     /// (they are followed from the latch before `edge`).
+    #[inline]
     pub(crate) fn thaw(&mut self, stopped: u64, edge: u64, inputs: &impl Inputs) {
         if let Some(t) = &mut self.transfer {
             t.next += stopped;
         }
         self.last_sck = self.last_sck.map(|e| e + stopped);
-        self.ss = Watch::start(SS, edge, inputs);
+        self.ss = Watch::start(self.pins.ss, edge, inputs);
         if self.selected {
-            self.sck = Watch::start(SCK, edge, inputs);
+            self.sck = Watch::start(self.pins.sck, edge, inputs);
         }
         self.due = None;
     }
 
     /// The CPU clock edge of its next event: a master's next SCK edge, or the next edge
     /// seen on a followed pin.
+    #[inline]
     pub(crate) fn next_event(&self) -> Option<u64> {
         [self.transfer.map(|t| t.next), self.due]
             .into_iter()
@@ -214,12 +246,12 @@ impl Spi {
     pub(crate) fn catch_up(&mut self, until: u64, inputs: &impl Inputs, out: &mut SerialReport) {
         loop {
             let ss = if self.watches_ss() {
-                self.ss.peek(SS, inputs)
+                self.ss.peek(self.pins.ss, inputs)
             } else {
                 None
             };
             let sck = if self.enabled() && !self.master() && self.selected {
-                self.sck.peek(SCK, inputs)
+                self.sck.peek(self.pins.sck, inputs)
             } else {
                 None
             };
@@ -267,7 +299,7 @@ impl Spi {
         let leading = t.edges % 2 == 1;
         self.sck_level = leading != (self.spcr & CPOL != 0);
         if leading != (self.spcr & CPHA != 0) {
-            let bit = inputs.level(MISO, inputs.latch(e));
+            let bit = inputs.level(self.pins.miso, inputs.latch(e));
             self.shift_in(bit);
         } else {
             self.out = self.out_bit();
@@ -323,7 +355,7 @@ impl Spi {
         self.selected = true;
         self.started = false;
         self.bits = 0;
-        self.sck = Watch::start(SCK, e, inputs);
+        self.sck = Watch::start(self.pins.sck, e, inputs);
         self.last_sck = None;
         self.out = self.out_bit();
     }
@@ -359,7 +391,7 @@ impl Spi {
             self.sent = self.shift;
         }
         if leading != (self.spcr & CPHA != 0) {
-            let bit = inputs.level(MOSI, inputs.latch(e));
+            let bit = inputs.level(self.pins.mosi, inputs.latch(e));
             self.shift_in(bit);
             self.bits += 1;
             if self.bits == 8 {
@@ -405,10 +437,11 @@ impl Spi {
             };
             [input, input, miso, input]
         };
+        let pins = [self.pins.ss, self.pins.mosi, self.pins.miso, self.pins.sck];
         for (k, w) in wanted.into_iter().enumerate() {
             if self.shown[k] != w {
                 self.shown[k] = w;
-                out.pins.push((e, PINS[k], w));
+                out.pins.push((e, pins[k], w));
             }
         }
     }
@@ -475,7 +508,7 @@ impl Spi {
                     self.started = false;
                     self.bits = 0;
                     self.selected = false;
-                    self.ss = Watch::start(SS, edge, inputs);
+                    self.ss = Watch::start(self.pins.ss, edge, inputs);
                     if self.master() {
                         self.sck_level = self.spcr & CPOL != 0;
                         self.out = self.out_bit();
@@ -524,6 +557,7 @@ impl Spi {
 
     /// Its register at `address` as an instruction reads it: reading SPSR with SPIF or
     /// WCOL set arms their clearing; reading SPDR is an access.
+    #[inline]
     pub(crate) fn read(&mut self, address: u16) -> u8 {
         let value = self.peek(address);
         match address {
@@ -535,6 +569,7 @@ impl Spi {
     }
 
     /// Its register at `address`, without side effects.
+    #[inline]
     pub(crate) fn peek(&self, address: u16) -> u8 {
         let flag = |set: bool, bit: u8| if set { bit } else { 0 };
         match address {
@@ -545,9 +580,10 @@ impl Spi {
     }
 
     /// The interrupt it requests, bit k for vector k: SPIF while SPIE is set.
-    pub(crate) fn requests(&self) -> u32 {
+    #[inline]
+    pub(crate) fn requests(&self) -> u64 {
         if self.spcr & SPIE != 0 && self.spif {
-            1 << SPI_STC
+            1 << self.vector
         } else {
             0
         }
@@ -555,8 +591,9 @@ impl Spi {
 
     /// The core enters `vector`: SPIF "is cleared by hardware when executing the
     /// corresponding interrupt handling vector" (§19.5.2).
+    #[inline]
     pub(crate) fn enter(&mut self, vector: usize) {
-        if vector == SPI_STC {
+        if vector == self.vector {
             self.spif = false;
         }
     }
@@ -572,7 +609,7 @@ impl Spi {
     ) {
         self.ss_output = output;
         if self.master() && !output {
-            self.ss = Watch::start(SS, edge, inputs);
+            self.ss = Watch::start(self.pins.ss, edge, inputs);
             if !self.ss.level {
                 self.lose_master(edge, inputs, out);
             }

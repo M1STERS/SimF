@@ -67,5 +67,6 @@ mod soc;
 pub use chip::{Boot, EN, Esp32c3, GPIOS, INPUTS, PINS, TICK_HZ, VDD_INPUT, core_config};
 pub use error::Esp32c3Error;
 pub use firmware::{APP_DESC_MAGIC, Firmware, LoadError};
-pub use peripherals::{Options, SERIAL_LINES, Serial, SerialEvent, serial_event, uart1_receives};
+pub use peripherals::{Options, SERIAL_LINES, Serial, serial_event, uart1_receives};
 pub use rom::rom_functions;
+pub use simf_mcu::SerialEvent;

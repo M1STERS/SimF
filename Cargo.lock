@@ -4161,6 +4161,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "simf-esp32"
+version = "0.1.0"
+dependencies = [
+ "simf-core",
+ "simf-mcu",
+ "simf-riscv",
+ "simf-xtensa",
+]
+
+[[package]]
 name = "simf-esp32c3"
 version = "0.1.0"
 dependencies = [
@@ -4186,6 +4196,7 @@ dependencies = [
  "simf-avr",
  "simf-components",
  "simf-core",
+ "simf-esp32",
  "simf-esp32c3",
  "simf-io",
  "simf-mcu",
@@ -4232,6 +4243,7 @@ dependencies = [
  "simf-core",
  "simf-devices",
  "simf-digital",
+ "simf-esp32",
  "simf-esp32c3",
  "simf-expr",
  "simf-io",
@@ -4257,6 +4269,10 @@ dependencies = [
  "simf-netlist",
  "toml",
 ]
+
+[[package]]
+name = "simf-xtensa"
+version = "0.1.0"
 
 [[package]]
 name = "siphasher"

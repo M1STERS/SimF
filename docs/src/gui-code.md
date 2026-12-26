@@ -9,11 +9,11 @@ other.
 
 ## A program from nothing
 
-Place an Arduino Uno, an ATmega328P or an ESP32-C3 on the sheet, select it, and press
+Place an Arduino board, an ATmega328P, an ATmega2560, an ESP32 or an ESP32-C3 on the sheet, select it, and press
 **New…** beside its `firmware`. It asks for a name, makes the program beside the
 schematic (one with no file yet is saved first), and opens it in the Code tab:
 
-- for an Uno or an ATmega328P, an empty sketch, `blink/blink.ino`;
+- for an Arduino board, an ESP32 board or their chips alone, an empty sketch, `blink/blink.ino`;
 - for an ESP32-C3, a small Cargo project (esp-hal on embassy), `blink`, with its
   crates' versions pinned. Its first build downloads them once.
 

@@ -67,6 +67,54 @@ pub const EXAMPLES: &[Example] = &[
         ],
     },
     Example {
+        name: "Arduino Nano: knob and LED",
+        description: "A knob on A7, one of the two inputs an Uno has not, sets an LED's \
+                      brightness on D3.",
+        files: &[
+            (
+                "nano_knob.simf",
+                include_str!("../../../examples/schematics/nano_knob.simf"),
+            ),
+            (
+                "nano_knob/nano_knob.ino",
+                include_str!("../../../examples/schematics/nano_knob/nano_knob.ino"),
+            ),
+        ],
+    },
+    Example {
+        name: "Arduino Mega: two boards on a serial line",
+        description: "A knob on the Mega's A15 dims an LED on an Uno, over Serial1.",
+        files: &[
+            (
+                "mega_uno.simf",
+                include_str!("../../../examples/schematics/mega_uno.simf"),
+            ),
+            (
+                "mega_knob/mega_knob.ino",
+                include_str!("../../../examples/schematics/mega_knob/mega_knob.ino"),
+            ),
+            (
+                "uno_lamp/uno_lamp.ino",
+                include_str!("../../../examples/schematics/uno_lamp/uno_lamp.ino"),
+            ),
+        ],
+    },
+    Example {
+        name: "ESP32 DevKit: knob and LED",
+        description: "An Arduino sketch reads a knob on D34, dims an LED on D26 and prints \
+                      the voltage; BOOT holds the board's blue LED on.",
+        files: &[
+            (
+                "esp32_knob.simf",
+                include_str!("../../../examples/schematics/esp32_knob.simf"),
+            ),
+            (
+                "esp32_knob/esp32_knob.ino",
+                include_str!("../../../examples/schematics/esp32_knob/esp32_knob.ino"),
+            ),
+        ],
+    },
+    Example {
         name: "ESP32-C3 DevKit: blink, button and Serial",
         description: "A Rust program blinks an LED on IO4, counts on UART0 and prints \
                       \"button\" when BOOT is pressed (cargo builds it).",

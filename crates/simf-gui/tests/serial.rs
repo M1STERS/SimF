@@ -627,3 +627,58 @@ fn settings_saved_for_a_part_of_two_chips_stay_the_typed_chip_s() {
     assert_eq!(h.state().monitor_warnings(), Vec::<String>::new());
     assert!(shown(&h).echo);
 }
+
+/// A Mega's Serial1 may send before its Serial (a byte at 38400 Bd takes a quarter of one
+/// at 9600). Text begun in its pane is for the line it was begun on; the other line reads
+/// right at its own baud.
+#[test]
+fn a_mega_s_pane_stays_on_the_line_typed_into_and_reads_another_at_its_baud() {
+    if simf_netlist::arduino::Lookup::system(None).find().is_err() {
+        eprintln!("skipped: arduino-cli is not installed");
+        return;
+    }
+    let example = simf_gui::examples::EXAMPLES
+        .iter()
+        .find(|e| e.file() == "mega_uno.simf")
+        .unwrap();
+    let dir = std::env::temp_dir().join(format!("simf-gui-serial-mega-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let (mut h, clock) = window(&example.copy_to(&dir).unwrap());
+    h.state_mut().play();
+    h.step();
+    until(&mut h, "the run starts", |app| {
+        app.live_status().is_some_and(|s| s.state == State::Running)
+    });
+    // Before any has sent, typed text is begun: the pane stays on its line, though USART1
+    // is the first to send, 1.9 ms from power-up.
+    to(&mut h, &clock, 1e-3);
+    h.get_all_by_role(eframe::egui::accesskit::Role::TextInput)
+        .min_by(|a, b| a.rect().min.x.total_cmp(&b.rect().min.x))
+        .unwrap()
+        .focus();
+    h.step();
+    h.event(eframe::egui::Event::Text("hi".into()));
+    h.step();
+    to(&mut h, &clock, 2.2e-3);
+    assert_eq!(h.state().serial_output_on("XMEGA", "USART0"), "");
+    assert_eq!(h.state().serial_line("XMEGA").as_deref(), Some("USART0"));
+    for k in 1..=5 {
+        to(&mut h, &clock, f64::from(k) * 20e-3);
+    }
+    assert!(h.state().serial_output("XMEGA").starts_with("knob 12"));
+    // The knob's byte, once the line's baud is the sketch's.
+    assert!(h.state_mut().select_serial_line("XMEGA", "USART1"));
+    assert!(h.state_mut().set_serial_baud("XMEGA", 38400));
+    let before = h.state().serial_output("XMEGA").len();
+    for k in 6..=9 {
+        to(&mut h, &clock, f64::from(k) * 20e-3);
+    }
+    let text = h.state().serial_output("XMEGA");
+    assert!(
+        ["\\x80", "\\x7F"].contains(&&text[text.len() - 4..]),
+        "{text}"
+    );
+    assert!(text.len() > before);
+    h.state_mut().stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}

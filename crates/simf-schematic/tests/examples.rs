@@ -36,7 +36,7 @@ fn every_example_is_written_as_simf_writes_it() {
         let catalog = Catalog::for_folder(&examples(), &[]);
         generate(&schematic, &catalog, &name).unwrap_or_else(|e| panic!("{name}: {e:?}"));
     }
-    assert_eq!(count, 7);
+    assert_eq!(count, 10);
 }
 
 #[test]
@@ -134,4 +134,55 @@ fn the_uno_example_wires_its_header_pins() {
         "{}",
         g.text
     );
+}
+
+#[test]
+fn the_nano_and_mega_examples_wire_their_header_pins() {
+    let line = |file: &str, part: &str| -> Vec<String> {
+        let (schematic, _) = read(file);
+        let catalog = Catalog::for_folder(&examples(), &[]);
+        let g = generate(&schematic, &catalog, file).unwrap();
+        let line = g.text.lines().find(|l| l.starts_with(&format!("{part} ")));
+        let words = line.unwrap_or_else(|| panic!("no {part} in {}", g.text));
+        words.split_whitespace().map(str::to_string).collect()
+    };
+    // The boards' pins in the order of their files: D0 to D13, A0 to A7, 5V, 3V3, GND.
+    let nano = line("nano_knob.simf", "XNANO");
+    assert_eq!((&*nano[1 + 3], &*nano[1 + 21]), ("d3", "a7"), "{nano:?}");
+    assert_eq!((&*nano[1 + 22], &*nano[1 + 24]), ("vusb", "0"), "{nano:?}");
+    assert_eq!(line("nano_knob.simf", "XLED")[1..3], ["anode", "0"]);
+    // D0 to D53, A0 to A15, 5V, 3V3, GND: D18 is TX1, wired to the Uno's D0.
+    let mega = line("mega_uno.simf", "XMEGA");
+    let uno = line("mega_uno.simf", "XUNO");
+    assert_eq!(
+        (&*mega[1 + 18], &*uno[1]),
+        ("tx1", "tx1"),
+        "{mega:?} {uno:?}"
+    );
+    assert_eq!((&*mega[1 + 44], &*mega[1 + 69]), ("d44", "a15"), "{mega:?}");
+    assert_eq!((&*mega[1 + 70], &*mega[1 + 72]), ("vusb", "0"), "{mega:?}");
+    assert_eq!(uno[1 + 9], "d9", "{uno:?}");
+    assert_eq!(line("mega_uno.simf", "R1")[1..3], ["d44", "anode1"]);
+    assert_eq!(line("mega_uno.simf", "XLED1")[1..3], ["anode1", "0"]);
+    assert_eq!(line("mega_uno.simf", "XLED2")[1..3], ["anode2", "0"]);
+    assert_eq!(line("mega_uno.simf", "XPOT")[1..4], ["vusb", "a15", "0"]);
+}
+
+#[test]
+fn the_esp32_example_wires_its_header_pins() {
+    let (schematic, _) = read("esp32_knob.simf");
+    let catalog = Catalog::for_folder(&examples(), &[]);
+    let g = generate(&schematic, &catalog, "esp32_knob.simf").unwrap();
+    let words = |start: &str| -> Vec<&str> {
+        let line = g.text.lines().find(|l| l.starts_with(start));
+        let words = line.unwrap_or_else(|| panic!("no {start} in {}", g.text));
+        words.split_whitespace().collect()
+    };
+    // In the order of the board's file, down one side and up the other: EN, VP, VN, D34...
+    // D26 is the ninth pin; GND the fourteenth; 3V3 the last of the 29.
+    let board = words("XESP");
+    let pot = words("XPOT");
+    assert_eq!(board[14], "0", "{board:?}");
+    assert_eq!(&pot[1..4], [board[29], board[4], "0"], "{board:?} {pot:?}");
+    assert_eq!(words("R1")[1], board[9], "{board:?}");
 }

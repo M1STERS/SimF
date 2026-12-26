@@ -1,0 +1,125 @@
+format = 1
+title = "Arduino Mega: a knob on A15 sets an LED here and, over Serial1, one on an Uno"
+
+[simulation]
+command = ".tran 0 100m"
+
+[[part]]
+name = "XMEGA"
+component = "arduino_mega"
+at = [0, 0]
+parameters = { firmware = "mega_knob/mega_knob.ino", lfuse = "0xDF" }
+
+[[part]]
+name = "XUNO"
+component = "arduino_uno"
+at = [50, 0]
+parameters = { firmware = "uno_lamp/uno_lamp.ino", lfuse = "0xDF" }
+
+[[part]]
+name = "XPOT"
+component = "potentiometer"
+at = [26, 24]
+mirror = true
+parameters = { position = "0.5", r = "10k" }
+
+[[part]]
+name = "R1"
+element = "R"
+at = [32, 6]
+rotation = 270
+value = "220"
+
+[[part]]
+name = "XLED1"
+component = "led"
+at = [36, 6]
+rotation = 270
+
+[[part]]
+name = "R2"
+element = "R"
+at = [48, 9]
+rotation = 90
+value = "220"
+
+[[part]]
+name = "XLED2"
+component = "led"
+at = [44, 9]
+rotation = 90
+
+[[wire]]
+from = [24, 20]
+to = [24, 26]
+
+[[wire]]
+from = [30, 6]
+to = [32, 6]
+
+[[wire]]
+from = [50, 9]
+to = [48, 9]
+
+[[wire]]
+from = [23, -5]
+to = [23, -7]
+
+[[wire]]
+from = [50, 0]
+to = [48, 0]
+
+[[label]]
+name = "a15"
+at = [24, 22]
+
+[[label]]
+name = "d44"
+at = [31, 6]
+
+[[label]]
+name = "anode1"
+at = [36, 6]
+
+[[label]]
+name = "d9"
+at = [49, 9]
+
+[[label]]
+name = "anode2"
+at = [44, 9]
+
+[[label]]
+name = "tx1"
+at = [23, -7]
+
+[[label]]
+name = "tx1"
+at = [48, 0]
+
+[[label]]
+name = "vusb"
+at = [26, 24]
+
+[[label]]
+name = "vusb"
+at = [6, 20]
+
+[[label]]
+name = "vuno"
+at = [60, 11]
+
+[[ground]]
+at = [26, 28]
+
+[[ground]]
+at = [7, 20]
+
+[[ground]]
+at = [40, 6]
+
+[[ground]]
+at = [40, 9]
+
+[[ground]]
+at = [60, 13]

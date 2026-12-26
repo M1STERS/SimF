@@ -35,7 +35,12 @@ pub struct Shipped {
 /// any folder: the files of `library/components`.
 pub static SHIPPED: &[Shipped] = &[
     shipped!("arduino_uno.toml"),
+    shipped!("arduino_nano.toml"),
+    shipped!("arduino_mega.toml"),
     shipped!("atmega328p.toml"),
+    shipped!("atmega2560.toml"),
+    shipped!("esp32.toml"),
+    shipped!("esp32_devkit_v1.toml"),
     shipped!("esp32c3.toml"),
     shipped!("esp32c3_devkit.toml"),
     shipped!("74hc00.toml"),

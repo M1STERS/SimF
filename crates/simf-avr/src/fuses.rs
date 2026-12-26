@@ -11,7 +11,7 @@
 
 use std::fmt;
 
-use crate::electrical;
+use crate::model::{Chip, M328p, M2560, Model};
 
 /// The three fuse bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,11 +92,11 @@ pub struct Setup {
     pub ckdiv8: bool,
     /// The brown-out detector's thresholds (rising, falling), if it is on.
     pub bod: Option<(f64, f64)>,
-    /// RSTDISBL unprogrammed: PC6 is the RESET pin.
+    /// RSTDISBL unprogrammed: PC6 is the RESET pin (the ATmega2560 has a pin for it).
     pub reset_pin: bool,
     /// Where the program starts after a reset, in words: 0, or the boot section's start
     /// with BOOTRST programmed.
-    pub reset_vector: u16,
+    pub reset_vector: u32,
     /// WDTON programmed (hfuse bit 4): the watchdog always on, in system reset mode
     /// (§11.8.2).
     pub wdton: bool,
@@ -126,6 +126,16 @@ impl Config {
         Self {
             clock: 16e6,
             fuses: Fuses::UNO,
+            tosc: Self::TOSC,
+        }
+    }
+
+    /// An Arduino Mega 2560's chip: a 16 MHz resonator, [`Fuses::MEGA`], and a 32.768 kHz
+    /// timer crystal on PG4 and PG3 if the program uses one.
+    pub fn mega() -> Self {
+        Self {
+            clock: 16e6,
+            fuses: Fuses::MEGA,
             tosc: Self::TOSC,
         }
     }
@@ -201,6 +211,14 @@ impl Fuses {
         extended: 0xfd,
     };
 
+    /// An Arduino Mega 2560's fuses without its boot loader: lfuse 0xFF and efuse 0xFD as
+    /// the Uno's, hfuse 0xD9 (JTAG off, the program from address 0).
+    pub const MEGA: Fuses = Fuses {
+        low: 0xff,
+        high: 0xd9,
+        extended: 0xfd,
+    };
+
     /// The factory's: the RC oscillator at 8 MHz divided by 8, the BOD off (lfuse 0x62,
     /// hfuse 0xD9, efuse 0xFF; the datasheet gives the bits, not the bytes).
     pub const FACTORY: Fuses = Fuses {
@@ -209,23 +227,46 @@ impl Fuses {
         extended: 0xff,
     };
 
-    /// What the fuses select, or why SimF cannot run them.
+    /// What the fuses select in an ATmega328P, or why SimF cannot run them.
     pub fn decode(&self) -> Result<Setup, ConfigError> {
+        self.decode_for(&M328p::CHIP)
+    }
+
+    /// What the fuses select in an ATmega2560, or why SimF cannot run them.
+    pub fn decode_2560(&self) -> Result<Setup, ConfigError> {
+        self.decode_for(&M2560::CHIP)
+    }
+
+    /// As [`Fuses::decode`], in `chip`.
+    pub(crate) fn decode_for(&self, chip: &Chip) -> Result<Setup, ConfigError> {
         let low = self.low;
         let cksel = low & 0x0f;
         let sut = low >> 4 & 0b11;
         let programmed = |byte: u8, bit: u8| byte & 1 << bit == 0;
         if programmed(low, 6) {
-            return Err(ConfigError::NotModeled(
-                "CKOUT (lfuse bit 6) puts the clock on PB0".into(),
-            ));
+            let pin = if chip.shared_pins { "PB0" } else { "PE7" };
+            return Err(ConfigError::NotModeled(format!(
+                "CKOUT (lfuse bit 6) puts the clock on {pin}"
+            )));
         }
-        if programmed(self.high, 6) {
+        if !chip.shared_pins {
+            // The ATmega2560's two top bits (Table 30-4): JTAG has four of port F's pins.
+            if programmed(self.high, 6) {
+                return Err(ConfigError::NotModeled(
+                    "JTAGEN (hfuse bit 6) gives PF7 to PF4 to the JTAG interface".into(),
+                ));
+            }
+            if programmed(self.high, 7) {
+                return Err(ConfigError::NotModeled(
+                    "OCDEN (hfuse bit 7) turns the on-chip debugger on".into(),
+                ));
+            }
+        } else if programmed(self.high, 6) {
             return Err(ConfigError::NotModeled(
                 "DWEN (hfuse bit 6) makes the RESET pin debugWIRE".into(),
             ));
         }
-        let rstdisbl = programmed(self.high, 7);
+        let rstdisbl = chip.shared_pins && programmed(self.high, 7);
         let reserved_sut = || {
             Err(ConfigError::Reserved(format!(
                 "SUT1:0 = 11 with CKSEL {cksel:04b}"
@@ -258,7 +299,8 @@ impl Fuses {
                 (source, start_up(ck, 14, time_out))
             }
             0b0100 | 0b0101 => {
-                // Table 9-10 by CKSEL, Table 9-9 by SUT1:0.
+                // Table 9-10 by CKSEL, Table 9-9 by SUT1:0 (the ATmega2560's Table 10-8
+                // adds 14 CK from reset, not 4).
                 let ck = if cksel == 0b0100 { 1024 } else { 32768 };
                 let time_out = match sut {
                     0b00 => 0.0,
@@ -266,7 +308,10 @@ impl Fuses {
                     0b10 => 65e-3,
                     _ => return reserved_sut(),
                 };
-                (ClockSource::LowFrequencyCrystal, start_up(ck, 4, time_out))
+                (
+                    ClockSource::LowFrequencyCrystal,
+                    start_up(ck, if chip.shared_pins { 4 } else { 14 }, time_out),
+                )
             }
             0b0011 | 0b0010 | 0b0000 => {
                 // Tables 9-14 (128 kHz: 4 ms, 64 ms), 9-12 and 9-16: 6 CK, then 14 CK and
@@ -289,20 +334,15 @@ impl Fuses {
             _ => return Err(ConfigError::Reserved("CKSEL3:0 = 0001".into())),
         };
         let bodlevel = self.extended & 0b111;
-        let bod = electrical::bod(bodlevel);
+        let bod = (chip.bod)(bodlevel);
         if bod.is_none() && bodlevel != 0b111 {
             return Err(ConfigError::Reserved(format!(
                 "BODLEVEL2:0 = {bodlevel:03b}"
             )));
         }
         let reset_vector = if programmed(self.high, 0) {
-            // Table 27-13, by BOOTSZ1:0: the boot section's start, in words.
-            match self.high >> 1 & 0b11 {
-                0b11 => 0x3f00,
-                0b10 => 0x3e00,
-                0b01 => 0x3c00,
-                _ => 0x3800,
-            }
+            // By BOOTSZ1:0: the boot section's start, in words.
+            chip.boot[usize::from(self.high >> 1 & 0b11)]
         } else {
             0
         };

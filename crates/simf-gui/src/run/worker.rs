@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 use simf_core::RunControl;
 use simf_netlist::arduino::Used;
 use simf_netlist::{
-    AnalysisCommand, ElementKind, McuSpec, Netlist, ParseError, ParseOptions, RunError,
-    RunSettings, Simulation,
+    AnalysisCommand, ElementKind, Netlist, ParseError, ParseOptions, RunError, RunSettings,
+    Simulation,
 };
 
 use crate::waves::scale::engineering;
@@ -51,13 +51,10 @@ pub(super) fn libraries_used(netlist: &Netlist) -> Vec<(PathBuf, Vec<Used>)> {
         .elements
         .iter()
         .filter_map(|e| match &e.kind {
-            ElementKind::Mcu(spec) => match &**spec {
-                McuSpec::Atmega328p { firmware, .. } => Some(firmware),
-                McuSpec::Esp32c3 { .. } => None,
-            },
+            ElementKind::Mcu(spec) => spec.compiled(),
             _ => None,
         })
-        .filter_map(|f| Some((f.path().to_path_buf(), f.build()?.libraries.clone())))
+        .map(|(path, build)| (path.to_path_buf(), build.libraries.clone()))
         .collect()
 }
 

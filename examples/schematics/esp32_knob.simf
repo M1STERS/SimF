@@ -1,0 +1,67 @@
+format = 1
+title = "ESP32 DevKit V1: a potentiometer on D34 sets an LED's brightness on D26"
+
+[simulation]
+command = ".tran 0 300m"
+
+[[part]]
+name = "XESP"
+component = "esp32_devkit_v1"
+at = [0, 0]
+parameters = { firmware = "esp32_knob/esp32_knob.ino" }
+
+[[part]]
+name = "XPOT"
+component = "potentiometer"
+at = [-14, 1]
+parameters = { position = "0.5", r = "10k" }
+
+[[part]]
+name = "R1"
+element = "R"
+at = [-2, 8]
+rotation = 90
+value = "220"
+
+[[part]]
+name = "XLED"
+component = "led"
+at = [-6, 8]
+rotation = 90
+
+[[wire]]
+from = [-12, 3]
+to = [0, 3]
+
+[[wire]]
+from = [0, 8]
+to = [-2, 8]
+
+[[label]]
+name = "d34"
+at = [-3, 3]
+
+[[label]]
+name = "d26"
+at = [-1, 8]
+
+[[label]]
+name = "anode"
+at = [-6, 8]
+
+[[label]]
+name = "v33"
+at = [-14, 1]
+
+[[label]]
+name = "v33"
+at = [12, 14]
+
+[[ground]]
+at = [-14, 5]
+
+[[ground]]
+at = [0, 13]
+
+[[ground]]
+at = [-10, 8]

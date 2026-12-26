@@ -31,10 +31,12 @@ pub mod cargo;
 pub mod crates;
 mod framing;
 mod mcu;
+mod serial;
 mod system;
 mod wiring;
 
 pub use framing::Framing;
 pub use mcu::{Change, Drive, Mcu, Ticks};
+pub use serial::SerialEvent;
 pub use system::{Activity, COMPARE_BAND, FLOATING, McuSystem, Speculation};
 pub use wiring::{Delay, Domain, Electrical, ElectricalAt, Input, Probe, SupplyRange, Wiring};

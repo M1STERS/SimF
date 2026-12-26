@@ -1,10 +1,16 @@
 //! # simf-avr
 //!
-//! SimF's emulator of the AVR ATmega328P: its core, memories, I/O ports, external
-//! interrupts, its three timer/counters, its serial interfaces, the ADC and the analog
+//! SimF's emulator of the AVR ATmega328P and ATmega2560: the core, memories, I/O ports,
+//! external interrupts, the timer/counters, its serial interfaces, the ADC and the analog
 //! comparator, the EEPROM, the watchdog and the six sleep modes, running the program in
 //! its flash an instruction at a time, each with its cycles; and the chip in a circuit,
 //! behind [`simf_mcu::Mcu`].
+//!
+//! What follows describes the ATmega328P (§ and figures: DS40002061B). The ATmega2560
+//! ([`Avr2560`], [`Atmega2560`]) is the same code with another [`model::Model`]: its
+//! memories, a program counter of 17 bits (ELPM, EICALL, EIJMP, RAMPZ, EIND), eleven
+//! ports, eight external interrupts, six timers, four USARTs and sixteen ADC inputs, from
+//! its own datasheet (DS40002211A).
 //!
 //! - **The core** is AVRe+ (the AVR Instruction Set Manual, DS40002198C): every
 //!   instruction the ATmega328P has, with the AVRe column's cycles. Each word of flash is
@@ -65,6 +71,7 @@ pub mod electrical;
 mod error;
 mod fuses;
 mod hex;
+pub mod model;
 mod port;
 mod prescaler;
 pub mod registers;
@@ -77,11 +84,17 @@ mod twi;
 mod usart;
 mod watchdog;
 
-pub use chip::{Atmega328p, BOD_INPUT, INPUTS, Nodes, PINOUT, POR_INPUT, SUPPLY_PINS, pin_index};
-pub use cpu::{Avr, RAMEND, Step};
+pub use chip::{
+    Atmega328p, Atmega2560, AvrChip, BOD_INPUT, INPUTS, Nodes, PDIP28, PINOUT, PINOUT_2560,
+    PINOUT_TQFP32, POR_INPUT, Package, PackageNodes, SUPPLY_PINS, TQFP32, TQFP100, pin_index,
+};
+pub use cpu::{Avr, Avr2560, Core, RAMEND, Step};
 pub use error::{AvrError, HexError};
 pub use fuses::{ClockSource, Config, ConfigError, Fuses, Setup, StartUp};
-pub use hex::{EEPROM_BYTES, FLASH_BYTES, Program, eeprom_from_hex};
+pub use hex::{
+    EEPROM_BYTES, EEPROM_BYTES_2560, FLASH_BYTES, FLASH_BYTES_2560, Program, eeprom_from_hex,
+    eeprom_from_hex_in,
+};
 pub use port::{Drive, Pin, PinChange, PortId, Ticks};
 pub use registers::Warning;
-pub use usart::{usart_received, usart_sent};
+pub use usart::{usart_received, usart_received_by, usart_sent, usart_sent_by};

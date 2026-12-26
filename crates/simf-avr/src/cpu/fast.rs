@@ -12,13 +12,15 @@
 
 use std::sync::Arc;
 
-use super::{Avr, EICRA, EIFR, I, SRAM_START, T0_T1};
+use super::{Core, EIFR, I};
+use crate::AvrError;
 use crate::decode::{Mode, Op, Ptr};
+use crate::model::{List, Model};
 use crate::port::Ticks;
 use crate::serial::Serial;
-use crate::{AvrError, RAMEND};
 
-/// The longest instruction the fast path runs, in cycles (CALL and RET).
+/// The longest instruction the fast path runs, in cycles (CALL and RET), but for the
+/// cycle a program counter of three bytes adds.
 const LONGEST: u64 = 4;
 
 /// What the fast path does with an instruction.
@@ -32,7 +34,7 @@ enum Kind {
     Slow,
 }
 
-impl Avr {
+impl<M: Model> Core<M> {
     /// Runs instructions that start before `until` while nothing but the CPU can act, and
     /// before `horizon`, where something outside the core may. Returns the tick the last
     /// one started at, or `None` if [`Avr::step`] must run the next one.
@@ -59,7 +61,7 @@ impl Avr {
             return Ok(None);
         }
         // An instruction must end before the next event, wherever in it that would act.
-        let margin = LONGEST * period;
+        let margin = (LONGEST + Self::LONG) * period;
         let limit = |avr: &Self| {
             let next = avr.next_act().min(horizon);
             until.min(next.saturating_sub(margin))
@@ -95,7 +97,7 @@ impl Avr {
         }
         if let Some(last) = last {
             self.sampled = self.sampled.max(last);
-            if self.serial_inputs != [0; 3] {
+            if self.serial_reads {
                 self.note_serial_read(self.clock.edges_until(self.now));
             }
         }
@@ -105,7 +107,7 @@ impl Avr {
     /// How the fast path runs `op`, with the pointers and SP as they are.
     fn kind(&self, op: Op) -> Kind {
         let sram = |first: u16, last: u16| {
-            if SRAM_START <= first && first <= last && last <= RAMEND {
+            if M::CHIP.sram_start <= first && first <= last && last <= M::CHIP.ramend {
                 Kind::Plain
             } else {
                 Kind::Slow
@@ -124,26 +126,29 @@ impl Avr {
             sram(at, at)
         };
         let read = |address: u16| {
-            if Serial::owns(address) {
+            if Serial::<M>::owns(address) {
                 Kind::Slow
             } else {
                 Kind::Reads
             }
         };
+        let long = Self::LONG as u16;
         match op {
             Op::In(_, a) | Op::Sbic(a, _) | Op::Sbis(a, _) => match a {
                 0x3d..=0x3f => Kind::Plain,
                 _ => read(u16::from(a) + 0x20),
             },
-            Op::Lds(_, k) if k < SRAM_START => read(k),
+            Op::Lds(_, k) if k < M::CHIP.sram_start => read(k),
             Op::Lds(_, k) | Op::Sts(k, _) => sram(k, k),
             Op::Out(0x3d..=0x3f, _) => Kind::Plain,
             Op::Ld(_, p, mode) | Op::St(p, mode, _) => moved(p, mode),
             Op::Ldd(_, p, q) | Op::Std(p, q, _) => displaced(p, q),
             Op::Push(_) => sram(self.sp(), self.sp()),
             Op::Pop(_) => sram(self.sp().wrapping_add(1), self.sp().wrapping_add(1)),
-            Op::Call(_) | Op::Rcall(_) | Op::Icall => sram(self.sp().wrapping_sub(1), self.sp()),
-            Op::Ret => sram(self.sp().wrapping_add(1), self.sp().wrapping_add(2)),
+            Op::Call(_) | Op::Rcall(_) | Op::Icall | Op::Eicall => {
+                sram(self.sp().wrapping_sub(1 + long), self.sp())
+            }
+            Op::Ret => sram(self.sp().wrapping_add(1), self.sp().wrapping_add(2 + long)),
             Op::Bset(7)
             | Op::Reti
             | Op::Out(..)
@@ -164,11 +169,11 @@ impl Avr {
         self.sleeping.is_none()
             && self.flags_due.is_empty()
             && self.changes.is_empty()
-            && self.canceler.run.is_none()
+            && self.canceler.all().iter().all(|c| c.run.is_none())
             && !self.asynch.as2
             && !self.asynch.exclk
             && !self.comparator.holds_changes()
-            && !T0_T1.iter().any(|&s| self.timers[s].clocked_by_pin())
+            && !self.timers.all().iter().any(|t| t.clocked_by_pin())
     }
 
     /// The first tick at which something besides the CPU may act: a peripheral's event, a
@@ -183,7 +188,7 @@ impl Avr {
             .min(self.watchdog_due);
         let sample = self.sample_needed();
         let eeprom = self.eeprom.next_request(self.now);
-        let ports = self.ports.iter().map(|p| p.first_unsampled());
+        let ports = self.ports.all().iter().map(|p| p.first_unsampled());
         for t in ports.chain([sample, eeprom]).flatten() {
             next = next.min(t);
         }
@@ -196,9 +201,8 @@ impl Avr {
 
     /// "This flag is always cleared when INTn is configured as a level interrupt."
     pub(super) fn clear_level_flags(&mut self) {
-        let eicra = self.data[EICRA as usize];
-        for n in 0..2 {
-            if eicra >> (2 * n) & 0b11 == 0 {
+        for n in 0..M::CHIP.external.len() {
+            if self.sense(n) == 0 {
                 self.data[EIFR as usize] &= !(1 << n);
             }
         }

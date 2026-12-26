@@ -1,0 +1,164 @@
+# ESP32: 32-bit microcontroller with two Xtensa LX6 cores at up to 240 MHz, 520 KB of SRAM,
+# Wi-Fi and Bluetooth, its pins by name. With 4 MB of flash, as on the ESP32-WROOM-32
+# modules.
+#
+# Espressif's ESP32 Technical Reference Manual v5.9 and datasheet v5.3 (see datasheets.md).
+# The chip is SimF's model `esp32` (crates/simf-esp32), which runs the program `firmware`
+# instruction by instruction on both cores against the circuit, started as a board starts
+# it: after the ROM and ESP-IDF's second-stage bootloader, whose time and text are left out
+# (a real board reaches `setup()` some 20 ms later).
+#
+# Modeled:
+#
+# - the two cores with their windowed registers, floating-point unit, timers and
+#   interrupts; the memory map; the ROM functions programs call (SimF's own versions);
+# - the interrupt matrix, the timer groups' timers, the clocks, the random numbers, the
+#   eFuses (an ESP32 of revision 3.1 with a MAC address of SimF's);
+# - the flash as programs use it: `Preferences` and `EEPROM` keep their data through a
+#   restart within a run, and a new run starts from the program's own flash;
+# - GPIO, the IO MUX and the GPIO matrix: outputs at their four strengths, open drain,
+#   pull-ups and pull-downs, the pins' interrupts; GPIO34 to GPIO39 are only inputs;
+# - UART0, UART1 and UART2 on any pins, at their baud rates (bytes as events);
+# - the LED PWM (`analogWrite`, `ledcWrite`, `tone`), with fades;
+# - one-shot conversions of both ADCs (`analogRead`), with the four attenuations and the
+#   typical curve of Espressif's own calibration, without noise;
+# - both I2C controllers and both free SPI ones as masters, and the RMT, their edges those of
+#   a real chip (SPI without DMA, with one data line);
+# - EN, the brown-out level of VDD (2.43 V), and GPIO0 at a reset: low starts the download
+#   mode, in which the program does not run.
+#
+# Not modeled: Wi-Fi and Bluetooth, I2S, the pulse counter, the motor PWM, TWAI, the analog
+# outputs (DAC), touch pads (they read as not touched), I2C and SPI as slaves, sleep modes,
+# the watchdogs, and the time the flash's cache takes. A program that uses one of the
+# peripherals is warned of once.
+#
+# The pins' values are the datasheet's at 3.3 V, the same at every supply: thresholds at
+# 0.5 VDD (the datasheet gives only VIH ≥ 0.75 VDD and VIL ≤ 0.25 VDD), outputs of 16.5 Ω
+# high and 17.7 Ω low at the strongest drive (40 mA) and 2, 4 and 8 times those at 20, 10
+# and 5 mA, pulls of 45 kΩ.
+#
+# The pins are by name, not in the package's order; the supply pins are one, `vdd`:
+#
+#   X1 gpio0 gpio1 ... gpio39 en vdd gnd esp32 firmware="knob"
+#
+# The firmware is an Arduino sketch, which SimF compiles with arduino-cli and Espressif's
+# `esp32:esp32` core, or a file with the whole flash (the `.merged.bin` that arduino-cli
+# writes; with the `.elf` beside it, messages name the program's functions).
+
+format = 1
+
+[component]
+name = "esp32"
+description = "32-bit microcontroller with two cores at 240 MHz, running its program (an Arduino sketch SimF compiles)"
+title = "ESP32"
+category = "Boards and chips"
+prefix = "U"
+pins = ["gpio0", "gpio1", "gpio2", "gpio3", "gpio4", "gpio5", "gpio6", "gpio7", "gpio8", "gpio9", "gpio10", "gpio11", "gpio12", "gpio13", "gpio14", "gpio15", "gpio16", "gpio17", "gpio18", "gpio19", "gpio21", "gpio22", "gpio23", "gpio25", "gpio26", "gpio27", "gpio32", "gpio33", "gpio34", "gpio35", "gpio36", "gpio37", "gpio38", "gpio39", "en", "vdd", "gnd"]
+
+[parameters]
+firmware = { type = "text", file = true, folder = true, description = "The program, relative to the file of the X line: an Arduino sketch (its folder, or a .ino, .cpp or .c file), which SimF compiles with arduino-cli, or a file with the whole flash (.merged.bin)" }
+board = { type = "text", default = "esp32:esp32:esp32doit-devkit-v1", description = "The board a sketch is compiled for (its FQBN)" }
+
+# The serial line, for a schematic editor's Serial monitor (the simulation ignores it): in
+# a live run, SimF's window types into UART0's RX (GPIO3, U0RXD) through 1 kΩ at 115200 Bd,
+# as a USB-serial adapter clipped onto the chip would, but only while nothing else is
+# wired to GPIO3.
+[serial]
+pin = "gpio3"
+r = "1k"
+v = "3.3"
+only_if_free = true
+channel = "UART0"
+baud = 115200
+
+# The model's pins have the names of the component's.
+[[mcu]]
+name = "chip"
+model = "esp32"
+parameters = { firmware = "firmware", board = "board" }
+
+# A labeled box, with each pin's usual use on a board.
+[symbol]
+pin_labels = true
+pins = [
+  { name = "en", at = [0, 0], label = "EN" },
+  { name = "gpio0", at = [0, 2], label = "GPIO0 BOOT" },
+  { name = "gpio2", at = [0, 3], label = "GPIO2" },
+  { name = "gpio4", at = [0, 4], label = "GPIO4" },
+  { name = "gpio5", at = [0, 5], label = "GPIO5 SS" },
+  { name = "gpio12", at = [0, 6], label = "GPIO12" },
+  { name = "gpio13", at = [0, 7], label = "GPIO13" },
+  { name = "gpio14", at = [0, 8], label = "GPIO14" },
+  { name = "gpio15", at = [0, 9], label = "GPIO15" },
+  { name = "gpio16", at = [0, 10], label = "GPIO16 RX2" },
+  { name = "gpio17", at = [0, 11], label = "GPIO17 TX2" },
+  { name = "gpio18", at = [0, 12], label = "GPIO18 SCK" },
+  { name = "gpio19", at = [0, 13], label = "GPIO19 MISO" },
+  { name = "gpio21", at = [0, 14], label = "GPIO21 SDA" },
+  { name = "gpio22", at = [0, 15], label = "GPIO22 SCL" },
+  { name = "gpio23", at = [0, 16], label = "GPIO23 MOSI" },
+  { name = "gnd", at = [0, 18], label = "GND" },
+  { name = "vdd", at = [14, 0], label = "VDD" },
+  { name = "gpio1", at = [14, 2], label = "GPIO1 TX0" },
+  { name = "gpio3", at = [14, 3], label = "GPIO3 RX0" },
+  { name = "gpio25", at = [14, 5], label = "GPIO25 DAC1" },
+  { name = "gpio26", at = [14, 6], label = "GPIO26 DAC2" },
+  { name = "gpio27", at = [14, 7], label = "GPIO27" },
+  { name = "gpio32", at = [14, 8], label = "GPIO32" },
+  { name = "gpio33", at = [14, 9], label = "GPIO33" },
+  { name = "gpio34", at = [14, 10], label = "GPIO34 input" },
+  { name = "gpio35", at = [14, 11], label = "GPIO35 input" },
+  { name = "gpio36", at = [14, 12], label = "GPIO36 VP input" },
+  { name = "gpio37", at = [14, 13], label = "GPIO37 input" },
+  { name = "gpio38", at = [14, 14], label = "GPIO38 input" },
+  { name = "gpio39", at = [14, 15], label = "GPIO39 VN input" },
+  { name = "gpio6", at = [14, 17], label = "GPIO6 flash" },
+  { name = "gpio7", at = [14, 18], label = "GPIO7 flash" },
+  { name = "gpio8", at = [14, 19], label = "GPIO8 flash" },
+  { name = "gpio9", at = [14, 20], label = "GPIO9 flash" },
+  { name = "gpio10", at = [14, 21], label = "GPIO10 flash" },
+  { name = "gpio11", at = [14, 22], label = "GPIO11 flash" },
+]
+lines = [
+  [[1, -1], [13, -1], [13, 23], [1, 23], [1, -1]],
+  [[0, 0], [1, 0]],
+  [[0, 2], [1, 2]],
+  [[0, 3], [1, 3]],
+  [[0, 4], [1, 4]],
+  [[0, 5], [1, 5]],
+  [[0, 6], [1, 6]],
+  [[0, 7], [1, 7]],
+  [[0, 8], [1, 8]],
+  [[0, 9], [1, 9]],
+  [[0, 10], [1, 10]],
+  [[0, 11], [1, 11]],
+  [[0, 12], [1, 12]],
+  [[0, 13], [1, 13]],
+  [[0, 14], [1, 14]],
+  [[0, 15], [1, 15]],
+  [[0, 16], [1, 16]],
+  [[0, 18], [1, 18]],
+  [[14, 0], [13, 0]],
+  [[14, 2], [13, 2]],
+  [[14, 3], [13, 3]],
+  [[14, 5], [13, 5]],
+  [[14, 6], [13, 6]],
+  [[14, 7], [13, 7]],
+  [[14, 8], [13, 8]],
+  [[14, 9], [13, 9]],
+  [[14, 10], [13, 10]],
+  [[14, 11], [13, 11]],
+  [[14, 12], [13, 12]],
+  [[14, 13], [13, 13]],
+  [[14, 14], [13, 14]],
+  [[14, 15], [13, 15]],
+  [[14, 17], [13, 17]],
+  [[14, 18], [13, 18]],
+  [[14, 19], [13, 19]],
+  [[14, 20], [13, 20]],
+  [[14, 21], [13, 21]],
+  [[14, 22], [13, 22]],
+]
+texts = [{ at = [7, 1], text = "ESP32", size = 0.9 }]
+name = { at = [1, -2.6] }
+value = { at = [1, -1.6] }

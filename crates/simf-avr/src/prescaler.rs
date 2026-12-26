@@ -20,6 +20,7 @@ pub(crate) struct Prescaler {
 
 impl Prescaler {
     /// A prescaler reset at the program's first edge.
+    #[inline]
     pub(crate) fn new() -> Self {
         Self {
             reset_at: 0,
@@ -29,6 +30,7 @@ impl Prescaler {
 
     /// The first edge after edge `after` at which the tap of division `n` fires, or
     /// `None` if it does not (held in reset).
+    #[inline]
     pub(crate) fn next_tap(&self, after: u64, n: u64) -> Option<u64> {
         if n == 1 {
             return Some(after + 1);
@@ -41,12 +43,14 @@ impl Prescaler {
     }
 
     /// The prescaler is reset at edge `at`: its taps fire from there.
+    #[inline]
     pub(crate) fn reset(&mut self, at: u64) {
         self.reset_at = at;
     }
 
     /// TSM holds the reset (or lets it go) from edge `at`: when it lets go, the counter
     /// counts from `at`.
+    #[inline]
     pub(crate) fn hold(&mut self, held: bool, at: u64) {
         if self.held && !held {
             self.reset_at = at;
@@ -56,6 +60,7 @@ impl Prescaler {
 
     /// Its clock (clkIO) stood still for `edges` edges of the CPU clock, which a sleep
     /// mode stops (Table 10-1): its taps come that much later.
+    #[inline]
     pub(crate) fn shift(&mut self, edges: u64) {
         self.reset_at += edges;
     }

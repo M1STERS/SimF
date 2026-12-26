@@ -13,6 +13,7 @@ simf-components.workspace = true
 simf-core.workspace = true
 simf-devices.workspace = true
 simf-digital.workspace = true
+simf-esp32.workspace = true
 simf-esp32c3.workspace = true
 simf-expr.workspace = true
 simf-io.workspace = true

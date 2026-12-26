@@ -381,8 +381,9 @@ impl SimfApp {
     }
 
     /// The line part `part`'s pane shows, of its chips' `lines`: the one chosen on its
-    /// tabs; else the first that sent in the last run; else the one its `[serial]`
-    /// types into (`channel`); else the first.
+    /// tabs; else, once some have sent in the last run, the one its `[serial]` types into
+    /// (`channel`, a board's USB connector's) if it has, or the first that did; else
+    /// `channel`; else the first.
     fn shown_line(
         &self,
         part: &simf_schematic::Part,
@@ -391,10 +392,16 @@ impl SimfApp {
     ) -> ChipLine {
         let find = |tab: &str| lines.iter().find(|l| l.tab.eq_ignore_ascii_case(tab));
         let chosen = self.serial.panes.get(&part.id);
+        let terminal = &self.serial.terminal;
         chosen
             .and_then(|p| p.tab.as_deref())
             .and_then(find)
-            .or_else(|| self.serial.terminal.first_sent(&part.name, lines))
+            .or_else(|| {
+                channel
+                    .and_then(find)
+                    .filter(|l| terminal.last_sent(&part.name, &l.tab).is_some())
+            })
+            .or_else(|| terminal.first_sent(&part.name, lines))
             .or_else(|| channel.and_then(find))
             .unwrap_or(&lines[0])
             .clone()
@@ -512,6 +519,7 @@ impl SimfApp {
         let Some(monitor) = self.serial_monitor(part) else {
             return false;
         };
+        self.stay_on_line(&monitor);
         self.set_serial_settings(
             part,
             MonitorSettings {
@@ -666,8 +674,17 @@ impl SimfApp {
         )
     }
 
+    /// Keeps the pane of `m` on the line it shows, as a click on its tab does: once it is
+    /// typed into, set or cleared, another line that sends does not take its place.
+    fn stay_on_line(&mut self, m: &Monitor) {
+        self.serial.panes.entry(m.id).or_default().tab = Some(m.line.tab.clone());
+    }
+
     /// Forgets what part `part`'s pane shows on its line (its Clear key).
     pub fn clear_serial(&mut self, part: &str) {
+        if let Some(m) = self.serial_monitor(part) {
+            self.stay_on_line(&m);
+        }
         let line = self.serial_line(part).unwrap_or(USART0.into());
         self.serial.terminal.clear_part(part, &line);
     }
@@ -903,9 +920,9 @@ impl SimfApp {
         if monitors.is_empty() {
             ui.label(
                 RichText::new(
-                    "No microcontroller on the schematic: place an Arduino Uno, an \
-                     ATmega328P, an ESP32-C3 DevKit or an ESP32-C3, and press Play to \
-                     see what it sends.",
+                    "No microcontroller on the schematic: place an Arduino board, an \
+                     ESP32 board or a bare chip, and press Play to see what it \
+                     sends.",
                 )
                 .color(colors.weak),
             );
@@ -1108,7 +1125,7 @@ impl SimfApp {
             });
         });
         if clear {
-            self.serial.terminal.clear_part(&m.part, &m.line.tab);
+            self.clear_serial(&m.part);
         }
         if let Some(pop) = pop {
             self.serial.panes.entry(m.id).or_default().popped = pop;
@@ -1118,6 +1135,7 @@ impl SimfApp {
             return;
         }
         if set != m.settings {
+            self.stay_on_line(m);
             self.set_serial_settings(&m.part, set);
         }
     }
@@ -1149,6 +1167,9 @@ impl SimfApp {
                         .hint_text("Type, Enter to send")
                         .desired_width((ui.available_width() - 240.0).max(80.0)),
                 );
+                if field.changed() {
+                    pane.tab = Some(m.line.tab.clone());
+                }
                 if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     send = true;
                     field.request_focus();
@@ -1413,5 +1434,72 @@ mod tests {
                 p.label
             );
         }
+    }
+
+    /// The window on a Mega, and what its chip's `line` sends.
+    fn mega() -> SimfApp {
+        let text =
+            "format = 1\n[[part]]\nname = \"M\"\ncomponent = \"arduino_mega\"\nat = [0, 0]\n";
+        let name = format!(
+            "simf-gui-pane-{}-{:?}.simf",
+            std::process::id(),
+            std::thread::current().id()
+        );
+        let path = std::env::temp_dir().join(name);
+        std::fs::write(&path, text).unwrap();
+        let app = SimfApp::from_path(&path, Vec::new()).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        app
+    }
+
+    fn sends(app: &mut SimfApp, time: f64, line: &str) {
+        app.serial.terminal.feed(&[simf_core::Event {
+            time,
+            sweep: None,
+            what: format!("XM:mcu:chip {line} sent 0x68 'h'"),
+        }]);
+    }
+
+    fn line(app: &SimfApp) -> String {
+        app.serial_line(&app.serial_monitors()[0].part).unwrap()
+    }
+
+    #[test]
+    fn a_pane_opens_on_its_usb_line_or_else_on_the_first_that_sent() {
+        let mut app = mega();
+        app.serial
+            .terminal
+            .name_parts(vec![("XM".into(), "M".into())]);
+        assert_eq!(line(&app), "USART0");
+        sends(&mut app, 1.0, "USART2");
+        sends(&mut app, 2.0, "USART1");
+        assert_eq!(line(&app), "USART2");
+        sends(&mut app, 3.0, "USART0");
+        assert_eq!(line(&app), "USART0");
+    }
+
+    #[test]
+    fn a_pane_cleared_or_set_stays_on_its_line() {
+        let named = |app: &mut SimfApp| {
+            app.serial
+                .terminal
+                .name_parts(vec![("XM".into(), "M".into())])
+        };
+        let mut app = mega();
+        named(&mut app);
+        sends(&mut app, 1.0, "USART1");
+        sends(&mut app, 2.0, "USART0");
+        app.clear_serial("M");
+        assert_eq!(line(&app), "USART0");
+        assert_eq!(app.serial_output_on("M", "USART0"), "");
+        assert_eq!(app.serial_output_on("M", "USART1"), "h");
+        // A baud set for the line shown, before another sends.
+        let mut app = mega();
+        named(&mut app);
+        sends(&mut app, 1.0, "USART1");
+        assert!(app.set_serial_baud("M", 38400));
+        sends(&mut app, 2.0, "USART0");
+        assert_eq!(line(&app), "USART1");
+        assert_eq!(app.serial_monitors()[0].settings.baud, 38400);
     }
 }

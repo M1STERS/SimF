@@ -160,8 +160,8 @@ fn when_arduino_cli_is_nowhere_the_error_says_how_to_install_it() {
         "arduino-cli was not found, and SimF compiles source code with it: install \
          arduino-cli (https://arduino.github.io/arduino-cli/latest/installation/) or the \
          Arduino IDE 2, which has a copy of it, then the core of your board \
-         (`arduino-cli core update-index` and `arduino-cli core install arduino:avr`). If \
-         it is installed elsewhere, give its path with `--arduino-cli` or in the variable \
+         (`arduino-cli core update-index`, then `arduino-cli core install arduino:avr`, or \
+         `esp32:esp32` for an ESP32). If it is installed elsewhere, give its path with `--arduino-cli` or in the variable \
          SIMF_ARDUINO_CLI. SimF looked in PATH, `ide-a` and `ide-b`."
     );
     assert!(

@@ -81,7 +81,7 @@ mod wdt;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use simf_mcu::{Drive, Ticks};
+use simf_mcu::{Drive, SerialEvent, Ticks};
 use simf_riscv::Width;
 
 use crate::chip::{Boot, GPIOS};
@@ -1360,46 +1360,12 @@ impl Peripherals {
 /// The chip's serial lines as its events name them: `UART0 sent 0x48 'H'`.
 pub const SERIAL_LINES: [&str; 3] = ["USB Serial/JTAG", "UART0", "UART1"];
 
-/// A byte on one of the chip's serial lines, as [`serial_event`] reads an event.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SerialEvent<'a> {
-    /// Who: the event's words before the line (`X1:chip`), empty when nothing comes
-    /// before.
-    pub who: &'a str,
-    /// The line, one of [`SERIAL_LINES`].
-    pub line: &'static str,
-    /// Sent by the chip, or received by it.
-    pub sent: bool,
-    pub byte: u8,
-}
-
 /// What an event of a byte sent or received on one of the chip's serial lines says
 /// (`X1:chip UART0 sent 0x68 'h'`); `None` for any other event. The one reader of the
 /// texts the lines write (with `describe`), kept beside them so that the two cannot
 /// drift apart.
 pub fn serial_event(words: &str) -> Option<SerialEvent<'_>> {
-    let on = |line: &'static str, sent: bool| -> Option<SerialEvent<'_>> {
-        let what = format!("{line} {} 0x", if sent { "sent" } else { "received" });
-        let (who, after) = match words.split_once(&format!(" {what}")) {
-            Some(found) => found,
-            None => ("", words.strip_prefix(what.as_str())?),
-        };
-        let digits = after.split(|c: char| !c.is_ascii_hexdigit()).next()?;
-        if digits.len() != 2 {
-            return None;
-        }
-        let byte = u8::from_str_radix(digits, 16).ok()?;
-        Some(SerialEvent {
-            who,
-            line,
-            sent,
-            byte,
-        })
-    };
-    SERIAL_LINES
-        .into_iter()
-        .flat_map(|line| [(line, true), (line, false)])
-        .find_map(|(line, sent)| on(line, sent))
+    SerialEvent::read(words, &SERIAL_LINES)
 }
 
 /// The GPIO an event says UART1 now receives on (`X1:chip UART1 receives on GPIO5`), and

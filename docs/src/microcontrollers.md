@@ -1,8 +1,9 @@
 # Microcontrollers
 
 SimF runs a microcontroller's program inside the circuit: the ATmega328P, the chip of
-the Arduino Uno, and Espressif's ESP32-C3 (see
-[The ESP32-C3](#the-esp32-c3)). Its pins are nodes of the circuit. The program drives them and reads
+the Arduino Uno and Nano, the ATmega2560, the Arduino Mega's (see
+[The ATmega2560](#the-atmega2560)), and Espressif's ESP32 (see [The ESP32](#the-esp32)) and
+ESP32-C3 (see [The ESP32-C3](#the-esp32-c3)). Its pins are nodes of the circuit. The program drives them and reads
 their voltages through the chip's input logic, cycle by cycle, while the solver
 simulates everything around it.
 
@@ -132,9 +133,9 @@ under the line of the netlist that names the firmware.
 
 `board` is the board the source is compiled for, by its FQBN (fully qualified board
 name), as arduino-cli names it: `arduino:avr:uno` by default, or `arduino:avr:nano`,
-`arduino:avr:pro`, and so on. Write it in quotes when it has options, which have an
-`=`: `board="arduino:avr:pro:cpu=8MHzatmega328"`. It must have an ATmega328P, and the
-clock its program is compiled for (its F_CPU) must be the chip's: `clock`, divided by 8
+`arduino:avr:pro`, and so on (for an ATmega2560, `arduino:avr:mega`, its default). Write it in quotes when it has options, which have an
+`=`: `board="arduino:avr:pro:cpu=8MHzatmega328"`. It must have the chip
+of the part, and the clock its program is compiled for (its F_CPU) must be the chip's: `clock`, divided by 8
 when CKDIV8 is programmed. Otherwise the program's delays would be wrong, and SimF says
 so:
 
@@ -292,6 +293,50 @@ AREF (pin 21) is only read, as the ADC's external reference: an internal referen
 does not drive it, and it has a floating pin's 1 TΩ to ground, so a capacitor alone on
 it, as on an Uno, still has a DC path. The second GND (pin 22) connects to nothing
 inside the chip: SimF takes its ground at pin 8.
+
+## The ATmega2560
+
+The chip of the [Arduino Mega 2560](components.md#arduino_mega-arduino-mega-2560-board),
+placed alone as the component [`atmega2560`](components.md#atmega2560-microcontroller).
+It runs on the same emulator as the ATmega328P, so what this page says of that chip holds
+for it, with the register addresses, vectors and pins of its own datasheet (DS40002211A).
+What it has more of:
+
+| | ATmega328P | ATmega2560 |
+| --- | --- | --- |
+| Flash, SRAM, EEPROM | 32 KB, 2 KB, 1 KB | 256 KB, 8 KB, 4 KB |
+| I/O pins | 23 | 86 |
+| 8-bit timers | Timer0, Timer2 | the same |
+| 16-bit timers | Timer1, two outputs | Timer1, 3, 4 and 5, three outputs each |
+| USARTs | 1 | 4 |
+| ADC inputs | 6 (8 on the Nano's 32-pin chip) | 16, with a 2.56 V reference too |
+| External interrupts | INT0, INT1 | INT0 to INT7 |
+| Timer2's crystal | on the main crystal's pins | on pins of its own (PG4, PG3) |
+
+- **Calls and returns take a cycle more** than on the ATmega328P, and an interrupt five
+  cycles to enter: its program counter has three bytes. A program may be longer than
+  128 KB.
+- **PB7 (D13)** is the output of two timers, OC0A and OC1C. With both connected, the pin
+  is their AND while PORTB7 is 0 and their OR while it is 1.
+- **INT4 to INT7** need the chip's clock to see an edge: in Power-down only their low level
+  wakes it. INT0 to INT3 wake it with an edge too.
+- The voltage on **AVCC** supplies port F's pins; the others are on VCC.
+
+**Measured on a board.** The datasheet gives no figure for two things, so SimF has what an
+Arduino Mega 2560 did:
+
+- an edge reaches INT4 and INT5 two cycles sooner than a pin change interrupt, and INT0 one
+  cycle sooner (SimF takes INT1 to INT3 as INT0, and INT6 and INT7 as INT4);
+- a byte written to an idle USART starts within one tick of its baud rate counter (UBRRn + 1
+  cycles), not at a bit's boundary. At two of the
+  three rates tried, a quarter to a third of the bytes were seen one step (3 cycles) of the
+  measuring loop later than in SimF, as if they started a cycle later. The ATmega328P's USART, which could not be measured,
+  waits for that boundary: up to a bit.
+
+**Not modeled:** the ADC's differential inputs with their amplifier, on which the program
+stops with an error; the external memory interface; JTAG and the on-chip debugger (a fuse
+byte that turns them on is refused); the TWI waking the chip on its address match; and what the ATmega328P's
+list says above.
 
 ## Timers
 
@@ -627,7 +672,7 @@ not; the flag must be cleared before it can rise again.
 | The four deeper sleep modes | clkADC stops: a conversion under way stands still until the wake, and goes on from there, with a warning (see [Sleep modes](#sleep-modes)). |
 | The bandgap's start-up (tBG) and the first conversion after changing the reference | Not modeled: the reference is right at once. |
 | The temperature sensor | Table 24-2 between its points at SimF's simulation temperature, 27 °C: 316.2 mV. |
-| ADC6, ADC7 (MUX 0110, 0111) | An error: the 28-pin DIP package does not have these inputs. |
+| ADC6, ADC7 (MUX 0110, 0111) | The Nano's 32-pin chip converts them. In the Uno's 28-pin DIP package, which does not have these inputs, an error. |
 | Reserved MUX (1001 to 1101) and REFS 10 | An error at the write. |
 | The ADC clock outside 50 to 1000 kHz (Table 29-15) | A warning, once; the conversion is as ideal. |
 
@@ -655,7 +700,7 @@ straight between them, and those values outside.
 | ACD set | The output is 0: if it was 1, that is a falling edge for ACI. |
 | ACD or ACIS changed while ACIE is set | A warning (§23.3.2 says to clear ACIE first). A change of ACIS makes no edge by itself. |
 | A change of the selected input (ACBG, ACME, ADEN, PRADC, MUX2:0) | The output follows from the write's end, without the propagation delay. |
-| ACME selecting ADC6 or ADC7 | An error: the DIP package does not have them. |
+| ACME selecting ADC6 or ADC7 | An error in the 28-pin DIP package, which does not have them. |
 | ACIS 01 | An error at the write: reserved. |
 | As Timer1's capture input (ACIC) | See [Timers](#timers): through ICP1's synchronizer and noise canceler. |
 | As the ADC's trigger (ADTS 001) | The rise of ACI. |
@@ -931,8 +976,90 @@ holds it in reset until the power-on reset and the brown-out detector let go.
 | `the instruction at 0x0040 writes the reserved EEPM1:0 value 11 in EECR (Table 8-1), which the datasheet reserves` (also WDP3:0 from 1010 in WDTCSR, SM2:0 = 100 or 101 in SMCR) | Choose one of the EEPROM's write modes, one of the watchdog's periods, one of the sleep modes. |
 | `at 0x0040: SLEEP into Standby with the clock from InternalRc: the chip enters it only "when ... an external crystal/resonator clock option is selected" …` (also: into a deeper mode while an EEPROM write runs; into Power-down or Standby with Timer2 asynchronous; into Power-save or Extended Standby while a write to Timer2 is busy) | The datasheet does not say what the chip does: use Power-down instead of Standby without a crystal, wait for the EEPROM write (`eeprom_busy_wait()`) and for ASSR's busy flags before sleeping, and keep Timer2 asynchronous for Power-save (see [Sleep modes](#sleep-modes)). |
 | `at 0x0040: it wrote EEDR while an EEPROM write ran: the datasheet does not say …` (also a write only onto a bit that is not erased, a power-on reset during a write) | The datasheet does not say what happens: wait for EEPE to clear before writing EEDR (avr-libc's `eeprom_busy_wait()`), use the atomic mode or erase first, and keep the supply up until a write ends (see [EEPROM](#eeprom)). |
-| `at the instruction at 0x0040: the ADC converts ADC6, an input the 28-pin DIP package SimF models does not have (…), which the datasheet does not allow` (or the comparator compares with it) | SimF models the DIP package, whose ADC inputs are ADC0 to ADC5. |
+| `at the instruction at 0x0040: the ADC converts ADC6, an input the 28-pin DIP package does not have (only the TQFP and VQFN packages do, §1), which the datasheet does not allow` (or the comparator compares with it) | The Uno's chip has the DIP package, whose ADC inputs are ADC0 to ADC5. The Nano's has ADC6 and ADC7 too. |
 | `at the instruction at 0x0040: XCK's rising edges seen at CPU cycles … and …, a period of not more than four CPU cycles: …, which the datasheet does not allow` (likewise SCK's edges, SCL's rising edges) | The clock from outside is too fast for the chip as a slave: XCK at fOSC/4 or faster, SCK high or low under two cycles, SCL faster than fCK/16 (see [USART0](#usart0), [SPI](#spi), [TWI](#twi)). |
+
+## The ESP32
+
+The classic ESP32, with its two Xtensa LX6 cores, runs Arduino sketches on the board
+[`esp32_devkit_v1`](components.md#esp32_devkit_v1-esp32-devkit-v1-board), the 30-pin DevKit with an
+ESP32-WROOM-32 module. The chip alone is the component
+[`esp32`](components.md#esp32-microcontroller).
+
+```spice
+* A knob on D34 and an LED on D26
+X1 en vp vn d34 d35 d32 d33 d25 d26 d27 d14 d12 d13 0 vin d23 d22 tx0 rx0 d21 d19 d18 d5 tx2 rx2
++ d4 d2 d15 v33 esp32_devkit_v1 firmware="knob/knob.ino"
+R1 v33 d34 10k
+R2 d34 0 10k
+R3 d26 anode 220
+X2 anode 0 led
+.tran 0 100m
+```
+
+`firmware` is a sketch, compiled as an [Arduino's](#installing-arduino-cli) is, with Espressif's core:
+`arduino-cli core install esp32:esp32` installs it (SimF is tested with version 3.3.12, which is on
+ESP-IDF 5.5.5). The first build of a sketch takes a minute or two, the next ones seconds.
+`board` is the board to compile for, `esp32:esp32:esp32doit-devkit-v1` at first. A program built
+elsewhere runs too: the `.merged.bin` the core leaves in its build folder, with the `.elf` of the
+same name beside it.
+
+### What works
+
+- **Both cores**, with every instruction the compiler makes, the floating-point unit, register windows,
+  loops and interrupts. FreeRTOS is the real one, from your program: tasks, queues, `delay()`,
+  `loop()` on core 1. Each instruction takes one cycle, and the caches' misses take none. A real chip
+  is slower: it takes longer over the first run of a piece of code, reaches `setup()` about 20 ms
+  later, and loses cycles at each jump and while a result is waited for. A short loop of whole
+  numbers took a real board 1.5 times SimF's cycles, one of `float` 1.9 times. What waits by the
+  clock (`delay()`, `delayMicroseconds()`, the PWM, the serial lines) is not affected.
+- **The ROM's functions** that Arduino programs call, run by SimF itself: the ROM's code is
+  Espressif's and is not in SimF. A program that calls another stops the run, with the function's name.
+- **Pins**: outputs with their four strengths, open drain, the pull-ups and pull-downs, interrupts on
+  edges and levels, the matrix that takes a peripheral to any pin.
+- **`analogRead`** on both converters, through the inverse of Espressif's own calibration formula, so
+  that `analogReadMilliVolts` gives the pin's voltage back. It has no noise, and the attenuation sets
+  its range as in the core (11 dB at first).
+- **`analogWrite`, `ledc...` and `tone`**, from the LED PWM.
+- **`Serial`, `Serial1` and `Serial2`**. This core puts `Serial2` on GPIO4 (receiving) and GPIO25 when
+  no pins are given: for the board's RX2 and TX2, write `Serial2.begin(9600, SERIAL_8N1, 16, 17)`.
+- **`Wire`** (I2C) as a master and **`SPI`** as a master, without DMA. Their timing was compared
+  edge by edge with a real board's.
+- **The RMT**: `rgbLedWrite` for addressable LEDs, `rmtWrite` with its carrier for infrared, and
+  `rmtRead`.
+- **Timers, `millis()`, `micros()`, `esp_random()`**, and `ESP.restart()`.
+  A restart by the program, or by a crash, keeps `RTC_NOINIT_ATTR` and `__NOINIT_ATTR` variables and
+  gives the reason a real chip gives.
+- **The flash**: `Preferences` keep what they are given over a restart. Every run starts from the
+  program's own flash, so nothing is kept from one run to the next.
+- **EN and BOOT**: EN low restarts the chip; if GPIO0 is then low, BOOT held, it waits for an upload
+  as the real one does, and a warning says so. (`ESP.restart()` does not look at GPIO0.) A supply under 2.43 V restarts it, if the program has
+  the brown-out detector on, as Arduino's does.
+
+### What does not
+
+A program that uses one of these goes on where it can. It gets a warning in Messages, once, except
+for those the last three points name:
+
+- **Wi-Fi and Bluetooth.** The run stops where the program first uses the radio. The ESP32-C3 has a
+  simulated Wi-Fi ([below](#the-esp32-c3)).
+- **The two analog outputs** (`dacWrite`): the pin drives nothing.
+- **Touch pads**: `touchRead` always gives 2000, a pad that nobody touches.
+- **The pulse counter, I2S, the motor PWM (MCPWM), CAN (TWAI), the SD host, Ethernet**, I2C as a
+  slave, SPI as a slave or with DMA, two or four data lines.
+- **Sleep.** A program that asks for it stays awake.
+- **The watchdogs**: a program that hangs is not restarted.
+- **SPI RAM and the small extra processor (ULP).**
+- **What the ROM and the bootloader print** at the start (`ets Jul 29 2019...`), and the time they take.
+
+The pins' values are from Espressif's datasheet v5.3 (see `library/components/datasheets.md`), at
+3.3 V: 16.5 Ω to the supply and 17.7 Ω to ground at the strongest drive, twice those at the default,
+and pulls of 45 kΩ. GPIO34, 35, 36 and 39 are inputs only and have no pulls. GPIO6 to GPIO11 go to the
+module's flash and are not on the board's header.
+
+A sketch that waits with `delay()` runs many times faster than real time on a desktop computer. One that
+never waits keeps a core busy at 240 million instructions a second, and a live run then goes at about
+half the real speed: a `delay(1)` in `loop()` is enough to bring it back.
 
 ## The ESP32-C3
 

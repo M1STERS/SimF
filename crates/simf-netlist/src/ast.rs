@@ -432,30 +432,46 @@ pub enum ElementKind {
     },
 }
 
+/// An AVR chip in its package.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AvrPart {
+    /// An ATmega328P in the 28-pin PDIP, as on an Arduino Uno.
+    Atmega328p,
+    /// An ATmega328P in the 32-pin TQFP, with ADC6 and ADC7, as on an Arduino Nano.
+    Atmega328pTqfp,
+    /// An ATmega2560 in the 100-pin TQFP, as on an Arduino Mega 2560.
+    Atmega2560,
+}
+
 /// A microcontroller: its model and what the model needs, checked when the netlist is
 /// read.
 #[derive(Debug, Clone, PartialEq)]
 pub enum McuSpec {
-    /// An ATmega328P (`simf_avr::Atmega328p`).
-    Atmega328p {
+    /// An AVR chip (`simf_avr::AvrChip`).
+    Avr {
+        /// Which.
+        part: AvrPart,
         /// Its program.
         firmware: Firmware,
         /// Its clock and fuses.
         config: simf_avr::Config,
         /// The EEPROM's contents read from the file `eeprom` names
-        /// ([`simf_avr::EEPROM_BYTES`] bytes), or `None`: erased.
+        /// (as many bytes as the chip's has), or `None`: erased.
         eeprom: Option<Arc<[u8]>>,
         /// The node of VCC.
         vcc: String,
-        /// The node of AVCC, which supplies PC3:0.
+        /// The node of AVCC, which supplies the ADC and the pins beside it.
         avcc: String,
         /// The node of AREF, the ADC's external reference (the ground's when the
         /// component does not connect it).
         aref: String,
         /// The node of GND, its ground.
         ground: String,
-        /// The node of each I/O pin, in the order of `simf_avr::PINOUT`.
+        /// The node of each I/O pin, in the order of the package's pins, then RESET's
+        /// when it is a pin of its own.
         pins: Vec<String>,
+        /// The node of each pin that is only an input of the ADC.
+        analog: Vec<String>,
     },
     /// An ESP32-C3 (`simf_esp32c3::Esp32c3`), started as a board starts it: after the
     /// ROM and ESP-IDF's second-stage bootloader.
@@ -473,6 +489,82 @@ pub enum McuSpec {
         /// The node of GND, its ground.
         ground: String,
     },
+    /// An ESP32 (`simf_esp32::Esp32`), started as a board starts it: after the ROM and
+    /// ESP-IDF's second-stage bootloader.
+    Esp32 {
+        /// Its program.
+        firmware: Esp32Firmware,
+        /// The node of each GPIO, in the order of `simf_esp32::PADS`.
+        gpio: Vec<String>,
+        /// The node of EN (CHIP_PU).
+        en: String,
+        /// The node of VDD, its supply pins tied together.
+        vdd: String,
+        /// The node of GND, its ground.
+        ground: String,
+    },
+}
+
+/// An ESP32's program: a file with the whole flash, or an Arduino sketch compiled.
+#[derive(Clone)]
+pub struct Esp32Firmware {
+    path: std::path::PathBuf,
+    program: Arc<simf_esp32::Firmware>,
+    build: Option<Arc<simf_mcu::arduino::Build>>,
+}
+
+impl Esp32Firmware {
+    /// `program`, from `path`: a flash image, or the source code that `build` compiled.
+    pub(crate) fn new(
+        path: std::path::PathBuf,
+        program: Arc<simf_esp32::Firmware>,
+        build: Option<Arc<simf_mcu::arduino::Build>>,
+    ) -> Self {
+        Self {
+            path,
+            program,
+            build,
+        }
+    }
+
+    /// The file the firmware names: its flash image, or its source code.
+    pub fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+
+    /// The program.
+    pub fn program(&self) -> &simf_esp32::Firmware {
+        &self.program
+    }
+
+    /// How it was compiled, if from source code.
+    pub fn build(&self) -> Option<&simf_mcu::arduino::Build> {
+        self.build.as_deref()
+    }
+}
+
+impl PartialEq for Esp32Firmware {
+    /// The same file, compiled in the same way: read again, it holds what it held.
+    fn eq(&self, other: &Self) -> bool {
+        (&self.path, &self.build) == (&other.path, &other.build)
+    }
+}
+
+impl std::fmt::Debug for Esp32Firmware {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Esp32Firmware").field(&self.path).finish()
+    }
+}
+
+impl McuSpec {
+    /// The source code its program was compiled from with arduino-cli, and how, if it was.
+    pub fn compiled(&self) -> Option<(&std::path::Path, &simf_mcu::arduino::Build)> {
+        match self {
+            McuSpec::Avr { firmware, .. } => Some((firmware.path(), firmware.build()?)),
+            McuSpec::Esp32 { firmware, .. } => Some((firmware.path(), firmware.build()?)),
+            McuSpec::Esp32c3 { .. } => None,
+        }
+    }
 }
 
 /// An ESP32-C3's program: an ELF file, or a program of a Cargo project that cargo built.

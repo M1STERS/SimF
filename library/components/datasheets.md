@@ -262,6 +262,44 @@ pins' drive, pull-ups and thresholds over the supply, the reset levels and times
 start-up times) are in `crates/simf-avr/src/electrical.rs`, each with its figure and
 page, and `fuses.rs`, each with its table.
 
+The Arduino Nano's schematic is Arduino's *NanoV3.3* (2019-01-23), on docs.arduino.cc: the
+32-pin package's ADC6 and ADC7 on A6 and A7, RESET's 1 kΩ to 5V, the L LED and its 1 kΩ on
+D13. File: `arduino_nano.toml`.
+
+## The ATmega2560
+
+Microchip's datasheet DS40002211A, *ATmega640/V-1280/V-1281/V-2560/V-2561/V* (2020), on
+microchip.com under that number, and the *AVR Instruction Set Manual* DS40002198C (its
+AVRe+ column with a 22-bit program counter). File: `atmega2560.toml`, which is SimF's model
+`atmega2560`: its registers, vectors and pins are in `crates/simf-avr/src/model.rs`, and
+its pins' typical values, from §32's plots at 25 °C, in `electrical.rs`.
+
+The Arduino Mega's schematic is Arduino's *MEGA2560_Rev3e* (2019-01-23), on
+docs.arduino.cc: the header's pins, and the 10 kΩ pull-ups on RESET, SDA and SCL. File:
+`arduino_mega.toml`.
+
+## The ESP32
+
+Espressif's *ESP32 Technical Reference Manual* v5.9 and *ESP32 Series Datasheet* v5.3, both on
+espressif.com, read 2026-12-26. File: `esp32.toml`, which is SimF's model `esp32`: the registers come from the
+manual, each with its chapter, in `crates/simf-esp32/src/peripherals`, and the pins' values from the
+datasheet, in `crates/simf-esp32/src/electrical.rs`.
+
+| Value | Where | How SimF uses it |
+| --- | --- | --- |
+| VIH ≥ 0.75·VDD, VIL ≤ 0.25·VDD, no typical, no hysteresis | Datasheet, DC characteristics | Both thresholds at 0.5·VDD, an assumption |
+| IOH 40 mA at VOH 2.64 V, IOL 28 mA at VOL 0.495 V, VDD 3.3 V | Datasheet, DC characteristics | 16.5 Ω to the supply and 17.7 Ω to ground at the strongest drive; 2, 4 and 8 times those at 20, 10 and 5 mA, an assumption |
+| RPU = RPD = 45 kΩ | Datasheet, DC characteristics | The pads' pulls |
+| VIL_nRST 0.6 V, 0.75·VDD to start | Datasheet, the power-up timing's table | EN's thresholds |
+| The pulls "At Reset" | Datasheet, the IO_MUX table | The pads while EN is low; GPIO0's is what lets the program start |
+| Brown-out at 2.43 V | Manual, RTC_CNTL_BROWN_OUT_REG's lowest level, which Arduino's core uses | A supply under it resets the chip |
+
+### The ESP32 DevKit V1
+
+The board sold as "DOIT ESP32 DEVKIT V1", 30 pins. Its pins' order is from the seller's pinout drawing and
+from a board. There is no schematic by a manufacturer: EN's 10 kΩ and 1 µF, and the USB chip's 100 Ω into
+RX0, are taken from Espressif's *ESP32-C3-DevKitM-1*, an assumption. File: `esp32_devkit_v1.toml`.
+
 ## The ESP32-C3
 
 Espressif's *ESP32-C3 Technical Reference Manual* v1.4 (2026-03-26) and *ESP32-C3 Series

@@ -16,15 +16,20 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use simf_avr::{Atmega328p, Config, ConfigError, Fuses, Nodes, PINOUT, Program};
+use simf_avr::{
+    Atmega328p, Atmega2560, Config, ConfigError, Fuses, Package, PackageNodes, Program,
+};
 use simf_components::{ComponentDef, ParameterKind, Part, Text};
 use simf_core::{Circuit, SimError};
+use simf_esp32::{Esp32, electrical as esp32_electrical};
 use simf_esp32c3::electrical as c3_electrical;
 use simf_esp32c3::{Boot, Esp32c3};
 use simf_mcu::arduino::{self, Build, CompileError, Compiler};
 use simf_mcu::{Mcu, McuSystem, Speculation, Wiring, cargo};
 
-use crate::ast::{ElementKind, Esp32c3Firmware, Firmware, McuSpec, Netlist};
+use crate::ast::{
+    AvrPart, ElementKind, Esp32Firmware, Esp32c3Firmware, Firmware, McuSpec, Netlist,
+};
 use crate::build::BuildError;
 use crate::elaborate::{TextValue, decode};
 use crate::parser::ParseError;
@@ -32,14 +37,73 @@ use crate::parser::ParseError;
 /// The microcontroller models SimF has.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Model {
-    Atmega328p,
+    Avr(AvrPart),
+    Esp32,
     Esp32c3,
 }
 
-const MODELS: [(&str, Model); 2] = [
-    ("atmega328p", Model::Atmega328p),
+const MODELS: [(&str, Model); 5] = [
+    ("atmega328p", Model::Avr(AvrPart::Atmega328p)),
+    ("atmega328p_tqfp", Model::Avr(AvrPart::Atmega328pTqfp)),
+    ("atmega2560", Model::Avr(AvrPart::Atmega2560)),
+    ("esp32", Model::Esp32),
     ("esp32c3", Model::Esp32c3),
 ];
+
+impl AvrPart {
+    fn package(self) -> &'static Package {
+        match self {
+            AvrPart::Atmega328p => &simf_avr::PDIP28,
+            AvrPart::Atmega328pTqfp => &simf_avr::TQFP32,
+            AvrPart::Atmega2560 => &simf_avr::TQFP100,
+        }
+    }
+
+    /// The chip's name, as its datasheet writes it.
+    fn chip(self) -> &'static str {
+        match self {
+            AvrPart::Atmega328p | AvrPart::Atmega328pTqfp => "ATmega328P",
+            AvrPart::Atmega2560 => "ATmega2560",
+        }
+    }
+
+    /// Its flash and its EEPROM, in bytes.
+    fn memories(self) -> (usize, usize) {
+        match self {
+            AvrPart::Atmega328p | AvrPart::Atmega328pTqfp => {
+                (simf_avr::FLASH_BYTES, simf_avr::EEPROM_BYTES)
+            }
+            AvrPart::Atmega2560 => (simf_avr::FLASH_BYTES_2560, simf_avr::EEPROM_BYTES_2560),
+        }
+    }
+
+    /// Its clock and fuses where none is given: those of its Arduino board.
+    fn config(self) -> Config {
+        match self {
+            AvrPart::Atmega328p | AvrPart::Atmega328pTqfp => Config::uno(),
+            AvrPart::Atmega2560 => Config::mega(),
+        }
+    }
+
+    /// The board its source firmware is compiled for where none is given.
+    fn board(self) -> &'static str {
+        match self {
+            AvrPart::Atmega328p => DEFAULT_BOARD,
+            AvrPart::Atmega328pTqfp => "arduino:avr:nano",
+            AvrPart::Atmega2560 => "arduino:avr:mega",
+        }
+    }
+
+    /// Whether `program` can run with `config`.
+    fn check(self, program: &Program, config: Config) -> Result<(), ConfigError> {
+        match self {
+            AvrPart::Atmega328p | AvrPart::Atmega328pTqfp => {
+                Atmega328p::new(program, config).map(drop)
+            }
+            AvrPart::Atmega2560 => Atmega2560::new(program, config).map(drop),
+        }
+    }
+}
 
 impl Model {
     fn find(name: &str) -> Option<Self> {
@@ -51,22 +115,30 @@ impl Model {
 
     fn name(self) -> &'static str {
         match self {
-            Model::Atmega328p => "atmega328p",
+            Model::Avr(AvrPart::Atmega328p) => "atmega328p",
+            Model::Avr(AvrPart::Atmega328pTqfp) => "atmega328p_tqfp",
+            Model::Avr(AvrPart::Atmega2560) => "atmega2560",
+            Model::Esp32 => "esp32",
             Model::Esp32c3 => "esp32c3",
         }
     }
 
-    /// Its pins, lowercased: the ATmega328P's I/O pins by port name, in DIP order, then
-    /// its supplies; the ESP32-C3's GPIOs, then EN, VDD and GND.
+    /// Its pins, lowercased: an AVR's I/O pins by port name, in its package's order, RESET
+    /// when it is a pin of its own, the inputs that are only the ADC's, then
+    /// its supplies; an Espressif chip's GPIOs, then EN, VDD and GND.
     fn pins(self) -> Vec<String> {
         match self {
+            Model::Esp32 => simf_esp32::PADS
+                .iter()
+                .map(|k| format!("gpio{k}"))
+                .chain(["en", "vdd", "gnd"].map(String::from))
+                .collect(),
             Model::Esp32c3 => (0..simf_esp32c3::GPIOS)
                 .map(|k| format!("gpio{k}"))
                 .chain(["en", "vdd", "gnd"].map(String::from))
                 .collect(),
-            Model::Atmega328p => PINOUT
-                .iter()
-                .map(|(_, pin)| pin.to_string().to_ascii_lowercase())
+            Model::Avr(part) => avr_pins(part.package())
+                .chain(avr_analog(part.package()))
                 .chain(["vcc", "avcc", "gnd", "aref"].map(String::from))
                 .collect(),
         }
@@ -75,7 +147,7 @@ impl Model {
     /// Its parameters and what each holds. Only `firmware` has no default.
     fn parameters(self) -> &'static [(&'static str, ParameterKind)] {
         match self {
-            Model::Atmega328p => &[
+            Model::Avr(_) => &[
                 ("firmware", ParameterKind::Text),
                 ("board", ParameterKind::Text),
                 ("clock", ParameterKind::Number),
@@ -84,6 +156,10 @@ impl Model {
                 ("hfuse", ParameterKind::Text),
                 ("efuse", ParameterKind::Text),
                 ("eeprom", ParameterKind::Text),
+            ],
+            Model::Esp32 => &[
+                ("firmware", ParameterKind::Text),
+                ("board", ParameterKind::Text),
             ],
             Model::Esp32c3 => &[
                 ("firmware", ParameterKind::Text),
@@ -95,9 +171,27 @@ impl Model {
     }
 }
 
+/// The names of a package's I/O pins, and of its RESET pin when it is apart.
+fn avr_pins(package: &'static Package) -> impl Iterator<Item = String> {
+    let io = package.pins.iter();
+    io.map(|(_, pin)| pin.to_string().to_ascii_lowercase())
+        .chain(package.reset.map(|_| "reset".to_string()))
+}
+
+/// The names of a package's pins that are only inputs of the ADC.
+fn avr_analog(package: &'static Package) -> impl Iterator<Item = String> {
+    package
+        .analog
+        .iter()
+        .map(|(_, channel)| format!("adc{channel}"))
+}
+
 /// The board an ATmega328P's source firmware is compiled for when none is given: an
 /// Arduino Uno.
 pub const DEFAULT_BOARD: &str = "arduino:avr:uno";
+
+/// The board an ESP32's sketch is compiled for when none is given: a DOIT ESP32 DEVKIT V1.
+pub const DEFAULT_ESP32_BOARD: &str = "esp32:esp32:esp32doit-devkit-v1";
 
 /// A program compiled from source code: how, and the flash image.
 #[derive(Debug, Clone)]
@@ -118,17 +212,23 @@ type Cell<T> = Arc<OnceLock<T>>;
 /// The programs compiled, by absolute source and board.
 type Compiles = Mutex<HashMap<(PathBuf, String), Cell<Result<Compiled, String>>>>;
 
-/// The `.hex` files read, by absolute path.
-type Hexes = Mutex<HashMap<PathBuf, Cell<Result<Arc<Program>, HexFailure>>>>;
+/// The `.hex` files read, by absolute path and the bytes of the flash.
+type Hexes = Mutex<HashMap<(PathBuf, usize), Cell<Result<Arc<Program>, HexFailure>>>>;
 
-/// The EEPROM images read, by absolute path.
-type Eeproms = Mutex<HashMap<PathBuf, Cell<Result<Arc<[u8]>, HexFailure>>>>;
+/// The EEPROM images read, by absolute path and the bytes of the EEPROM.
+type Eeproms = Mutex<HashMap<(PathBuf, usize), Cell<Result<Arc<[u8]>, HexFailure>>>>;
 
 /// The Cargo projects built, by absolute folder: their programs, or why not.
 type Projects = Mutex<HashMap<PathBuf, Cell<Result<Vec<cargo::Program>, String>>>>;
 
 /// The ESP32-C3 ELF files read, by absolute path.
 type Elves = Mutex<HashMap<PathBuf, Cell<Result<Arc<simf_esp32c3::Firmware>, String>>>>;
+
+/// The sketches compiled for an ESP32, by absolute source and board.
+type Sketches = Mutex<HashMap<(PathBuf, String), Cell<Result<Arc<Build>, String>>>>;
+
+/// The ESP32 flash images read, by absolute path.
+type Flashes = Mutex<HashMap<PathBuf, Cell<Result<Arc<simf_esp32::Firmware>, String>>>>;
 
 /// The microcontrollers' programs (and EEPROM images) of a netlist as read, shared by
 /// every evaluation of it (each run of a `.step`): each `.hex`, ELF or EEPROM file is
@@ -145,6 +245,8 @@ pub(crate) struct Firmwares {
     builder: OnceLock<Result<cargo::Builder, String>>,
     projects: Projects,
     elves: Elves,
+    sketches: Sketches,
+    flashes: Flashes,
 }
 
 impl PartialEq for Firmwares {
@@ -166,6 +268,8 @@ impl Firmwares {
             builder: OnceLock::new(),
             projects: Mutex::new(HashMap::new()),
             elves: Mutex::new(HashMap::new()),
+            sketches: Mutex::new(HashMap::new()),
+            flashes: Mutex::new(HashMap::new()),
         }
     }
 
@@ -203,13 +307,13 @@ impl Firmwares {
         Arc::clone(map.lock().unwrap().entry(key).or_default())
     }
 
-    /// The program of the `.hex` file `path`.
-    fn hex(&self, path: &Path) -> Result<Arc<Program>, HexFailure> {
+    /// The program of the `.hex` file `path`, in a flash of `flash` bytes.
+    fn hex(&self, path: &Path, flash: usize) -> Result<Arc<Program>, HexFailure> {
         let key = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
-        Self::cell(&self.hexes, key)
+        Self::cell(&self.hexes, (key, flash))
             .get_or_init(|| {
                 let bytes = std::fs::read(path).map_err(|e| HexFailure::Read(e.to_string()))?;
-                Program::from_hex(&decode(&bytes))
+                Program::from_hex_in(&decode(&bytes), flash)
                     .map(Arc::new)
                     .map_err(|e| HexFailure::Hex {
                         line: e.line,
@@ -219,18 +323,53 @@ impl Firmwares {
             .clone()
     }
 
-    /// The EEPROM image of the Intel HEX file `path`.
-    fn eeprom(&self, path: &Path) -> Result<Arc<[u8]>, HexFailure> {
+    /// The EEPROM image of the Intel HEX file `path`, of `size` bytes.
+    fn eeprom(&self, path: &Path, size: usize) -> Result<Arc<[u8]>, HexFailure> {
         let key = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
-        Self::cell(&self.eeproms, key)
+        Self::cell(&self.eeproms, (key, size))
             .get_or_init(|| {
                 let bytes = std::fs::read(path).map_err(|e| HexFailure::Read(e.to_string()))?;
-                simf_avr::eeprom_from_hex(&decode(&bytes))
+                simf_avr::eeprom_from_hex_in(&decode(&bytes), size)
                     .map(Arc::from)
                     .map_err(|e| HexFailure::Hex {
                         line: e.line,
                         reason: e.reason,
                     })
+            })
+            .clone()
+    }
+
+    /// Compiles `source` for `board` with arduino-cli.
+    fn arduino(&self, source: &Path, board: &str) -> Result<Build, String> {
+        let compiler = self
+            .compiler
+            .get_or_init(|| Compiler::new(&self.settings).map(Arc::new))
+            .clone()
+            .map_err(|e| e.to_string())?;
+        compiler.compile(source, board).map_err(|e| e.to_string())
+    }
+
+    /// The ESP32 sketch `source` compiled for `board`, and whether this call compiled it.
+    fn sketch(&self, source: &Path, board: &str) -> (Result<Arc<Build>, String>, bool) {
+        let key = std::path::absolute(source).unwrap_or_else(|_| source.to_path_buf());
+        let mut fresh = false;
+        let result = Self::cell(&self.sketches, (key, board.to_string()))
+            .get_or_init(|| {
+                fresh = true;
+                self.arduino(source, board).map(Arc::new)
+            })
+            .clone();
+        (result, fresh)
+    }
+
+    /// The ESP32 program of the flash image `path`, with the names of `elf`.
+    fn flash(&self, path: &Path, elf: &Path) -> Result<Arc<simf_esp32::Firmware>, String> {
+        let key = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+        Self::cell(&self.flashes, key)
+            .get_or_init(|| {
+                simf_esp32::Firmware::read(path, elf.is_file().then_some(elf))
+                    .map(Arc::new)
+                    .map_err(|e| e.to_string())
             })
             .clone()
     }
@@ -243,12 +382,12 @@ impl Firmwares {
         let result = Self::cell(&self.compiled, (key, board.to_string()))
             .get_or_init(|| {
                 fresh = true;
-                let compiler = self
-                    .compiler
-                    .get_or_init(|| Compiler::new(&self.settings).map(Arc::new))
-                    .clone()
-                    .map_err(|e| e.to_string())?;
-                let build = compiler.compile(source, board).map_err(|e| e.to_string())?;
+                let build = self.arduino(source, board)?;
+                if let Some(mcu) = build.mcu.as_deref().filter(|m| m.starts_with("esp")) {
+                    return Err(format!(
+                        "the board {board} has the {mcu}, but this chip is an AVR"
+                    ));
+                }
                 let hex = &build.hex;
                 let bytes = std::fs::read(hex).map_err(|e| {
                     format!(
@@ -256,7 +395,13 @@ impl Firmwares {
                         hex.display()
                     )
                 })?;
-                let program = Program::from_hex(&decode(&bytes)).map_err(|e| {
+                // The flash of the board's chip: whether it is this chip is checked later.
+                let part = match build.mcu.as_deref() {
+                    Some(mcu) if mcu.eq_ignore_ascii_case("atmega2560") => AvrPart::Atmega2560,
+                    _ => AvrPart::Atmega328p,
+                };
+                let (flash, _) = part.memories();
+                let program = Program::from_hex_in(&decode(&bytes), flash).map_err(|e| {
                     format!(
                         "the `.hex` that arduino-cli wrote (`{}`), line {}: {}",
                         hex.display(),
@@ -428,9 +573,116 @@ pub(crate) fn expand(
         ));
     }
     match model {
-        Model::Atmega328p => atmega328p(mcu, &nodes, &values),
+        Model::Avr(part) => avr(part, mcu, &nodes, &values),
+        Model::Esp32 => esp32(mcu, &nodes, &values),
         Model::Esp32c3 => esp32c3(mcu, &nodes, &values),
     }
+}
+
+/// An ESP32: its program and its nodes.
+fn esp32(
+    mcu: &McuPart<'_>,
+    nodes: &HashMap<String, String>,
+    values: &HashMap<&'static str, Value>,
+) -> Result<(ElementKind, Option<String>), ParseError> {
+    let Some(Value::Text(firmware)) = values.get("firmware") else {
+        unreachable!("`expand` requires the firmware, as a text");
+    };
+    let board = match values.get("board") {
+        Some(Value::Text(text)) => Some(text),
+        _ => None,
+    };
+    let (firmware, note) = load_esp32(firmware, board, mcu)?;
+    let node = |pin: &str| nodes[pin].clone();
+    let kind = ElementKind::Mcu(Box::new(McuSpec::Esp32 {
+        firmware,
+        gpio: simf_esp32::PADS
+            .iter()
+            .map(|k| node(&format!("gpio{k}")))
+            .collect(),
+        en: node("en"),
+        vdd: node("vdd"),
+        ground: node("gnd"),
+    }));
+    Ok((kind, note))
+}
+
+/// The ESP32 program that `value` names, next to the file that names it: a `.bin` with the
+/// whole flash (the ELF beside it gives messages its functions' names), or an Arduino
+/// sketch, compiled for `board`. The note says what compiled it, the first time.
+fn load_esp32(
+    value: &TextValue,
+    board: Option<&TextValue>,
+    mcu: &McuPart<'_>,
+) -> Result<(Esp32Firmware, Option<String>), ParseError> {
+    let name = value.text.trim();
+    if name.is_empty() {
+        return Err(value.error(
+            "the firmware's name is empty: give its Arduino sketch (its folder, or a `.ino`, `.cpp` or `.c`), or its `.merged.bin`",
+        ));
+    }
+    let path = beside(value, name);
+    if !path.exists() {
+        return Err(value.error(format!(
+            "cannot find the firmware `{name}` (`{}`)",
+            path.display()
+        )));
+    }
+    let read = |flash: &Path, elf: &Path| {
+        mcu.firmwares
+            .flash(flash, elf)
+            .map_err(|e| value.error(format!("the firmware `{name}`: {e}")))
+    };
+    let is_bin = |e: &std::ffi::OsStr| e.eq_ignore_ascii_case("bin");
+    if path.is_file() && path.extension().is_some_and(is_bin) {
+        // `knob.ino.merged.bin` has its `knob.ino.elf`.
+        let mut elf = path.with_extension("");
+        if elf.extension().is_some_and(|e| e == "merged") {
+            elf.set_extension("");
+        }
+        elf.as_mut_os_string().push(".elf");
+        return Ok((
+            Esp32Firmware::new(path.clone(), read(&path, &elf)?, None),
+            None,
+        ));
+    }
+    if !arduino::is_source(&path) {
+        return Err(value.error(format!(
+            "the firmware `{name}` must be an Arduino sketch (its folder, or a `.ino`, `.cpp` or `.c`) or a file with the whole flash (`.merged.bin`)"
+        )));
+    }
+    if path.is_dir() {
+        arduino::check_folder(&path)
+            .map_err(|e| value.error(format!("the firmware `{name}`: {e}")))?;
+    }
+    let board_name = board.map_or(DEFAULT_ESP32_BOARD, |b| b.text.trim());
+    if let Some(board) = board.filter(|_| board_name.is_empty()) {
+        return Err(board.error(format!(
+            "the board is empty: give its FQBN, such as {DEFAULT_ESP32_BOARD}"
+        )));
+    }
+    let (build, fresh) = mcu.firmwares.sketch(&path, board_name);
+    let build = build.map_err(|e| value.error(format!("the firmware `{name}`: {e}")))?;
+    if let Some(chip) = build.mcu.as_deref().filter(|m| *m != "esp32") {
+        let message = format!(
+            "the board {board_name} has the {chip}, but this chip is an ESP32: give `board` an \
+             ESP32 board, such as {DEFAULT_ESP32_BOARD}"
+        );
+        return Err(board.map_or_else(
+            || value.error(message.clone()),
+            |b| b.error(message.clone()),
+        ));
+    }
+    let program = read(&build.flash_image(), &build.elf())?;
+    let note = fresh.then(|| {
+        format!(
+            "{}: compiled `{}` {}",
+            mcu.instance,
+            path.display(),
+            build.summary()
+        )
+    });
+    Ok((Esp32Firmware::new(path, program, Some(build)), note))
 }
 
 /// An ESP32-C3: its program, whether a USB host is connected (yes where not given), its
@@ -581,9 +833,10 @@ fn load_c3(
     Ok((Esp32c3Firmware::new(path, built, elf, program), note))
 }
 
-/// An ATmega328P: its program, its clock and fuses (the Uno's where none is given), and
-/// its nodes.
-fn atmega328p(
+/// An AVR chip: its program, its clock and fuses (its Arduino board's where none is
+/// given), and its nodes.
+fn avr(
+    part: AvrPart,
     mcu: &McuPart<'_>,
     nodes: &HashMap<String, String>,
     values: &HashMap<&'static str, Value>,
@@ -596,43 +849,43 @@ fn atmega328p(
         Some(Value::Text(text)) => Some(text),
         _ => None,
     };
-    let (firmware, note) = load(firmware, board, mcu)?;
+    let (firmware, note) = load(firmware, board, part, mcu)?;
     let eeprom = match values.get("eeprom") {
-        Some(Value::Text(text)) => load_eeprom(text, mcu)?,
+        Some(Value::Text(text)) => load_eeprom(text, part, mcu)?,
         _ => None,
     };
-    let uno = Config::uno();
+    let usual = part.config();
     let clock = match values.get("clock") {
         Some(Value::Number(hz)) => *hz,
-        _ => uno.clock,
+        _ => usual.clock,
     };
     let fuse = |name: &str, default: u8| match values.get(name) {
         Some(Value::Text(text)) => fuse_byte(name, text),
         _ => Ok(default),
     };
     let fuses = Fuses {
-        low: fuse("lfuse", uno.fuses.low)?,
-        high: fuse("hfuse", uno.fuses.high)?,
-        extended: fuse("efuse", uno.fuses.extended)?,
+        low: fuse("lfuse", usual.fuses.low)?,
+        high: fuse("hfuse", usual.fuses.high)?,
+        extended: fuse("efuse", usual.fuses.extended)?,
     };
     let tosc = match values.get("tosc") {
         Some(Value::Number(hz)) => *hz,
-        _ => uno.tosc,
+        _ => usual.tosc,
     };
     let config = Config { clock, fuses, tosc };
     // The chip checks its fuses and its clock. An error is reported where the byte it
-    // comes from was written: the first that is wrong with the others at the Uno's (and
+    // comes from was written: the first that is wrong with the others as usual (and
     // the clock as given). A clock or a timer crystal that is not a frequency, or bytes
     // wrong only together, are the instance's.
-    if let Err(e) = Atmega328p::new(firmware.program(), config) {
+    if let Err(e) = part.check(firmware.program(), config) {
         let wrong_alone = |name: &str| {
-            let mut alone = uno.fuses;
+            let mut alone = usual.fuses;
             match name {
                 "lfuse" => alone.low = fuses.low,
                 "hfuse" => alone.high = fuses.high,
                 _ => alone.extended = fuses.extended,
             }
-            Atmega328p::new(
+            part.check(
                 firmware.program(),
                 Config {
                     clock,
@@ -661,10 +914,11 @@ fn atmega328p(
         });
     }
     if let Some(build) = firmware.build() {
-        check_build(build, board, &config, used_at)?;
+        check_build(build, board, part, &config, used_at)?;
     }
     let node = |pin: &str| nodes[pin].clone();
-    let kind = ElementKind::Mcu(Box::new(McuSpec::Atmega328p {
+    let kind = ElementKind::Mcu(Box::new(McuSpec::Avr {
+        part,
         firmware,
         config,
         eeprom,
@@ -672,21 +926,20 @@ fn atmega328p(
         avcc: node("avcc"),
         aref: node("aref"),
         ground: node("gnd"),
-        pins: PINOUT
-            .iter()
-            .map(|(_, pin)| node(&pin.to_string().to_ascii_lowercase()))
-            .collect(),
+        pins: avr_pins(part.package()).map(|pin| node(&pin)).collect(),
+        analog: avr_analog(part.package()).map(|pin| node(&pin)).collect(),
     }));
     Ok((kind, note))
 }
 
-/// Checks that `build` runs on this chip as compiled: for an ATmega328P, at the clock
+/// Checks that `build` runs on this chip as compiled: for `part`, at the clock
 /// it has after a reset (`config`'s, divided by 8 with CKDIV8), which the program's
 /// delays assume. An error is at the `board` if it was given and names another MCU,
 /// and at the instance otherwise.
 fn check_build(
     build: &Build,
     board: Option<&TextValue>,
+    part: AvrPart,
     config: &Config,
     used_at: &(Option<String>, usize),
 ) -> Result<(), ParseError> {
@@ -696,12 +949,14 @@ fn check_build(
         message,
     };
     if let Some(mcu) = &build.mcu
-        && !mcu.eq_ignore_ascii_case("atmega328p")
+        && !mcu.eq_ignore_ascii_case(part.chip())
     {
         let message = format!(
-            "the board {} has the {mcu}, but this chip is an ATmega328P: give `board` an \
-             ATmega328P board, such as {DEFAULT_BOARD}",
-            build.board
+            "the board {} has the {mcu}, but this chip is an {chip}: give `board` an {chip} \
+             board, such as {}",
+            build.board,
+            part.board(),
+            chip = part.chip()
         );
         return Err(match board {
             Some(text) => text.error(message),
@@ -766,35 +1021,40 @@ fn beside(value: &TextValue, name: &str) -> PathBuf {
 
 /// The EEPROM's contents from the Intel HEX file that `value` names, next to the file
 /// that names it, or `None` (erased) for an empty name.
-fn load_eeprom(value: &TextValue, mcu: &McuPart<'_>) -> Result<Option<Arc<[u8]>>, ParseError> {
+fn load_eeprom(
+    value: &TextValue,
+    part: AvrPart,
+    mcu: &McuPart<'_>,
+) -> Result<Option<Arc<[u8]>>, ParseError> {
     let name = value.text.trim();
     if name.is_empty() {
         return Ok(None);
     }
     let path = beside(value, name);
-    let bytes = mcu
-        .firmwares
-        .eeprom(&path)
-        .map_err(|failure| match failure {
-            HexFailure::Read(e) => value.error(format!(
-                "cannot read the EEPROM's file `{name}` (`{}`): {e}",
-                path.display()
-            )),
-            HexFailure::Hex { line, reason } => ParseError {
-                line,
-                file: Some(path.display().to_string()),
-                message: format!("the EEPROM: {reason}"),
-            },
-        })?;
+    let bytes =
+        mcu.firmwares
+            .eeprom(&path, part.memories().1)
+            .map_err(|failure| match failure {
+                HexFailure::Read(e) => value.error(format!(
+                    "cannot read the EEPROM's file `{name}` (`{}`): {e}",
+                    path.display()
+                )),
+                HexFailure::Hex { line, reason } => ParseError {
+                    line,
+                    file: Some(path.display().to_string()),
+                    message: format!("the EEPROM: {reason}"),
+                },
+            })?;
     Ok(Some(bytes))
 }
 
 /// The program that `value` names, next to the file that names it: an Intel HEX file,
-/// or source code, compiled for `board` (an Uno's if none is given). The note says what
+/// or source code, compiled for `board` (its own Arduino board if none is given). The note says what
 /// compiled it, the first time.
 fn load(
     value: &TextValue,
     board: Option<&TextValue>,
+    part: AvrPart,
     mcu: &McuPart<'_>,
 ) -> Result<(Firmware, Option<String>), ParseError> {
     let name = value.text.trim();
@@ -809,17 +1069,20 @@ fn load(
         .and_then(|e| e.to_str())
         .map(str::to_ascii_lowercase);
     if extension.as_deref() == Some("hex") {
-        let program = mcu.firmwares.hex(&path).map_err(|failure| match failure {
-            HexFailure::Read(e) => value.error(format!(
-                "cannot read the firmware `{name}` (`{}`): {e}",
-                path.display()
-            )),
-            HexFailure::Hex { line, reason } => ParseError {
-                line,
-                file: Some(path.display().to_string()),
-                message: format!("the firmware: {reason}"),
-            },
-        })?;
+        let program =
+            mcu.firmwares
+                .hex(&path, part.memories().0)
+                .map_err(|failure| match failure {
+                    HexFailure::Read(e) => value.error(format!(
+                        "cannot read the firmware `{name}` (`{}`): {e}",
+                        path.display()
+                    )),
+                    HexFailure::Hex { line, reason } => ParseError {
+                        line,
+                        file: Some(path.display().to_string()),
+                        message: format!("the firmware: {reason}"),
+                    },
+                })?;
         return Ok((Firmware::shared(path, program, None), None));
     }
     // Missing first: a sketch folder's name mistyped is not "some other file".
@@ -838,11 +1101,12 @@ fn load(
         arduino::check_folder(&path)
             .map_err(|e| value.error(format!("the firmware `{name}`: {e}")))?;
     }
-    let board_name = board.map_or(DEFAULT_BOARD, |b| b.text.trim());
+    let board_name = board.map_or(part.board(), |b| b.text.trim());
     if board_name.is_empty() {
         let board = board.expect("an empty board was given");
         return Err(board.error(format!(
-            "the board is empty: give its FQBN, such as {DEFAULT_BOARD}"
+            "the board is empty: give its FQBN, such as {}",
+            part.board()
         )));
     }
     let (compiled, fresh) = mcu.firmwares.compile(&path, board_name);
@@ -886,7 +1150,8 @@ pub(crate) fn build(
             })
         };
         match &**spec {
-            McuSpec::Atmega328p {
+            McuSpec::Avr {
+                part,
                 firmware,
                 config,
                 eeprom,
@@ -895,24 +1160,63 @@ pub(crate) fn build(
                 aref,
                 ground,
                 pins,
+                analog,
             } => {
-                let mut chip = Atmega328p::new(firmware.program(), *config)
-                    .map_err(|e| invalid(e.to_string()))?;
-                if let Some(bytes) = eeprom {
-                    chip.load_eeprom(bytes);
-                }
-                let mut io = [simf_core::NodeId::GROUND; 23];
-                for (slot, pin) in io.iter_mut().zip(pins) {
-                    *slot = circuit.node(pin);
-                }
-                let nodes = Nodes {
+                let pins = pins.iter().map(|pin| circuit.node(pin)).collect();
+                let analog = analog.iter().map(|pin| circuit.node(pin)).collect();
+                let nodes = PackageNodes {
                     vcc: circuit.node(vcc),
                     avcc: circuit.node(avcc),
                     aref: circuit.node(aref),
                     ground: circuit.node(ground),
-                    pins: io,
+                    pins,
+                    analog,
                 };
-                let wiring = chip.wiring(&element.name, &nodes);
+                let program = firmware.program();
+                let name = &element.name;
+                let wrong = |e: ConfigError| invalid(e.to_string());
+                match part {
+                    AvrPart::Atmega328p | AvrPart::Atmega328pTqfp => {
+                        let mut chip = match part {
+                            AvrPart::Atmega328p => Atmega328p::new(program, *config),
+                            _ => Atmega328p::tqfp(program, *config),
+                        }
+                        .map_err(wrong)?;
+                        if let Some(bytes) = eeprom {
+                            chip.load_eeprom(bytes);
+                        }
+                        let wiring = chip.wiring_at(name, &nodes);
+                        add(circuit, chip, wiring, lockstep).map_err(failed)?;
+                    }
+                    AvrPart::Atmega2560 => {
+                        let mut chip = Atmega2560::new(program, *config).map_err(wrong)?;
+                        if let Some(bytes) = eeprom {
+                            chip.load_eeprom(bytes);
+                        }
+                        let wiring = chip.wiring_at(name, &nodes);
+                        add(circuit, chip, wiring, lockstep).map_err(failed)?;
+                    }
+                }
+            }
+            McuSpec::Esp32 {
+                firmware,
+                gpio,
+                en,
+                vdd,
+                ground,
+            } => {
+                let chip = Esp32::new(firmware.program()).map_err(|e| invalid(e.to_string()))?;
+                let mut io = [simf_core::NodeId::GROUND; simf_esp32::PADS.len()];
+                for (slot, pin) in io.iter_mut().zip(gpio) {
+                    *slot = circuit.node(pin);
+                }
+                let nodes = esp32_electrical::Nodes {
+                    gpio: io,
+                    en: circuit.node(en),
+                    vdd: circuit.node(vdd),
+                    ground: circuit.node(ground),
+                };
+                let wiring = esp32_electrical::wiring(&element.name, &nodes);
                 add(circuit, chip, wiring, lockstep).map_err(failed)?;
             }
             McuSpec::Esp32c3 {

@@ -36,7 +36,7 @@
   its program ahead of the solver and rolls it back (see [In a
   circuit](#in-a-circuit)); and compiling firmware from source code with arduino-cli
   (see [Compiling the firmware](#compiling-the-firmware)).
-- **simf-avr**: the ATmega328P emulator: its core, memories and ports, running the
+- **simf-avr**: the emulator of the ATmega328P and the ATmega2560: the core, memories and ports, running the
   program in its flash an instruction at a time, each with its cycles, and the chip
   behind `simf-mcu`'s trait: its pins' electrical values, its fuses, its reset logic
   and its clock (see [Microcontrollers](#microcontrollers)).
@@ -47,6 +47,11 @@
   map and flash image, the ROM functions programs call, run in Rust, the chip's own
   CSRs, the peripherals esp-hal's start and printing need, and the chip behind
   `simf-mcu`'s trait (see [The ESP32-C3](#the-esp32-c3)).
+- **simf-xtensa**: the classic ESP32's core, an Xtensa LX6, behind a memory-bus trait, with no chip in
+  it (see [The Xtensa core](#the-xtensa-core)).
+- **simf-esp32**: the ESP32: two of those cores, its memory map and flash image, the ROM functions
+  programs call, run in Rust, its peripherals, and the chip behind `simf-mcu`'s trait (see
+  [The ESP32](#the-esp32)).
 - **simf-net**: the network a chip's Wi-Fi meets, in memory only: it opens no socket (see
   [A chip's network and its page](#a-chips-network-and-its-page)).
 - **simf-netlist**: turns SPICE text into a `Circuit`, runs its analyses and writes
@@ -567,7 +572,7 @@ simf-core is unchanged by it.
   the test harness, has no viewports).
 - **The Serial monitor** (`run/serial.rs`, `app/serial_pane.rs`): the chips' output is
   read from the run's events with `simf_avr::usart_sent` (and the RX lamp's times with
-  `usart_received`), an ESP32-C3's with `simf_esp32c3::serial_event` (who, which
+  `usart_received`), an ESP32's and an ESP32-C3's with their crates' `serial_event` (who, which
   line, sent or received, the byte), and how a line sends its frames with
   `simf_mcu::Framing::read`, the readers of the very texts the chips write
   (kept beside the code that writes them). The bytes shown are not the events' but what a
@@ -576,7 +581,7 @@ simf-core is unchanged by it.
   agree within what those middles allow, about 5 %, the byte is taken as it is. A line
   that has never said its framing (the C3's USB, a USART only ever synchronous) gives its
   bytes. `Terminal` keeps, by part, chip in it and line
-  (an ATmega's one `USART0`; a C3's `USB Serial/JTAG`, `UART0`, `UART1`, as `chip_lines`
+  (an ATmega328P's one `USART0`; an ATmega2560's four; a C3's `USB Serial/JTAG`, `UART0`, `UART1`, as `chip_lines`
   lists them for each of the component's `mcus`), each byte sent and its time, the last
   byte received, and what was typed (for Echo); `lines` splits a part's bytes after
   each `\n` (with Echo, also at the first byte after a typed line, so that an answer
@@ -584,8 +589,9 @@ simf-core is unchanged by it.
   shown parts' lines by that time (stably: at one time, in the order of the parts).
   The panes are the parts whose component has `mcus` (an `[[mcu]]`, or one in a subcomponent); their
   settings (`MonitorSettings`, keys `serial.*`; a C3's per line, `serial.uart0.*`, with
-  `serial.shown` for the pane; a second chip's, `serial.<path>:usart0.*`) are `Part::settings`, as a scope's are. A C3's pane
-  shows the tab chosen, else the first line that sent, else its `[serial]`'s `channel`;
+  `serial.shown` for the pane; a second chip's, `serial.<path>:usart0.*`) are `Part::settings`, as a scope's are. The pane of a chip of several lines
+  shows the tab chosen (a pane typed into, set or cleared stays on its line, as if chosen), else its
+  `[serial]`'s `channel` if it has sent, else the first line that has, else the `channel`;
   that channel is typed into at its `baud` until the pane's is set, and at the
   pane's as it is when the text is typed (`Uart::at_baud`). `SimfApp::way` gives each
   line's way in, or why there is none: a source of the run; the USB port of a chip
@@ -1633,6 +1639,17 @@ circuit (see [The chip](#the-chip) and [In a circuit](#in-a-circuit)), which a n
 places with the shipped component `atmega328p` (see [In a netlist](#in-a-netlist), and
 [Microcontrollers](microcontrollers.md) for users).
 
+The ATmega2560 runs on the same code. `Core<M>` and `AvrChip<M>` are generic over a
+`Model` (`src/model.rs`), whose constant `CHIP` holds what the chips differ in: the
+memories' sizes, the width of the program counter, the registers' addresses, the vectors,
+the ports, timers and USARTs with their pins, the sleep and prescaler bits. `Avr` and
+`Atmega328p` are the ATmega328P's, `Avr2560` and `Atmega2560` the other's. Being constants,
+they cost a running program nothing: each chip has a core of its own, compiled in this
+crate through `Model`'s `step`, `run` and `next_step`, so that its settings and inlining
+apply. A `Package` says which pin is where, for the two packages of the ATmega328P. What
+follows describes the ATmega328P; `tests/mega.rs` checks what the ATmega2560 has more of
+against its own datasheet (DS40002211A).
+
 - **The program** is the flash image of an Intel HEX file (`Program::from_hex`; a bad
   checksum, a malformed line, data past the 32 KB of flash, an address written twice
   or a missing end-of-file record is an error naming its line). Each word is decoded
@@ -1643,8 +1660,8 @@ places with the shipped component `atmega328p` (see [In a netlist](#in-a-netlist
   check every instruction's cycles, and the arithmetic, logic and multiply
   instructions' results and flags against the manual's formulas for every value of
   their register operands (the word instructions for every word, with K of 0, 1 and
-  63). An encoding the chip does not have (ELPM, EIJMP and EICALL, which the 328P
-  lacks; DES, XCH and the other AVRxm instructions; the unassigned ones) stops the
+  63). An encoding the chip does not have (ELPM, EIJMP and EICALL, which only the
+  ATmega2560 has; DES, XCH and the other AVRxm instructions; the unassigned ones) stops the
   program with an error naming its address and what it is, and so does a form whose
   result the manual leaves undefined (`LD r26, X+`), a data address past SRAM, or
   erased flash (0xffff: the program ran past its end). SPM, the flash's
@@ -2798,6 +2815,44 @@ EN, the supply and the brown-out detector, and it is placed in netlists (10d2).
     `layouts` from Espressif's header; `simf-netlist`'s `tests/esp32c3_wifi.rs` runs real esp-radio
     programs (ARP by RFC 826, UDP by RFC 768), and in a circuit with and without running
     ahead.
+
+### The Xtensa core
+
+`simf-xtensa` is a Xtensa LX6 core as the ESP32 has it: windowed registers, zero-overhead loops, the
+MAC16 and boolean options, single-precision floating point, seven interrupt levels and three timers. As
+`simf-riscv` does, it decodes an instruction once and keeps it (`DecodeCache`), and asks a `Bus` for
+everything outside it. Every instruction takes one cycle.
+
+- **`Fault::Later`**: a load or store that the bus cannot answer yet leaves the core before the instruction,
+  so that the chip can bring everything else to that moment and run it again.
+- **Checked against the chip.** `tests/chip.rs` runs 114 instructions on 3,000 inputs each, special values
+  among them, and compares checksums of the results, with the floating-point flags, with those a real
+  ESP32 printed for the same inputs. `tests/decode.rs` compares the decoder with GNU's disassembler on 687
+  codes. The instruction-set manual alone would not do: the order in which a NaN is taken from three
+  operands, for one, is the chip's own.
+
+### The ESP32
+
+`simf-esp32` is the chip. Its time is counted in ticks of 1/480 MHz, which every clock divides: 2 a CPU
+cycle at 240 MHz, 6 an APB cycle.
+
+- **Two cores, one memory.** The core that is behind runs, up to the other's time or the next thing due
+  (`Esp32::advance`). A core alone (the other asleep) runs on to the next event. Only a
+  peripheral's register must be read or written in order: `soc::Turns` says until when a core may do it
+  at once, and otherwise the access is a `Fault::Later`. S32C1I, and so FreeRTOS's locks, need no more.
+- **The start** is as ESP-IDF's bootloader leaves the chip: `firmware.rs` reads the image, finds the
+  application by the partition table, copies its RAM parts and maps the rest (`FlashMap`).
+- **The ROM** (`rom.rs`) is a table of the addresses in ESP-IDF's linker files. A core that comes to
+  one runs the function in Rust and returns, as a call does, windows included. One that is not there stops
+  the run with its name.
+- **The peripherals** (`peripherals/`) each have `load`, `store`, `next_event` and `advance`. Their levels
+  go to the pads through `Signals`, the GPIO matrix's numbers, and come back by `follow_lines`. Of a block
+  that nothing models, the registers keep what is written, and the program's first use of it is a warning.
+- **Compared with a board.** I2C, SPI and the RMT send what a DOIT ESP32 DevKit V1 sent for the same
+  sketches: one of its cores recorded the pins while the other used the bus, with nothing wired to it. What the
+  manual does not say came from there: a refused address ends with a STOP the controller sends itself; a
+  full-duplex SPI transfer has no command phase; the UART's receive time-out counts the APB clock; the RMT's
+  carrier runs on through the idle line.
 
 ### The ESP32-C3 in a netlist
 

@@ -25,16 +25,8 @@
 
 use std::collections::VecDeque;
 
-use crate::port::Pin;
+use crate::port::{Pin, PortId};
 use crate::prescaler::Prescaler;
-
-/// Which timer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Which {
-    Timer0,
-    Timer1,
-    Timer2,
-}
 
 /// A timer's registers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,6 +43,9 @@ pub(crate) enum Reg {
     OcraH,
     Ocrb,
     OcrbH,
+    /// The ATmega2560's third compare unit of its 16-bit timers.
+    Ocrc,
+    OcrcH,
     /// Timer1's ICR1, its low byte.
     Icr,
     IcrH,
@@ -119,18 +114,27 @@ pub(crate) struct Spec {
     pub(crate) name: &'static str,
     /// MAX, its counter's largest value.
     max: u16,
-    /// Its registers' data addresses.
-    registers: &'static [(u16, Reg)],
+    /// Its registers: data address, which, and the datasheet's name.
+    registers: &'static [(u16, Reg, &'static str)],
     /// The waveform generation modes by WGMn3:0; `None` is reserved.
     modes: [Option<Mode>; 16],
     /// The tables the modes are from, for the messages.
     tables: &'static str,
-    /// The pins of OCnA and OCnB.
-    pub(crate) pins: [Pin; 2],
-    /// The interrupt vectors of TOV, OCFA, OCFB and ICF (the flags' bits 0, 1, 2 and 5),
+    /// The pins of its compare units: OCnA, OCnB and, on the ATmega2560's 16-bit
+    /// timers, OCnC.
+    pub(crate) pins: &'static [Pin],
+    /// The pin that can clock it (Tn), and the timers whose outputs share that pin.
+    pub(crate) clock_pin: Option<Pin>,
+    pub(crate) clock_pin_drivers: &'static [usize],
+    /// The pin of its input capture (ICPn).
+    pub(crate) capture_pin: Option<Pin>,
+    /// Its bit in PRR (PRR0), or 8 places to the left in PRR1.
+    pub(crate) power: u16,
+    /// The interrupt vectors of TOV, OCFA, OCFB, OCFC and ICF (the flags' bits 0 to 3
+    /// and 5),
     /// as [`Avr::raise_interrupt`](crate::Avr::raise_interrupt) numbers them: vector k
     /// at word 2k, the reset 0 (Table 12-6 numbers them from 1, at the same addresses).
-    pub(crate) vectors: [Option<usize>; 4],
+    pub(crate) vectors: [Option<usize>; 5],
     /// The clock select bits' sources (Tables 15-9, 16-5 and 18-9).
     sources: [Source; 8],
     /// The modes in which COMnA = 01 toggles OCnA in a PWM mode (Tables 15-3, 15-4,
@@ -146,11 +150,31 @@ pub(crate) struct Spec {
     flag_bits: u8,
 }
 
-/// The flags' bits in TIFR and TIMSK: TOV, OCFA, OCFB, ICF.
+impl Spec {
+    /// Its register at data address `address`, if there is one.
+    #[inline]
+    pub(crate) fn register(&self, address: u16) -> Option<Reg> {
+        self.registers
+            .iter()
+            .find(|&&(a, _, _)| a == address)
+            .map(|&(_, reg, _)| reg)
+    }
+
+    /// The datasheet's name of its register at data address `address`.
+    #[inline]
+    pub(crate) fn register_name(&self, address: u16) -> &'static str {
+        self.registers
+            .iter()
+            .find(|&&(a, _, _)| a == address)
+            .map_or("a timer register", |&(_, _, name)| name)
+    }
+}
+
+/// The flags' bits in TIFR and TIMSK: TOV, OCFA, OCFB, OCFC, ICF.
 const TOV: u8 = 1;
-const OCF: [u8; 2] = [2, 4];
+const OCF: [u8; 3] = [2, 4, 8];
 const ICF: u8 = 0x20;
-pub(crate) const FLAGS: [u8; 4] = [TOV, OCF[0], OCF[1], ICF];
+pub(crate) const FLAGS: [u8; 5] = [TOV, OCF[0], OCF[1], OCF[2], ICF];
 
 use Kind::{Ctc, Fast, Normal, PhaseCorrect, PhaseFreqCorrect};
 use Top::{Fixed, Icr, OcrA};
@@ -186,23 +210,27 @@ const DIVIDED_BY_PRESCALER_1: [Source; 8] = [
     Source::Pin { rising: true },
 ];
 
-const TIMER0: Spec = Spec {
+pub(crate) const TIMER0: Spec = Spec {
     name: "Timer/Counter0",
     max: 0xff,
     registers: &[
-        (0x35, Reg::Tifr),
-        (0x44, Reg::Tccra),
-        (0x45, Reg::Tccrb),
-        (0x46, Reg::Tcnt),
-        (0x47, Reg::Ocra),
-        (0x48, Reg::Ocrb),
-        (0x6e, Reg::Timsk),
+        (0x35, Reg::Tifr, "TIFR0"),
+        (0x44, Reg::Tccra, "TCCR0A"),
+        (0x45, Reg::Tccrb, "TCCR0B"),
+        (0x46, Reg::Tcnt, "TCNT0"),
+        (0x47, Reg::Ocra, "OCR0A"),
+        (0x48, Reg::Ocrb, "OCR0B"),
+        (0x6e, Reg::Timsk, "TIMSK0"),
     ],
     modes: EIGHT_BIT_MODES,
     tables: "Tables 15-8 and 18-8",
-    pins: [Pin::d(6), Pin::d(5)],
+    pins: &[Pin::d(6), Pin::d(5)],
+    clock_pin: Some(Pin::d(4)),
+    clock_pin_drivers: &[],
+    capture_pin: None,
+    power: 0x20,
     // TIMER0_OVF at 0x0020, COMPA at 0x001C, COMPB at 0x001E.
-    vectors: [Some(16), Some(14), Some(15), None],
+    vectors: [Some(16), Some(14), Some(15), None, None],
     sources: DIVIDED_BY_PRESCALER_1,
     toggle_a: 1 << 5 | 1 << 7,
     reserved_b_toggle: true,
@@ -211,23 +239,23 @@ const TIMER0: Spec = Spec {
     flag_bits: 0x07,
 };
 
-const TIMER1: Spec = Spec {
+pub(crate) const TIMER1: Spec = Spec {
     name: "Timer/Counter1",
     max: 0xffff,
     registers: &[
-        (0x36, Reg::Tifr),
-        (0x80, Reg::Tccra),
-        (0x81, Reg::Tccrb),
-        (0x82, Reg::Tccrc),
-        (0x84, Reg::Tcnt),
-        (0x85, Reg::TcntH),
-        (0x86, Reg::Icr),
-        (0x87, Reg::IcrH),
-        (0x88, Reg::Ocra),
-        (0x89, Reg::OcraH),
-        (0x8a, Reg::Ocrb),
-        (0x8b, Reg::OcrbH),
-        (0x6f, Reg::Timsk),
+        (0x36, Reg::Tifr, "TIFR1"),
+        (0x80, Reg::Tccra, "TCCR1A"),
+        (0x81, Reg::Tccrb, "TCCR1B"),
+        (0x82, Reg::Tccrc, "TCCR1C"),
+        (0x84, Reg::Tcnt, "TCNT1L"),
+        (0x85, Reg::TcntH, "TCNT1H"),
+        (0x86, Reg::Icr, "ICR1L"),
+        (0x87, Reg::IcrH, "ICR1H"),
+        (0x88, Reg::Ocra, "OCR1AL"),
+        (0x89, Reg::OcraH, "OCR1AH"),
+        (0x8a, Reg::Ocrb, "OCR1BL"),
+        (0x8b, Reg::OcrbH, "OCR1BH"),
+        (0x6f, Reg::Timsk, "TIMSK1"),
     ],
     // Table 16-4.
     modes: [
@@ -249,9 +277,14 @@ const TIMER1: Spec = Spec {
         Mode::new(Fast, OcrA),
     ],
     tables: "Table 16-4",
-    pins: [Pin::b(1), Pin::b(2)],
+    pins: &[Pin::b(1), Pin::b(2)],
+    // T1 is PD5, Timer0's OC0B; Timer2's OC2B is PD3, on the same port.
+    clock_pin: Some(Pin::d(5)),
+    clock_pin_drivers: &[0, 2],
+    capture_pin: Some(Pin::b(0)),
+    power: 0x08,
     // TIMER1_OVF at 0x001A, COMPA at 0x0016, COMPB at 0x0018, CAPT at 0x0014.
-    vectors: [Some(13), Some(11), Some(12), Some(10)],
+    vectors: [Some(13), Some(11), Some(12), None, Some(10)],
     sources: DIVIDED_BY_PRESCALER_1,
     toggle_a: 1 << 9 | 1 << 11 | 1 << 14 | 1 << 15,
     reserved_b_toggle: false,
@@ -260,23 +293,27 @@ const TIMER1: Spec = Spec {
     flag_bits: 0x27,
 };
 
-const TIMER2: Spec = Spec {
+pub(crate) const TIMER2: Spec = Spec {
     name: "Timer/Counter2",
     max: 0xff,
     registers: &[
-        (0x37, Reg::Tifr),
-        (0xb0, Reg::Tccra),
-        (0xb1, Reg::Tccrb),
-        (0xb2, Reg::Tcnt),
-        (0xb3, Reg::Ocra),
-        (0xb4, Reg::Ocrb),
-        (0x70, Reg::Timsk),
+        (0x37, Reg::Tifr, "TIFR2"),
+        (0xb0, Reg::Tccra, "TCCR2A"),
+        (0xb1, Reg::Tccrb, "TCCR2B"),
+        (0xb2, Reg::Tcnt, "TCNT2"),
+        (0xb3, Reg::Ocra, "OCR2A"),
+        (0xb4, Reg::Ocrb, "OCR2B"),
+        (0x70, Reg::Timsk, "TIMSK2"),
     ],
     modes: EIGHT_BIT_MODES,
     tables: "Tables 15-8 and 18-8",
-    pins: [Pin::b(3), Pin::d(3)],
+    pins: &[Pin::b(3), Pin::d(3)],
+    clock_pin: None,
+    clock_pin_drivers: &[],
+    capture_pin: None,
+    power: 0x40,
     // TIMER2_OVF at 0x0012, COMPA at 0x000E, COMPB at 0x0010.
-    vectors: [Some(9), Some(7), Some(8), None],
+    vectors: [Some(9), Some(7), Some(8), None, None],
     sources: [
         Source::Stopped,
         Source::Divided(1),
@@ -294,59 +331,151 @@ const TIMER2: Spec = Spec {
     flag_bits: 0x07,
 };
 
-impl Which {
-    pub(crate) fn spec(self) -> &'static Spec {
-        match self {
-            Which::Timer0 => &TIMER0,
-            Which::Timer1 => &TIMER1,
-            Which::Timer2 => &TIMER2,
-        }
-    }
-}
-
-/// The datasheet's name of the timer register at data address `address`.
-pub(crate) fn name(address: u16) -> &'static str {
-    match address {
-        0x35 => "TIFR0",
-        0x44 => "TCCR0A",
-        0x45 => "TCCR0B",
-        0x46 => "TCNT0",
-        0x47 => "OCR0A",
-        0x48 => "OCR0B",
-        0x6e => "TIMSK0",
-        0x36 => "TIFR1",
-        0x80 => "TCCR1A",
-        0x81 => "TCCR1B",
-        0x82 => "TCCR1C",
-        0x84 => "TCNT1L",
-        0x85 => "TCNT1H",
-        0x86 => "ICR1L",
-        0x87 => "ICR1H",
-        0x88 => "OCR1AL",
-        0x89 => "OCR1AH",
-        0x8a => "OCR1BL",
-        0x8b => "OCR1BH",
-        0x6f => "TIMSK1",
-        0x37 => "TIFR2",
-        0xb0 => "TCCR2A",
-        0xb1 => "TCCR2B",
-        0xb2 => "TCNT2",
-        0xb3 => "OCR2A",
-        0xb4 => "OCR2B",
-        0x70 => "TIMSK2",
-        _ => "a timer register",
-    }
-}
-
-/// The register of a timer at data address `address`, if there is one.
-pub(crate) fn register(address: u16) -> Option<(Which, Reg)> {
-    [Which::Timer0, Which::Timer1, Which::Timer2]
-        .into_iter()
-        .find_map(|w| {
-            let &(_, reg) = w.spec().registers.iter().find(|&&(a, _)| a == address)?;
-            Some((w, reg))
-        })
-}
+// The ATmega2560's (DS40002211A §16, §17, §20; Table 14-1 for the vectors, §13.3 for the
+// pins, §11.10 for PRR0 and PRR1): Timer0 and Timer2 as the ATmega328P's on other pins,
+// and four 16-bit timers as its Timer1 with a third compare unit. None of its Tn pins is
+// a compare output.
+pub(crate) const MEGA_TIMER0: Spec = Spec {
+    pins: &[Pin::b(7), Pin::new(PortId::G, 5)],
+    clock_pin: Some(Pin::d(7)),
+    vectors: [Some(23), Some(21), Some(22), None, None],
+    ..TIMER0
+};
+pub(crate) const MEGA_TIMER2: Spec = Spec {
+    pins: &[Pin::b(4), Pin::new(PortId::H, 6)],
+    vectors: [Some(15), Some(13), Some(14), None, None],
+    ..TIMER2
+};
+const MEGA_16_BIT: Spec = Spec {
+    tables: "Table 17-2",
+    clock_pin_drivers: &[],
+    flag_bits: 0x2f,
+    ..TIMER1
+};
+pub(crate) const MEGA_TIMER1: Spec = Spec {
+    name: "Timer/Counter1",
+    registers: &[
+        (0x36, Reg::Tifr, "TIFR1"),
+        (0x80, Reg::Tccra, "TCCR1A"),
+        (0x81, Reg::Tccrb, "TCCR1B"),
+        (0x82, Reg::Tccrc, "TCCR1C"),
+        (0x84, Reg::Tcnt, "TCNT1L"),
+        (0x85, Reg::TcntH, "TCNT1H"),
+        (0x86, Reg::Icr, "ICR1L"),
+        (0x87, Reg::IcrH, "ICR1H"),
+        (0x88, Reg::Ocra, "OCR1AL"),
+        (0x89, Reg::OcraH, "OCR1AH"),
+        (0x8a, Reg::Ocrb, "OCR1BL"),
+        (0x8b, Reg::OcrbH, "OCR1BH"),
+        (0x8c, Reg::Ocrc, "OCR1CL"),
+        (0x8d, Reg::OcrcH, "OCR1CH"),
+        (0x6f, Reg::Timsk, "TIMSK1"),
+    ],
+    pins: &[
+        Pin::new(PortId::B, 5),
+        Pin::new(PortId::B, 6),
+        Pin::new(PortId::B, 7),
+    ],
+    clock_pin: Some(Pin::new(PortId::D, 6)),
+    clock_pin_drivers: &[],
+    capture_pin: Some(Pin::new(PortId::D, 4)),
+    power: 0x0008,
+    vectors: [Some(20), Some(17), Some(18), Some(19), Some(16)],
+    ..MEGA_16_BIT
+};
+pub(crate) const MEGA_TIMER3: Spec = Spec {
+    name: "Timer/Counter3",
+    registers: &[
+        (0x38, Reg::Tifr, "TIFR3"),
+        (0x90, Reg::Tccra, "TCCR3A"),
+        (0x91, Reg::Tccrb, "TCCR3B"),
+        (0x92, Reg::Tccrc, "TCCR3C"),
+        (0x94, Reg::Tcnt, "TCNT3L"),
+        (0x95, Reg::TcntH, "TCNT3H"),
+        (0x96, Reg::Icr, "ICR3L"),
+        (0x97, Reg::IcrH, "ICR3H"),
+        (0x98, Reg::Ocra, "OCR3AL"),
+        (0x99, Reg::OcraH, "OCR3AH"),
+        (0x9a, Reg::Ocrb, "OCR3BL"),
+        (0x9b, Reg::OcrbH, "OCR3BH"),
+        (0x9c, Reg::Ocrc, "OCR3CL"),
+        (0x9d, Reg::OcrcH, "OCR3CH"),
+        (0x71, Reg::Timsk, "TIMSK3"),
+    ],
+    pins: &[
+        Pin::new(PortId::E, 3),
+        Pin::new(PortId::E, 4),
+        Pin::new(PortId::E, 5),
+    ],
+    clock_pin: Some(Pin::new(PortId::E, 6)),
+    clock_pin_drivers: &[],
+    capture_pin: Some(Pin::new(PortId::E, 7)),
+    power: 0x0800,
+    vectors: [Some(35), Some(32), Some(33), Some(34), Some(31)],
+    ..MEGA_16_BIT
+};
+pub(crate) const MEGA_TIMER4: Spec = Spec {
+    name: "Timer/Counter4",
+    registers: &[
+        (0x39, Reg::Tifr, "TIFR4"),
+        (0xa0, Reg::Tccra, "TCCR4A"),
+        (0xa1, Reg::Tccrb, "TCCR4B"),
+        (0xa2, Reg::Tccrc, "TCCR4C"),
+        (0xa4, Reg::Tcnt, "TCNT4L"),
+        (0xa5, Reg::TcntH, "TCNT4H"),
+        (0xa6, Reg::Icr, "ICR4L"),
+        (0xa7, Reg::IcrH, "ICR4H"),
+        (0xa8, Reg::Ocra, "OCR4AL"),
+        (0xa9, Reg::OcraH, "OCR4AH"),
+        (0xaa, Reg::Ocrb, "OCR4BL"),
+        (0xab, Reg::OcrbH, "OCR4BH"),
+        (0xac, Reg::Ocrc, "OCR4CL"),
+        (0xad, Reg::OcrcH, "OCR4CH"),
+        (0x72, Reg::Timsk, "TIMSK4"),
+    ],
+    pins: &[
+        Pin::new(PortId::H, 3),
+        Pin::new(PortId::H, 4),
+        Pin::new(PortId::H, 5),
+    ],
+    clock_pin: Some(Pin::new(PortId::H, 7)),
+    clock_pin_drivers: &[],
+    capture_pin: Some(Pin::new(PortId::L, 0)),
+    power: 0x1000,
+    vectors: [Some(45), Some(42), Some(43), Some(44), Some(41)],
+    ..MEGA_16_BIT
+};
+pub(crate) const MEGA_TIMER5: Spec = Spec {
+    name: "Timer/Counter5",
+    registers: &[
+        (0x3a, Reg::Tifr, "TIFR5"),
+        (0x120, Reg::Tccra, "TCCR5A"),
+        (0x121, Reg::Tccrb, "TCCR5B"),
+        (0x122, Reg::Tccrc, "TCCR5C"),
+        (0x124, Reg::Tcnt, "TCNT5L"),
+        (0x125, Reg::TcntH, "TCNT5H"),
+        (0x126, Reg::Icr, "ICR5L"),
+        (0x127, Reg::IcrH, "ICR5H"),
+        (0x128, Reg::Ocra, "OCR5AL"),
+        (0x129, Reg::OcraH, "OCR5AH"),
+        (0x12a, Reg::Ocrb, "OCR5BL"),
+        (0x12b, Reg::OcrbH, "OCR5BH"),
+        (0x12c, Reg::Ocrc, "OCR5CL"),
+        (0x12d, Reg::OcrcH, "OCR5CH"),
+        (0x73, Reg::Timsk, "TIMSK5"),
+    ],
+    pins: &[
+        Pin::new(PortId::L, 3),
+        Pin::new(PortId::L, 4),
+        Pin::new(PortId::L, 5),
+    ],
+    clock_pin: Some(Pin::new(PortId::L, 2)),
+    clock_pin_drivers: &[],
+    capture_pin: Some(Pin::new(PortId::L, 1)),
+    power: 0x2000,
+    vectors: [Some(50), Some(47), Some(48), Some(49), Some(46)],
+    ..MEGA_16_BIT
+};
 
 /// What a write did that the core must act on.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -355,13 +484,15 @@ pub(crate) enum Problem {
     Reserved(String),
 }
 
-/// An output's change: from edge `edge` on, the OCnx pin `channel` (0 A, 1 B) shows
+/// An output's change: from edge `edge` on, an OCnx pin shows
 /// `level`, or the port (`None`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Output {
     pub(crate) edge: u64,
     pub(crate) pin: Pin,
     pub(crate) level: Option<bool>,
+    /// Whether it is an 8-bit timer's, as OC0A on the pin it shares with OC1C.
+    pub(crate) narrow: bool,
 }
 
 /// What bringing a timer up to date did that the core must act on: its outputs'
@@ -393,6 +524,7 @@ pub(crate) struct Inputs<'a> {
 
 impl Inputs<'static> {
     /// No inputs.
+    #[inline]
     pub(crate) fn none() -> Self {
         Self {
             clocks: &NO_EDGES,
@@ -401,26 +533,26 @@ impl Inputs<'static> {
     }
 }
 
-/// A timer/counter: Timer0, Timer1, or Timer2 clocked synchronously.
+/// A timer/counter.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Timer {
-    which: Which,
+    spec: &'static Spec,
     tccra: u8,
     /// TCCRB without the FOC strobes.
     tccrb: u8,
     tcnt: u16,
     /// The compare registers the comparators use, and their buffers, which the CPU
     /// reads and writes (the same outside the PWM modes).
-    ocr: [u16; 2],
-    buffer: [u16; 2],
+    ocr: [u16; 3],
+    buffer: [u16; 3],
     /// Timer1's input capture register.
     icr: u16,
     /// Timer1's TEMP, the high byte of a 16-bit access (§16.3).
     temp: u8,
     timsk: u8,
     tifr: u8,
-    /// The OCnA and OCnB registers of the waveform generator.
-    oc: [bool; 2],
+    /// The OCnx registers of the waveform generator.
+    oc: [bool; 3],
     /// Counting up (a dual-slope mode counts down from TOP to BOTTOM).
     up: bool,
     /// A write to TCNT blocks the compare matches of the next timer clock.
@@ -429,7 +561,7 @@ pub(crate) struct Timer {
     /// asynchronous clock's): every timer clock up to it is handled.
     base: u64,
     /// What its outputs showed when last reported.
-    shown: [Option<bool>; 2],
+    shown: [Option<bool>; 3],
     /// Its flags reach TIFR through a synchronizer (Timer2 asynchronously, §18.9): they
     /// are reported, and the core sets them when the CPU sees them.
     deferred: bool,
@@ -443,23 +575,23 @@ pub(crate) struct Timer {
 
 impl Timer {
     /// A timer as reset leaves it: every register 0, stopped.
-    pub(crate) fn new(which: Which) -> Self {
+    pub(crate) fn new(spec: &'static Spec) -> Self {
         Self {
-            which,
+            spec,
             tccra: 0,
             tccrb: 0,
             tcnt: 0,
-            ocr: [0; 2],
-            buffer: [0; 2],
+            ocr: [0; 3],
+            buffer: [0; 3],
             icr: 0,
             temp: 0,
             timsk: 0,
             tifr: 0,
-            oc: [false; 2],
+            oc: [false; 3],
             up: true,
             blocked: false,
             base: 0,
-            shown: [None; 2],
+            shown: [None; 3],
             deferred: false,
             frozen: false,
             watched: 0,
@@ -467,42 +599,50 @@ impl Timer {
     }
 
     /// PRR stops its clock, or lets it run again, from where it is (brought up to date).
+    #[inline]
     pub(crate) fn set_frozen(&mut self, frozen: bool) {
         self.frozen = frozen;
     }
 
     /// Whether PRR stops it.
+    #[inline]
     pub(crate) fn is_frozen(&self) -> bool {
         self.frozen
     }
 
     /// From here on its state is at edge `edge` of another clock (Timer2's change of
     /// clock source, ASSR's AS2): the count stays.
+    #[inline]
     pub(crate) fn rebase(&mut self, edge: u64) {
         self.base = edge;
     }
 
     /// Whether its flags are reported instead of set ([`Report::flags`]).
+    #[inline]
     pub(crate) fn set_deferred(&mut self, deferred: bool) {
         self.deferred = deferred;
     }
 
     /// Flags reaching TIFR from the synchronizer.
+    #[inline]
     pub(crate) fn set_flags(&mut self, bits: u8) {
         self.tifr |= bits & self.spec().flag_bits;
     }
 
     /// Whether its clock select runs it (CSn2:0 ≠ 0), frozen or not.
+    #[inline]
     pub(crate) fn running(&self) -> bool {
         self.tccrb & 0b111 != 0
     }
 
-    pub(crate) fn which(&self) -> Which {
-        self.which
+    #[inline]
+    pub(crate) fn spec(&self) -> &'static Spec {
+        self.spec
     }
 
-    fn spec(&self) -> &'static Spec {
-        self.which.spec()
+    /// How many compare units it has.
+    fn channels(&self) -> usize {
+        self.spec.pins.len()
     }
 
     fn wide(&self) -> bool {
@@ -562,7 +702,7 @@ impl Timer {
 
     /// Reports the outputs that changed since they were last reported, at `edge`.
     fn report(&mut self, edge: u64, out: &mut Vec<Output>) {
-        for x in 0..2 {
+        for x in 0..self.channels() {
             let level = self.output(x);
             if level != self.shown[x] {
                 self.shown[x] = level;
@@ -570,22 +710,26 @@ impl Timer {
                     edge,
                     pin: self.spec().pins[x],
                     level,
+                    narrow: self.spec().max == 0xff,
                 });
             }
         }
     }
 
     /// The flags of the interrupts it requests: each flag with its enable.
+    #[inline]
     pub(crate) fn requests(&self) -> u8 {
         self.tifr & self.timsk
     }
 
     /// Whether one of its interrupts is enabled.
+    #[inline]
     pub(crate) fn enabled(&self) -> bool {
         self.timsk != 0
     }
 
     /// The prescaler's division that clocks it, if it runs from the prescaler.
+    #[inline]
     pub(crate) fn division(&self) -> Option<u64> {
         match self.source() {
             Source::Divided(n) => Some(n),
@@ -596,54 +740,64 @@ impl Timer {
     /// Over how many I/O clocks, from now, what it does next has all been done before,
     /// if the prescaler clocks it: 4·(MAX + 1) + 1 timer clocks of N (see
     /// [`Avr::next_while_asleep`](crate::Avr)).
+    #[inline]
     pub(crate) fn horizon(&self) -> Option<u64> {
         self.division()
             .map(|n| (4 * (u64::from(self.spec().max) + 1) + 1) * n)
     }
 
     /// Whether its clock pin clocks it (CSn2:0 = 6 or 7).
+    #[inline]
     pub(crate) fn clocked_by_pin(&self) -> bool {
         matches!(self.source(), Source::Pin { .. })
     }
 
     /// Whether an input capture can happen: not while ICR1 is TOP (§16.6: "the ICP1 is
     /// disconnected and consequently the Input Capture function is disabled").
+    #[inline]
     pub(crate) fn captures(&self) -> bool {
         self.mode().top != Top::Icr
     }
 
     /// Whether the input capture noise canceler is on (TCCR1B's ICNC1).
+    #[inline]
     pub(crate) fn cancels_noise(&self) -> bool {
-        self.which == Which::Timer1 && self.tccrb & 0x80 != 0
+        self.spec.capture_pin.is_some() && self.tccrb & 0x80 != 0
     }
 
     /// The edge its state is at.
+    #[inline]
     pub(crate) fn base(&self) -> u64 {
         self.base
     }
 
     /// Its flags now (TIFRn).
+    #[inline]
     pub(crate) fn tifr(&self) -> u8 {
         self.tifr
     }
 
     /// Reports the rising edges of the flags `bits` from now on (none: 0).
+    #[inline]
     pub(crate) fn set_watched(&mut self, bits: u8) {
         self.watched = bits;
     }
 
     /// The hardware clears flag `bit` as its vector runs.
+    #[inline]
     pub(crate) fn clear_flag(&mut self, bit: u8) {
         self.tifr &= !bit;
     }
 
     /// TCNT now.
+    #[inline]
     pub(crate) fn count(&self) -> u16 {
         self.tcnt
     }
 
     /// An input capture of `value`, outside the counting (the core's, for a capture it
     /// found after the timer had passed its edge): ICR1 takes `value` and ICF1 is set.
+    #[inline]
     pub(crate) fn capture_late(&mut self, value: u16) {
         self.icr = value;
         self.tifr |= ICF;
@@ -651,6 +805,7 @@ impl Timer {
 
     /// Whether a capture of sense `rising` captures now: ICR1 is not TOP and the sense
     /// is ICESn's.
+    #[inline]
     pub(crate) fn takes_capture(&self, rising: bool) -> bool {
         !self.frozen && self.captures() && rising == (self.tccrb & 0x40 != 0)
     }
@@ -664,7 +819,15 @@ impl Timer {
         }
         let mode = self.mode();
         let v = self.tcnt;
-        let values = [self.ocr[0], self.ocr[1], self.top(mode), 0, self.spec().max];
+        // (A compare unit the timer does not have stays 0, as BOTTOM.)
+        let values = [
+            self.ocr[0],
+            self.ocr[1],
+            self.ocr[2],
+            self.top(mode),
+            0,
+            self.spec().max,
+        ];
         let distance = values
             .into_iter()
             .filter_map(|w| {
@@ -720,6 +883,7 @@ impl Timer {
     }
 
     /// The I/O clock edge of its next event, if it has one.
+    #[inline]
     pub(crate) fn next_event(&self, prescaler: &Prescaler, inputs: Inputs) -> Option<u64> {
         let count = self.next_count_event(prescaler, inputs);
         let capture = self.next_capture(inputs).map(|(e, _)| e);
@@ -829,7 +993,7 @@ impl Timer {
         let v = self.tcnt;
         let blocked = std::mem::take(&mut self.blocked);
         let mut flags = 0;
-        for (x, bit) in OCF.into_iter().enumerate() {
+        for (x, bit) in OCF.into_iter().enumerate().take(self.channels()) {
             if !blocked && v == self.ocr[x] {
                 flags |= bit;
                 self.on_match(x, mode);
@@ -859,7 +1023,7 @@ impl Timer {
                 if at_top {
                     flags |= TOV;
                     self.ocr = self.buffer;
-                    for x in 0..2 {
+                    for x in 0..self.channels() {
                         if self.connected(x) {
                             match self.com(x) {
                                 2 => self.oc[x] = true,
@@ -891,7 +1055,7 @@ impl Timer {
                         self.ocr = self.buffer;
                     }
                     let top = self.top(mode);
-                    for x in 0..2 {
+                    for x in 0..self.channels() {
                         let com = self.com(x);
                         if com >= 2 {
                             // At TOP the output is the down-counting match's when OCRx
@@ -926,7 +1090,7 @@ impl Timer {
     /// ruling).
     fn update_at_bottom(&mut self) {
         self.ocr = self.buffer;
-        for x in 0..2 {
+        for x in 0..self.channels() {
             let com = self.com(x);
             if com >= 2 {
                 self.oc[x] = if self.ocr[x] == 0 { com == 3 } else { com == 2 };
@@ -986,12 +1150,15 @@ impl Timer {
             Reg::OcraH => (self.buffer[0] >> 8) as u8,
             Reg::Ocrb => self.buffer[1] as u8,
             Reg::OcrbH => (self.buffer[1] >> 8) as u8,
+            Reg::Ocrc => self.buffer[2] as u8,
+            Reg::OcrcH => (self.buffer[2] >> 8) as u8,
             Reg::Timsk => self.timsk,
         }
     }
 
     /// Register `reg` as the CPU reads it, at its state (brought up to the read's edge):
     /// a read of TCNT1L or ICR1L also copies the high byte into TEMP (§16.3).
+    #[inline]
     pub(crate) fn read(&mut self, reg: Reg) -> u8 {
         let value = self.peek(reg);
         match reg {
@@ -1029,7 +1196,8 @@ impl Timer {
             }
             Reg::Tccra => {
                 let was_pwm = self.mode().pwm();
-                self.tccra = merge(self.tccra, 0xf3);
+                let bits = if self.channels() == 3 { 0xff } else { 0xf3 };
+                self.tccra = merge(self.tccra, bits);
                 self.mode_changed(was_pwm)?;
             }
             Reg::Tccrb => {
@@ -1045,11 +1213,15 @@ impl Timer {
                 self.tcnt = full(merge(self.tcnt as u8, 0xff));
                 self.blocked = true;
             }
-            Reg::TcntH | Reg::OcraH | Reg::OcrbH | Reg::IcrH => {
+            Reg::TcntH | Reg::OcraH | Reg::OcrbH | Reg::OcrcH | Reg::IcrH => {
                 self.temp = merge(self.temp, 0xff);
             }
-            Reg::Ocra | Reg::Ocrb => {
-                let x = usize::from(reg == Reg::Ocrb);
+            Reg::Ocra | Reg::Ocrb | Reg::Ocrc => {
+                let x = match reg {
+                    Reg::Ocra => 0,
+                    Reg::Ocrb => 1,
+                    _ => 2,
+                };
                 let mut new = full(merge(self.buffer[x] as u8, 0xff));
                 let mode = self.mode();
                 if let Top::Fixed(top) = mode.top
@@ -1081,15 +1253,14 @@ impl Timer {
         Ok(())
     }
 
-    /// The FOC strobes of `written` (FOCnA bit 7, FOCnB bit 6): outside the PWM modes, a
+    /// The FOC strobes of `written` (FOCnA bit 7, FOCnB bit 6, FOCnC bit 5): outside the PWM modes, a
     /// match forced on the outputs alone (§15.5.1, §16.7.1).
     fn force(&mut self, written: u8) {
-        let strobes = written & 0xc0;
-        if strobes == 0 || self.mode().pwm() {
+        if self.mode().pwm() {
             return;
         }
-        for x in 0..2 {
-            if strobes & 0x80 >> x != 0 && self.connected(x) {
+        for x in 0..self.channels() {
+            if written & 0x80 >> x != 0 && self.connected(x) {
                 self.oc[x] = match self.com(x) {
                     1 => !self.oc[x],
                     c => c == 3,
@@ -1156,10 +1327,10 @@ mod tests {
                 .unwrap();
             t.write(Reg::Tccrb, 0b001, 0xff, 0, 0, &mut out).unwrap();
         };
-        let mut once = Timer::new(Which::Timer0);
+        let mut once = Timer::new(&TIMER0);
         setup(&mut once);
         let all = outputs(&mut once, 1000);
-        let mut pieces = Timer::new(Which::Timer0);
+        let mut pieces = Timer::new(&TIMER0);
         setup(&mut pieces);
         let p = Prescaler::new();
         let mut out = Report::default();
@@ -1183,7 +1354,7 @@ mod tests {
         // Timer1 undivided from edge 0: TCNT = e at edge e. A rising capture at 50 (the
         // default ICES1 = 0 is falling: set it) takes 49, the value of the slot ending
         // there; the falling one at 60 takes nothing.
-        let mut t = Timer::new(Which::Timer1);
+        let mut t = Timer::new(&TIMER1);
         let mut out = Report::default();
         t.write(Reg::Tccrb, 0x41, 0xff, 0, 0, &mut out).unwrap();
         let captures: Edges = [(50, true), (60, false)].into_iter().collect();

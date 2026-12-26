@@ -82,11 +82,71 @@ pub enum AvrError {
         /// What, with the datasheet's section.
         what: String,
     },
+    /// One of the others, in a chip that is not the ATmega328P: its text has that chip's
+    /// name and the end of its SRAM.
+    In {
+        /// The chip.
+        chip: &'static str,
+        /// The last address of its SRAM.
+        ramend: u16,
+        /// What went wrong.
+        error: Box<AvrError>,
+    },
+}
+
+/// `words` without the references in parentheses to the sections and tables of the
+/// ATmega328P's datasheet, whose numbers are not another chip's.
+pub(crate) fn without_references(words: &str) -> String {
+    let mut out = String::new();
+    let mut rest = words;
+    while let Some(at) = rest.find(" (") {
+        let inside = &rest[at + 2..];
+        let is_reference = ["§", "Table ", "Tables ", "Figure ", "Fig "]
+            .iter()
+            .any(|start| inside.starts_with(start));
+        let end = inside.find(')').filter(|_| is_reference);
+        match end {
+            Some(end) => {
+                out.push_str(&rest[..at]);
+                rest = &inside[end + 1..];
+            }
+            None => {
+                out.push_str(&rest[..at + 2]);
+                rest = inside;
+            }
+        }
+    }
+    out + rest
 }
 
 impl fmt::Display for AvrError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            AvrError::In {
+                chip,
+                ramend,
+                error,
+            } => match &**error {
+                AvrError::DataAddress { address, data } => write!(
+                    f,
+                    "the instruction at 0x{address:04x} reaches the data address 0x{data:04x}, past the end of SRAM (0x{ramend:04x})"
+                ),
+                AvrError::InvalidOpcode {
+                    address,
+                    opcode,
+                    note,
+                } => {
+                    write!(
+                        f,
+                        "the opcode 0x{opcode:04x} at 0x{address:04x} is not an {chip} instruction"
+                    )?;
+                    if !note.is_empty() {
+                        write!(f, " ({note})")?;
+                    }
+                    Ok(())
+                }
+                error => f.write_str(&without_references(&error.to_string())),
+            },
             AvrError::InvalidOpcode {
                 address,
                 opcode,

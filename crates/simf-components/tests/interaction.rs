@@ -139,7 +139,17 @@ fn a_file_parameter_may_name_a_folder_instead() {
 #[test]
 fn the_shipped_chips_take_a_folder_for_their_firmware_only() {
     let library = Library::new(Vec::new());
-    for chip in ["atmega328p", "arduino_uno", "esp32c3", "esp32c3_devkit"] {
+    for chip in [
+        "atmega328p",
+        "atmega2560",
+        "arduino_uno",
+        "arduino_nano",
+        "arduino_mega",
+        "esp32",
+        "esp32_devkit_v1",
+        "esp32c3",
+        "esp32c3_devkit",
+    ] {
         let def = library.load(chip).unwrap().unwrap();
         let folders: Vec<&str> = def
             .parameters
@@ -243,7 +253,13 @@ fn the_shipped_parts_say_how_they_are_worked() {
     let led = load("led");
     let glow = led.glow.as_ref().expect("the LED glows");
     assert_eq!((glow.pin.as_str(), glow.full.as_str()), ("a", "irated"));
-    for part in ["atmega328p", "arduino_uno"] {
+    for part in [
+        "atmega328p",
+        "atmega2560",
+        "arduino_uno",
+        "arduino_nano",
+        "arduino_mega",
+    ] {
         let def = load(part);
         for parameter in ["firmware", "eeprom"] {
             assert!(def.parameter(parameter).unwrap().file, "{part}.{parameter}");
@@ -297,6 +313,16 @@ fn the_shipped_parts_say_how_they_are_worked() {
             baud: 115_200,
         })
     );
+    // An ESP32's UART0 RX (GPIO3), printed RX0 on the board.
+    for (part, pin, r, only_if_free) in [
+        ("esp32", "gpio3", "1k", true),
+        ("esp32_devkit_v1", "rx0", "100", false),
+    ] {
+        let serial = load(part).serial.clone().unwrap();
+        assert_eq!((&*serial.pin, &*serial.r, &*serial.v), (pin, r, "3.3"));
+        assert_eq!((&*serial.channel, serial.baud), ("UART0", 115_200));
+        assert_eq!(serial.only_if_free, only_if_free);
+    }
     for part in ["led", "potentiometer"] {
         assert!(load(part).serial.is_none(), "{part}");
     }
@@ -310,6 +336,11 @@ fn a_chip_or_a_board_holding_one_has_a_microcontroller() {
     for (part, model) in [
         ("atmega328p", Some("atmega328p")),
         ("arduino_uno", Some("atmega328p")),
+        ("arduino_nano", Some("atmega328p_tqfp")),
+        ("atmega2560", Some("atmega2560")),
+        ("arduino_mega", Some("atmega2560")),
+        ("esp32", Some("esp32")),
+        ("esp32_devkit_v1", Some("esp32")),
         ("esp32c3", Some("esp32c3")),
         ("esp32c3_devkit", Some("esp32c3")),
         ("led", None),

@@ -1,0 +1,281 @@
+# ATmega2560: 8-bit AVR microcontroller (256 KB flash, 8 KB SRAM), in its 100-pin TQFP.
+#
+# Microchip's datasheet DS40002211A (ATmega640/1280/1281/2560/2561, 2020; see
+# datasheets.md). The chip is SimF's model `atmega2560` (crates/simf-avr), which runs the
+# program `firmware` cycle by cycle against the circuit, as the `atmega328p` does, with
+# what this chip has more of:
+#
+# - the AVR core with its 3-byte program counter, RAMPZ and EIND (ELPM, EICALL, EIJMP);
+# - eleven ports, eight external interrupts and 24 pin change interrupts;
+# - six timers, four of them of 16 bits with three compare outputs and an input capture,
+#   and the output compare modulator of PB7;
+# - four USARTs, SPI and TWI; 16 inputs of the ADC with the 1.1 V and 2.56 V references;
+#   the analog comparator; 4 KB of EEPROM; the watchdog and the sleep modes;
+# - each pin's drive, pull-up and thresholds over its supply, port F on AVCC and the others
+#   on VCC, typical values at 25 °C from the datasheet's plots.
+#
+# Not modeled, and told when a program uses them: the ADC's differential inputs (with their
+# amplifier), the external memory interface, JTAG and the on-chip debugger (their fuses are
+# refused), self-programming, and the TWI waking the chip on its address match.
+#
+# VCC is taken at pin 10 and GND at pin 11: the other supply pins connect to nothing
+# inside. The clock is ideal, `clock`; XTAL1 and XTAL2 (pins 34 and 33) connect to nothing
+# either. The timer crystal `tosc` on PG4 and PG3 runs with any clock source. The fuses'
+# defaults are an Arduino Mega's without its boot loader; a factory chip has JTAG on.
+#
+# The pins are in the order of the IC's pin numbers:
+#
+#   X1 pg5 pe0 pe1 pe2 pe3 pe4 pe5 pe6 pe7 vcc gnd ph0 ph1 ph2 ph3 ph4 ph5 ph6 pb0 pb1
+#   + pb2 pb3 pb4 pb5 pb6 pb7 ph7 pg3 pg4 reset vcc2 gnd2 xtal2 xtal1 pl0 pl1 pl2 pl3
+#   + pl4 pl5 pl6 pl7 pd0 pd1 pd2 pd3 pd4 pd5 pd6 pd7 pg0 pg1 pc0 pc1 pc2 pc3 pc4 pc5
+#   + pc6 pc7 vcc3 gnd3 pj0 pj1 pj2 pj3 pj4 pj5 pj6 pg2 pa7 pa6 pa5 pa4 pa3 pa2 pa1 pa0
+#   + pj7 vcc4 gnd4 pk7 pk6 pk5 pk4 pk3 pk2 pk1 pk0 pf7 pf6 pf5 pf4 pf3 pf2 pf1 pf0 aref
+#   + gnd5 avcc
+#   + atmega2560 firmware="blink.ino"
+
+format = 1
+
+[component]
+name = "atmega2560"
+description = "8-bit AVR microcontroller in its 100-pin TQFP, running its program (source code SimF compiles, or an Intel HEX file)"
+title = "ATmega2560"
+category = "Boards and chips"
+prefix = "U"
+pins = ["pg5", "pe0", "pe1", "pe2", "pe3", "pe4", "pe5", "pe6", "pe7", "vcc", "gnd", "ph0", "ph1", "ph2", "ph3", "ph4", "ph5", "ph6", "pb0", "pb1", "pb2", "pb3", "pb4", "pb5", "pb6", "pb7", "ph7", "pg3", "pg4", "reset", "vcc2", "gnd2", "xtal2", "xtal1", "pl0", "pl1", "pl2", "pl3", "pl4", "pl5", "pl6", "pl7", "pd0", "pd1", "pd2", "pd3", "pd4", "pd5", "pd6", "pd7", "pg0", "pg1", "pc0", "pc1", "pc2", "pc3", "pc4", "pc5", "pc6", "pc7", "vcc3", "gnd3", "pj0", "pj1", "pj2", "pj3", "pj4", "pj5", "pj6", "pg2", "pa7", "pa6", "pa5", "pa4", "pa3", "pa2", "pa1", "pa0", "pj7", "vcc4", "gnd4", "pk7", "pk6", "pk5", "pk4", "pk3", "pk2", "pk1", "pk0", "pf7", "pf6", "pf5", "pf4", "pf3", "pf2", "pf1", "pf0", "aref", "gnd5", "avcc"]
+
+[parameters]
+firmware = { type = "text", file = true, folder = true, description = "The program, relative to the file of the X line: source code (a sketch folder, a .ino, .cpp or .c file), which SimF compiles with arduino-cli, or an Intel HEX file (.hex)" }
+board = { type = "text", default = "arduino:avr:mega", description = "The board a source is compiled for (its FQBN), whose F_CPU must be the chip's clock" }
+clock = { default = "16Meg", unit = "Hz", min = 0, description = "The clock source's frequency: the crystal's or the external clock's, or 8 MHz or 128 kHz for the internal oscillators" }
+tosc = { default = "32.768k", unit = "Hz", min = 0, description = "The timer crystal's frequency, on TOSC1/TOSC2 (PG4/PG3), which clocks Timer2 asynchronously" }
+lfuse = { type = "text", default = "0xFF", description = "The low fuse byte: CKDIV8, CKOUT, SUT1:0, CKSEL3:0" }
+hfuse = { type = "text", default = "0xD9", description = "The high fuse byte: OCDEN, JTAGEN, SPIEN, WDTON, EESAVE, BOOTSZ1:0, BOOTRST" }
+efuse = { type = "text", default = "0xFD", description = "The extended fuse byte: BODLEVEL2:0" }
+eeprom = { type = "text", default = "", file = true, description = "The EEPROM's contents, relative to the file of the X line: an Intel HEX file (.eep), or empty for an erased EEPROM" }
+
+# The serial line, for a schematic editor's Serial monitor (the simulation ignores it):
+# in a live run, SimF's window types into RXD0 (PE0) through 1 kΩ, as a USB-serial adapter
+# clipped onto the chip would, but only while nothing else is wired to PE0.
+[serial]
+pin = "pe0"
+r = "1k"
+only_if_free = true
+
+# The model's pins have the names of the component's.
+[[mcu]]
+name = "chip"
+model = "atmega2560"
+parameters = { firmware = "firmware", board = "board", clock = "clock", tosc = "tosc", lfuse = "lfuse", hfuse = "hfuse", efuse = "efuse", eeprom = "eeprom" }
+
+# As the package seen from above: pin 1 at the upper left, the numbers going round
+# counterclockwise.
+[symbol]
+pin_labels = true
+pins = [
+  { name = "pg5", at = [0, 0], label = "PG5" },
+  { name = "pe0", at = [0, 1], label = "PE0" },
+  { name = "pe1", at = [0, 2], label = "PE1" },
+  { name = "pe2", at = [0, 3], label = "PE2" },
+  { name = "pe3", at = [0, 4], label = "PE3" },
+  { name = "pe4", at = [0, 5], label = "PE4" },
+  { name = "pe5", at = [0, 6], label = "PE5" },
+  { name = "pe6", at = [0, 7], label = "PE6" },
+  { name = "pe7", at = [0, 8], label = "PE7" },
+  { name = "vcc", at = [0, 9], label = "VCC" },
+  { name = "gnd", at = [0, 10], label = "GND" },
+  { name = "ph0", at = [0, 11], label = "PH0" },
+  { name = "ph1", at = [0, 12], label = "PH1" },
+  { name = "ph2", at = [0, 13], label = "PH2" },
+  { name = "ph3", at = [0, 14], label = "PH3" },
+  { name = "ph4", at = [0, 15], label = "PH4" },
+  { name = "ph5", at = [0, 16], label = "PH5" },
+  { name = "ph6", at = [0, 17], label = "PH6" },
+  { name = "pb0", at = [0, 18], label = "PB0" },
+  { name = "pb1", at = [0, 19], label = "PB1" },
+  { name = "pb2", at = [0, 20], label = "PB2" },
+  { name = "pb3", at = [0, 21], label = "PB3" },
+  { name = "pb4", at = [0, 22], label = "PB4" },
+  { name = "pb5", at = [0, 23], label = "PB5" },
+  { name = "pb6", at = [0, 24], label = "PB6" },
+  { name = "pb7", at = [4, 29], label = "PB7" },
+  { name = "ph7", at = [5, 29], label = "PH7" },
+  { name = "pg3", at = [6, 29], label = "PG3" },
+  { name = "pg4", at = [7, 29], label = "PG4" },
+  { name = "reset", at = [8, 29], label = "RESET" },
+  { name = "vcc2", at = [9, 29], label = "VCC2" },
+  { name = "gnd2", at = [10, 29], label = "GND2" },
+  { name = "xtal2", at = [11, 29], label = "XTAL2" },
+  { name = "xtal1", at = [12, 29], label = "XTAL1" },
+  { name = "pl0", at = [13, 29], label = "PL0" },
+  { name = "pl1", at = [14, 29], label = "PL1" },
+  { name = "pl2", at = [15, 29], label = "PL2" },
+  { name = "pl3", at = [16, 29], label = "PL3" },
+  { name = "pl4", at = [17, 29], label = "PL4" },
+  { name = "pl5", at = [18, 29], label = "PL5" },
+  { name = "pl6", at = [19, 29], label = "PL6" },
+  { name = "pl7", at = [20, 29], label = "PL7" },
+  { name = "pd0", at = [21, 29], label = "PD0" },
+  { name = "pd1", at = [22, 29], label = "PD1" },
+  { name = "pd2", at = [23, 29], label = "PD2" },
+  { name = "pd3", at = [24, 29], label = "PD3" },
+  { name = "pd4", at = [25, 29], label = "PD4" },
+  { name = "pd5", at = [26, 29], label = "PD5" },
+  { name = "pd6", at = [27, 29], label = "PD6" },
+  { name = "pd7", at = [28, 29], label = "PD7" },
+  { name = "pg0", at = [32, 24], label = "PG0" },
+  { name = "pg1", at = [32, 23], label = "PG1" },
+  { name = "pc0", at = [32, 22], label = "PC0" },
+  { name = "pc1", at = [32, 21], label = "PC1" },
+  { name = "pc2", at = [32, 20], label = "PC2" },
+  { name = "pc3", at = [32, 19], label = "PC3" },
+  { name = "pc4", at = [32, 18], label = "PC4" },
+  { name = "pc5", at = [32, 17], label = "PC5" },
+  { name = "pc6", at = [32, 16], label = "PC6" },
+  { name = "pc7", at = [32, 15], label = "PC7" },
+  { name = "vcc3", at = [32, 14], label = "VCC3" },
+  { name = "gnd3", at = [32, 13], label = "GND3" },
+  { name = "pj0", at = [32, 12], label = "PJ0" },
+  { name = "pj1", at = [32, 11], label = "PJ1" },
+  { name = "pj2", at = [32, 10], label = "PJ2" },
+  { name = "pj3", at = [32, 9], label = "PJ3" },
+  { name = "pj4", at = [32, 8], label = "PJ4" },
+  { name = "pj5", at = [32, 7], label = "PJ5" },
+  { name = "pj6", at = [32, 6], label = "PJ6" },
+  { name = "pg2", at = [32, 5], label = "PG2" },
+  { name = "pa7", at = [32, 4], label = "PA7" },
+  { name = "pa6", at = [32, 3], label = "PA6" },
+  { name = "pa5", at = [32, 2], label = "PA5" },
+  { name = "pa4", at = [32, 1], label = "PA4" },
+  { name = "pa3", at = [32, 0], label = "PA3" },
+  { name = "pa2", at = [28, -5], label = "PA2" },
+  { name = "pa1", at = [27, -5], label = "PA1" },
+  { name = "pa0", at = [26, -5], label = "PA0" },
+  { name = "pj7", at = [25, -5], label = "PJ7" },
+  { name = "vcc4", at = [24, -5], label = "VCC4" },
+  { name = "gnd4", at = [23, -5], label = "GND4" },
+  { name = "pk7", at = [22, -5], label = "PK7" },
+  { name = "pk6", at = [21, -5], label = "PK6" },
+  { name = "pk5", at = [20, -5], label = "PK5" },
+  { name = "pk4", at = [19, -5], label = "PK4" },
+  { name = "pk3", at = [18, -5], label = "PK3" },
+  { name = "pk2", at = [17, -5], label = "PK2" },
+  { name = "pk1", at = [16, -5], label = "PK1" },
+  { name = "pk0", at = [15, -5], label = "PK0" },
+  { name = "pf7", at = [14, -5], label = "PF7" },
+  { name = "pf6", at = [13, -5], label = "PF6" },
+  { name = "pf5", at = [12, -5], label = "PF5" },
+  { name = "pf4", at = [11, -5], label = "PF4" },
+  { name = "pf3", at = [10, -5], label = "PF3" },
+  { name = "pf2", at = [9, -5], label = "PF2" },
+  { name = "pf1", at = [8, -5], label = "PF1" },
+  { name = "pf0", at = [7, -5], label = "PF0" },
+  { name = "aref", at = [6, -5], label = "AREF" },
+  { name = "gnd5", at = [5, -5], label = "GND5" },
+  { name = "avcc", at = [4, -5], label = "AVCC" },
+]
+lines = [
+  [[1, -4], [31, -4], [31, 28], [1, 28], [1, -4]],
+  [[0, 0], [1, 0]],
+  [[0, 1], [1, 1]],
+  [[0, 2], [1, 2]],
+  [[0, 3], [1, 3]],
+  [[0, 4], [1, 4]],
+  [[0, 5], [1, 5]],
+  [[0, 6], [1, 6]],
+  [[0, 7], [1, 7]],
+  [[0, 8], [1, 8]],
+  [[0, 9], [1, 9]],
+  [[0, 10], [1, 10]],
+  [[0, 11], [1, 11]],
+  [[0, 12], [1, 12]],
+  [[0, 13], [1, 13]],
+  [[0, 14], [1, 14]],
+  [[0, 15], [1, 15]],
+  [[0, 16], [1, 16]],
+  [[0, 17], [1, 17]],
+  [[0, 18], [1, 18]],
+  [[0, 19], [1, 19]],
+  [[0, 20], [1, 20]],
+  [[0, 21], [1, 21]],
+  [[0, 22], [1, 22]],
+  [[0, 23], [1, 23]],
+  [[0, 24], [1, 24]],
+  [[4, 29], [4, 28]],
+  [[5, 29], [5, 28]],
+  [[6, 29], [6, 28]],
+  [[7, 29], [7, 28]],
+  [[8, 29], [8, 28]],
+  [[9, 29], [9, 28]],
+  [[10, 29], [10, 28]],
+  [[11, 29], [11, 28]],
+  [[12, 29], [12, 28]],
+  [[13, 29], [13, 28]],
+  [[14, 29], [14, 28]],
+  [[15, 29], [15, 28]],
+  [[16, 29], [16, 28]],
+  [[17, 29], [17, 28]],
+  [[18, 29], [18, 28]],
+  [[19, 29], [19, 28]],
+  [[20, 29], [20, 28]],
+  [[21, 29], [21, 28]],
+  [[22, 29], [22, 28]],
+  [[23, 29], [23, 28]],
+  [[24, 29], [24, 28]],
+  [[25, 29], [25, 28]],
+  [[26, 29], [26, 28]],
+  [[27, 29], [27, 28]],
+  [[28, 29], [28, 28]],
+  [[32, 24], [31, 24]],
+  [[32, 23], [31, 23]],
+  [[32, 22], [31, 22]],
+  [[32, 21], [31, 21]],
+  [[32, 20], [31, 20]],
+  [[32, 19], [31, 19]],
+  [[32, 18], [31, 18]],
+  [[32, 17], [31, 17]],
+  [[32, 16], [31, 16]],
+  [[32, 15], [31, 15]],
+  [[32, 14], [31, 14]],
+  [[32, 13], [31, 13]],
+  [[32, 12], [31, 12]],
+  [[32, 11], [31, 11]],
+  [[32, 10], [31, 10]],
+  [[32, 9], [31, 9]],
+  [[32, 8], [31, 8]],
+  [[32, 7], [31, 7]],
+  [[32, 6], [31, 6]],
+  [[32, 5], [31, 5]],
+  [[32, 4], [31, 4]],
+  [[32, 3], [31, 3]],
+  [[32, 2], [31, 2]],
+  [[32, 1], [31, 1]],
+  [[32, 0], [31, 0]],
+  [[28, -5], [28, -4]],
+  [[27, -5], [27, -4]],
+  [[26, -5], [26, -4]],
+  [[25, -5], [25, -4]],
+  [[24, -5], [24, -4]],
+  [[23, -5], [23, -4]],
+  [[22, -5], [22, -4]],
+  [[21, -5], [21, -4]],
+  [[20, -5], [20, -4]],
+  [[19, -5], [19, -4]],
+  [[18, -5], [18, -4]],
+  [[17, -5], [17, -4]],
+  [[16, -5], [16, -4]],
+  [[15, -5], [15, -4]],
+  [[14, -5], [14, -4]],
+  [[13, -5], [13, -4]],
+  [[12, -5], [12, -4]],
+  [[11, -5], [11, -4]],
+  [[10, -5], [10, -4]],
+  [[9, -5], [9, -4]],
+  [[8, -5], [8, -4]],
+  [[7, -5], [7, -4]],
+  [[6, -5], [6, -4]],
+  [[5, -5], [5, -4]],
+  [[4, -5], [4, -4]],
+]
+texts = [{ at = [16, 11.5], text = "ATmega2560", size = 1.4 }]
+name = { at = [16, 9.5], align = "center" }
+value = { at = [16, 13.5], align = "center" }

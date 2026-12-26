@@ -2667,17 +2667,26 @@ fn rename(kind: &mut ElementKind, ctx: &Context<'_>) {
             node(n);
         }
         ElementKind::Mcu(spec) => match &mut **spec {
-            McuSpec::Atmega328p {
+            McuSpec::Avr {
                 vcc,
                 avcc,
+                aref,
                 ground,
                 pins,
+                analog,
                 ..
             } => {
-                [vcc, avcc, ground].into_iter().for_each(node);
-                pins.iter_mut().for_each(node);
+                [vcc, avcc, aref, ground].into_iter().for_each(node);
+                pins.iter_mut().chain(analog).for_each(node);
             }
             McuSpec::Esp32c3 {
+                gpio,
+                en,
+                vdd,
+                ground,
+                ..
+            }
+            | McuSpec::Esp32 {
                 gpio,
                 en,
                 vdd,

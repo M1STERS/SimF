@@ -1,4 +1,5 @@
-//! Programs: 32-bit little-endian RISC-V executables in ELF.
+//! Programs: 32-bit little-endian executables in ELF, RISC-V's and (for the chips that
+//! have them) other machines'.
 //!
 //! Sources: the System V ABI's "Object Files" chapter (the ELF header, program headers,
 //! section headers and the symbol table, all of ELF32's fixed layouts), and the RISC-V
@@ -93,6 +94,7 @@ pub struct Elf {
 }
 
 const EM_RISCV: u16 = 243;
+const EM_XTENSA: u16 = 94;
 const ET_EXEC: u16 = 2;
 const PT_LOAD: u32 = 1;
 const SHT_SYMTAB: u32 = 2;
@@ -133,11 +135,31 @@ impl Elf {
         Elf::parse(&bytes).map_err(|e| with_path(e.reason))
     }
 
+    /// Reads an ELF file for an Xtensa core (`e_machine` 94), with the checks of
+    /// [`parse`](Elf::parse) that are not RISC-V's.
+    pub fn read_xtensa(path: &Path) -> Result<Elf, ElfError> {
+        let with_path = |reason: String| ElfError {
+            path: Some(path.to_path_buf()),
+            reason,
+        };
+        let bytes = std::fs::read(path).map_err(|e| with_path(e.to_string()))?;
+        Elf::parse_for(&bytes, EM_XTENSA).map_err(|e| with_path(e.reason))
+    }
+
     /// Reads an ELF file's bytes: an executable for a 32-bit little-endian RISC-V core
     /// without floating point, with at least one loadable segment. Refuses anything else,
     /// segments whose bytes lie outside the file or that overlap in memory, and tables
     /// that lie outside the file.
     pub fn parse(bytes: &[u8]) -> Result<Elf, ElfError> {
+        Elf::parse_for(bytes, EM_RISCV)
+    }
+
+    fn parse_for(bytes: &[u8], wanted: u16) -> Result<Elf, ElfError> {
+        let name = if wanted == EM_XTENSA {
+            "Xtensa"
+        } else {
+            "RISC-V"
+        };
         let b = Bytes(bytes);
         if bytes.len() < 52 {
             return fail(format!(
@@ -149,15 +171,17 @@ impl Elf {
             return fail("not an ELF file (no \\x7fELF at its start)");
         }
         if bytes[4] != 1 {
-            return fail("a 64-bit ELF file; SimF runs 32-bit RISC-V programs");
+            return fail(format!(
+                "a 64-bit ELF file; SimF runs 32-bit {name} programs"
+            ));
         }
         if bytes[5] != 1 {
-            return fail("a big-endian ELF file; RISC-V is little-endian");
+            return fail(format!("a big-endian ELF file; {name} is little-endian"));
         }
         let machine = b.u16(18);
-        if machine != EM_RISCV {
+        if machine != wanted {
             return fail(format!(
-                "built for machine {machine}, not RISC-V ({EM_RISCV})"
+                "built for machine {machine}, not {name} ({wanted})"
             ));
         }
         let kind = b.u16(16);
@@ -167,12 +191,12 @@ impl Elf {
             ));
         }
         let flags = b.u32(36);
-        if flags & EF_RISCV_FLOAT_ABI != 0 {
+        if wanted == EM_RISCV && flags & EF_RISCV_FLOAT_ABI != 0 {
             return fail(format!(
                 "built for hardware floating point (e_flags 0x{flags:x}); the core has no F or D extension"
             ));
         }
-        if flags & EF_RISCV_RVE != 0 {
+        if wanted == EM_RISCV && flags & EF_RISCV_RVE != 0 {
             return fail(format!(
                 "built for RV32E (e_flags 0x{flags:x}); the core is RV32I"
             ));

@@ -5,18 +5,29 @@ use crate::HexError;
 /// The ATmega328P's flash, in bytes (16K words).
 pub const FLASH_BYTES: usize = 32 * 1024;
 
-/// The flash image a program fills: [`FLASH_BYTES`] bytes, erased (0xff) where the program
-/// writes nothing, as a programmer leaves a chip.
+/// The flash image a program fills: as long as the chip's flash ([`FLASH_BYTES`] for the
+/// ATmega328P), erased (0xff) where the program writes nothing, as a programmer leaves a
+/// chip.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Program {
     bytes: Vec<u8>,
 }
 
+/// The ATmega2560's flash and EEPROM, in bytes (DS40002211A §8).
+pub const FLASH_BYTES_2560: usize = 256 * 1024;
+/// See [`FLASH_BYTES_2560`].
+pub const EEPROM_BYTES_2560: usize = 4096;
+
 impl Program {
-    /// A program of these words from address 0, the rest erased.
+    /// A program of these words from address 0, the rest erased, in an ATmega328P's flash.
     pub fn from_words(words: &[u16]) -> Self {
-        let mut bytes = vec![0xff; FLASH_BYTES];
-        for (k, w) in words.iter().take(FLASH_BYTES / 2).enumerate() {
+        Self::from_words_in(words, FLASH_BYTES)
+    }
+
+    /// As [`Program::from_words`], in a flash of `flash` bytes.
+    pub fn from_words_in(words: &[u16], flash: usize) -> Self {
+        let mut bytes = vec![0xff; flash];
+        for (k, w) in words.iter().take(flash / 2).enumerate() {
             bytes[2 * k] = *w as u8;
             bytes[2 * k + 1] = (w >> 8) as u8;
         }
@@ -25,10 +36,15 @@ impl Program {
 
     /// Reads an Intel HEX file: data records (00), end of file (01), extended segment and
     /// linear addresses (02, 04); start addresses (03, 05) are ignored. Refuses a bad
-    /// checksum, a malformed line, data past the end of flash, an address written twice,
-    /// anything after the end-of-file record, and a file without one.
+    /// checksum, a malformed line, data past the end of an ATmega328P's flash, an address
+    /// written twice, anything after the end-of-file record, and a file without one.
     pub fn from_hex(text: &str) -> Result<Self, HexError> {
-        let bytes = read_hex(text, FLASH_BYTES, "flash")?;
+        Self::from_hex_in(text, FLASH_BYTES)
+    }
+
+    /// As [`Program::from_hex`], into a flash of `flash` bytes.
+    pub fn from_hex_in(text: &str, flash: usize) -> Result<Self, HexError> {
+        let bytes = read_hex(text, flash, "flash")?;
         Ok(Self { bytes })
     }
 
@@ -47,11 +63,16 @@ impl Program {
 pub const EEPROM_BYTES: usize = 1024;
 
 /// Reads an EEPROM image from an Intel HEX file (a `.eep`, as avr-objcopy writes the
-/// EEPROM's section, from address 0): [`EEPROM_BYTES`] bytes, erased (0xff) where the
-/// file writes nothing. Refuses what [`Program::from_hex`] refuses, and data past the
-/// EEPROM's end.
+/// EEPROM's section, from address 0): the ATmega328P's [`EEPROM_BYTES`] bytes, erased
+/// (0xff) where the file writes nothing. Refuses what [`Program::from_hex`] refuses, and
+/// data past the EEPROM's end.
 pub fn eeprom_from_hex(text: &str) -> Result<Vec<u8>, HexError> {
-    read_hex(text, EEPROM_BYTES, "the EEPROM")
+    eeprom_from_hex_in(text, EEPROM_BYTES)
+}
+
+/// As [`eeprom_from_hex`], for an EEPROM of `size` bytes.
+pub fn eeprom_from_hex_in(text: &str, size: usize) -> Result<Vec<u8>, HexError> {
+    read_hex(text, size, "the EEPROM")
 }
 
 /// Reads an Intel HEX file into `size` bytes, erased where it writes nothing; `memory`
