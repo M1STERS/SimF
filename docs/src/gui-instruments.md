@@ -108,7 +108,7 @@ With `rin` above 0 the meter loads the circuit as a real one does: a voltmeter w
 ## Oscilloscope
 
 The oscilloscope shows up to four voltages against time, on a front panel laid out
-as a bench digital scope's is: a screen with soft keys beside it, and the keys and
+as a bench digital scope's is: a screen with soft keys beside it (there while a menu is open), and the keys and
 knobs of its Run control, Menus, Vertical, Horizontal and Trigger sections. It is
 worked as a real one is, so what you practise here carries over to the lab bench.
 
@@ -122,7 +122,8 @@ there while the schematic has an oscilloscope or a signal generator. Run for… 
 transient and Play open it, and so do a double click on the oscilloscope, a click on
 it during a live run, and **Show its panel** in the property pane. **Pop out** puts the
 panel in a window of its own, which can be made larger (the panel grows with it) and
-moved to another screen. **Dock**, or closing that window, brings it back to the
+moved to another screen. Where there is more width than the panel needs, its screen
+takes it, up to twice its own width. **Dock**, or closing that window, brings it back to the
 drawer. The face of the oscilloscope on the sheet shows a small copy of its screen.
 
 ### A first measurement

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use eframe::egui::{Key, Modifiers, Vec2};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use simf_gui::SimfApp;
 use simf_schematic::{Document, Point};
 
@@ -36,6 +36,87 @@ fn the_window_shows_the_parts_and_the_netlist() {
     assert!(!h.state().document().is_dirty());
 }
 
+/// Drags the sheet by `by` with the middle button.
+fn pan(h: &mut Harness<'_, SimfApp>, by: Vec2) {
+    use eframe::egui::{Event, PointerButton};
+    let from = h.state().canvas_rect().unwrap().center();
+    let button = |pos, pressed| Event::PointerButton {
+        pos,
+        button: PointerButton::Middle,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    h.hover_at(from);
+    h.run();
+    h.event(button(from, true));
+    h.run();
+    h.hover_at(from + by);
+    h.run();
+    h.event(button(from + by, false));
+    h.run();
+}
+
+#[test]
+fn a_panel_that_would_hide_the_whole_circuit_has_it_fitted_in_what_is_left() {
+    let document = Document::open(examples().join("rc_filter.simf")).unwrap();
+    let mut h = harness(SimfApp::new(document, Vec::new()));
+    h.run();
+    let ends = |h: &Harness<'_, SimfApp>| {
+        let (low, high) = simf_schematic::bounds(
+            h.state().document().schematic(),
+            &simf_schematic::Catalog::new(Vec::new()),
+            None,
+        )
+        .unwrap();
+        [low, high].map(|p| h.state().screen_point(p).unwrap())
+    };
+    let canvas = |h: &Harness<'_, SimfApp>| h.state().canvas_rect().unwrap();
+    h.state_mut().show_drawer(simf_gui::Drawer::Netlist);
+    h.run();
+    let (small, tab) = (canvas(&h), h.get_by_label("Netlist").rect().center());
+    let toggle = |h: &mut Harness<'_, SimfApp>| {
+        h.hover_at(tab);
+        h.get_by_label("Netlist").click();
+        h.run();
+    };
+    toggle(&mut h);
+    let large = canvas(&h);
+    assert!(
+        large.height() > small.height() + 50.0,
+        "{small:?} {large:?}"
+    );
+    // A part of the circuit stays in sight: it stays as it was, zoom and place.
+    h.key_press(Key::F);
+    h.run();
+    let by = small.bottom() - ends(&h)[1].y + 30.0;
+    pan(&mut h, Vec2::new(0.0, by));
+    let was = ends(&h);
+    assert!(was[1].y > small.bottom() && was[0].y < small.bottom() - 60.0);
+    toggle(&mut h);
+    assert_eq!(canvas(&h), small);
+    assert_eq!(ends(&h), was);
+    // None of it would: it is fitted, whole, and stays so when the panel goes.
+    toggle(&mut h);
+    let by = small.bottom() - was[0].y + 110.0; // Its names, too.
+    pan(&mut h, Vec2::new(0.0, by));
+    assert!(ends(&h)[0].y > small.bottom());
+    toggle(&mut h);
+    let fitted = ends(&h);
+    assert!(
+        fitted.iter().all(|&p| small.contains(p)),
+        "{fitted:?} {small:?}"
+    );
+    toggle(&mut h);
+    assert_eq!(ends(&h), fitted);
+    // One already out of sight was put there by hand: it is left there.
+    pan(&mut h, Vec2::new(0.0, 0.9 * large.height()));
+    pan(&mut h, Vec2::new(0.0, 0.9 * large.height()));
+    let away = ends(&h);
+    assert!(away[0].y > large.bottom());
+    toggle(&mut h);
+    assert_eq!(ends(&h), away);
+}
+
 #[test]
 fn mistakes_replace_the_netlist() {
     let mut document = Document::open(examples().join("rc_filter.simf")).unwrap();
@@ -45,7 +126,7 @@ fn mistakes_replace_the_netlist() {
     });
     let mut h = harness(SimfApp::new(document, Vec::new()));
     h.run();
-    h.get_by_label_contains("error: labels `vout` and `out` are on connected wires");
+    h.get_by_label_contains("error: labels vout and out are on connected wires");
     // The netlist is gone (the toolbar still shows the command).
     assert!(h.query_by_label_contains("PULSE(0 1 0").is_none());
     assert!(h.state().document().is_dirty());
@@ -241,10 +322,9 @@ fn the_window_wears_simf_s_colours_and_says_what_a_click_on_a_part_does() {
         visuals.selection.stroke.color,
         eframe::egui::Color32::from_rgb(0xFD, 0x92, 0x22)
     );
-    // Nothing selected: the property pane says what to do, and where the circuit's own
-    // values went.
-    h.get_by_label("Nothing selected");
-    h.get_by_label_contains("File › Circuit properties…");
+    // Nothing selected: the property pane is about the circuit, and says what to do.
+    h.get_by_label("Circuit properties…");
+    h.get_by_label_contains("Click a part on the sheet");
 }
 
 /// The parts list's search box.
@@ -308,4 +388,62 @@ fn the_ground_tool_is_marked_in_the_toolbar_and_in_the_parts_list() {
         })
         .count();
     assert_eq!(chosen, 2, "the toolbar's button and the list's row");
+}
+
+#[test]
+fn with_nothing_selected_the_right_pane_is_the_circuit_s() {
+    let mut h =
+        harness(SimfApp::from_path(&examples().join("rc_filter.simf"), Vec::new()).unwrap());
+    let schematic = h.state().document().schematic().clone();
+    assert!(!schematic.title.is_empty() && !schematic.command.is_empty());
+    h.get_by_label(schematic.title.as_str());
+    h.get_by_label("rc_filter.simf");
+    h.get_by_label("3 parts");
+    h.get_by_label(schematic.command.as_str());
+    h.get_by_label("Circuit properties…").click();
+    h.run();
+    assert!(h.state().circuit_properties_open());
+    h.key_press(eframe::egui::Key::Escape);
+    h.run();
+    h.get_by_label("Advanced analysis…").click();
+    h.run();
+    assert!(h.state_mut().command_dialog_mut().is_some());
+    h.key_press(eframe::egui::Key::Escape);
+    h.run();
+    // Not during a run, which reads the circuit as it was.
+    h.state_mut().document_mut().change("longer", |s| {
+        s.command = ".tran 0 1000".into();
+    });
+    h.state_mut().run();
+    h.run_steps(2);
+    assert!(h.state().is_running());
+    for name in ["Circuit properties…", "Advanced analysis…"] {
+        assert!(
+            h.get_by_label(name).accesskit_node().is_disabled(),
+            "{name}"
+        );
+    }
+    h.state_mut().stop();
+    // (It ends in its own thread, a moment later.)
+    let start = std::time::Instant::now();
+    while h.state().is_running() {
+        assert!(start.elapsed().as_secs() < 30, "the run does not end");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        h.step();
+    }
+    // A part selected: its own values, and these buttons are gone.
+    let r1 = schematic.part_named("R1").unwrap().id;
+    h.state_mut().document_mut().select([r1]);
+    h.run();
+    assert!(h.query_by_label("Circuit properties…").is_none());
+
+    // An empty one, with no name and nothing in it.
+    let mut h = harness(SimfApp::new(
+        simf_schematic::Document::default(),
+        Vec::new(),
+    ));
+    h.run();
+    h.get_by_label("New circuit");
+    h.get_by_label("No parts yet");
+    h.get_by_label_contains("Play (F5) needs none");
 }

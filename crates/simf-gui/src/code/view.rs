@@ -14,7 +14,7 @@ use eframe::egui::{
 
 use super::file::{CodeFile, Mark};
 use super::highlight::{Language, Token, highlight};
-use crate::theme;
+use crate::theme::{self, Palette};
 
 /// A file of more lines than this is shown without colours: laying it out again at each
 /// letter would be felt.
@@ -43,19 +43,19 @@ fn cursor(text: &str, byte: usize) -> CCursor {
     CCursor::new(text[..byte].chars().count())
 }
 
-fn format(token: Token) -> TextFormat {
+fn format(colors: &Palette, token: Token) -> TextFormat {
     TextFormat {
         font_id: FontId::monospace(FONT),
         line_height: Some(LINE),
         color: match token {
-            Token::Plain => theme::TEXT,
-            Token::Keyword => theme::CODE_KEYWORD,
-            Token::Type => theme::CODE_TYPE,
-            Token::Function => theme::CODE_FUNCTION,
-            Token::String => theme::CODE_STRING,
-            Token::Number => theme::CODE_NUMBER,
-            Token::Comment => theme::WEAK,
-            Token::Directive => theme::CODE_DIRECTIVE,
+            Token::Plain => colors.text,
+            Token::Keyword => colors.code_keyword,
+            Token::Type => colors.code_type,
+            Token::Function => colors.code_function,
+            Token::String => colors.code_string,
+            Token::Number => colors.code_number,
+            Token::Comment => colors.weak,
+            Token::Directive => colors.code_directive,
         },
         ..TextFormat::default()
     }
@@ -73,11 +73,11 @@ fn job(text: &str, sections: Vec<LayoutSection>) -> LayoutJob {
 
 /// What the row `row` is painted on: a marked line's colour, or that of the cursor's
 /// (`here`).
-fn line_fill(file: &CodeFile, row: usize, here: usize) -> Option<Color32> {
+fn line_fill(colors: &Palette, file: &CodeFile, row: usize, here: usize) -> Option<Color32> {
     match file.mark(row + 1) {
-        Some((mark, _)) if mark.warning => Some(theme::CODE_WARN_LINE),
-        Some(_) => Some(theme::CODE_ERROR_LINE),
-        None => (row == here).then_some(theme::CODE_LINE),
+        Some((mark, _)) if mark.warning => Some(colors.code_warn_line),
+        Some(_) => Some(colors.code_error_line),
+        None => (row == here).then_some(colors.code_line),
     }
 }
 
@@ -114,8 +114,9 @@ impl Drawn {
 /// How a file is shown: what is kept from one frame to the next.
 #[derive(Debug, Default)]
 pub struct View {
-    /// The text the colours are of, and they.
+    /// The text the colours are of, the theme they are of, and they.
     text: String,
+    theme: Option<Palette>,
     sections: Vec<LayoutSection>,
     /// Whether the text has too many lines to be coloured.
     long: bool,
@@ -136,11 +137,12 @@ impl View {
         self.focused
     }
 
-    /// Reads the colours of `text` again, if it is another text.
-    fn colour(&mut self, text: &str, language: Language) {
-        if self.text == text && !self.sections.is_empty() {
+    /// Reads the colours of `text` again, if it is another text or another theme.
+    fn colour(&mut self, colors: &Palette, text: &str, language: Language) {
+        if self.theme == Some(*colors) && self.text == text && !self.sections.is_empty() {
             return;
         }
+        self.theme = Some(*colors);
         self.text.clear();
         self.text.push_str(text);
         self.long = text.bytes().filter(|&b| b == b'\n').count() >= COLOURED_LINES;
@@ -150,7 +152,7 @@ impl View {
             .map(|(range, token)| LayoutSection {
                 leading_space: 0.0,
                 byte_range: ByteIndex(range.start)..ByteIndex(range.end),
-                format: format(token),
+                format: format(colors, token),
             })
             .collect();
         if self.sections.is_empty() {
@@ -158,13 +160,13 @@ impl View {
             self.sections.push(LayoutSection {
                 leading_space: 0.0,
                 byte_range: ByteIndex(0)..ByteIndex(0),
-                format: format(Token::Plain),
+                format: format(colors, Token::Plain),
             });
         }
     }
 
     fn layout(&mut self, ui: &egui::Ui, text: &str, language: Language) -> Arc<Galley> {
-        self.colour(text, language);
+        self.colour(&theme::of(ui.ctx()), text, language);
         ui.fonts_mut(|f| f.layout_job(job(text, self.sections.clone())))
     }
 
@@ -260,7 +262,14 @@ impl View {
                         .translate(at.to_vec2());
                     ui.scroll_to_rect(rect.expand2(Vec2::new(4.0 * digit, 2.0 * LINE)), None);
                 }
-                let marks = Self::marks(file, found, &output.galley, at, ui.clip_rect());
+                let marks = Self::marks(
+                    &theme::of(ui.ctx()),
+                    file,
+                    found,
+                    &output.galley,
+                    at,
+                    ui.clip_rect(),
+                );
                 ui.painter().set(behind, Shape::Vec(marks));
                 Self::said(ui, file, &output.galley, at);
                 let pointer = output.response.hover_pos();
@@ -292,14 +301,15 @@ impl View {
     /// What the last build said of the lines in sight, each beside its line; all of it
     /// under the pointer.
     fn said(ui: &mut egui::Ui, file: &CodeFile, galley: &Galley, at: Pos2) {
+        let colors = theme::of(ui.ctx());
         for row in Self::visible(galley, at, ui.clip_rect()) {
             let Some((mark, message)) = file.mark(row + 1) else {
                 continue;
             };
             let (color, tag) = if mark.warning {
-                (theme::WARN, theme::CODE_WARN_TAG)
+                (colors.warn, colors.code_warn_tag)
             } else {
-                (theme::ERROR, theme::CODE_ERROR_TAG)
+                (colors.error, colors.code_error_tag)
             };
             let placed = &galley.rows[row];
             let text =
@@ -331,6 +341,7 @@ impl View {
     /// What is painted behind the text: the marked lines and the cursor's, then the
     /// matches.
     fn marks(
+        colors: &Palette,
         file: &CodeFile,
         found: &[Range<usize>],
         galley: &Galley,
@@ -344,7 +355,7 @@ impl View {
         let mut start = super::edit::line_start(&file.text, rows.start + 1);
         for row in rows {
             let top = at.y + galley.rows[row].pos.y;
-            if let Some(color) = line_fill(file, row, here) {
+            if let Some(color) = line_fill(colors, file, row, here) {
                 shapes.push(fill(
                     Rect::from_min_max(
                         Pos2::new(clip.left(), top),
@@ -365,9 +376,9 @@ impl View {
             let first = found.partition_point(|m| m.end <= start);
             for m in found[first..].iter().take_while(|m| m.start < end) {
                 let color = if *m == file.selection {
-                    theme::CODE_MATCH
+                    colors.code_match
                 } else {
-                    theme::CODE_MATCHES
+                    colors.code_matches
                 };
                 let rect = Rect::from_min_max(
                     Pos2::new(x(m.start.max(start)), top + 1.0),
@@ -383,19 +394,20 @@ impl View {
     /// The line numbers, each on its line's row, whatever the text is scrolled to
     /// sideways.
     fn gutter(ui: &egui::Ui, gutter: Rect, file: &CodeFile, galley: &Galley, at: Pos2) {
+        let colors = theme::of(ui.ctx());
         let painter = ui.painter_at(gutter);
         let here = super::edit::line_column(&file.text, file.cursor).0 - 1;
         for row in Self::visible(galley, at, gutter) {
             let top = at.y + galley.rows[row].pos.y;
-            if let Some(fill) = line_fill(file, row, here) {
+            if let Some(fill) = line_fill(&colors, file, row, here) {
                 let rect = Rect::from_x_y_ranges(gutter.x_range(), top..=top + LINE);
                 painter.rect_filled(rect, 0.0, fill);
             }
             let color = match file.mark(row + 1) {
-                Some((Mark { warning: true, .. }, _)) => theme::WARN,
-                Some(_) => theme::ERROR,
-                None if row == here => theme::TEXT,
-                None => theme::WEAK,
+                Some((Mark { warning: true, .. }, _)) => colors.warn,
+                Some(_) => colors.error,
+                None if row == here => colors.text,
+                None => colors.weak,
             };
             let number = (row + 1).to_string();
             let section = LayoutSection {
@@ -403,7 +415,7 @@ impl View {
                 byte_range: ByteIndex(0)..ByteIndex(number.len()),
                 format: TextFormat {
                     color,
-                    ..format(Token::Plain)
+                    ..format(&colors, Token::Plain)
                 },
             };
             let number = ui.fonts_mut(|f| f.layout_job(job(&number, vec![section])));

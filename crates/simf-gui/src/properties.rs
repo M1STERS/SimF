@@ -45,6 +45,29 @@ pub struct Properties {
     edit_code: Option<ItemId>,
     /// The part New… asked to make a program for.
     new_program: Option<ItemId>,
+    /// What the panel says of the circuit, as the window gives it each frame.
+    circuit: CircuitView,
+    /// What the circuit's own buttons asked for, until the window takes it.
+    circuit_ask: Option<CircuitAsk>,
+}
+
+/// What the panel says of the circuit when nothing is selected, beside what is in its
+/// schematic.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CircuitView {
+    /// The file's name, once it has one.
+    pub file: Option<String>,
+    /// Whether its properties and its analysis can be changed now (not during a run).
+    pub can_change: bool,
+}
+
+/// A dialog of the circuit's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CircuitAsk {
+    /// File › Circuit properties….
+    Properties,
+    /// Simulate › Advanced analysis….
+    Analysis,
 }
 
 /// What the panel shows for an oscilloscope: the window works out its channels.
@@ -200,6 +223,72 @@ impl Properties {
         self.scope = scope;
     }
 
+    /// What the panel says of the circuit when nothing is selected.
+    pub fn set_circuit(&mut self, circuit: CircuitView) {
+        self.circuit = circuit;
+    }
+
+    /// The dialog that one of the circuit's buttons asked for, once.
+    pub fn take_circuit_ask(&mut self) -> Option<CircuitAsk> {
+        self.circuit_ask.take()
+    }
+
+    /// With nothing selected: the circuit's title, how many parts it has, its analysis,
+    /// and the way to change them.
+    fn nothing_selected(&mut self, ui: &mut egui::Ui, schematic: &simf_schematic::Schematic) {
+        let colors = theme::of(ui.ctx());
+        let weak = |ui: &mut egui::Ui, text: &str| {
+            ui.label(RichText::new(text).color(colors.weak));
+        };
+        let title = schematic.title.trim();
+        let file = self.circuit.file.as_deref();
+        let name = match file {
+            _ if !title.is_empty() => title,
+            Some(file) => file,
+            None => "New circuit",
+        };
+        ui.label(RichText::new(name).font(theme::bold_font(17.0)));
+        if let Some(file) = file
+            && file != name
+        {
+            weak(ui, file);
+        }
+        ui.label(match schematic.parts.len() {
+            0 => "No parts yet".to_string(),
+            1 => "1 part".to_string(),
+            n => format!("{n} parts"),
+        });
+        ui.add_space(8.0);
+        let command = schematic.command.trim();
+        if command.is_empty() {
+            weak(ui, "No analysis of its own: Play (F5) needs none.");
+        } else {
+            weak(ui, "Its analysis");
+            ui.label(RichText::new(command).monospace());
+        }
+        ui.add_space(8.0);
+        let buttons = [
+            ("Circuit properties…", CircuitAsk::Properties),
+            ("Advanced analysis…", CircuitAsk::Analysis),
+        ];
+        for (name, ask) in buttons {
+            let size = egui::Vec2::new(ui.available_width(), 0.0);
+            let button = egui::Button::new(name).min_size(size);
+            if ui
+                .add_enabled(self.circuit.can_change, button)
+                .on_disabled_hover_text("Stop the run first")
+                .clicked()
+            {
+                self.circuit_ask = Some(ask);
+            }
+        }
+        ui.add_space(8.0);
+        weak(
+            ui,
+            "Click a part on the sheet to see its values and change them.",
+        );
+    }
+
     /// The scope whose panel Show its panel asked for, once.
     pub fn take_show_scope(&mut self) -> Option<ItemId> {
         self.show_scope.take()
@@ -217,6 +306,7 @@ impl Properties {
 
     /// An oscilloscope's channels, and the key to its panel.
     fn scope(&mut self, ui: &mut egui::Ui, part: ItemId) {
+        let colors = theme::of(ui.ctx());
         let Some(scope) = self.scope.clone().filter(|s| s.part == part) else {
             return;
         };
@@ -225,7 +315,7 @@ impl Properties {
         if !scope.channels.is_empty() {
             ui.label("Its channels read");
             for line in &scope.channels {
-                ui.label(RichText::new(line).monospace().color(theme::WEAK));
+                ui.label(RichText::new(line).monospace().color(colors.weak));
             }
         }
         let text = if scope.popped {
@@ -257,18 +347,7 @@ impl Properties {
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| match ids.as_slice() {
-                [] => {
-                    ui.label(RichText::new("Nothing selected").font(theme::bold_font(17.0)));
-                    ui.add_space(4.0);
-                    ui.label(
-                        RichText::new(
-                            "Click a part on the sheet to see its values and change them. \
-                             The circuit's title and directives are in File › \
-                             Circuit properties…; Play (F5) needs no simulation command",
-                        )
-                        .color(theme::WEAK),
-                    );
-                }
+                [] => self.nothing_selected(ui, document.schematic()),
                 [id] => match document.schematic().item(*id) {
                     Some(Item::Part(part)) => {
                         let part = part.clone();
@@ -342,6 +421,7 @@ impl Properties {
         editor: &mut Editor,
         probe: &ProbeView,
     ) {
+        let colors = theme::of(ui.ctx());
         ui.label(
             RichText::new(if probe.voltage {
                 "Voltage probe"
@@ -355,15 +435,15 @@ impl Properties {
             Ok(reads) => {
                 ui.horizontal(|ui| {
                     ui.label("Reads");
-                    ui.label(RichText::new(reads).monospace().color(theme::CYAN));
+                    ui.label(RichText::new(reads).monospace().color(colors.told));
                 });
             }
             Err(why) => {
-                ui.colored_label(theme::WARN, why);
+                ui.colored_label(colors.warn, why);
             }
         }
         if let Some(value) = &probe.value {
-            ui.label(RichText::new(value).monospace().color(theme::TEXT));
+            ui.label(RichText::new(value).monospace().color(colors.text));
         }
         ui.label(
             RichText::new(if probe.voltage {
@@ -372,7 +452,7 @@ impl Properties {
                 "Its value shows on the sheet during Play, and after a run. The arrow \
                  shows which way a positive current flows."
             })
-            .color(theme::WEAK),
+            .color(colors.weak),
         );
         ui.add_space(6.0);
         ui.horizontal(|ui| {
@@ -391,14 +471,15 @@ impl Properties {
 
     /// A meter's reading, what it was taken over, and Plot in Graphs.
     fn reading(&mut self, ui: &mut egui::Ui, meter: &MeterView) {
+        let colors = theme::of(ui.ctx());
         ui.add_space(4.0);
         match &meter.reading {
             Ok((value, over)) => {
                 ui.horizontal(|ui| {
                     ui.label("Reading");
-                    ui.label(RichText::new(value).monospace().color(theme::CYAN));
+                    ui.label(RichText::new(value).monospace().color(colors.told));
                 });
-                ui.label(RichText::new(over).color(theme::WEAK));
+                ui.label(RichText::new(over).color(colors.weak));
             }
             Err(why) => {
                 ui.horizontal(|ui| {
@@ -406,10 +487,10 @@ impl Properties {
                     ui.label(
                         RichText::new(crate::app::NO_READING)
                             .monospace()
-                            .color(theme::WEAK),
+                            .color(colors.weak),
                     );
                 });
-                ui.label(RichText::new(why).color(theme::WEAK));
+                ui.label(RichText::new(why).color(colors.weak));
             }
         }
         if ui.button("Plot in Graphs").clicked() {
@@ -462,6 +543,7 @@ impl Properties {
         part: &Part,
         meter: Option<&MeterView>,
     ) {
+        let colors = theme::of(ui.ctx());
         let id = part.id;
         match &part.kind {
             PartKind::Element(e) => {
@@ -475,7 +557,7 @@ impl Properties {
                     Some(note) => format!("SPICE element {}; {note}", e.letter()),
                     None => format!("SPICE element {}", e.letter()),
                 };
-                ui.label(RichText::new(what).color(theme::WEAK));
+                ui.label(RichText::new(what).color(colors.weak));
             }
             PartKind::Component(c) => {
                 let def = catalog.component(c).ok();
@@ -488,7 +570,7 @@ impl Properties {
                 if let Some(def) = def.as_ref().filter(|d| !d.description.is_empty()) {
                     what = format!("{what}: {}", def.description);
                 }
-                ui.label(RichText::new(what).color(theme::WEAK));
+                ui.label(RichText::new(what).color(colors.weak));
             }
         }
         if let Some(meter) = meter {
@@ -659,7 +741,7 @@ impl Properties {
                             && (is_source(&path) || is_cargo(&path));
                         if code
                             && ui
-                                .add(theme::main_button("Edit code"))
+                                .add(theme::main_button(&colors, "Edit code"))
                                 .on_hover_text("Edit the program in the Code tab")
                                 .clicked()
                         {

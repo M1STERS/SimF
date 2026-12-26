@@ -23,6 +23,7 @@ use crate::code::highlight::Language;
 use crate::code::include;
 use crate::code::new_program::Kind;
 use crate::code::view::{self, View};
+use crate::dialog::{Buttons, Pressed};
 use crate::icons::{self, Icon, Look};
 use crate::runner::{Place, RunProblem};
 use crate::theme;
@@ -678,6 +679,7 @@ impl SimfApp {
 
     /// The dialog of New….
     pub(super) fn new_program_dialog(&mut self, ctx: &egui::Context) {
+        let colors = theme::of(ctx);
         let Some(mut making) = self.code.making.take() else {
             return;
         };
@@ -702,24 +704,21 @@ impl SimfApp {
             if name.changed() {
                 making.error = None;
             }
-            create = name.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
             let wanted = making.name.trim();
             let refused = making.kind.refuses(wanted).filter(|_| !wanted.is_empty());
             match making.error.clone().or(refused) {
-                Some(error) => ui.label(RichText::new(error).color(theme::ERROR)),
+                Some(error) => ui.label(RichText::new(error).color(colors.error)),
                 None => {
                     let made = Path::new(&making.kind.firmware(wanted))
                         .components()
                         .collect::<PathBuf>();
                     let said = format!("Creates {} in {}", made.display(), folder.display());
-                    ui.label(RichText::new(said).color(theme::WEAK))
+                    ui.label(RichText::new(said).color(colors.weak))
                 }
             };
-            ui.add_space(8.0);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                create |= ui.add(theme::main_button("Create and edit")).clicked();
-                cancel = ui.button("Cancel").clicked();
-            });
+            let choice = Buttons::new("Create and edit").show(ui);
+            create = choice == Some(Pressed::Main);
+            cancel = choice == Some(Pressed::Cancel);
         });
         if cancel || (!create && modal.should_close()) {
             return;
@@ -1155,11 +1154,12 @@ impl SimfApp {
 
     /// The tabs of the window's centre, at the left of the toolbar.
     pub(super) fn page_switch(&mut self, ui: &mut egui::Ui) {
+        let colors = theme::of(ui.ctx());
         let on = self.code_shown();
         let mut chosen = None;
         egui::Frame::new()
-            .fill(theme::SHEET)
-            .stroke(Stroke::new(1.0, theme::FIELD_LINE))
+            .fill(colors.sheet)
+            .stroke(Stroke::new(1.0, colors.field_line))
             .corner_radius(8)
             .inner_margin(3)
             .show(ui, |ui| {
@@ -1183,8 +1183,8 @@ impl SimfApp {
         }
     }
 
-    /// The Code tab's tools, in the toolbar.
-    pub(super) fn code_tools(&mut self, ui: &mut egui::Ui) {
+    /// The Code tab's tools, in the toolbar, with their names when `words`.
+    pub(super) fn code_tools(&mut self, ui: &mut egui::Ui, words: bool) {
         let file = self.shown_file().map(|o| &o.file);
         let (undo, redo) = file.map_or((false, false), |f| (f.can_undo(), f.can_redo()));
         let some = file.is_some();
@@ -1192,7 +1192,7 @@ impl SimfApp {
         let finding = self.code.finder.bar == Bar::Find;
         let mut tool = |icon, name: &str, enabled: bool, chosen: bool, hint: &str| {
             ui.add_enabled_ui(enabled, |ui| {
-                icons::button(ui, icon, Some(name), name, Look::Quiet, chosen)
+                icons::button(ui, icon, words.then_some(name), name, Look::Quiet, chosen)
             })
             .inner
             .on_hover_text(hint)
@@ -1274,6 +1274,7 @@ impl SimfApp {
 
     /// The Code tab: the chip, its files, the bars, the text.
     pub(super) fn code_centre(&mut self, ui: &mut egui::Ui) {
+        let colors = theme::of(ui.ctx());
         self.settle_code();
         let row = |fill, x: i8, y: i8| {
             egui::Frame::new()
@@ -1282,18 +1283,18 @@ impl SimfApp {
         };
         if !self.code.programs.is_empty() || self.code.shown.is_some() {
             egui::Panel::top("code files")
-                .frame(row(theme::CHROME, 8, 0))
+                .frame(row(colors.chrome, 8, 0))
                 .show(ui, |ui| self.code_files(ui));
         }
         if let Some(why) = self.completion_error() {
             egui::Panel::top("code completion")
-                .frame(row(theme::RAISED, 10, 6))
-                .show(ui, |ui| ui.label(RichText::new(why).color(theme::WARN)));
+                .frame(row(colors.raised, 10, 6))
+                .show(ui, |ui| ui.label(RichText::new(why).color(colors.warn)));
         }
-        self.conflict_bar(ui, row(theme::RAISED, 10, 6));
+        self.conflict_bar(ui, row(colors.raised, 10, 6));
         if self.shown_file().is_some() && self.code.finder.bar != Bar::None {
             egui::Panel::top("code bar")
-                .frame(row(theme::RAISED, 10, 6))
+                .frame(row(colors.raised, 10, 6))
                 .show(ui, |ui| match self.code.finder.bar {
                     Bar::Find => self.find_bar(ui),
                     _ => self.go_to_bar(ui),
@@ -1301,21 +1302,22 @@ impl SimfApp {
         }
         if self.shown_file().is_some_and(|o| o.view.is_long()) {
             egui::Panel::top("code long")
-                .frame(row(theme::CHROME, 10, 4))
+                .frame(row(colors.chrome, 10, 4))
                 .show(ui, |ui| {
                     ui.label(
                         RichText::new("Shown without colours: it has more than 5,000 lines")
-                            .color(theme::WEAK),
+                            .color(colors.weak),
                     );
                 });
         }
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(theme::SHEET))
+            .frame(egui::Frame::new().fill(colors.sheet))
             .show(ui, |ui| self.code_text_ui(ui));
         self.new_file_dialog(ui.ctx());
     }
 
     fn code_text_ui(&mut self, ui: &mut egui::Ui) {
+        let colors = theme::of(ui.ctx());
         let finding = self.code.finder.bar == Bar::Find;
         if finding && self.find_matches() {
             // Another thing to find: its first match from the cursor on.
@@ -1347,11 +1349,12 @@ impl SimfApp {
                  or Folder…."
             }
         };
-        ui.centered_and_justified(|ui| ui.label(RichText::new(why).color(theme::WEAK)));
+        ui.centered_and_justified(|ui| ui.label(RichText::new(why).color(colors.weak)));
     }
 
     /// The chip whose program is shown, then a tab for each of its files.
     fn code_files(&mut self, ui: &mut egui::Ui) {
+        let colors = theme::of(ui.ctx());
         ui.set_height(40.0);
         ui.horizontal_centered(|ui| {
             let mut part = self.code.part;
@@ -1360,8 +1363,8 @@ impl SimfApp {
                 // The space is in the text too, for a screen reader.
                 let title = format!(" {}", program.title);
                 for (text, space, font, color) in [
-                    (&program.name, 0.0, theme::bold_font(14.5), theme::TEXT),
-                    (&title, 2.0, egui::FontId::proportional(14.5), theme::WEAK),
+                    (&program.name, 0.0, theme::bold_font(14.5), colors.text),
+                    (&title, 2.0, egui::FontId::proportional(14.5), colors.weak),
                 ] {
                     name.append(text, space, egui::TextFormat::simple(font, color));
                 }
@@ -1428,6 +1431,7 @@ impl SimfApp {
 
     /// What another program did to the file shown, and what to do about it.
     fn conflict_bar(&mut self, ui: &mut egui::Ui, frame: egui::Frame) {
+        let colors = theme::of(ui.ctx());
         let Some((name, conflict)) = self
             .shown_file()
             .and_then(|o| Some((o.file.name(), o.file.conflict()?)))
@@ -1450,7 +1454,7 @@ impl SimfApp {
             .frame(frame)
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(said).color(theme::WARN));
+                    ui.label(RichText::new(said).color(colors.warn));
                     if ui.button(other).on_hover_text(hint).clicked() {
                         self.take_the_disks();
                     }
@@ -1483,6 +1487,7 @@ impl SimfApp {
     }
 
     fn find_bar(&mut self, ui: &mut egui::Ui) {
+        let colors = theme::of(ui.ctx());
         self.find_matches();
         let count = self.code.finder.found.len();
         let at = self.code_selection();
@@ -1499,7 +1504,7 @@ impl SimfApp {
         let mut replace = None;
         let mut close = false;
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Find").color(theme::WEAK));
+            ui.label(RichText::new("Find").color(colors.weak));
             let what = field(ui, &mut finder.what, "Text to find", 190.0);
             if take(&mut finder.focus, Field::What) {
                 select_all(ui, what.id, &finder.what);
@@ -1512,7 +1517,7 @@ impl SimfApp {
             }
             ui.add_sized(
                 [84.0, 20.0],
-                egui::Label::new(RichText::new(said).color(theme::WEAK)),
+                egui::Label::new(RichText::new(said).color(colors.weak)),
             );
             for (icon, name, hint, forward) in [
                 (Icon::Up, "Previous match", "Previous (Shift+F3)", false),
@@ -1544,7 +1549,7 @@ impl SimfApp {
                 }
             }
             ui.add_space(12.0);
-            ui.label(RichText::new("Replace with").color(theme::WEAK));
+            ui.label(RichText::new("Replace with").color(colors.weak));
             let with = field(ui, &mut finder.with, "Replacement", 190.0);
             if take(&mut finder.focus, Field::With) {
                 select_all(ui, with.id, &finder.with);
@@ -1575,6 +1580,7 @@ impl SimfApp {
     }
 
     fn go_to_bar(&mut self, ui: &mut egui::Ui) {
+        let colors = theme::of(ui.ctx());
         let lines = self
             .code_text()
             .map_or(1, |t| t.bytes().filter(|&b| b == b'\n').count() + 1);
@@ -1582,12 +1588,12 @@ impl SimfApp {
         let mut go = false;
         let mut close = false;
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Go to line").color(theme::WEAK));
+            ui.label(RichText::new("Go to line").color(colors.weak));
             let line = field(ui, &mut finder.line, "Line number", 80.0);
             if take(&mut finder.focus, Field::Line) {
                 line.request_focus();
             }
-            ui.label(RichText::new(format!("of {lines}")).color(theme::WEAK));
+            ui.label(RichText::new(format!("of {lines}")).color(colors.weak));
             go = line.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
             go |= ui.button("Go").clicked();
             close = close_button(ui);
@@ -1602,6 +1608,7 @@ impl SimfApp {
 
     /// The dialog that adds a file to the program shown.
     fn new_file_dialog(&mut self, ctx: &egui::Context) {
+        let colors = theme::of(ctx);
         let Some(mut adding) = self.code.adding.take() else {
             return;
         };
@@ -1623,20 +1630,18 @@ impl SimfApp {
                 } else {
                     "Such as pins.h, motor.cpp or a second .ino: it goes in the sketch's folder."
                 })
-                .color(theme::WEAK),
+                .color(colors.weak),
             );
             let name = field(ui, &mut adding.name, "Its name", 380.0);
             if !std::mem::replace(&mut adding.drawn, true) {
                 name.request_focus();
             }
-            add = name.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
             if let Some(error) = &adding.error {
-                ui.label(RichText::new(error).color(theme::ERROR));
+                ui.label(RichText::new(error).color(colors.error));
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                add |= ui.add(theme::main_button("Add")).clicked();
-                cancel = ui.button("Cancel").clicked();
-            });
+            let choice = Buttons::new("Add").show(ui);
+            add = choice == Some(Pressed::Main);
+            cancel = choice == Some(Pressed::Cancel);
         });
         if cancel || (!add && modal.should_close()) {
             return;
@@ -1758,16 +1763,17 @@ fn close_button(ui: &mut egui::Ui) -> bool {
 
 /// One half of the Circuit | Code switch.
 fn segment(ui: &mut egui::Ui, name: &str, on: bool) -> egui::Response {
-    let color = if on { theme::ORANGE } else { theme::TEXT };
+    let colors = theme::of(ui.ctx());
+    let color = if on { colors.touch } else { colors.text };
     let font = theme::bold_font(14.5);
     let galley = ui.painter().layout_no_wrap(name.into(), font, color);
     let size = Vec2::new(galley.size().x + 28.0, 30.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     response.widget_info(|| WidgetInfo::selected(Role::Button, true, on, name));
     let fill = if on {
-        theme::ORANGE_TINT
+        colors.touch_tint
     } else if response.hovered() {
-        theme::RAISED_HOVER
+        colors.raised_hover
     } else {
         egui::Color32::TRANSPARENT
     };
@@ -1781,7 +1787,8 @@ fn segment(ui: &mut egui::Ui, name: &str, on: bool) -> egui::Response {
 /// A file's tab: on the sheet's colour and underlined when shown, with a dot while it
 /// has changes not saved.
 fn file_tab(ui: &mut egui::Ui, name: &str, on: bool, dirty: bool) -> egui::Response {
-    let color = if on { theme::TEXT } else { theme::WEAK };
+    let colors = theme::of(ui.ctx());
+    let color = if on { colors.text } else { colors.weak };
     let font = egui::FontId::proportional(14.5);
     let galley = ui.painter().layout_no_wrap(name.into(), font, color);
     let dot = if dirty { 14.0 } else { 0.0 };
@@ -1797,17 +1804,17 @@ fn file_tab(ui: &mut egui::Ui, name: &str, on: bool, dirty: bool) -> egui::Respo
     });
     let painter = ui.painter();
     if on {
-        painter.rect_filled(rect, 0.0, theme::SHEET);
+        painter.rect_filled(rect, 0.0, colors.sheet);
         let line = Rect::from_min_max(Pos2::new(rect.left(), rect.bottom() - 2.0), rect.max);
-        painter.rect_filled(line, 0.0, theme::ORANGE);
+        painter.rect_filled(line, 0.0, colors.touch);
     } else if response.hovered() {
-        painter.rect_filled(rect, 0.0, theme::RAISED);
+        painter.rect_filled(rect, 0.0, colors.raised);
     }
     let at = Pos2::new(rect.left() + 14.0, rect.center().y - galley.size().y / 2.0);
     let end = at.x + galley.size().x;
     painter.galley(at, galley, color);
     if dirty {
-        painter.circle_filled(Pos2::new(end + 11.0, rect.center().y), 3.5, theme::ORANGE);
+        painter.circle_filled(Pos2::new(end + 11.0, rect.center().y), 3.5, colors.touch);
     }
     focus_ring(ui, rect.shrink(2.0), &response);
     response
@@ -1815,11 +1822,12 @@ fn file_tab(ui: &mut egui::Ui, name: &str, on: bool, dirty: bool) -> egui::Respo
 
 /// Shows that the keyboard is on `response`.
 fn focus_ring(ui: &egui::Ui, rect: Rect, response: &egui::Response) {
+    let colors = theme::of(ui.ctx());
     if response.has_focus() {
         ui.painter().rect_stroke(
             rect,
             CornerRadius::same(6),
-            Stroke::new(2.0, theme::CYAN),
+            Stroke::new(2.0, colors.told),
             egui::StrokeKind::Inside,
         );
     }

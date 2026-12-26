@@ -27,8 +27,8 @@ shows how it goes:
 `live: 1.23 s, 0.31× real time` (measured over the last second), `1.00× real time`
 when it keeps up.
 
-**Pause** (F6) holds it; **Resume** (F6, or F5) goes on from there. **Stop** (Esc)
-ends it; its points stay in the viewer. A run that fails (a circuit that stops
+**Pause** (F6) takes Play's place and holds the run; **Resume** (F6, or F5) goes on from
+there. **Stop** (Esc), to its left, ends it; its points stay in the viewer. A run that fails (a circuit that stops
 converging) ends with its points kept and its error in Messages, as a batch run's
 would. The simulator's warnings are listed in Messages as they come: a start from
 power-on (a circuit with no operating point, such as an astable 555), or what a part
@@ -36,7 +36,11 @@ warns of as it runs. (The netlist's own warnings, such as `ic=` without `uic`, a
 batch run's only.)
 
 While a live run goes on, **the schematic is locked**: parts, wires and values
-cannot be placed, moved, deleted or edited, and undo is off (the tools are greyed out).
+cannot be placed, moved, deleted or edited, and undo is off (the tools are greyed out,
+in a narrow window they are only their icons, and in a narrower one rotate, mirror and
+delete are away, to leave room for the run's buttons and its time).
+The hint beside the drawer's tabs says what the pointer can do now: turn the circuit's
+knobs, flip its switches, hold its buttons, plot a wire or a pin.
 The parts list and the property pane leave their room to the sheet until Stop. What you
 were typing in the property pane is entered first; if it is a name that cannot be used, the
 run does not start. A part, a wire or a label still in hand is put down.
@@ -54,13 +58,18 @@ part's name. The shipped ones:
 
 | Part | Control | With the pointer |
 | --- | --- | --- |
-| `potentiometer` (`position`) | knob | Drag up or down over it: 200 pixels from one end to the other, ten times finer with Shift. Or the wheel over it: 1 % a notch (the wheel does not zoom there). |
+| `potentiometer` (`position`) | knob | A click on it opens its **slider**, beside it: drag its handle, or click where it should go; ten times finer with Shift. Once the slider is clicked, the arrow keys turn it 1 % at a time, Home and End to its ends. Or the wheel, over the slider or the part: 1 % a notch (the wheel does not zoom there). |
 | `push_button` (`pressed`) | press | Pressed while the left button is held on it; released when the button is let go or the pointer leaves it. |
 | `toggle_switch` (`on`) | toggle | A click flips it. |
 | `esp32c3_devkit` (`rst`, `boot`) | press | Each button is pressed while the left button is held on it, on the board's symbol: only there, so the pins beside them stay clear. |
 
-Each part worked shows its state beside it (`position 0.47`, `pressed`, `on`, `off`),
-and an outline that is green while a button is pressed or a switch is on. A part whose
+A click outside a slider and its part closes it (an Alt+click only probes), and a click on another knob opens
+that one's in its place: one part at a time has its slider open. It goes under its part, or
+above or beside it where that covers less of the drawing, and stays large enough to work when
+the sheet is zoomed out. While it is closed, the knob's value is written there.
+The other parts worked show their state beside them (`pressed`, `on`, `off`),
+and an outline round the part, its name and its value, orange while a button is pressed or a
+switch is on. A part whose
 symbol has areas of its own for its controls (the DevKit's RST and BOOT, the
 [`controls`](components.md#symbol-how-a-schematic-draws-it) of its file) has no
 outline: each area is outlined in cyan, filled while it is pressed. Each change
@@ -73,7 +82,8 @@ A part whose component file has a [`[glow]`](components.md#glow-serial-and-instr
 table, such as the `led`, glows with the average current into its glow pin over the
 last 20 ms of simulated time, divided by the current at which it is fully lit (the
 LED's `irated`, 20 mA): linear, from dark at 0 (or a reverse current) to full at
-`irated` and above. A halo of its colour shows it; the pointer over it says
+`irated` and above. A light of its colour shows it, strongest at the middle of the part's
+pins and fading out to nothing, under the symbol and its name; the pointer over it says
 `XLED: 7.2 mA average over the last 20 ms, 36 % lit`. An average over 20 ms, not over
 each frame of the window, because a frame covers only a few milliseconds of a slow
 run, and a 490 Hz PWM would flicker.

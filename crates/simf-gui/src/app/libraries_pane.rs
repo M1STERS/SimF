@@ -16,8 +16,9 @@ use simf_netlist::arduino::{Found, Installed, Libraries, Need, Used, runs_on};
 use super::code_pane::Shown;
 use super::crates_pane::CratesPane;
 use super::{Drawer, SimfApp};
+use crate::dialog::{Buttons, Pressed};
 use crate::runner::missing_header;
-use crate::theme;
+use crate::theme::{self, Palette};
 
 /// What a command found, put in the window.
 type Answer = Box<dyn FnOnce(&mut SimfApp) + Send>;
@@ -477,7 +478,12 @@ impl SimfApp {
                             } else {
                                 ""
                             };
-                            let name = named(&u.name, &format!("{}{with}", u.version), true);
+                            let name = named(
+                                &theme::of(ui.ctx()),
+                                &u.name,
+                                &format!("{}{with}", u.version),
+                                true,
+                            );
                             row(ui, name, |_| {});
                         }
                     }
@@ -492,39 +498,43 @@ impl SimfApp {
                 }
                 for i in pane.installed.iter().flatten() {
                     let fits = runs_on(&i.architectures, board);
-                    row(ui, named(&i.name, &i.version, fits), |ui| {
-                        if i.can_remove
-                            && act(ui, free, "Remove", &format!("Remove {}", i.name)).clicked()
-                        {
-                            asked = Some(Asked::Remove(i.name.clone()));
-                        }
-                        let can = can_include && !i.includes.is_empty();
-                        let hint = "Add its #include lines to the file shown";
-                        if act(ui, can, "Include", &format!("Include {}", i.name))
-                            .on_hover_text(hint)
-                            .clicked()
-                        {
-                            include = Some((i.name.clone(), i.includes.clone()));
-                        }
-                        if let Some(newer) = i.newer.as_ref().filter(|_| i.can_remove)
-                            && act(
-                                ui,
-                                free,
-                                &format!("Update to {newer}"),
-                                &format!("Update {} to {newer}", i.name),
-                            )
-                            .clicked()
-                        {
-                            asked = Some(Asked::Change {
-                                from: i.version.clone(),
-                                to: Choice {
-                                    name: i.name.clone(),
-                                    version: newer.clone(),
-                                    needs: None,
-                                },
-                            });
-                        }
-                    });
+                    row(
+                        ui,
+                        named(&theme::of(ui.ctx()), &i.name, &i.version, fits),
+                        |ui| {
+                            if i.can_remove
+                                && act(ui, free, "Remove", &format!("Remove {}", i.name)).clicked()
+                            {
+                                asked = Some(Asked::Remove(i.name.clone()));
+                            }
+                            let can = can_include && !i.includes.is_empty();
+                            let hint = "Add its #include lines to the file shown";
+                            if act(ui, can, "Include", &format!("Include {}", i.name))
+                                .on_hover_text(hint)
+                                .clicked()
+                            {
+                                include = Some((i.name.clone(), i.includes.clone()));
+                            }
+                            if let Some(newer) = i.newer.as_ref().filter(|_| i.can_remove)
+                                && act(
+                                    ui,
+                                    free,
+                                    &format!("Update to {newer}"),
+                                    &format!("Update {} to {newer}", i.name),
+                                )
+                                .clicked()
+                            {
+                                asked = Some(Asked::Change {
+                                    from: i.version.clone(),
+                                    to: Choice {
+                                        name: i.name.clone(),
+                                        version: newer.clone(),
+                                        needs: None,
+                                    },
+                                });
+                            }
+                        },
+                    );
                 }
             });
         if let Some((name, headers)) = include {
@@ -571,6 +581,7 @@ impl SimfApp {
 
     /// The library chosen, and what installing it does.
     fn chosen_ui(&mut self, ui: &mut egui::Ui, board: &str) {
+        let colors = theme::of(ui.ctx());
         let free = !self.library_pane.jobs.has(Kind::Change);
         let pane = &self.library_pane;
         let mut version = None;
@@ -609,7 +620,7 @@ impl SimfApp {
                 if !runs_on(&found.architectures, board) {
                     let made_for = found.architectures.join(", ");
                     let said = format!("Not made for this board: it says {made_for}.");
-                    ui.label(RichText::new(said).color(theme::WARN));
+                    ui.label(RichText::new(said).color(colors.warn));
                 }
                 if let Some(brings) = choice.needs.as_deref().and_then(brings) {
                     weak(ui, &brings);
@@ -636,7 +647,7 @@ impl SimfApp {
                     }
                     // Not before what it brings is known, and shown.
                     let can = free && choice.needs.is_some();
-                    let button = theme::main_button("Install");
+                    let button = theme::main_button(&colors, "Install");
                     if ui.add_enabled(can, button).clicked() {
                         install = Some((choice.clone(), have.map(str::to_string)));
                     }
@@ -703,11 +714,9 @@ impl SimfApp {
                     ("Update", to.needs.is_some())
                 }
             };
-            ui.add_space(8.0);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                go = ui.add_enabled(can, theme::main_button(name)).clicked();
-                cancel = ui.button("Cancel").clicked();
-            });
+            let choice = Buttons::new(name).can(can).show(ui);
+            go = choice == Some(Pressed::Main);
+            cancel = choice == Some(Pressed::Cancel);
         });
         if go {
             self.library_pane.asked = None;
@@ -798,32 +807,40 @@ pub(super) fn column(x: i8) -> egui::Frame {
 }
 
 pub(super) fn heading(ui: &mut egui::Ui, text: &str) {
+    let colors = theme::of(ui.ctx());
     ui.label(
         RichText::new(text)
             .font(theme::bold_font(14.5))
-            .color(theme::WEAK),
+            .color(colors.weak),
     );
 }
 
 pub(super) fn weak(ui: &mut egui::Ui, text: &str) {
-    ui.label(RichText::new(text).color(theme::WEAK));
+    let colors = theme::of(ui.ctx());
+    ui.label(RichText::new(text).color(colors.weak));
 }
 
 /// What went wrong, if anything did.
 pub(super) fn error_ui(ui: &mut egui::Ui, error: Option<&str>) {
+    let colors = theme::of(ui.ctx());
     if let Some(error) = error {
-        ui.label(RichText::new(error).color(theme::ERROR));
+        ui.label(RichText::new(error).color(colors.error));
     }
 }
 
 /// A name and its version, on one line; one not made for the board says so.
-pub(super) fn named(name: &str, version: &str, fits: bool) -> egui::text::LayoutJob {
+pub(super) fn named(
+    colors: &Palette,
+    name: &str,
+    version: &str,
+    fits: bool,
+) -> egui::text::LayoutJob {
     let mut job = egui::text::LayoutJob::default();
     let not = if fits { "" } else { NOT_FOR_IT };
     for (text, color) in [
-        (format!("{name} "), theme::TEXT),
-        (version.to_string(), theme::WEAK),
-        (not.to_string(), theme::WARN),
+        (format!("{name} "), colors.text),
+        (version.to_string(), colors.weak),
+        (not.to_string(), colors.warn),
     ] {
         let format = egui::TextFormat::simple(FontId::proportional(14.5), color);
         job.append(&text, 0.0, format);
@@ -881,6 +898,7 @@ const RESULT: f32 = 46.0;
 
 /// The results `rows` of a search, `chosen` among them; the one clicked.
 pub(super) fn results(ui: &mut egui::Ui, rows: &[Row<'_>], chosen: Option<&str>) -> Option<usize> {
+    let colors = theme::of(ui.ctx());
     let mut clicked = None;
     egui::ScrollArea::vertical()
         .id_salt("libraries found")
@@ -897,36 +915,36 @@ pub(super) fn results(ui: &mut egui::Ui, rows: &[Row<'_>], chosen: Option<&str>)
                 response.widget_info(|| WidgetInfo::selected(Role::Button, true, on, &said));
                 let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
                 let fill = if on {
-                    theme::ORANGE_TINT
+                    colors.touch_tint
                 } else if response.hovered() {
-                    theme::RAISED
+                    colors.raised
                 } else {
                     egui::Color32::TRANSPARENT
                 };
                 painter.rect_filled(rect, CornerRadius::same(6), fill);
                 let mut first = egui::text::LayoutJob::default();
                 for (text, font, color) in [
-                    (row.name, theme::bold_font(14.5), theme::TEXT),
-                    (" ", FontId::proportional(14.5), theme::WEAK),
-                    (row.aside, FontId::proportional(14.5), theme::WEAK),
-                    (not, FontId::proportional(14.5), theme::WARN),
+                    (row.name, theme::bold_font(14.5), colors.text),
+                    (" ", FontId::proportional(14.5), colors.weak),
+                    (row.aside, FontId::proportional(14.5), colors.weak),
+                    (not, FontId::proportional(14.5), colors.warn),
                 ] {
                     first.append(text, 0.0, egui::TextFormat::simple(font, color));
                 }
                 let first = painter.layout_job(first);
                 let at = Pos2::new(rect.left() + 10.0, rect.top() + 4.0);
                 let below = Pos2::new(at.x, at.y + first.size().y + 1.0);
-                painter.galley(at, first, theme::TEXT);
+                painter.galley(at, first, colors.text);
                 let mut about = egui::text::LayoutJob::simple(
                     row.about.to_string(),
                     FontId::proportional(13.5),
-                    theme::WEAK,
+                    colors.weak,
                     rect.width() - 20.0,
                 );
                 about.wrap.max_rows = 1;
-                painter.galley(below, painter.layout_job(about), theme::WEAK);
+                painter.galley(below, painter.layout_job(about), colors.weak);
                 if response.has_focus() {
-                    let stroke = egui::Stroke::new(2.0, theme::CYAN);
+                    let stroke = egui::Stroke::new(2.0, colors.told);
                     let inside = egui::StrokeKind::Inside;
                     painter.rect_stroke(rect, CornerRadius::same(6), stroke, inside);
                 }

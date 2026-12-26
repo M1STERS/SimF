@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use eframe::egui::{
-    self, Event, Key, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, Pos2, TouchPhase,
-    Vec2,
+    self, Event, Key, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, Pos2, Rect,
+    Shape, TouchPhase, Vec2,
 };
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -493,4 +493,189 @@ fn a_waveform_file_s_empty_pane_says_to_pick_a_signal() {
     h.run();
     h.get_by_label(simf_gui::waves::LIST_HINT);
     assert!(h.query_by_label(simf_gui::waves::SHEET_HINT).is_none());
+}
+
+/// Every text of the last frame and where it stands.
+fn texts(h: &Harness<'_, SimfApp>) -> Vec<(String, Rect)> {
+    let shapes = &h.output().shapes;
+    let text = |s: &eframe::egui::epaint::ClippedShape| match &s.shape {
+        Shape::Text(t) => Some((
+            t.galley.text().to_owned(),
+            t.galley.rect.translate(t.pos.to_vec2()),
+        )),
+        _ => None,
+    };
+    shapes.iter().filter_map(text).collect()
+}
+
+/// The AC example's window, `size` pixels at `scale`, with a trace of each kind.
+fn ac_window(size: Vec2, scale: f32) -> Harness<'static, SimfApp> {
+    let mut h = Harness::builder()
+        .with_size(size)
+        .with_pixels_per_point(scale)
+        .build_ui_state(
+            |ui, app: &mut SimfApp| app.show(ui),
+            SimfApp::from_path(&case("ac_rc_lowpass"), Vec::new()).unwrap(),
+        );
+    h.run();
+    let viewer = h.state_mut().waves_mut().unwrap();
+    for s in 0..viewer.plot().signals.len().min(4) {
+        viewer.add_signal(s);
+    }
+    h.run();
+    h
+}
+
+#[test]
+fn a_legend_has_room_and_nothing_of_a_pane_overlaps() {
+    let sizes = [(1400.0, 1000.0), (1000.0, 700.0), (800.0, 500.0)];
+    for (size, scale) in sizes
+        .iter()
+        .flat_map(|s| [0.8, 1.0, 2.0].map(|scale| (Vec2::new(s.0, s.1), scale)))
+    {
+        let h = ac_window(size, scale);
+        let viewer = h.state().waves().unwrap();
+        let plot = viewer.plot_rect(0).unwrap();
+        let names = viewer.trace_names(0);
+        assert!(names.len() >= 2, "{names:?}");
+        let mut last: Option<Rect> = None;
+        for name in &names {
+            let cross = h.get_by_label(&format!("Remove {name}")).rect();
+            assert!(cross.bottom() <= plot.top() - 2.0, "{cross} {plot}");
+            assert!(cross.right() <= plot.right() + 1.0, "{cross} {plot}");
+            assert!(last.is_none_or(|l| !l.intersects(cross)));
+            last = Some(cross);
+        }
+        // The labels under the plot: apart from each other, and inside the window.
+        let texts = texts(&h);
+        let below: Vec<_> = texts
+            .iter()
+            .filter(|(_, r)| (r.top() - plot.bottom() - 3.0).abs() < 1.0)
+            .filter(|(_, r)| r.left() > plot.left() - 40.0)
+            .collect();
+        assert!(below.len() >= 3, "{below:?}");
+        assert!(below.iter().any(|(t, _)| t == "frequency"));
+        for (k, (a, at)) in below.iter().enumerate() {
+            assert!(at.right() <= size.x, "{a} {at}");
+            for (b, other) in &below[k + 1..] {
+                assert!(!at.intersects(*other), "{a} and {b} in {size} at {scale}");
+            }
+        }
+    }
+}
+
+#[test]
+fn both_axes_have_their_labels_at_the_same_grid_lines() {
+    for zoom in [1.0, 1.3, 1.7, 2.6, 4.0] {
+        let mut h = ac_window(Vec2::new(1200.0, 800.0), 1.0);
+        let plot = h.state().waves().unwrap().plot_rect(0).unwrap();
+        if zoom != 1.0 {
+            h.hover_at(plot.center());
+            h.run();
+            let before = texts(&h);
+            h.event(Event::Zoom(zoom));
+            h.run();
+            assert_ne!(texts(&h), before, "zoomed");
+        }
+        let texts = texts(&h);
+        let heights = |unit: &str| {
+            let of = texts.iter().filter(|(t, r)| {
+                let beside = r.right() < plot.left() || r.left() > plot.right();
+                t.ends_with(unit) && beside && plot.y_range().contains(r.center().y)
+            });
+            of.map(|(_, r)| r.center().y.round() as i32)
+                .collect::<Vec<_>>()
+        };
+        let (left, right) = (heights(" dB"), heights("°"));
+        assert!(left.len() >= 2, "{left:?}");
+        assert_eq!(left, right);
+        // Round values: no more than three digits.
+        for (t, _) in texts
+            .iter()
+            .filter(|(t, _)| t.ends_with('°') && !t.contains(':'))
+        {
+            assert!(t.trim_matches(['-', '°']).len() <= 4, "{t}");
+        }
+    }
+}
+
+/// In a plot too narrow for all of them, some of the labels under it are left out.
+#[test]
+fn labels_that_have_no_room_under_a_plot_are_left_out() {
+    let h = ac_window(Vec2::new(480.0, 480.0), 1.0);
+    let plot = h.state().waves().unwrap().plot_rect(0).unwrap();
+    assert!(plot.width() < 150.0, "{plot}");
+    let mut under: Vec<_> = texts(&h);
+    under.retain(|(t, r)| {
+        (r.top() - plot.bottom() - 3.0).abs() < 1.0 && (t.ends_with("Hz") || t == "frequency")
+    });
+    under.sort_by(|a, b| a.1.left().total_cmp(&b.1.left()));
+    assert!(under.len() >= 2, "{under:?}");
+    for pair in under.windows(2) {
+        assert!(pair[0].1.right() <= pair[1].1.left(), "{pair:?}");
+    }
+}
+
+/// A legend too long for its row goes on in the next, each name with its cross.
+#[test]
+fn a_name_and_its_cross_stay_in_one_row_of_the_legend() {
+    let mut rows = Vec::new();
+    for width in (520..=940).step_by(30) {
+        let h = ac_window(Vec2::new(width as f32, 480.0), 1.0);
+        let viewer = h.state().waves().unwrap();
+        let plot = viewer.plot_rect(0).unwrap();
+        let texts = texts(&h);
+        let mut tops = Vec::new();
+        for name in viewer.trace_names(0) {
+            let cross = h.get_by_label(&format!("Remove {name}")).rect();
+            let beside = |(t, r): &&(String, Rect)| {
+                *t == name
+                    && (r.center().y - cross.center().y).abs() < 3.0
+                    && (0.0..30.0).contains(&(cross.left() - r.right()))
+            };
+            assert!(
+                texts.iter().any(|t| beside(&t)),
+                "{name} at {width}: {cross}"
+            );
+            assert!(cross.bottom() < plot.top(), "{cross} {plot}");
+            tops.push(cross.top().round() as i32);
+        }
+        tops.dedup();
+        rows.push(tops.len());
+    }
+    assert!(rows.contains(&1) && rows.contains(&2), "{rows:?}");
+}
+
+/// A legend with more names than its share of the pane can hold is scrolled.
+#[test]
+fn every_name_of_a_long_legend_can_be_reached() {
+    let mut h = Harness::builder()
+        .with_size(Vec2::new(620.0, 420.0))
+        .build_ui_state(
+            |ui, app: &mut SimfApp| app.show(ui),
+            SimfApp::from_path(&case("ac_mos_common_source"), Vec::new()).unwrap(),
+        );
+    h.run();
+    let viewer = h.state_mut().waves_mut().unwrap();
+    for s in 0..viewer.plot().signals.len().min(8) {
+        viewer.add_signal(s);
+    }
+    viewer.add_pane();
+    h.run();
+    let viewer = h.state().waves().unwrap();
+    let names = viewer.trace_names(0);
+    let plot = viewer.plot_rect(0).unwrap();
+    let last = format!("Remove {}", names.last().unwrap());
+    let hidden = h.get_by_label(&last).rect();
+    assert!(hidden.bottom() > plot.top(), "{hidden} {plot}");
+    h.hover_at(Pos2::new(plot.left() + 20.0, plot.top() - 14.0));
+    h.run();
+    wheel(&h, -300.0);
+    h.run();
+    let shown = h.get_by_label(&last).rect();
+    assert!(shown.bottom() <= plot.top(), "{shown} {plot}");
+    h.get_by_label(&last).click();
+    h.run();
+    let now = h.state().waves().unwrap().trace_names(0);
+    assert_eq!(now.len(), names.len() - 1);
 }

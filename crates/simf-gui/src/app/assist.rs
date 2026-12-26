@@ -737,6 +737,7 @@ impl SimfApp {
     }
 
     fn popup_ui(&mut self, ui: &egui::Ui, drawn: &Drawn) {
+        let colors = theme::of(ui.ctx());
         let Some(popup) = &mut self.assist.popup else {
             return;
         };
@@ -785,13 +786,13 @@ impl SimfApp {
                 let top = list.bottom() + PADDING;
                 let ends = at.x + 1.0..=at.x + width - 1.0;
                 ui.painter()
-                    .hline(ends, top, Stroke::new(1.0, theme::FIELD_LINE));
+                    .hline(ends, top, Stroke::new(1.0, colors.field_line));
                 ui.painter().text(
                     Pos2::new(at.x + 12.0, top + (FOOT - PADDING) / 2.0 + 2.0),
                     egui::Align2::LEFT_CENTER,
                     "Tab or Enter accepts, Esc closes",
                     FontId::proportional(13.0),
-                    theme::WEAK,
+                    colors.weak,
                 );
             });
         // Esc is the popup's: egui would take the keys from the text.
@@ -816,6 +817,7 @@ impl SimfApp {
 
     /// Explains the name that the pointer rests on.
     fn rest_ui(&mut self, ui: &egui::Ui, drawn: &Drawn, told: &Told, language: Language) {
+        let colors = theme::of(ui.ctx());
         let text = &self.assist.seen.text;
         let name = drawn
             .under(text)
@@ -876,7 +878,7 @@ impl SimfApp {
         let galley = ui.painter().layout(
             said.clone(),
             FontId::proportional(13.5),
-            theme::TEXT,
+            colors.text,
             width - 24.0,
         );
         let size = galley.size() + Vec2::new(24.0, 16.0);
@@ -891,7 +893,7 @@ impl SimfApp {
                 response.widget_info(|| WidgetInfo::labeled(Role::Label, true, &said));
                 panel(ui, rect);
                 let at = rect.min + Vec2::new(12.0, 8.0);
-                ui.painter().galley(at, galley, theme::TEXT);
+                ui.painter().galley(at, galley, colors.text);
             });
     }
 
@@ -907,6 +909,7 @@ impl SimfApp {
         ui: &mut egui::Ui,
         tabs: impl FnOnce(&mut Self, &mut egui::Ui),
     ) {
+        let colors = theme::of(ui.ctx());
         let project = self.program().filter(|p| p.cargo).map(|p| p.folder.clone());
         let Some(project) = project.filter(|_| self.assist.servers.is_some()) else {
             tabs(self, ui);
@@ -931,7 +934,7 @@ impl SimfApp {
         let font = FontId::proportional(13.5);
         let words = ui
             .painter()
-            .layout_no_wrap(said.into(), font.clone(), theme::WEAK)
+            .layout_no_wrap(said.into(), font.clone(), colors.weak)
             .size()
             .x;
         let button = if start { 160.0 } else { 0.0 };
@@ -957,15 +960,15 @@ impl SimfApp {
             |ui| {
                 if start {
                     let button =
-                        egui::Button::new(RichText::new("Start completion").color(theme::ORANGE))
+                        egui::Button::new(RichText::new("Start completion").color(colors.touch))
                             .fill(Color32::TRANSPARENT)
-                            .stroke(Stroke::new(1.0, theme::ORANGE))
+                            .stroke(Stroke::new(1.0, colors.touch))
                             .min_size(Vec2::new(0.0, ROW));
                     clicked = ui.add(button).on_hover_text(said).clicked();
                     ui.add_space(4.0);
                 }
                 if whole {
-                    ui.label(RichText::new(said).font(font).color(theme::WEAK));
+                    ui.label(RichText::new(said).font(font).color(colors.weak));
                 }
             },
         );
@@ -1022,17 +1025,19 @@ fn beside(line: Rect, size: Vec2, screen: Rect) -> Pos2 {
 
 /// The box the popup and an explanation are drawn on.
 fn panel(ui: &egui::Ui, rect: Rect) {
+    let colors = theme::of(ui.ctx());
     ui.painter().rect(
         rect,
         8.0,
-        theme::RAISED,
-        Stroke::new(1.0, theme::FIELD_LINE),
+        colors.raised,
+        Stroke::new(1.0, colors.field_line),
         egui::StrokeKind::Inside,
     );
 }
 
 /// One name of the popup: what is typed of it stands out, and its type is at the right.
 fn name_row(ui: &mut egui::Ui, item: &Item, typed: &str, chosen: bool) -> egui::Response {
+    let colors = theme::of(ui.ctx());
     let size = Vec2::new(ui.available_width(), ROW);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     response.widget_info(|| WidgetInfo::selected(Role::Button, true, chosen, &item.label));
@@ -1041,9 +1046,9 @@ fn name_row(ui: &mut egui::Ui, item: &Item, typed: &str, chosen: bool) -> egui::
     }
     if chosen || response.hovered() {
         let fill = if chosen {
-            theme::ORANGE_TINT
+            colors.touch_tint
         } else {
-            theme::RAISED_HOVER
+            colors.raised_hover
         };
         ui.painter().rect_filled(rect, 5.0, fill);
     }
@@ -1060,30 +1065,30 @@ fn name_row(ui: &mut egui::Ui, item: &Item, typed: &str, chosen: bool) -> egui::
     let mono = || FontId::monospace(14.0);
     let kind = one_line(
         size.x * 0.4,
-        &[(&item.detail, FontId::monospace(13.0), theme::WEAK)],
+        &[(&item.detail, FontId::monospace(13.0), colors.weak)],
     );
     let label = &item.label;
     let hit = complete::hit(label, typed).unwrap_or(0..0);
     let name = one_line(
         size.x - kind.size().x - 32.0,
         &[
-            (&label[..hit.start], mono(), theme::TEXT),
-            (&label[hit.clone()], mono(), theme::ORANGE),
-            (&label[hit.end..], mono(), theme::TEXT),
+            (&label[..hit.start], mono(), colors.text),
+            (&label[hit.clone()], mono(), colors.touch),
+            (&label[hit.end..], mono(), colors.text),
         ],
     );
     let middle = |height: f32| rect.center().y - height / 2.0;
     let at = Pos2::new(rect.left() + 8.0, middle(name.size().y));
     // There is no bold monospace: the typed part is drawn twice, half a point apart.
     let typed_end = hit.end;
-    let twice = one_line(size.x, &[(&label[..typed_end], mono(), theme::ORANGE)]);
+    let twice = one_line(size.x, &[(&label[..typed_end], mono(), colors.touch)]);
     let painter = ui.painter();
-    painter.galley(at, name, theme::TEXT);
+    painter.galley(at, name, colors.text);
     if hit.start == 0 && !hit.is_empty() {
-        painter.galley(at + Vec2::new(0.5, 0.0), twice, theme::ORANGE);
+        painter.galley(at + Vec2::new(0.5, 0.0), twice, colors.touch);
     }
     let left = rect.right() - 8.0 - kind.size().x;
-    painter.galley(Pos2::new(left, middle(kind.size().y)), kind, theme::WEAK);
+    painter.galley(Pos2::new(left, middle(kind.size().y)), kind, colors.weak);
     response
 }
 

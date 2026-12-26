@@ -684,37 +684,84 @@ impl SimfApp {
         self.problems_revision = Some(revision);
     }
 
-    /// The live run's controls in the toolbar, laid out right to left: Stop, Pause or
-    /// Resume, then how the run goes.
+    /// The live run's controls in the toolbar, laid out right to left: Pause or Resume,
+    /// where Play was (a double click on Play does not pause or stop its run), Stop, then
+    /// how the run goes.
     pub(super) fn live_controls_ui(&mut self, ui: &mut egui::Ui) {
+        let colors = theme::of(ui.ctx());
         let Some(live) = &self.live else {
             return;
         };
         let status = live.job.status();
-        if icons::button(ui, Icon::Stop, None, "Stop", Look::Quiet, false)
+        let (icon, name, look) = match status.state {
+            State::Paused => (Icon::Play, "Resume", Look::Primary),
+            _ => (Icon::Pause, "Pause", Look::Outlined),
+        };
+        let can = matches!(status.state, State::Running | State::Paused);
+        let button = ui
+            .add_enabled_ui(can, |ui| {
+                icons::steady_button(ui, icon, name, &["Pause", "Resume"], look)
+            })
+            .inner
+            .on_hover_text(format!("{name} (F6)"));
+        // The second click of a double click on Play is no pause.
+        if button.clicked() && !button.double_clicked() {
+            self.pause_or_resume();
+        }
+        if icons::button(ui, Icon::Stop, Some("Stop"), "Stop", Look::Outlined, false)
             .on_hover_text("Stop the live run (Esc)")
             .clicked()
         {
             self.stop();
             return;
         }
-        let (icon, name) = match status.state {
-            State::Paused => (Icon::Play, "Resume"),
-            _ => (Icon::Pause, "Pause"),
-        };
-        let can = matches!(status.state, State::Running | State::Paused);
-        if ui
-            .add_enabled_ui(can, |ui| {
-                icons::button(ui, icon, None, name, Look::Quiet, false)
-            })
-            .inner
-            .on_hover_text(format!("{name} (F6)"))
-            .clicked()
-        {
-            self.pause_or_resume();
+        // Whole, or in short where there is no room for more.
+        let said = live_text(status);
+        let [short, shortest] = live_short(status);
+        if let Some(shown) = super::drawer::fitting(ui, &[&said, &short, &shortest]) {
+            let label = egui::Label::new(RichText::new(shown).color(colors.told));
+            ui.add(label.extend()).on_hover_text(&said);
         }
-        ui.label(RichText::new(live_text(status)).color(theme::CYAN));
     }
+}
+
+/// What can be done on the sheet while a run goes on with `controls`: in short for the status
+/// row, and in full.
+pub(super) fn live_hint(controls: &[ControlState]) -> (String, String) {
+    let any = |kind| controls.iter().any(|c| c.on_sheet && c.control == kind);
+    let knobs = any(Control::Knob);
+    let (switches, buttons) = (any(Control::Toggle), any(Control::Press));
+    let mut short: Vec<&str> = Vec::new();
+    let mut full: Vec<&str> = Vec::new();
+    match (knobs, switches) {
+        (true, true) => short.push("Click knobs and switches"),
+        (true, false) => short.push("Click knobs"),
+        (false, true) => short.push("Click switches"),
+        (false, false) => {}
+    }
+    if knobs {
+        full.push("Click a knob for its slider, or turn the wheel over it");
+    }
+    if switches {
+        full.push("Click a switch to flip it");
+    }
+    if buttons {
+        short.push(if short.is_empty() {
+            "Hold buttons"
+        } else {
+            "hold buttons"
+        });
+        full.push("Hold the mouse button on a push button to press it");
+    }
+    let plots = "Alt+click plots";
+    let short = if short.is_empty() {
+        "Alt+click a wire or a pin to plot it".into()
+    } else {
+        format!("{}; {plots}", short.join(", "))
+    };
+    full.push("Alt+click a wire or the end of a pin to plot it");
+    full.push("The circuit can be changed again after Stop (Esc)");
+    (short, full.join(". "))
 }
 
 /// What the toolbar says of a live run: "live: 1.23 s, 0.31× real time".
@@ -731,9 +778,67 @@ pub(super) fn live_text(status: Status) -> String {
     }
 }
 
+/// The same for a narrow window, the longer first.
+fn live_short(status: Status) -> [String; 2] {
+    let time = engineering(status.time, "s");
+    match status.state {
+        State::Running => [format!("live: {time}"), time],
+        State::Starting => ["live: starting".into(), "starting".into()],
+        State::Paused => [format!("paused at {time}"), "paused".into()],
+        State::Ended => [format!("ended at {time}"), "ended".into()],
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn in_short_a_run_is_said_to_be_live_only_while_it_goes_on() {
+        let short = |state| {
+            live_short(Status {
+                state,
+                time: 1.2,
+                speed: None,
+            })
+        };
+        assert_eq!(short(State::Running), ["live: 1.2 s", "1.2 s"]);
+        assert_eq!(short(State::Starting), ["live: starting", "starting"]);
+        assert_eq!(short(State::Paused), ["paused at 1.2 s", "paused"]);
+        assert_eq!(short(State::Ended), ["ended at 1.2 s", "ended"]);
+    }
+
+    #[test]
+    fn the_hint_names_what_the_circuit_has() {
+        let control = |control, on_sheet| ControlState {
+            part: ItemId(1),
+            control,
+            name: "x".into(),
+            value: 0.0,
+            min: 0.0,
+            max: 1.0,
+            on_sheet,
+        };
+        let short = |kinds: &[Control]| {
+            let controls: Vec<_> = kinds.iter().map(|&k| control(k, true)).collect();
+            live_hint(&controls).0
+        };
+        let (knob, press, toggle) = (Control::Knob, Control::Press, Control::Toggle);
+        assert_eq!(short(&[]), "Alt+click a wire or a pin to plot it");
+        assert_eq!(short(&[press]), "Hold buttons; Alt+click plots");
+        assert_eq!(
+            short(&[toggle, press]),
+            "Click switches, hold buttons; Alt+click plots"
+        );
+        assert_eq!(
+            short(&[press, toggle, knob]),
+            "Click knobs and switches, hold buttons; Alt+click plots"
+        );
+        // An instrument's knobs are on its panel.
+        let (short, full) = live_hint(&[control(knob, false)]);
+        assert_eq!(short, "Alt+click a wire or a pin to plot it");
+        assert!(!full.contains("knob") && full.contains("after Stop"));
+    }
 
     #[test]
     fn the_toolbar_says_how_the_run_goes() {

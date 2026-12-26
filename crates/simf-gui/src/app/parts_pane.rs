@@ -187,6 +187,8 @@ fn open_at_start(category: &str) -> bool {
 pub(super) struct PartsPane {
     /// What is typed in the search box.
     search: String,
+    /// The search box takes the keyboard in the next frame.
+    pub(super) find: bool,
     /// The categories opened or closed by a click, by name.
     open: BTreeMap<String, bool>,
 }
@@ -198,17 +200,21 @@ const PICTURE: f32 = 26.0;
 impl SimfApp {
     /// The parts list.
     pub(super) fn parts_list(&mut self, ui: &mut egui::Ui) {
+        let colors = theme::of(ui.ctx());
         ui.add_space(4.0);
         ui.label(egui::RichText::new("Parts").font(theme::bold_font(17.0)));
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             let (rect, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
-            icons::paint(ui.painter(), rect, icons::Icon::Search, theme::WEAK);
-            ui.add(
+            icons::paint(ui.painter(), rect, icons::Icon::Search, colors.weak);
+            let search = ui.add(
                 egui::TextEdit::singleline(&mut self.parts.search)
                     .hint_text("Search parts")
                     .desired_width(f32::INFINITY),
             );
+            if std::mem::take(&mut self.parts.find) {
+                search.request_focus();
+            }
         });
         ui.add_space(6.0);
         let all = entries(&self.components);
@@ -219,7 +225,7 @@ impl SimfApp {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 if groups.is_empty() {
-                    ui.label(egui::RichText::new("No part matches the search.").color(theme::WEAK));
+                    ui.label(egui::RichText::new("No part matches the search.").color(colors.weak));
                 }
                 for (category, rows) in &groups {
                     let open = searching
@@ -247,7 +253,7 @@ impl SimfApp {
                     ui.add_space(4.0);
                 }
                 for e in &self.component_errors {
-                    ui.colored_label(theme::ERROR, e);
+                    ui.colored_label(colors.error, e);
                 }
             });
         match chosen_now {
@@ -263,6 +269,7 @@ impl SimfApp {
 
     /// One row: the part's symbol, its name, and its letter or file name.
     fn part_row(&self, ui: &mut egui::Ui, entry: &Entry, chosen: bool) -> egui::Response {
+        let colors = theme::of(ui.ctx());
         let enabled = ui.is_enabled();
         let width = ui.available_width();
         let (rect, response) = ui.allocate_exact_size(Vec2::new(width, ROW), Sense::click());
@@ -273,20 +280,20 @@ impl SimfApp {
             let painter = ui.painter();
             let fade = |c: egui::Color32| if enabled { c } else { c.gamma_multiply(0.4) };
             if chosen {
-                painter.rect_filled(rect, CornerRadius::same(6), theme::ORANGE_TINT);
+                painter.rect_filled(rect, CornerRadius::same(6), colors.touch_tint);
                 painter.rect_filled(
                     Rect::from_min_size(rect.min, Vec2::new(3.0, rect.height())),
                     CornerRadius::same(1),
-                    theme::ORANGE,
+                    colors.touch,
                 );
             } else if response.hovered() && enabled {
-                painter.rect_filled(rect, CornerRadius::same(6), theme::RAISED);
+                painter.rect_filled(rect, CornerRadius::same(6), colors.raised);
             }
             let picture = Rect::from_min_size(
                 Pos2::new(rect.min.x + 8.0, rect.center().y - PICTURE / 2.0),
                 Vec2::splat(PICTURE),
             );
-            let ink = fade(if chosen { theme::ORANGE } else { theme::INK });
+            let ink = fade(if chosen { colors.touch } else { colors.ink });
             let symbol = match &entry.placed {
                 Placed::Part(kind) => self.catalog.symbol(kind),
                 Placed::Ground => self.catalog.ground(),
@@ -297,14 +304,14 @@ impl SimfApp {
             let aside = painter.layout_no_wrap(
                 entry.aside.clone(),
                 FontId::monospace(11.5),
-                fade(theme::WEAK),
+                fade(colors.weak),
             );
             let aside_at = Pos2::new(rect.max.x - 8.0 - aside.size().x, rect.center().y);
             let title_left = picture.max.x + 10.0;
             let title = painter.layout(
                 entry.title.clone(),
                 FontId::proportional(14.0),
-                fade(theme::TEXT),
+                fade(colors.text),
                 (aside_at.x - 8.0 - title_left).max(20.0),
             );
             painter.galley(
@@ -312,12 +319,12 @@ impl SimfApp {
                     .anchor_size(Pos2::new(title_left, rect.center().y), title.size())
                     .min,
                 title,
-                fade(theme::TEXT),
+                fade(colors.text),
             );
             painter.galley(
                 Align2::LEFT_CENTER.anchor_size(aside_at, aside.size()).min,
                 aside,
-                fade(theme::WEAK),
+                fade(colors.weak),
             );
         }
         response.on_hover_text(&entry.hint)

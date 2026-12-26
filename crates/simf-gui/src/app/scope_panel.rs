@@ -18,7 +18,7 @@ use crate::run::scope::{
     MAX_DELAY_DIVISIONS, MAX_MEASURES, MAX_POSITION, MeasureKind, Screen, ScreenState, Settings,
     Slope, TriggerMode, cursor_readout, letter, reading, step_along, time_steps, volt_steps,
 };
-use crate::theme;
+use crate::theme::{self, Palette, channel_color};
 use crate::waves::scale::engineering;
 
 /// The panel's own size, in points; it is scaled to the room it has.
@@ -33,16 +33,22 @@ pub const MAX_SCALE: f32 = 1.6;
 /// The screen's division, in points at full size.
 const DIVISION: f32 = 38.0;
 
-/// The colour of channel `k`: A cyan, B yellow, C pink, D green.
-pub(super) fn channel_color(k: usize) -> Color32 {
-    theme::TRACES[k % theme::TRACES.len()]
-}
-
 /// The scale of a panel shown in `room`.
 pub(super) fn panel_scale(room: Vec2) -> f32 {
     (room.x / PANEL.x)
         .min(room.y / PANEL.y)
         .clamp(MIN_SCALE, MAX_SCALE)
+}
+
+/// The screen's width at full size when the room is not wider than the panel, and how much
+/// wider it gets in more room.
+const SCREEN: f32 = DIVISION * 10.0;
+const MAX_WIDER: f32 = SCREEN;
+
+/// How much wider than its own size the panel is at scale `k` in `room`, in the panel's
+/// units: the screen has all of it.
+fn wider(room: Vec2, k: f32) -> f32 {
+    (room.x / k - PANEL.x).clamp(0.0, MAX_WIDER)
 }
 
 /// What a channel button does when pressed, as on a bench scope: a channel that is off
@@ -84,28 +90,28 @@ pub(super) struct Look {
 }
 
 impl Look {
-    pub(super) fn plain() -> Self {
+    pub(super) fn plain(colors: &Palette) -> Self {
         Self {
-            fill: theme::RAISED,
-            edge: theme::LINE,
-            text: theme::TEXT,
+            fill: colors.raised,
+            edge: colors.line,
+            text: colors.text,
         }
     }
 
     /// Lit in `color`, as a bench scope's channel keys light.
-    pub(super) fn lit(color: Color32) -> Self {
+    pub(super) fn lit(colors: &Palette, color: Color32) -> Self {
         Self {
             fill: color.gamma_multiply(0.22),
             edge: color,
-            text: color,
+            text: theme::on_lit(colors, color, 0.22),
         }
     }
 
-    pub(super) fn blank() -> Self {
+    pub(super) fn blank(colors: &Palette) -> Self {
         Self {
-            fill: theme::CHROME,
-            edge: theme::LINE,
-            text: theme::WEAK,
+            fill: colors.chrome,
+            edge: colors.line,
+            text: colors.weak,
         }
     }
 }
@@ -152,16 +158,17 @@ impl Layout {
         text: &str,
         look: Look,
     ) -> Response {
+        let colors = theme::of(ui.ctx());
         let response = ui.interact(rect, self.id(label), Sense::click());
         let label = label.to_string();
         response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &label));
         let fill = if response.is_pointer_button_down_on() {
-            theme::RAISED_ACTIVE
+            colors.raised_active
         } else {
             look.fill
         };
         let edge = if response.hovered() {
-            theme::ORANGE
+            colors.touch
         } else {
             look.edge
         };
@@ -180,7 +187,7 @@ impl Layout {
                     Align2::CENTER_BOTTOM,
                     top,
                     self.font(11.0),
-                    theme::WEAK,
+                    colors.weak,
                 );
                 painter.text(
                     Pos2::new(rect.center().x, rect.center().y + 1.0 * self.k),
@@ -234,12 +241,13 @@ impl Layout {
 
     /// A section's title, in small capitals over its keys.
     pub(super) fn title(&self, ui: &Ui, x: f32, y: f32, text: &str) {
+        let colors = theme::of(ui.ctx());
         ui.painter().text(
             self.origin + Vec2::new(x, y) * self.k,
             Align2::LEFT_TOP,
             text,
             FontId::new(11.0 * self.k, theme::bold()),
-            theme::WEAK,
+            colors.weak,
         );
     }
 }
@@ -249,13 +257,13 @@ impl Layout {
 const TAG: f32 = 92.0;
 
 /// The channel boxes' widths and their text's size, in the panel's units, for `texts`
-/// side by side under the screen, `measure` giving a text's width at a size: the text's
+/// side by side under a screen `screen` wide, `measure` giving a text's width at a size: the text's
 /// width and a margin, at least [`TAG`]; where they would pass the screen's side, just
 /// the text's, in smaller letters if need be.
-fn tags(texts: &[String], measure: impl Fn(&str, f32) -> f32) -> (Vec<f32>, f32) {
+fn tags(texts: &[String], screen: f32, measure: impl Fn(&str, f32) -> f32) -> (Vec<f32>, f32) {
     const SIZE: f32 = 11.0;
     const MARGIN: f32 = 8.0;
-    let room = DIVISION * 10.0 - 4.0 * texts.len().saturating_sub(1) as f32;
+    let room = screen - 4.0 * texts.len().saturating_sub(1) as f32;
     let wide =
         |size: f32| -> Vec<f32> { texts.iter().map(|t| measure(t, size) + MARGIN).collect() };
     let natural = wide(SIZE);
@@ -301,19 +309,19 @@ fn measure_text(kind: MeasureKind, k: usize, value: Option<f64>) -> String {
 }
 
 /// The status bar's pieces, each with its colour.
-fn status_pieces(screen: &Screen, s: &Settings) -> Vec<(String, Color32)> {
+fn status_pieces(colors: &Palette, screen: &Screen, s: &Settings) -> Vec<(String, Color32)> {
     let mut out = Vec::new();
     if let Some(state) = screen.state {
         let color = match state {
-            ScreenState::Triggered => theme::RUNNING,
-            ScreenState::Auto | ScreenState::Run => theme::CYAN,
-            ScreenState::Wait => theme::WARN,
-            ScreenState::Stop => theme::ERROR,
+            ScreenState::Triggered => colors.running,
+            ScreenState::Auto | ScreenState::Run => colors.told,
+            ScreenState::Wait => colors.warn,
+            ScreenState::Stop => colors.error,
         };
         out.push((state.label().to_string(), color));
     }
-    out.push((format!("H {}", engineering(s.time, "s")), theme::TEXT));
-    out.push((format!("D {}", engineering(s.delay, "s")), theme::TEXT));
+    out.push((format!("H {}", engineering(s.time, "s")), colors.text));
+    out.push((format!("D {}", engineering(s.delay, "s")), colors.text));
     let slope = match s.slope {
         Slope::Rising => "↑",
         Slope::Falling => "↓",
@@ -324,11 +332,11 @@ fn status_pieces(screen: &Screen, s: &Settings) -> Vec<(String, Color32)> {
             letter(s.source),
             reading(Some(s.level), "V")
         ),
-        channel_color(s.source),
+        theme::on_sheet(colors, channel_color(colors, s.source)),
     ));
     out.push((
         format!("f {}", reading(screen.frequency, "Hz")),
-        theme::TEXT,
+        colors.text,
     ));
     out
 }
@@ -338,6 +346,7 @@ impl SimfApp {
     /// generators, in the schematic's order), or a line to dock it back for one in its
     /// own window.
     pub(super) fn instruments_ui(&mut self, ui: &mut Ui) {
+        let colors = theme::of(ui.ctx());
         let room = ui.available_size();
         let instruments: Vec<(ItemId, String, bool)> = self
             .document
@@ -363,14 +372,15 @@ impl SimfApp {
                                 egui::RichText::new(format!(
                                     "The panel of oscilloscope {name} is in its own window."
                                 ))
-                                .color(theme::WEAK),
+                                .color(colors.weak),
                             );
                             if ui.button("Dock").clicked() {
                                 self.scopes.entry(id).or_default().popped = false;
                             }
                         });
                     } else {
-                        self.scope_panel(ui, id, false, panel_scale(room));
+                        let k = panel_scale(room);
+                        self.scope_panel(ui, id, false, k, wider(room, k));
                     }
                     ui.add_space(8.0);
                 }
@@ -380,6 +390,7 @@ impl SimfApp {
     /// The windows of the scopes whose panels are popped out. A window closed by its
     /// own ✕ docks its panel back.
     pub(super) fn scope_windows(&mut self, ctx: &egui::Context) {
+        let colors = theme::of(ctx);
         let popped: Vec<(ItemId, String)> = self
             .document
             .schematic()
@@ -407,16 +418,18 @@ impl SimfApp {
                 // them) it is drawn in a window inside the main one, which takes the size
                 // of what is in it: at full size, or the two would grow each other.
                 if class == egui::ViewportClass::EmbeddedWindow {
-                    self.scope_panel(ui, id, true, 1.0);
+                    self.scope_panel(ui, id, true, 1.0, 0.0);
                     return;
                 }
                 egui::CentralPanel::default()
-                    .frame(egui::Frame::new().fill(theme::CHROME).inner_margin(8.0))
+                    .frame(egui::Frame::new().fill(colors.chrome).inner_margin(8.0))
                     .show(ui, |ui| {
-                        let k = panel_scale(ui.available_size());
+                        let room = ui.available_size();
+                        let k = panel_scale(room);
+                        let more = wider(room, k);
                         egui::ScrollArea::both()
                             .auto_shrink([false, false])
-                            .show(ui, |ui| self.scope_panel(ui, id, true, k));
+                            .show(ui, |ui| self.scope_panel(ui, id, true, k, more));
                     });
             });
         }
@@ -433,9 +446,10 @@ impl SimfApp {
         }
     }
 
-    /// The front panel of scope `id`, at scale `k`, in its window (`popped`) or in the
-    /// drawer.
-    fn scope_panel(&mut self, ui: &mut Ui, id: ItemId, popped: bool, k: f32) {
+    /// The front panel of scope `id`, at scale `k` and with a screen `more` wider than its
+    /// own size, in its window (`popped`) or in the drawer.
+    fn scope_panel(&mut self, ui: &mut Ui, id: ItemId, popped: bool, k: f32, more: f32) {
+        let colors = theme::of(ui.ctx());
         let Some(part) = self.document.schematic().part(id).cloned() else {
             return;
         };
@@ -456,17 +470,23 @@ impl SimfApp {
         let mut pop = None;
         let n = s.channels.len();
 
-        let (rect, _) = ui.allocate_exact_size(PANEL * k, Sense::hover());
+        let (rect, _) = ui.allocate_exact_size((PANEL + Vec2::new(more, 0.0)) * k, Sense::hover());
         let l = Layout {
             origin: rect.min,
             k,
             salt: (id, popped),
         };
+        // What stands to the right of the screen.
+        let right = Layout {
+            origin: l.origin + Vec2::new(more * k, 0.0),
+            ..l
+        };
+        let across = SCREEN + more;
         ui.painter().rect(
             rect,
             6.0 * k,
-            theme::CHROME,
-            Stroke::new(1.0, theme::LINE),
+            colors.chrome,
+            Stroke::new(1.0, colors.line),
             StrokeKind::Inside,
         );
         ui.painter().text(
@@ -474,34 +494,35 @@ impl SimfApp {
             Align2::LEFT_TOP,
             format!("Oscilloscope {}", part.name),
             FontId::new(14.0 * k, theme::bold()),
-            theme::TEXT,
+            colors.text,
         );
         let (label, text) = if popped {
             ("Dock", "Dock")
         } else {
             ("Pop out", "Pop out")
         };
-        if l.key(
-            ui,
-            l.at(400.0, 4.0, 88.0, 22.0),
-            label,
-            None,
-            text,
-            Look::plain(),
-        )
-        .on_hover_text(if popped {
-            "Put the panel back in the drawer"
-        } else {
-            "Show the panel in a window of its own"
-        })
-        .clicked()
+        if right
+            .key(
+                ui,
+                right.at(400.0, 4.0, 88.0, 22.0),
+                label,
+                None,
+                text,
+                Look::plain(&colors),
+            )
+            .on_hover_text(if popped {
+                "Put the panel back in the drawer"
+            } else {
+                "Show the panel in a window of its own"
+            })
+            .clicked()
         {
             pop = Some(!popped);
         }
 
         // The screen and what is round it.
-        let graticule = l.at(8.0, 52.0, DIVISION * 10.0, DIVISION * 8.0);
-        self.draw_status(ui, &l, &screen, &s);
+        let graticule = l.at(8.0, 52.0, across, DIVISION * 8.0);
+        self.draw_status(ui, &l, across, &screen, &s);
         draw_screen(ui, &l, graticule, &screen, &s);
         // Cursors are dragged on the screen.
         let response = ui.interact(graticule, l.id("screen"), Sense::click_and_drag());
@@ -528,17 +549,20 @@ impl SimfApp {
         // Each channel's box, then the measurements.
         let mut x = 8.0;
         let texts: Vec<String> = (0..n).map(|c| channel_text(&s, c)).collect();
-        let (widths, size) = tags(&texts, |text, size| {
+        let (widths, size) = tags(&texts, across, |text, size| {
             let galley = ui
                 .painter()
-                .layout_no_wrap(text.into(), l.mono(size), theme::TEXT);
+                .layout_no_wrap(text.into(), l.mono(size), colors.text);
             galley.size().x / k
         });
         for (c, text) in texts.into_iter().enumerate() {
             let (fill, color) = if s.channels[c].on {
-                (channel_color(c).gamma_multiply(0.15), channel_color(c))
+                (
+                    channel_color(&colors, c).gamma_multiply(0.15),
+                    theme::on_lit(&colors, channel_color(&colors, c), 0.15),
+                )
             } else {
-                (theme::SHEET, theme::WEAK)
+                (colors.sheet, colors.weak)
             };
             let r = l.at(x, 360.0, widths[c], 20.0);
             ui.painter().rect(
@@ -569,21 +593,22 @@ impl SimfApp {
             line,
             l.mono(12.0),
             if measures.is_empty() {
-                theme::WEAK
+                colors.weak
             } else {
-                theme::TEXT
+                colors.text
             },
         );
 
-        // The soft keys and their menu.
+        // The soft keys and their menu, and what follows them.
+        let l = right;
         self.soft_keys(ui, &l, &mut s, &mut menu, &mut pick);
 
         // Run control.
         l.title(ui, 512.0, 34.0, "RUN CONTROL");
         let (look, text) = if stopped {
-            (Look::lit(theme::ERROR), "STOP")
+            (Look::lit(&colors, colors.error), "STOP")
         } else {
-            (Look::lit(theme::RUNNING), "RUN")
+            (Look::lit(&colors, colors.running), "RUN")
         };
         if l.key(
             ui,
@@ -599,9 +624,9 @@ impl SimfApp {
             run_stop = true;
         }
         let single = if s.mode == TriggerMode::Single && !stopped {
-            Look::lit(theme::ORANGE)
+            Look::lit(&colors, colors.touch)
         } else {
-            Look::plain()
+            Look::plain(&colors)
         };
         if l.key(
             ui,
@@ -622,7 +647,7 @@ impl SimfApp {
             "AUTOSET",
             None,
             "AUTOSET",
-            Look::plain(),
+            Look::plain(&colors),
         )
         .on_hover_text("Sets the scales, the time per division and the level from the signals")
         .clicked()
@@ -635,9 +660,9 @@ impl SimfApp {
             (230.0, "CURSOR", Menu::Cursor),
         ] {
             let look = if menu == which {
-                Look::lit(theme::ORANGE)
+                Look::lit(&colors, colors.touch)
             } else {
-                Look::plain()
+                Look::plain(&colors)
             };
             if l.key(ui, l.at(512.0, y, 96.0, 30.0), label, None, label, look)
                 .clicked()
@@ -648,13 +673,13 @@ impl SimfApp {
 
         // Vertical.
         let selected = s.selected.min(n - 1);
-        let ring = channel_color(selected);
+        let ring = channel_color(&colors, selected);
         l.title(ui, 624.0, 34.0, "VERTICAL");
         for c in 0..n {
             let look = if s.channels[c].on {
-                Look::lit(channel_color(c))
+                Look::lit(&colors, channel_color(&colors, c))
             } else {
-                Look::plain()
+                Look::plain(&colors)
             };
             let text = letter(c).to_string();
             let r = l.at(624.0 + 38.0 * c as f32, 52.0, 32.0, 28.0);
@@ -723,7 +748,7 @@ impl SimfApp {
             "SCALE",
             "Horizontal SCALE",
             &time_text,
-            theme::LINE,
+            colors.line,
             None,
         );
         if turned.detents != 0 {
@@ -739,7 +764,7 @@ impl SimfApp {
             "POSITION",
             "Horizontal POSITION",
             &delay_text,
-            theme::LINE,
+            colors.line,
             Some("trigger back to the centre"),
         );
         if turned.detents != 0 {
@@ -762,7 +787,7 @@ impl SimfApp {
             "LEVEL",
             "Trigger LEVEL",
             &level_text,
-            channel_color(source),
+            channel_color(&colors, source),
             Some("50 %"),
         );
         if turned.detents != 0 {
@@ -774,9 +799,9 @@ impl SimfApp {
             requests.push(ScopeRequest::Level);
         }
         let look = if menu == Menu::Trigger {
-            Look::lit(theme::ORANGE)
+            Look::lit(&colors, colors.touch)
         } else {
-            Look::plain()
+            Look::plain(&colors)
         };
         if l.key(
             ui,
@@ -805,7 +830,7 @@ impl SimfApp {
             "MODE",
             Some("MODE"),
             mode,
-            Look::plain(),
+            Look::plain(&colors),
         )
         .on_hover_text("Auto, Normal or Single: how the scope waits for its trigger")
         .clicked()
@@ -826,7 +851,7 @@ impl SimfApp {
             "FORCE",
             None,
             "FORCE",
-            Look::plain(),
+            Look::plain(&colors),
         )
         .on_hover_text("One sweep now, without a trigger")
         .clicked()
@@ -850,13 +875,14 @@ impl SimfApp {
         }
     }
 
-    /// The status bar over the screen.
-    fn draw_status(&self, ui: &Ui, l: &Layout, screen: &Screen, s: &Settings) {
-        let bar = l.at(8.0, 30.0, DIVISION * 10.0, 20.0);
+    /// The status bar over the screen, `across` wide.
+    fn draw_status(&self, ui: &Ui, l: &Layout, across: f32, screen: &Screen, s: &Settings) {
+        let colors = theme::screen(ui.ctx());
+        let bar = l.at(8.0, 30.0, across, 20.0);
         let painter = ui.painter();
-        painter.rect_filled(bar, 3.0 * l.k, theme::SHEET);
+        painter.rect_filled(bar, 3.0 * l.k, colors.sheet);
         let mut x = bar.left() + 6.0 * l.k;
-        for (text, color) in status_pieces(screen, s) {
+        for (text, color) in status_pieces(&colors, screen, s) {
             let galley = painter.layout_no_wrap(text, l.mono(12.0), color);
             let width = galley.size().x;
             painter.galley(
@@ -877,6 +903,7 @@ impl SimfApp {
         menu: &mut Menu,
         pick: &mut (usize, usize),
     ) {
+        let colors = theme::of(ui.ctx());
         let n = s.channels.len();
         let cycle = |k: usize| (k + 1) % n;
         let title = match *menu {
@@ -935,25 +962,18 @@ impl SimfApp {
             }
         }
         let height = (DIVISION * 8.0 - 4.0 * 6.0) / 5.0;
-        for slot in 0..5 {
+        for (slot, (what, top, value)) in keys.iter().enumerate() {
             let r = l.at(396.0, 52.0 + slot as f32 * (height + 6.0), 100.0, height);
-            let Some((what, top, value)) = keys.get(slot) else {
-                ui.painter().rect(
-                    r,
-                    4.0 * l.k,
-                    Look::blank().fill,
-                    Stroke::new(1.0, Look::blank().edge),
-                    StrokeKind::Inside,
-                );
-                continue;
-            };
             let label = if top.is_empty() {
                 value.clone()
             } else {
                 format!("{top}: {value}")
             };
             let top = (!top.is_empty()).then_some(top.as_str());
-            if !l.key(ui, r, &label, top, value, Look::plain()).clicked() {
+            if !l
+                .key(ui, r, &label, top, value, Look::plain(&colors))
+                .clicked()
+            {
                 continue;
             }
             match (*menu, what.as_str()) {
@@ -1049,25 +1069,31 @@ fn nearest_cursor(rect: Rect, s: &Settings, p: Pos2, reach: f32) -> Option<usize
 
 /// The cursor value at `p`: seconds from the screen's centre, or volts of the source.
 fn cursor_at(rect: Rect, s: &Settings, p: Pos2) -> f64 {
-    let div = f64::from(rect.width()) / DIVISIONS_ACROSS;
     match s.cursor {
         CursorMode::Voltage => {
             let ch = &s.channels[s.cursor_source];
-            let divisions = f64::from(rect.center().y - p.y) / div;
+            let divisions =
+                f64::from(rect.center().y - p.y) * DIVISIONS_DOWN / f64::from(rect.height());
             (divisions - ch.position) * ch.scale
         }
-        _ => f64::from(p.x - rect.center().x) / div * s.time,
+        _ => {
+            let divisions = f64::from(p.x - rect.center().x) * DIVISIONS_ACROSS;
+            divisions / f64::from(rect.width()) * s.time
+        }
     }
 }
 
 /// The screen: its graticule, the traces, each channel's 0 V mark, the trigger's marks,
 /// the cursors with their readouts, and why it is dark or what it notes.
 fn draw_screen(ui: &Ui, l: &Layout, rect: Rect, screen: &Screen, s: &Settings) {
+    let colors = theme::screen(ui.ctx());
     let k = l.k;
     let painter = ui.painter().with_clip_rect(rect.expand(1.0));
-    painter.rect_filled(rect, 2.0 * k, theme::SHEET);
+    painter.rect_filled(rect, 2.0 * k, colors.sheet);
+    // (A division is wider than it is high on a wide screen.)
     let div = rect.width() / DIVISIONS_ACROSS as f32;
-    let grid = Stroke::new(1.0, theme::GRID);
+    let down = rect.height() / DIVISIONS_DOWN as f32;
+    let grid = Stroke::new(1.0, colors.grid);
     for i in 0..=DIVISIONS_ACROSS as usize {
         let x = rect.left() + i as f32 * div;
         painter.add(Shape::dashed_line(
@@ -1078,7 +1104,7 @@ fn draw_screen(ui: &Ui, l: &Layout, rect: Rect, screen: &Screen, s: &Settings) {
         ));
     }
     for j in 0..=DIVISIONS_DOWN as usize {
-        let y = rect.top() + j as f32 * div;
+        let y = rect.top() + j as f32 * down;
         painter.add(Shape::dashed_line(
             &[Pos2::new(rect.left(), y), Pos2::new(rect.right(), y)],
             grid,
@@ -1087,7 +1113,7 @@ fn draw_screen(ui: &Ui, l: &Layout, rect: Rect, screen: &Screen, s: &Settings) {
         ));
     }
     // Finer ticks on the centre lines, five a division.
-    let tick = Stroke::new(1.0, theme::WEAK.gamma_multiply(0.6));
+    let tick = Stroke::new(1.0, colors.weak.gamma_multiply(0.6));
     let c = rect.center();
     for i in 0..=(DIVISIONS_ACROSS as usize * 5) {
         let x = rect.left() + i as f32 * div / 5.0;
@@ -1097,7 +1123,7 @@ fn draw_screen(ui: &Ui, l: &Layout, rect: Rect, screen: &Screen, s: &Settings) {
         );
     }
     for j in 0..=(DIVISIONS_DOWN as usize * 5) {
-        let y = rect.top() + j as f32 * div / 5.0;
+        let y = rect.top() + j as f32 * down / 5.0;
         painter.line_segment(
             [Pos2::new(c.x - 3.0 * k, y), Pos2::new(c.x + 3.0 * k, y)],
             tick,
@@ -1106,13 +1132,13 @@ fn draw_screen(ui: &Ui, l: &Layout, rect: Rect, screen: &Screen, s: &Settings) {
     painter.rect_stroke(
         rect,
         2.0 * k,
-        Stroke::new(1.0, theme::LINE),
+        Stroke::new(1.0, colors.line),
         StrokeKind::Inside,
     );
     if let Some(why) = &screen.dark {
-        let galley = painter.layout(why.clone(), l.font(13.0), theme::WEAK, rect.width() * 0.8);
+        let galley = painter.layout(why.clone(), l.font(13.0), colors.weak, rect.width() * 0.8);
         let at = Align2::CENTER_CENTER.anchor_size(rect.center(), galley.size());
-        painter.galley(at.min, galley, theme::WEAK);
+        painter.galley(at.min, galley, colors.weak);
         return;
     }
     // The traces, B under A.
@@ -1124,7 +1150,10 @@ fn draw_screen(ui: &Ui, l: &Layout, rect: Rect, screen: &Screen, s: &Settings) {
             .iter()
             .filter_map(|&(t, v)| Some(Pos2::new(x_of(rect, screen, t)?, y_of(rect, s, c, v))))
             .collect();
-        painter.add(Shape::line(points, Stroke::new(1.5 * k, channel_color(c))));
+        painter.add(Shape::line(
+            points,
+            Stroke::new(1.5 * k, channel_color(&colors, c)),
+        ));
     }
     // Each channel's 0 V line: its letter at the left.
     for (c, ch) in s.channels.iter().enumerate() {
@@ -1141,7 +1170,7 @@ fn draw_screen(ui: &Ui, l: &Layout, rect: Rect, screen: &Screen, s: &Settings) {
                 Pos2::new(x + 12.0 * k, y + 6.0 * k),
                 Pos2::new(x, y + 6.0 * k),
             ],
-            channel_color(c),
+            channel_color(&colors, c),
             Stroke::NONE,
         ));
         painter.text(
@@ -1149,7 +1178,7 @@ fn draw_screen(ui: &Ui, l: &Layout, rect: Rect, screen: &Screen, s: &Settings) {
             Align2::CENTER_CENTER,
             letter(c).to_string(),
             FontId::new(10.0 * k, theme::bold()),
-            theme::SHEET,
+            theme::on_mark(&colors, channel_color(&colors, c)),
         );
     }
     // The trigger point at the top (the centre, moved by the delay) and its level at
@@ -1162,7 +1191,7 @@ fn draw_screen(ui: &Ui, l: &Layout, rect: Rect, screen: &Screen, s: &Settings) {
             Pos2::new(tx + 6.0 * k, rect.top()),
             Pos2::new(tx, rect.top() + 8.0 * k),
         ],
-        theme::ORANGE,
+        colors.touch,
         Stroke::NONE,
     ));
     let ly = y_of(rect, s, source, s.level).clamp(rect.top() + 6.0 * k, rect.bottom() - 6.0 * k);
@@ -1172,12 +1201,12 @@ fn draw_screen(ui: &Ui, l: &Layout, rect: Rect, screen: &Screen, s: &Settings) {
             Pos2::new(rect.right(), ly + 6.0 * k),
             Pos2::new(rect.right() - 9.0 * k, ly),
         ],
-        channel_color(source),
+        channel_color(&colors, source),
         Stroke::NONE,
     ));
     // The cursors.
     if s.cursor != CursorMode::Off {
-        let stroke = Stroke::new(1.0, theme::ORANGE);
+        let stroke = Stroke::new(1.0, colors.touch);
         for i in 0..2 {
             let at = cursor_place(rect, s, i);
             let line = match s.cursor {
@@ -1202,18 +1231,18 @@ fn draw_screen(ui: &Ui, l: &Layout, rect: Rect, screen: &Screen, s: &Settings) {
             Align2::LEFT_TOP,
             text.join("   "),
             l.mono(12.0),
-            theme::ORANGE,
+            colors.touch,
         );
     }
     if let Some(note) = &screen.note {
         let galley = painter.layout(
             note.clone(),
             l.font(11.0),
-            theme::WARN,
+            colors.warn,
             rect.width() - 30.0 * k,
         );
         let at = rect.left_bottom() + Vec2::new(22.0 * k, -6.0 * k - galley.size().y);
-        painter.galley(at, galley, theme::WARN);
+        painter.galley(at, galley, colors.warn);
     }
     if screen.state == Some(ScreenState::Wait) && screen.sweep.is_none() {
         painter.text(
@@ -1221,7 +1250,7 @@ fn draw_screen(ui: &Ui, l: &Layout, rect: Rect, screen: &Screen, s: &Settings) {
             Align2::CENTER_CENTER,
             "Waiting for a trigger",
             l.font(13.0),
-            theme::WARN,
+            colors.warn,
         );
     }
 }
@@ -1307,11 +1336,13 @@ mod tests {
         let mut h = egui_kittest::Harness::new_ui(move |ui| {
             let measure = |text: &str, size: f32| {
                 let font = FontId::monospace(size);
-                let galley = ui.painter().layout_no_wrap(text.into(), font, theme::TEXT);
+                let galley = ui
+                    .painter()
+                    .layout_no_wrap(text.into(), font, theme::SIMF.text);
                 galley.size().x
             };
             for row in &texts {
-                let (widths, size) = tags(row, measure);
+                let (widths, size) = tags(row, SCREEN, measure);
                 for (text, width) in row.iter().zip(&widths) {
                     let text_width = measure(text, size);
                     assert!(
@@ -1325,7 +1356,7 @@ mod tests {
             }
             // The usual ones as they were.
             let usual = ["A 1 V DC".to_string(), "B off".to_string()];
-            assert_eq!(tags(&usual, measure), (vec![TAG, TAG], 11.0));
+            assert_eq!(tags(&usual, SCREEN, measure), (vec![TAG, TAG], 11.0));
             count.set(count.get() + 1);
         });
         theme::apply(&h.ctx);
@@ -1351,6 +1382,11 @@ mod tests {
         assert!((panel_scale(Vec2::new(PANEL.x, PANEL.y * 0.7)) - 0.7).abs() < 1e-6);
         assert_eq!(panel_scale(PANEL * 0.3), MIN_SCALE);
         assert_eq!(panel_scale(PANEL * 3.0), MAX_SCALE);
+        // The width left goes to the screen, up to twice its own.
+        assert_eq!(wider(PANEL, 1.0), 0.0);
+        assert_eq!(wider(PANEL * 0.3, MIN_SCALE), 0.0);
+        assert_eq!(wider(Vec2::new(1000.0, 208.0), 0.8), 250.0);
+        assert_eq!(wider(Vec2::new(4000.0, 416.0), 1.0), 380.0);
     }
 
     #[test]

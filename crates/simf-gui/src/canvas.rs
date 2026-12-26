@@ -8,17 +8,23 @@ use eframe::egui::{
 };
 use simf_components::Control;
 use simf_schematic::{
-    Align, Catalog, Connectivity, Document, ItemId, PartKind, Point, ProbeKind, Rotation,
-    Schematic, Shape, Symbol, SymbolPoint, TagBoxes, TextPlace, bounds, hit_drawn, place_f,
+    Align, Catalog, Connectivity, Document, ItemId, LABEL_LEAD, LABEL_MARK, LabelPlace, LabelText,
+    Part, PartKind, Point, ProbeKind, Rotation, Schematic, Shape, Symbol, SymbolPoint, TagBoxes,
+    TextPlace, bounds, caption_boxes, captions_beside, hit_drawn, label_places, place_f,
     probe_fallback, probe_place,
 };
 
 use crate::editor::{Editor, Overlay};
 use crate::run::{LabelKind, OpLabel};
-use crate::theme;
+use crate::settings::Grid;
+use crate::slider::{self, Drag, Slider};
+use crate::theme::{self, channel_color};
 
 /// Pixels per grid unit at zoom 1.
 const BASE_SCALE: f32 = 16.0;
+
+/// The room left round a sheet fitted in the canvas, in grid units.
+const FIT_MARGIN: f32 = 3.0;
 
 /// How the sheet is shown: where its origin is and how large a grid unit is.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -31,6 +37,10 @@ pub struct View {
     pub fit_pending: bool,
     /// Where the canvas was last drawn on the screen.
     pub rect: Option<Rect>,
+    /// How the last frame showed the sheet: the canvas, `offset` and `scale`.
+    last: Option<(Rect, Vec2, f32)>,
+    /// A panel hid the whole circuit, and is still growing: the sheet is fitted until it stops.
+    refitting: bool,
 }
 
 impl Default for View {
@@ -40,6 +50,8 @@ impl Default for View {
             scale: BASE_SCALE,
             fit_pending: true,
             rect: None,
+            last: None,
+            refitting: false,
         }
     }
 }
@@ -76,6 +88,44 @@ impl View {
         self.offset = rect.size() / 2.0 - center * self.scale;
     }
 
+    /// Makes the drawing `factor` times as large, about the middle of the canvas.
+    pub fn zoom(&mut self, factor: f32) {
+        if let Some(rect) = self.rect {
+            self.zoom_about(rect, rect.center(), factor);
+        }
+    }
+
+    /// Makes the drawing `factor` times as large; what is at `pos` stays there.
+    fn zoom_about(&mut self, rect: Rect, pos: Pos2, factor: f32) {
+        let before = self.to_sheet(rect, pos);
+        self.scale = (self.scale * factor).clamp(2.0, 64.0);
+        let after = self.to_sheet(rect, pos);
+        self.offset += Vec2::new(after.0 - before.0, after.1 - before.1) * self.scale;
+    }
+
+    /// Has the sheet fitted when the canvas, now at `rect`, no longer shows any of `drawn` and
+    /// did in the last frame: a panel took its place. One in sight stays as it is, and so does
+    /// one that was moved out of sight by hand.
+    fn keep_in_sight(&mut self, rect: Rect, drawn: impl FnOnce() -> Vec<Rect>) {
+        let Some((before, offset, scale)) = self.last.filter(|l| l.0 != rect) else {
+            self.refitting = false;
+            return;
+        };
+        if !self.refitting {
+            let drawn = drawn();
+            // More than an edge of it.
+            let seen = |sheet: Rect, offset: Vec2, scale: f32| {
+                let window = Rect::from_min_size((-offset / scale).to_pos2(), sheet.size() / scale);
+                drawn.iter().any(|d| {
+                    let part = d.intersect(window);
+                    part.width() > 0.5 && part.height() > 0.5
+                })
+            };
+            self.refitting = seen(before, offset, scale) && !seen(rect, self.offset, self.scale);
+        }
+        self.fit_pending |= self.refitting;
+    }
+
     /// Fits `bounds` (two corners on the sheet) in `rect`, with a margin.
     fn fit(&mut self, rect: Rect, bounds: Option<(Point, Point)>) {
         let Some((low, high)) = bounds else {
@@ -90,9 +140,8 @@ impl View {
             (high.x - low.x).max(1) as f32,
             (high.y - low.y).max(1) as f32,
         );
-        let margin = 3.0;
-        let scale = ((rect.width() / (size.x + 2.0 * margin))
-            .min(rect.height() / (size.y + 2.0 * margin)))
+        let scale = ((rect.width() / (size.x + 2.0 * FIT_MARGIN))
+            .min(rect.height() / (size.y + 2.0 * FIT_MARGIN)))
         .clamp(2.0, 64.0);
         let center = Vec2::new((low.x + high.x) as f32 / 2.0, (low.y + high.y) as f32 / 2.0);
         self.scale = scale;
@@ -101,11 +150,7 @@ impl View {
     }
 }
 
-/// Pixels of vertical drag that turn a knob from one end to the other (ten times as
-/// many with Shift held, for fine turns).
-pub const KNOB_TRAVEL: f32 = 200.0;
-
-/// How much of a knob's range one notch of the wheel turns it.
+/// How much of a knob's range one notch of the wheel, or an arrow key on its slider, turns it.
 pub const KNOB_NOTCH: f64 = 0.01;
 
 /// A part worked during a live run: its live parameter, and the value last set.
@@ -167,9 +212,10 @@ pub enum LiveAction {
 pub struct Gesture {
     /// The push button held down: its control.
     pressed: Option<usize>,
-    /// The knob being dragged: its control, its value and the pointer's height when
-    /// the drag began.
-    knob: Option<(usize, f64, f32)>,
+    /// The knob whose slider is being dragged: its control, and the drag.
+    knob: Option<(usize, Drag)>,
+    /// The part whose sliders are open: the one last clicked, until a click elsewhere.
+    open: Option<ItemId>,
     /// The knob under the pointer, and the part of a notch the wheel has turned it by
     /// since the last whole one.
     wheel: (Option<usize>, f32),
@@ -216,14 +262,16 @@ pub struct Scene<'a> {
     pub generators: &'a HashMap<ItemId, GeneratorFace>,
     /// The colour each lit lamp shows, by part and lamp name (a lamp not here is dark).
     pub lamps: &'a HashMap<(ItemId, String), [u8; 3]>,
+    /// How the grid is drawn.
+    pub grid: Grid,
 }
 
 /// What an oscilloscope's small screen on the sheet shows: the traces of its panel.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ScopeFace {
-    /// Each trace shown: its channel's colour, and its points from the screen's left
+    /// Each trace shown: its channel (0 is A), and its points from the screen's left
     /// and top, each from 0 to 1.
-    pub traces: Vec<(Color32, Vec<[f32; 2]>)>,
+    pub traces: Vec<(usize, Vec<[f32; 2]>)>,
     /// Whether the screen is dark (no run in time to show).
     pub dark: bool,
     /// The screen's box on the symbol, `[[left, top], [right, bottom]]`.
@@ -239,6 +287,7 @@ fn draw_scopes(
     schematic: &Schematic,
     faces: &HashMap<ItemId, ScopeFace>,
 ) {
+    let colors = theme::screen(painter.ctx());
     if faces.is_empty() {
         return;
     }
@@ -252,14 +301,14 @@ fn draw_scopes(
         let display = Rect::from_two_pos(corner(a), corner(b));
         let round = (view.scale * 0.15).clamp(1.0, 4.0);
         let edge = if face.dark {
-            theme::LINE
+            colors.line
         } else {
-            theme::CYAN.gamma_multiply(0.45)
+            colors.told.gamma_multiply(0.45)
         };
         painter.rect(
             display,
             round,
-            theme::SHEET,
+            colors.sheet,
             Stroke::new(1.0, edge),
             egui::StrokeKind::Inside,
         );
@@ -267,7 +316,7 @@ fn draw_scopes(
         let painter = painter.with_clip_rect(inner.intersect(painter.clip_rect()));
         // The graticule, when there is room for it.
         if inner.width() > 60.0 {
-            let grid = Stroke::new(1.0, theme::GRID);
+            let grid = Stroke::new(1.0, colors.grid);
             for i in 1..10 {
                 let x = inner.left() + inner.width() * i as f32 / 10.0;
                 painter.line_segment(
@@ -284,7 +333,7 @@ fn draw_scopes(
             }
         }
         let width = (view.scale / 14.0).clamp(1.0, 1.5);
-        for (color, points) in &face.traces {
+        for (channel, points) in &face.traces {
             let points: Vec<Pos2> = points
                 .iter()
                 .map(|p| {
@@ -295,7 +344,10 @@ fn draw_scopes(
                 })
                 .collect();
             if points.len() >= 2 {
-                painter.add(egui::Shape::line(points, Stroke::new(width, *color)));
+                painter.add(egui::Shape::line(
+                    points,
+                    Stroke::new(width, channel_color(&colors, *channel)),
+                ));
             }
         }
     }
@@ -328,6 +380,7 @@ fn draw_generators(
     schematic: &Schematic,
     faces: &HashMap<ItemId, GeneratorFace>,
 ) {
+    let colors = theme::screen(painter.ctx());
     let to = |p: [f32; 2]| rect.min + view.offset + Vec2::new(p[0], p[1]) * view.scale;
     for part in &schematic.parts {
         let Some(face) = faces.get(&part.id) else {
@@ -337,17 +390,19 @@ fn draw_generators(
         let corner = |p: SymbolPoint| to(place_f(p, part.at, part.rotation, part.mirror));
         let display = Rect::from_two_pos(corner(a), corner(b));
         let round = (view.scale * 0.15).clamp(1.0, 4.0);
-        let lit = if face.on { theme::CYAN } else { theme::WEAK };
+        let lit = if face.on { colors.told } else { colors.weak };
         painter.rect(
             display,
             round,
-            theme::SHEET,
+            colors.sheet,
             Stroke::new(1.0, lit.gamma_multiply(0.45)),
             egui::StrokeKind::Inside,
         );
-        let inner = display.shrink((display.height() * 0.08).max(1.0));
+        let inner = display.shrink((display.size().min_elem() * 0.08).max(1.0));
         let painter = painter.with_clip_rect(inner.intersect(painter.clip_rect()));
-        let h = inner.height();
+        // Everything is as large as this: smaller on a part on its side, whose display is
+        // narrow.
+        let h = inner.height().min(inner.width() / 2.1);
         // The sign: a period of the wave, in a square on the left.
         let sign = Rect::from_min_size(
             inner.left_top() + Vec2::new(0.0, h * 0.2),
@@ -367,35 +422,31 @@ fn draw_generators(
         painter.add(egui::Shape::line(points, Stroke::new(width, lit)));
         // The frequency over the amplitude.
         let x = sign.right() + h * 0.2;
-        let big = FontId::monospace((h * 0.3).clamp(5.0, 22.0));
-        let small = FontId::monospace((h * 0.22).clamp(4.0, 16.0));
-        painter.text(
-            Pos2::new(x, inner.top() + h * 0.08),
-            Align2::LEFT_TOP,
-            &face.frequency,
-            big,
-            lit,
-        );
-        painter.text(
-            Pos2::new(x, inner.top() + h * 0.48),
-            Align2::LEFT_TOP,
-            &face.amplitude,
-            small.clone(),
-            lit,
-        );
+        let big = (h * 0.3).clamp(5.0, 22.0);
+        let small = (h * 0.22).clamp(4.0, 16.0);
+        for (text, size, top) in [(&face.frequency, big, 0.08), (&face.amplitude, small, 0.48)] {
+            let lay = |size| painter.layout_no_wrap(text.clone(), FontId::monospace(size), lit);
+            let mut galley = lay(size);
+            // The whole reading, smaller if it must be.
+            let room = (inner.right() - x).max(1.0);
+            if galley.size().x > room {
+                galley = lay((size * room / galley.size().x).max(1.0));
+            }
+            painter.galley(Pos2::new(x, inner.top() + h * top), galley, lit);
+        }
         // The OUTPUT lamp, bottom right.
         let lamp = Pos2::new(inner.right() - h * 0.1, inner.bottom() - h * 0.12);
         let (fill, text) = if face.on {
-            (theme::RUNNING, theme::TEXT)
+            (colors.running, colors.text)
         } else {
-            (theme::RAISED, theme::WEAK)
+            (colors.raised, colors.weak)
         };
-        painter.circle(lamp, h * 0.08, fill, Stroke::new(1.0, theme::LINE));
+        painter.circle(lamp, h * 0.08, fill, Stroke::new(1.0, colors.line));
         painter.text(
             lamp - Vec2::new(h * 0.16, 0.0),
             Align2::RIGHT_CENTER,
             "OUT",
-            small,
+            FontId::monospace(small),
             text,
         );
     }
@@ -422,11 +473,13 @@ pub fn show(
     scene: &Scene<'_>,
     live: Option<(LiveScene<'_>, &mut Gesture)>,
 ) -> Shown {
+    let colors = theme::of(ui.ctx());
     let (response, painter) = ui.allocate_painter(ui.available_size(), Sense::click_and_drag());
     let rect = response.rect;
     view.rect = Some(rect);
+    view.keep_in_sight(rect, || drawn(document.schematic(), scene.catalog));
     if view.fit_pending {
-        view.fit(rect, bounds(document.schematic(), scene.catalog, None));
+        view.fit(rect, sheet_bounds(document.schematic(), scene.catalog));
     }
     let to_sheet = |view: &View, pos: Pos2| {
         let (x, y) = view.to_sheet(rect, pos);
@@ -443,6 +496,23 @@ pub fn show(
             view.scale,
             editor.tag_boxes(),
         )
+    });
+    // The sliders are above the canvas: over one, the canvas is not hovered.
+    let (sliders, values) = match &live {
+        Some((live, gesture)) => sense_sliders(
+            ui,
+            rect,
+            *view,
+            document.schematic(),
+            scene.catalog,
+            live,
+            gesture.open,
+        ),
+        None => Default::default(),
+    };
+    let hovered = hovered.or_else(|| {
+        let over = sliders.iter().find(|s| s.response.hovered())?;
+        Some(over.index)
     });
     let over_knob = hovered.is_some_and(|k| {
         live.as_ref()
@@ -467,10 +537,7 @@ pub fn show(
         let (scroll, zoom) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
         let factor = zoom * (scroll / 400.0).exp();
         if (factor - 1.0).abs() > 1e-4 {
-            let before = view.to_sheet(rect, pointer);
-            view.scale = (view.scale * factor).clamp(2.0, 64.0);
-            let after = view.to_sheet(rect, pointer);
-            view.offset += Vec2::new(after.0 - before.0, after.1 - before.1) * view.scale;
+            view.zoom_about(rect, pointer, factor);
         }
     }
 
@@ -484,6 +551,7 @@ pub fn show(
                 &response,
                 |pos| to_sheet(&fixed, pos),
                 hovered,
+                &sliders,
                 document,
                 scene.catalog,
                 live,
@@ -503,21 +571,45 @@ pub fn show(
         ),
     };
 
-    painter.rect_filled(rect, 0.0, theme::SHEET);
-    // The grid, when its dots are far enough apart to help.
-    if view.scale >= 8.0 {
+    painter.rect_filled(rect, 0.0, colors.sheet);
+    // The grid, when it is wide enough to help.
+    if view.scale >= 8.0 && scene.grid != Grid::None {
         let (x0, y0) = view.to_sheet(rect, rect.min);
         let (x1, y1) = view.to_sheet(rect, rect.max);
         let step = if view.scale >= 16.0 { 1 } else { 2 };
+        if scene.grid == Grid::Lines {
+            let line = Stroke::new(1.0, colors.grid);
+            let first = |from: f32| (from.floor() as i32).div_euclid(step) * step;
+            for x in (first(x0)..=x1.ceil() as i32).step_by(step as usize) {
+                let at = view.to_screen(rect, Point::new(x, 0)).x;
+                painter.vline(at, rect.y_range(), line);
+            }
+            for y in (first(y0)..=y1.ceil() as i32).step_by(step as usize) {
+                let at = view.to_screen(rect, Point::new(0, y)).y;
+                painter.hline(rect.x_range(), at, line);
+            }
+        }
         let mut y = (y0.floor() as i32).div_euclid(step) * step;
-        while y as f32 <= y1 {
+        while scene.grid == Grid::Dots && y as f32 <= y1 {
             let mut x = (x0.floor() as i32).div_euclid(step) * step;
             while x as f32 <= x1 {
-                painter.circle_filled(view.to_screen(rect, Point::new(x, y)), 1.0, theme::GRID);
+                painter.circle_filled(view.to_screen(rect, Point::new(x, y)), 1.0, colors.grid);
                 x += step;
             }
             y += step;
         }
+    }
+
+    // The light of what glows, under the drawing: its symbol and its name stay clear.
+    if let Some(live) = &live_scene {
+        draw_glows(
+            &painter,
+            *view,
+            rect,
+            document.schematic(),
+            scene.catalog,
+            live.glows,
+        );
     }
 
     let sheet = Sheet {
@@ -539,7 +631,7 @@ pub fn show(
     );
 
     // What the editor is doing.
-    let preview = theme::ORANGE.gamma_multiply(0.7);
+    let preview = colors.touch.gamma_multiply(0.7);
     if let Some(ghost) = &overlay.ghost {
         let mut one = Schematic::new();
         one.directives = document.schematic().directives.clone();
@@ -554,13 +646,21 @@ pub fn show(
         );
     }
     let width = (view.scale / 10.0).clamp(1.0, 3.0);
+    let wire = if overlay.blocked {
+        colors.error
+    } else {
+        preview
+    };
     for &(a, b) in &overlay.wire {
         if a != b {
             painter.line_segment(
                 [view.to_screen(rect, a), view.to_screen(rect, b)],
-                Stroke::new(width, preview),
+                Stroke::new(width, wire),
             );
         }
+    }
+    if let Some((place, name)) = &overlay.label {
+        sheet.draw_label(place, name, preview);
     }
     if let Some(at) = overlay.spot {
         painter.circle_stroke(
@@ -606,17 +706,194 @@ pub fn show(
             scene.catalog,
             live,
         );
+        for v in &values {
+            let frame = slider::on_screen(v.place, rect.min + view.offset, view.scale);
+            slider::draw_value(&painter, frame, live.controls[v.index].value);
+        }
+        for s in &sliders {
+            let c = &live.controls[s.index];
+            let slider = Slider {
+                frame: slider::on_screen(s.place, rect.min + view.offset, view.scale),
+                value: c.value,
+                min: c.min,
+                max: c.max,
+            };
+            slider.draw(&painter, &s.response);
+        }
     }
     let ctx = ui.ctx().clone();
     if live_scene.is_none() {
         editor.label_field(&ctx, |p| fixed.to_screen(rect, p), document);
     }
     let hover = response.hover_pos().map(|pos| to_sheet(&fixed, pos));
+    view.last = Some((rect, view.offset, view.scale));
     Shown {
         response,
         hover,
         actions,
     }
+}
+
+/// A knob's slider on the sheet.
+struct KnobSlider {
+    /// Its control.
+    index: usize,
+    /// Where it is on the sheet, in grid units.
+    place: Rect,
+    /// Where it was put for the pointer this frame, with the value shown.
+    slider: Slider,
+    response: egui::Response,
+}
+
+/// Where a knob whose slider is closed says its value.
+struct KnobValue {
+    /// Its control.
+    index: usize,
+    /// Where it is on the sheet, in grid units.
+    place: Rect,
+}
+
+/// The sliders of the part `open`, and where `live`'s other knobs say their values, each
+/// beside its part where it covers the least.
+fn sense_sliders(
+    ui: &egui::Ui,
+    rect: Rect,
+    view: View,
+    schematic: &Schematic,
+    catalog: &Catalog,
+    live: &LiveScene<'_>,
+    open: Option<ItemId>,
+) -> (Vec<KnobSlider>, Vec<KnobValue>) {
+    let knob = |c: &ControlState| c.on_sheet && c.control == Control::Knob;
+    let mut out = (Vec::new(), Vec::new());
+    if !live.controls.iter().any(knob) {
+        return out;
+    }
+    let mut taken = drawn(schematic, catalog);
+    let Some(room) = sheet_bounds(schematic, catalog) else {
+        return out;
+    };
+    // As much round the circuit as fitting it leaves.
+    let room = grid_rect(room).expand(FIT_MARGIN);
+    for (index, c) in live.controls.iter().enumerate().filter(|(_, c)| knob(c)) {
+        let Some(body) = bounds(schematic, catalog, Some(&BTreeSet::from([c.part]))) else {
+            continue;
+        };
+        let opened = open == Some(c.part);
+        let size = if opened {
+            slider::SIZE
+        } else {
+            slider::VALUE_SIZE
+        };
+        let place = slider::place(grid_rect(body), &taken, room, size, view.scale);
+        taken.push(place);
+        if !opened {
+            out.1.push(KnobValue { index, place });
+            continue;
+        }
+        let slider = Slider {
+            frame: slider::on_screen(place, rect.min + view.offset, view.scale),
+            value: c.value,
+            min: c.min,
+            max: c.max,
+        };
+        let part = schematic.parts.iter().find(|p| p.id == c.part);
+        let name = format!("{} {}", part.map_or("", |p| p.name.as_str()), c.name);
+        let id = egui::Id::unique("knob slider").with((c.part, &c.name));
+        let response = slider
+            .sense(ui, id, rect, &name)
+            .on_hover_text(slider::hint(&name));
+        out.0.push(KnobSlider {
+            index,
+            place,
+            slider,
+            response,
+        });
+    }
+    out
+}
+
+/// Where a label is drawn, in grid units.
+fn label_rect(place: &LabelPlace) -> Rect {
+    let (low, high) = place.area();
+    Rect::from_min_max(low.into(), high.into())
+}
+
+/// The corners of the drawing, for fitting it: its items' ([`bounds`]), its parts' names
+/// and values, and its labels' drawings.
+pub fn sheet_bounds(schematic: &Schematic, catalog: &Catalog) -> Option<(Point, Point)> {
+    let captions = schematic.parts.iter().flat_map(|part| {
+        let symbol = catalog.drawing(part, schematic);
+        symbol.map_or_else(|_| Vec::new(), |s| caption_boxes(catalog, part, &s))
+    });
+    let captions = captions.map(|(low, high)| Rect::from_min_max(low.into(), high.into()));
+    let places = label_places(schematic, catalog);
+    let labels = places.values().map(label_rect);
+    bounds_with(schematic, catalog, captions.chain(labels))
+}
+
+/// The corners of the items of `schematic` and of `more`.
+fn bounds_with(
+    schematic: &Schematic,
+    catalog: &Catalog,
+    more: impl Iterator<Item = Rect>,
+) -> Option<(Point, Point)> {
+    let (mut low, mut high) = bounds(schematic, catalog, None)?;
+    for at in more {
+        low.x = low.x.min(at.left().floor() as i32);
+        low.y = low.y.min(at.top().floor() as i32);
+        high.x = high.x.max(at.right().ceil() as i32);
+        high.y = high.y.max(at.bottom().ceil() as i32);
+    }
+    Some((low, high))
+}
+
+/// Two corners on the sheet as a rectangle, in grid units.
+fn grid_rect((low, high): (Point, Point)) -> Rect {
+    Rect::from_min_max(grid_pos(low), grid_pos(high))
+}
+
+fn grid_pos(p: Point) -> Pos2 {
+    Pos2::new(p.x as f32, p.y as f32)
+}
+
+/// What the drawing of `schematic` takes on the sheet, in grid units: its parts with their
+/// names and values, its wires, its labels, its grounds and its probes. A text's width is
+/// an estimate, a probe's tag has room for any reading: what a run shows moves no slider.
+fn drawn(schematic: &Schematic, catalog: &Catalog) -> Vec<Rect> {
+    /// A probe's tag with a long reading.
+    const TAG: Vec2 = Vec2::new(5.5, 1.2);
+    let item = |id: ItemId| {
+        let at = bounds(schematic, catalog, Some(&BTreeSet::from([id])))?;
+        Some(grid_rect(at).expand(0.3))
+    };
+    let mut out = Vec::new();
+    for part in &schematic.parts {
+        out.extend(item(part.id));
+        let Ok(symbol) = catalog.drawing(part, schematic) else {
+            continue;
+        };
+        out.extend(
+            caption_boxes(catalog, part, &symbol)
+                .into_iter()
+                .map(|(low, high)| Rect::from_min_max(low.into(), high.into())),
+        );
+    }
+    out.extend(
+        schematic
+            .wires
+            .iter()
+            .map(|w| Rect::from_two_pos(grid_pos(w.from), grid_pos(w.to)).expand(0.3)),
+    );
+    out.extend(schematic.grounds.iter().filter_map(|g| item(g.id)));
+    out.extend(label_places(schematic, catalog).values().map(label_rect));
+    out.extend(schematic.probes.iter().filter_map(|p| {
+        let place = probe_place(schematic, catalog, p).or_else(|| probe_fallback(schematic, p))?;
+        let [x, y] = place.anchor();
+        let align = tag_align(Vec2::new(place.out[0], place.out[1]));
+        Some(align.anchor_size(Pos2::new(x, y), TAG))
+    }));
+    out
 }
 
 /// The control of `live` whose part is at `at` on the sheet, if one.
@@ -628,7 +905,12 @@ fn control_at(
     scale: f32,
     tags: &TagBoxes,
 ) -> Option<usize> {
-    let id = hit_drawn(schematic, catalog, at, CONTROL_PIXELS / scale, tags)?;
+    // On a part itself first: zoomed out, what is near a label or a ground on its pins
+    // would leave nothing of it.
+    let worked = |id: &ItemId| live.controls.iter().any(|c| c.part == *id && c.on_sheet);
+    let id = hit_drawn(schematic, catalog, at, 0.0, tags)
+        .filter(worked)
+        .or_else(|| hit_drawn(schematic, catalog, at, CONTROL_PIXELS / scale, tags))?;
     // A symbol with control areas (a board's buttons) is worked only on them, each
     // area its own parameter; any other part anywhere on it, by its first control.
     let part = schematic.parts.iter().find(|p| p.id == id)?;
@@ -648,7 +930,8 @@ fn control_at(
 /// How close (in pixels) the pointer must be to a part to work it.
 const CONTROL_PIXELS: f32 = 8.0;
 
-/// The pointer on a live run's sheet: knobs turned by a vertical drag or the wheel,
+/// The pointer on a live run's sheet: knobs turned by their sliders (a click on the part
+/// opens it) or the wheel,
 /// buttons pressed while held, switches flipped by a click; an Alt+click probes, a
 /// click elsewhere selects.
 #[allow(clippy::too_many_arguments)]
@@ -657,6 +940,7 @@ fn live_pointer(
     response: &egui::Response,
     to_sheet: impl Fn(Pos2) -> [f32; 2],
     hovered: Option<usize>,
+    sliders: &[KnobSlider],
     document: &Document,
     catalog: &Catalog,
     live: LiveScene<'_>,
@@ -666,14 +950,12 @@ fn live_pointer(
 ) -> Vec<LiveAction> {
     let mut actions = Vec::new();
     let controls = live.controls;
-    let (primary_pressed, primary_down, alt, shift, wheel, origin) = ui.input(|i| {
+    let (primary_pressed, primary_down, alt, wheel) = ui.input(|i| {
         (
             i.pointer.primary_pressed(),
             i.pointer.primary_down(),
             i.modifiers.alt,
-            i.modifiers.shift,
             wheel_turn(&i.raw.events),
-            i.pointer.press_origin(),
         )
     });
     let kind = |k: usize| controls[k].control;
@@ -710,40 +992,42 @@ fn live_pointer(
         set(&mut actions, k, 0.0);
     }
 
-    // A knob: a vertical drag from it, up to turn it up.
-    if response.drag_started_by(PointerButton::Primary)
-        && !alt
-        && let Some(start) = origin
-        && let Some(k) = control_at(
-            document.schematic(),
-            catalog,
-            &live,
-            to_sheet(start),
-            scale,
-            tags,
-        )
-        && kind(k) == Control::Knob
-    {
-        gesture.knob = Some((k, controls[k].value, start.y));
-    }
-    if let Some((k, from, y0)) = gesture.knob {
-        if response.dragged_by(PointerButton::Primary)
-            && let Some(pos) = response.interact_pointer_pos()
+    // A knob: its slider, by the pointer and the keyboard.
+    for s in sliders {
+        // Alt+click probes what is under it, as anywhere on the sheet.
+        if alt
+            && s.response.clicked()
+            && let Some(pos) = s.response.interact_pointer_pos()
         {
-            let travel = if shift {
-                10.0 * KNOB_TRAVEL
-            } else {
-                KNOB_TRAVEL
-            };
-            let c = &controls[k];
-            let value = from + f64::from((y0 - pos.y) / travel) * (c.max - c.min);
-            set(&mut actions, k, value);
+            actions.push(LiveAction::Probe(to_sheet(pos)));
         }
-        if !primary_down {
-            gesture.knob = None;
+        let c = &controls[s.index];
+        let mut drag = gesture.knob.filter(|(k, _)| *k == s.index).map(|(_, d)| d);
+        let going = drag.is_some();
+        let step = KNOB_NOTCH * (c.max - c.min);
+        if let Some(value) = s.slider.work(ui, &s.response, &mut drag, step) {
+            set(&mut actions, s.index, value);
+        }
+        if going || drag.is_some() {
+            gesture.knob = drag.map(|d| (s.index, d));
         }
     }
-    // Or the wheel over it: a notch a step, a touchpad's small scrolls adding up to one.
+    // A click on a knob's part opens its slider; one anywhere else, in the window too,
+    // closes it. (An Alt+click only probes.)
+    if ui.input(|i| i.pointer.primary_clicked())
+        && !alt
+        && !sliders.iter().any(|s| s.response.clicked())
+    {
+        let part = hovered
+            .filter(|&k| kind(k) == Control::Knob)
+            .map(|k| controls[k].part);
+        if gesture.open != part {
+            gesture.open = part;
+            ui.ctx().request_repaint();
+        }
+    }
+    // Or the wheel over the slider or the part: a notch a step, a touchpad's small scrolls
+    // adding up to one.
     let notches = gesture.wheel(hovered.filter(|&k| kind(k) == Control::Knob), wheel);
     if notches != 0.0
         && let Some(k) = hovered.filter(|&k| kind(k) == Control::Knob)
@@ -786,7 +1070,77 @@ fn live_pointer(
     actions
 }
 
-/// A live run's parts: each glowing part's light, and each control's state beside it.
+/// The light of each part that glows: brightest at the middle of its pins (where the
+/// diode of an LED is; its symbol's arrows stand to one side), fading out to nothing.
+fn draw_glows(
+    painter: &Painter,
+    view: View,
+    rect: Rect,
+    schematic: &Schematic,
+    catalog: &Catalog,
+    glows: &[GlowState],
+) {
+    /// The circles and the spokes the fading is drawn with.
+    const RINGS: usize = 12;
+    const SPOKES: usize = 48;
+    let colors = theme::of(painter.ctx());
+    for glow in glows.iter().filter(|g| g.brightness > 0.0) {
+        let Some(part) = schematic.parts.iter().find(|p| p.id == glow.part) else {
+            continue;
+        };
+        let Some((middle, reach)) = glow_place(part, schematic, catalog) else {
+            continue;
+        };
+        let middle = rect.min + view.offset + middle * view.scale;
+        let reach = reach * view.scale;
+        let [r, g, b] = glow.color;
+        let color = Color32::from_rgb(r, g, b);
+        let shade = |out: f32| theme::glow(&colors, color, glow.brightness, out);
+        let mut mesh = egui::Mesh::default();
+        mesh.colored_vertex(middle, shade(0.0));
+        for ring in 1..=RINGS {
+            let out = ring as f32 / RINGS as f32;
+            for spoke in 0..SPOKES {
+                let angle = spoke as f32 / SPOKES as f32 * std::f32::consts::TAU;
+                mesh.colored_vertex(middle + Vec2::angled(angle) * out * reach, shade(out));
+            }
+        }
+        // Vertex `spoke` of ring `ring`: the middle is ring 0.
+        let vertex = |ring: usize, spoke: usize| match ring {
+            0 => 0,
+            _ => (1 + (ring - 1) * SPOKES + spoke % SPOKES) as u32,
+        };
+        for ring in 0..RINGS {
+            for spoke in 0..SPOKES {
+                let (a, b) = (vertex(ring, spoke), vertex(ring, spoke + 1));
+                let (c, d) = (vertex(ring + 1, spoke), vertex(ring + 1, spoke + 1));
+                mesh.add_triangle(a, c, d);
+                if ring > 0 {
+                    mesh.add_triangle(a, d, b);
+                }
+            }
+        }
+        painter.add(egui::Shape::mesh(mesh));
+    }
+}
+
+/// Where the light of `part` is centred on the sheet and how far it reaches, in grid units.
+fn glow_place(part: &Part, schematic: &Schematic, catalog: &Catalog) -> Option<(Vec2, f32)> {
+    let symbol = catalog.drawing(part, schematic).ok()?;
+    let mut pins = Rect::NOTHING;
+    for pin in &symbol.pins {
+        let at = [pin.at.x as f32, pin.at.y as f32];
+        let [x, y] = place_f(at, part.at, part.rotation, part.mirror);
+        pins.extend_with(Pos2::new(x, y));
+    }
+    pins.is_finite().then(|| {
+        let reach = 0.5 * pins.width().max(pins.height()) + 1.2;
+        (pins.center().to_vec2(), reach)
+    })
+}
+
+/// A live run's parts worked by the pointer: each control's state beside it, and a frame round
+/// the part and its name and value.
 fn draw_live(
     painter: &Painter,
     view: View,
@@ -795,32 +1149,63 @@ fn draw_live(
     catalog: &Catalog,
     live: LiveScene<'_>,
 ) {
-    let area = |part: ItemId| {
-        let (lo, hi) = bounds(schematic, catalog, Some(&BTreeSet::from([part])))?;
-        Some(Rect::from_two_pos(
-            view.to_screen(rect, lo),
-            view.to_screen(rect, hi),
-        ))
+    let colors = theme::of(painter.ctx());
+    let screen = |r: Rect| {
+        let at = |p: Pos2| rect.min + view.offset + p.to_vec2() * view.scale;
+        Rect::from_min_max(at(r.min), at(r.max))
     };
-    for glow in live.glows {
-        let Some(body) = area(glow.part) else {
-            continue;
+    // A part with its pins, and its frame: a little out of the part and its name and value, but
+    // a little in from the end of a pin along its lead, where labels are.
+    let area = |id: ItemId| {
+        let body = grid_rect(bounds(schematic, catalog, Some(&BTreeSet::from([id])))?);
+        let part = schematic.parts.iter().find(|p| p.id == id)?;
+        let mut frame = body.expand(0.3);
+        let Ok(symbol) = catalog.drawing(part, schematic) else {
+            return Some((screen(body), screen(frame)));
         };
-        if glow.brightness <= 0.0 {
-            continue;
+        let on_sheet = |p| Pos2::from(place_f(p, part.at, part.rotation, part.mirror));
+        for pin in &symbol.pins {
+            let end = [pin.at.x as f32, pin.at.y as f32];
+            let next = symbol.shapes.iter().find_map(|s| match s {
+                Shape::Line { points } if points.first() == Some(&end) => points.get(1),
+                Shape::Line { points } if points.last() == Some(&end) => points.iter().nth_back(1),
+                _ => None,
+            });
+            let Some(&next) = next else {
+                continue;
+            };
+            let (end, next) = (on_sheet(end), on_sheet(next));
+            let lead = next - end;
+            let inset = 0.5_f32.min(lead.length());
+            if lead.x.abs() > lead.y.abs() {
+                if lead.x > 0.0 && end.x == body.left() {
+                    frame.min.x = end.x + inset;
+                } else if lead.x < 0.0 && end.x == body.right() {
+                    frame.max.x = end.x - inset;
+                }
+            } else if lead.y > 0.0 && end.y == body.top() {
+                frame.min.y = end.y + inset;
+            } else if lead.y < 0.0 && end.y == body.bottom() {
+                frame.max.y = end.y - inset;
+            }
         }
-        let [r, g, b] = glow.color;
-        let radius = body.width().max(body.height()) * 0.5 + view.scale * 0.6;
-        // A halo: rings fading outwards, the whole as bright as the part.
-        for (k, fade) in [(1.0f32, 0.25f32), (0.7, 0.45), (0.4, 0.75)] {
-            let alpha = (255.0 * glow.brightness * fade).round() as u8;
-            painter.circle_filled(
-                body.center(),
-                radius * k,
-                Color32::from_rgba_unmultiplied(r, g, b, alpha),
-            );
+        let mut frame = screen(frame);
+        let placing = Placing {
+            view,
+            rect,
+            at: part.at,
+            rotation: part.rotation,
+            mirror: part.mirror,
+        };
+        let font = caption_font(view.scale);
+        for (at, anchor, text) in captions(&placing, catalog, part, &symbol, font.size) {
+            let size = painter
+                .layout_no_wrap(text, font.clone(), colors.told)
+                .size();
+            frame = frame.union(anchor.anchor_size(at, size).expand(0.3 * view.scale));
         }
-    }
+        Some((screen(body), frame))
+    };
     let font = FontId::proportional((view.scale * 0.65).clamp(9.0, 15.0));
     // A control area of the part's symbol (a board's button), if it has one for `c`.
     let button = |c: &ControlState| {
@@ -841,21 +1226,22 @@ fn draw_live(
         // pressed; the rest of the part (its pins) stays as drawn.
         if let Some(at) = button(c) {
             if c.value > 0.5 {
-                painter.rect_filled(at, 2.0, theme::CYAN.gamma_multiply(0.45));
+                painter.rect_filled(at, 2.0, colors.told.gamma_multiply(0.45));
             }
             painter.rect_stroke(
                 at,
                 2.0,
-                Stroke::new(2.0, theme::CYAN),
+                Stroke::new(2.0, colors.told),
                 egui::StrokeKind::Outside,
             );
             continue;
         }
-        let Some(body) = area(c.part) else {
+        let Some((body, frame)) = area(c.part) else {
             continue;
         };
         let (text, on) = match c.control {
-            Control::Knob => (format!("{} {}", c.name, knob_text(c.value)), true),
+            // Its slider, or the text in its place, says the value.
+            Control::Knob => (String::new(), true),
             Control::Press => {
                 let on = c.value > 0.5;
                 ((if on { "pressed" } else { "press" }).to_string(), on)
@@ -865,19 +1251,25 @@ fn draw_live(
                 ((if on { "on" } else { "off" }).to_string(), on)
             }
         };
-        let color = if on { theme::ORANGE } else { theme::WEAK };
+        let color = if on { colors.touch } else { colors.weak };
         painter.rect_stroke(
-            body.expand(view.scale * 0.3),
+            frame,
             3.0,
             Stroke::new(1.5, color),
             egui::StrokeKind::Outside,
         );
+        if text.is_empty() {
+            continue;
+        }
         let galley = painter.layout_no_wrap(text, font.clone(), color);
         let at = Align2::CENTER_TOP.anchor_size(
-            body.center_bottom() + Vec2::new(0.0, view.scale * 0.4),
+            Pos2::new(
+                body.center().x,
+                body.bottom().max(frame.bottom()) + view.scale * 0.4,
+            ),
             galley.size(),
         );
-        painter.rect_filled(at.expand(1.5), 2.0, theme::SHEET.gamma_multiply(0.85));
+        painter.rect_filled(at.expand(1.5), 2.0, colors.sheet.gamma_multiply(0.85));
         painter.galley(at.min, galley, color);
     }
 }
@@ -890,14 +1282,15 @@ pub fn knob_text(value: f64) -> String {
 /// The operating point's values: voltages above their wire, currents beside their
 /// part, each on a backing so that it reads over the drawing.
 fn draw_values(painter: &Painter, view: View, rect: Rect, scene: &Scene<'_>) {
+    let colors = theme::of(painter.ctx());
     let font = FontId::monospace((view.scale * 0.7).clamp(8.0, 16.0));
     for label in scene.values {
         let mut color = match label.kind {
-            LabelKind::Voltage => theme::CYAN,
-            LabelKind::Current => theme::CURRENT,
+            LabelKind::Voltage => colors.told,
+            LabelKind::Current => colors.current,
         };
         if scene.stale {
-            color = theme::WEAK;
+            color = colors.weak;
         }
         let at = rect.min + view.offset + Vec2::new(label.at[0], label.at[1]) * view.scale;
         let (anchor, shift) = match label.kind {
@@ -909,7 +1302,7 @@ fn draw_values(painter: &Painter, view: View, rect: Rect, scene: &Scene<'_>) {
         painter.rect_filled(
             text_rect.expand(1.5),
             2.0,
-            theme::SHEET.gamma_multiply(0.85),
+            colors.sheet.gamma_multiply(0.85),
         );
         painter.galley(text_rect.min, galley, color);
     }
@@ -957,6 +1350,7 @@ fn draw_lamps(
     catalog: &Catalog,
     lit: &HashMap<(ItemId, String), [u8; 3]>,
 ) {
+    let colors = theme::of(painter.ctx());
     let to = |p: [f32; 2]| rect.min + view.offset + Vec2::new(p[0], p[1]) * view.scale;
     let font = FontId::proportional((view.scale * 0.45).clamp(7.0, 12.0));
     for part in &schematic.parts {
@@ -971,16 +1365,21 @@ fn draw_lamps(
             let radius = (view.scale * 0.32).clamp(3.0, 9.0);
             let color = match lit.get(&(part.id, lamp.name.clone())) {
                 Some(&[r, g, b]) => Color32::from_rgb(r, g, b),
-                None => theme::LINE,
+                None => colors.line,
             };
             painter.circle_filled(at, radius, color);
+            if lit.contains_key(&(part.id, lamp.name.clone()))
+                && let Some(edge) = theme::light_edge(&colors, color)
+            {
+                painter.circle_stroke(at, radius, Stroke::new(1.0, edge));
+            }
             if !lamp.label.is_empty() {
                 painter.text(
                     at + Vec2::new(radius * 1.6, 0.0),
                     Align2::LEFT_CENTER,
                     &lamp.label,
                     font.clone(),
-                    theme::WEAK,
+                    colors.weak,
                 );
             }
         }
@@ -997,6 +1396,7 @@ fn draw_meters(
     schematic: &Schematic,
     faces: &HashMap<ItemId, MeterFace>,
 ) {
+    let colors = theme::screen(painter.ctx());
     if faces.is_empty() {
         return;
     }
@@ -1009,20 +1409,20 @@ fn draw_meters(
         let corner = |p: SymbolPoint| to(place_f(p, part.at, part.rotation, part.mirror));
         let display = Rect::from_two_pos(corner(a), corner(b));
         let color = match face.state {
-            TagState::Value => theme::CYAN,
-            TagState::Idle => theme::WEAK,
-            TagState::Broken => theme::WARN,
+            TagState::Value => colors.told,
+            TagState::Idle => colors.weak,
+            TagState::Broken => colors.warn,
         };
         let edge = match face.state {
-            TagState::Value => theme::CYAN.gamma_multiply(0.45),
-            TagState::Idle => theme::LINE,
-            TagState::Broken => theme::WARN.gamma_multiply(0.6),
+            TagState::Value => colors.told.gamma_multiply(0.45),
+            TagState::Idle => colors.line,
+            TagState::Broken => colors.warn.gamma_multiply(0.6),
         };
         let round = (view.scale * 0.15).clamp(1.0, 4.0);
         painter.rect(
             display,
             round,
-            theme::SHEET,
+            colors.sheet,
             Stroke::new(1.0, edge),
             egui::StrokeKind::Inside,
         );
@@ -1062,6 +1462,7 @@ fn draw_probes(
     catalog: &Catalog,
     tags: &HashMap<ItemId, ProbeTag>,
 ) -> TagBoxes {
+    let colors = theme::of(painter.ctx());
     let mut boxes = TagBoxes::new();
     let back = |p: Pos2| {
         let p = (p - rect.min - view.offset) / view.scale;
@@ -1081,12 +1482,12 @@ fn draw_probes(
             None => (idle_text(&probe.kind).to_string(), TagState::Idle),
         };
         let color = match state {
-            TagState::Value => theme::CYAN,
-            TagState::Idle => theme::CYAN.gamma_multiply(0.55),
-            TagState::Broken => theme::WARN,
+            TagState::Value => colors.told,
+            TagState::Idle => colors.told.gamma_multiply(0.55),
+            TagState::Broken => colors.warn,
         };
         let text_color = match state {
-            TagState::Idle => theme::WEAK,
+            TagState::Idle => colors.weak,
             _ => color,
         };
         let tip = to(place.tip);
@@ -1113,25 +1514,16 @@ fn draw_probes(
         let pad = Vec2::new(font.size * 0.6, font.size * 0.25);
         let size = galley.size() + pad * 2.0;
         let out = Vec2::new(place.out[0], place.out[1]);
-        let align = if out.y < 0.0 {
-            Align2::CENTER_BOTTOM
-        } else if out.y > 0.0 {
-            Align2::CENTER_TOP
-        } else if out.x > 0.0 {
-            Align2::LEFT_CENTER
-        } else {
-            Align2::RIGHT_CENTER
-        };
-        let pill = align.anchor_size(anchor, size);
+        let pill = tag_align(out).anchor_size(anchor, size);
         let outline = if selection.contains(&probe.id) {
-            Stroke::new(width + 1.0, theme::ORANGE)
+            Stroke::new(width + 1.0, colors.touch)
         } else {
             Stroke::new(width, color)
         };
         painter.rect(
             pill,
             size.y / 2.0,
-            theme::SHEET,
+            colors.sheet,
             outline,
             egui::StrokeKind::Inside,
         );
@@ -1139,6 +1531,19 @@ fn draw_probes(
         boxes.insert(probe.id, (back(pill.min), back(pill.max)));
     }
     boxes
+}
+
+/// How a probe's tag is held at its stem's end, the stem going `out`.
+fn tag_align(out: Vec2) -> Align2 {
+    if out.y < 0.0 {
+        Align2::CENTER_BOTTOM
+    } else if out.y > 0.0 {
+        Align2::CENTER_TOP
+    } else if out.x > 0.0 {
+        Align2::LEFT_CENTER
+    } else {
+        Align2::RIGHT_CENTER
+    }
 }
 
 /// Where and how a sheet is drawn.
@@ -1152,6 +1557,42 @@ struct Sheet<'a> {
 }
 
 impl Sheet<'_> {
+    /// Draws a net label called `name`: its lead, its diamond and its name.
+    fn draw_label(&self, label: &LabelPlace, name: &str, color: Color32) {
+        let scale = self.view.scale;
+        let to = |[x, y]: [f32; 2]| self.rect.min + self.view.offset + Vec2::new(x, y) * scale;
+        let out = Vec2::new(label.out()[0], label.out()[1]);
+        let stroke = Stroke::new((scale / 10.0).clamp(1.0, 3.0), color);
+        let near = to(label.along(LABEL_LEAD));
+        let far = to(label.along(LABEL_LEAD + LABEL_MARK));
+        let side = out.rot90() * (far - near).length() / 2.0;
+        let middle = near + (far - near) / 2.0;
+        self.painter
+            .line_segment([to(label.along(0.0)), near], stroke);
+        self.painter.add(egui::Shape::closed_line(
+            vec![near, middle + side, far, middle - side],
+            stroke,
+        ));
+        if !self.texts || name.is_empty() {
+            return;
+        }
+        let from = to(label.text_from());
+        let font = FontId::proportional((scale * 0.8).clamp(8.0, 20.0));
+        let galley = self.painter.layout_no_wrap(name.into(), font, color);
+        let size = galley.size();
+        match label.text {
+            LabelText::Level => {
+                let at = tag_align(out).anchor_size(from, size);
+                self.painter.galley(at.min, galley, color);
+            }
+            LabelText::Upwards => {
+                let bottom = from.y + if out.y > 0.0 { size.x } else { 0.0 };
+                let corner = Pos2::new(from.x - size.y / 2.0, bottom);
+                self.painter.add(upwards(corner, galley, color));
+            }
+        }
+    }
+
     /// Draws `schematic`: in `only` if given (a preview), otherwise selected items in
     /// the selection color and `faulty` ones in the error color.
     fn draw(
@@ -1163,14 +1604,15 @@ impl Sheet<'_> {
         catalog: &Catalog,
         only: Option<Color32>,
     ) {
+        let colors = theme::of(self.painter.ctx());
         let (painter, view, rect) = (self.painter, &self.view, self.rect);
-        let ink = theme::INK;
-        let faint = theme::WEAK;
-        let error = theme::ERROR;
-        let selected = theme::ORANGE;
-        let wire_color = theme::WIRE;
+        let ink = colors.ink;
+        let faint = colors.weak;
+        let error = colors.error;
+        let selected = colors.touch;
+        let wire_color = colors.wire;
         let width = (view.scale / 10.0).clamp(1.0, 3.0);
-        let font = FontId::proportional((view.scale * 0.8).clamp(8.0, 20.0));
+        let font = caption_font(view.scale);
         let small = FontId::proportional((view.scale * 0.6).clamp(7.0, 16.0));
         let color_of = |id: ItemId, normal: Color32| {
             if let Some(color) = only {
@@ -1235,22 +1677,8 @@ impl Sheet<'_> {
             if !self.texts {
                 continue;
             }
-            let value = match &part.kind {
-                PartKind::Element(_) => part.value.as_str(),
-                PartKind::Component(name) => name.as_str(),
-            };
-            let name = Some(part.name.as_str()).filter(|t| !t.is_empty());
-            let value = Some(value).filter(|t| !t.is_empty());
-            let places = caption_places(
-                &placing,
-                symbol.name.filter(|_| name.is_some()),
-                symbol.value.filter(|_| value.is_some()),
-                font.size * 1.2,
-            );
-            for (place, text) in places.into_iter().zip([name, value]) {
-                if let (Some((at, anchor)), Some(text)) = (place, text) {
-                    painter.text(at, anchor, text, font.clone(), color);
-                }
+            for (at, anchor, text) in captions(&placing, catalog, part, &symbol, font.size) {
+                painter.text(at, anchor, text, font.clone(), color);
             }
         }
 
@@ -1263,23 +1691,11 @@ impl Sheet<'_> {
                 painter.circle_filled(view.to_screen(rect, p), dot, wire_color);
             }
         }
+        let places = label_places(schematic, catalog);
         for l in &schematic.labels {
-            let at = view.to_screen(rect, l.at);
-            let color = color_of(l.id, theme::NET_LABEL);
-            painter.line_segment(
-                [at, at + Vec2::new(0.0, -view.scale * 0.4)],
-                Stroke::new(width, color),
-            );
-            if !self.texts {
-                continue;
+            if let Some(place) = places.get(&l.id) {
+                self.draw_label(place, &l.name, color_of(l.id, colors.net_label));
             }
-            painter.text(
-                at + Vec2::new(2.0, -view.scale * 0.3),
-                Align2::LEFT_BOTTOM,
-                &l.name,
-                font.clone(),
-                color,
-            );
         }
         if let Ok(ground) = catalog.ground() {
             for g in &schematic.grounds {
@@ -1318,7 +1734,11 @@ struct Placing {
 impl Placing {
     /// The screen position of the symbol's point `p`.
     fn point(&self, p: SymbolPoint) -> Pos2 {
-        let [x, y] = place_f(p, self.at, self.rotation, self.mirror);
+        self.on_screen(place_f(p, self.at, self.rotation, self.mirror))
+    }
+
+    /// The screen position of a point of the sheet.
+    fn on_screen(&self, [x, y]: [f32; 2]) -> Pos2 {
         self.rect.min + self.view.offset + Vec2::new(x, y) * self.view.scale
     }
 
@@ -1350,25 +1770,83 @@ fn anchor(along: Vec2, align: Align) -> Align2 {
     }
 }
 
+/// A text written upwards from `corner`, the bottom left of the room it takes.
+fn upwards(corner: Pos2, galley: std::sync::Arc<egui::Galley>, color: Color32) -> egui::Shape {
+    let text = egui::epaint::TextShape::new(corner, galley, color);
+    text.with_angle(-std::f32::consts::FRAC_PI_2).into()
+}
+
+/// The font of the parts' names and values at `scale` pixels per grid unit: no smaller than
+/// can be read, however far the sheet is zoomed out.
+fn caption_font(scale: f32) -> FontId {
+    FontId::proportional((scale * 0.8).clamp(8.0, 20.0))
+}
+
+/// A part's name and value as they are written: where, how they are anchored, and the text.
+fn captions(
+    placing: &Placing,
+    catalog: &Catalog,
+    part: &simf_schematic::Part,
+    symbol: &Symbol,
+    size: f32,
+) -> Vec<(Pos2, Align2, String)> {
+    let texts =
+        [part.name.clone(), catalog.caption(part)].map(|t| Some(t).filter(|t| !t.is_empty()));
+    let places = caption_places(
+        placing,
+        captions_beside(symbol, part.at, part.rotation, part.mirror),
+        symbol.name.filter(|_| texts[0].is_some()),
+        symbol.value.filter(|_| texts[1].is_some()),
+        size * 1.2,
+    );
+    let both = places.into_iter().zip(texts);
+    both.filter_map(|(place, text)| {
+        place
+            .zip(text)
+            .map(|((at, anchor), text)| (at, anchor, text))
+    })
+    .collect()
+}
+
 /// Where a part's name and value are drawn and how they are anchored, each at its
 /// symbol point. When a turn puts the two on one row, they are stacked at their midpoint
-/// instead, the name above the value, `line` pixels apart, so they never run together.
+/// instead, the name above the value, `line` pixels apart, so they never run together. Of
+/// two centred texts, over and under a part, the name is the upper one however it is turned.
+/// `beside` is where they start, on the sheet, when they go beside the part
+/// ([`captions_beside`]).
 fn caption_places(
     placing: &Placing,
+    beside: Option<[f32; 2]>,
     name: Option<TextPlace>,
     value: Option<TextPlace>,
     line: f32,
 ) -> [Option<(Pos2, Align2)>; 2] {
+    let step = Vec2::new(0.0, line);
+    if let Some(at) = beside {
+        let at = placing.on_screen(at);
+        let up = if name.is_some() && value.is_some() {
+            step * 0.5
+        } else {
+            Vec2::ZERO
+        };
+        return [
+            name.map(|_| (at - up, Align2::LEFT_CENTER)),
+            value.map(|_| (at + up, Align2::LEFT_CENTER)),
+        ];
+    }
     let along = placing.direction([1.0, 0.0]);
     let place = |p: TextPlace| (placing.point(p.at), anchor(along, p.align));
     let (Some(name), Some(value)) = (name.map(place), value.map(place)) else {
         return [name.map(place), value.map(place)];
     };
+    let centred = [name.1, value.1] == [Align2::CENTER_CENTER; 2];
     if (name.0.y - value.0.y).abs() >= 0.5 * placing.view.scale {
+        if centred && name.0.y > value.0.y {
+            return [Some(value), Some(name)];
+        }
         return [Some(name), Some(value)];
     }
     let mid = name.0 + (value.0 - name.0) * 0.5;
-    let step = Vec2::new(0.0, line);
     let (name_at, value_at) = match name.1.y() {
         egui::Align::Min => (mid, mid + step),
         egui::Align::Max => (mid - step, mid),
@@ -1450,12 +1928,25 @@ fn draw_symbol(
                 align,
             } => {
                 let font = FontId::proportional((size * scale).max(4.0));
-                let anchor = anchor(placing.direction([1.0, 0.0]), *align);
-                painter.text(placing.point(*at), anchor, text, font, color);
+                let along = placing.direction([1.0, 0.0]);
+                let on_side = along.x.abs() < along.y.abs();
+                if on_side && *align == Align::Center && text.chars().count() > 1 {
+                    // Words run along the part (a sign stays upright).
+                    let galley = painter.layout_no_wrap(text.clone(), font, color);
+                    let half = galley.size() / 2.0;
+                    let corner = placing.point(*at) + Vec2::new(-half.y, half.x);
+                    painter.add(upwards(corner, galley, color));
+                    continue;
+                }
+                painter.text(placing.point(*at), anchor(along, *align), text, font, color);
             }
         }
     }
     let (low, high) = symbol.body;
+    let lay = |text: &str, size: f32| {
+        let font = FontId::new(size, style.small.family.clone());
+        painter.layout_no_wrap(text.into(), font, style.faint)
+    };
     for pin in &symbol.pins {
         let at = [pin.at.x as f32, pin.at.y as f32];
         painter.circle_filled(placing.point(at), style.width * 1.2, color);
@@ -1473,32 +1964,49 @@ fn draw_symbol(
             [0.0, -1.0]
         };
         let label_at = [at[0] + 1.3 * inward[0], at[1] + 1.3 * inward[1]];
+        let mut galley = lay(&pin.label, style.small.size);
+        // Smaller, both, when it would run into the label of the pin across from it.
+        let across = symbol.pins.iter().find(|p| match inward[1] {
+            0.0 => p.at.y == pin.at.y && p.at.x == low.x + high.x - pin.at.x,
+            _ => p.at.x == pin.at.x && p.at.y == low.y + high.y - pin.at.y,
+        });
+        if let Some(across) = across.filter(|p| p.name != pin.name) {
+            let apart = (across.at.x - pin.at.x).abs() + (across.at.y - pin.at.y).abs();
+            // (The pins' 1.3 on both sides, and a gap.)
+            let room = ((apart as f32 - 2.6 - 0.2) * scale).max(1.0);
+            let both = galley.size().x + lay(&across.label, style.small.size).size().x;
+            if both > room {
+                galley = lay(&pin.label, (style.small.size * room / both).max(1.0));
+            }
+        }
+        let size = galley.size();
+        let from = placing.point(label_at);
         let d = placing.direction(inward);
-        let anchor = if d.x > 0.5 * scale {
-            Align2::LEFT_CENTER
-        } else if d.x < -0.5 * scale {
-            Align2::RIGHT_CENTER
-        } else if d.y > 0.0 {
-            Align2::CENTER_TOP
+        if d.x.abs() > 0.5 * scale {
+            let left = if d.x > 0.0 { 0.0 } else { size.x };
+            let corner = from - Vec2::new(left, size.y / 2.0);
+            painter.galley(corner, galley, style.faint);
         } else {
-            Align2::CENTER_BOTTOM
-        };
-        painter.text(
-            placing.point(label_at),
-            anchor,
-            &pin.label,
-            style.small.clone(),
-            style.faint,
-        );
+            // Along the pin, upwards.
+            let down = if d.y > 0.0 { size.x } else { 0.0 };
+            let corner = from + Vec2::new(-size.y / 2.0, down);
+            painter.add(upwards(corner, galley, style.faint));
+        }
     }
 }
 
 /// Draws `schematic` fitted in `rect` on the sheet's colour, as the canvas draws it with
 /// nothing selected: a picture of a file.
 pub fn draw_picture(painter: &Painter, rect: Rect, schematic: &Schematic, catalog: &Catalog) {
-    painter.rect_filled(rect, 4.0, theme::SHEET);
+    let colors = theme::of(painter.ctx());
+    painter.rect_filled(rect, 4.0, colors.sheet);
     let mut view = View::default();
-    view.fit(rect, bounds(schematic, catalog, None));
+    // (Without the texts, which it does not draw.)
+    let places = label_places(schematic, catalog);
+    let marks = places.values().map(LabelPlace::mark);
+    let marks = marks.map(|(low, high)| Rect::from_min_max(low.into(), high.into()));
+    let drawn = bounds_with(schematic, catalog, marks);
+    view.fit(rect, drawn);
     let clipped = painter.with_clip_rect(rect);
     let sheet = Sheet {
         painter: &clipped,
@@ -1531,7 +2039,7 @@ pub fn draw_thumbnail(painter: &Painter, rect: Rect, symbol: &Symbol, color: Col
             offset: rect.size() / 2.0 - center * scale,
             scale,
             fit_pending: false,
-            rect: None,
+            ..View::default()
         },
         rect,
         at: Point::new(0, 0),
@@ -1597,6 +2105,20 @@ mod tests {
     }
 
     #[test]
+    fn a_probe_s_tag_counts_as_drawn() {
+        let catalog = Catalog::for_folder(std::path::Path::new("."), &[]);
+        let mut schematic = Schematic::new();
+        schematic.add_wire(Point::new(0, 0), Point::new(10, 0));
+        assert_eq!(drawn(&schematic, &catalog).len(), 1);
+        schematic.add_voltage_probe(Point::new(5, 0), Rotation::R0);
+        let taken = drawn(&schematic, &catalog);
+        let place = probe_place(&schematic, &catalog, &schematic.probes[0]).unwrap();
+        let [x, y] = place.anchor();
+        let past = Pos2::new(x + 0.5 * place.out[0], y + 0.5 * place.out[1]);
+        assert!(taken[1].contains(past), "{taken:?}");
+    }
+
+    #[test]
     fn a_wheel_turn_is_counted_in_notches() {
         use egui::MouseWheelUnit::{Line, Page, Point};
         assert_eq!(wheel_turn(&[]), 0.0);
@@ -1629,13 +2151,51 @@ mod tests {
         assert_eq!(g.wheel(Some(2), 2.5), 2.0);
     }
 
+    #[test]
+    fn a_circuit_hidden_by_a_panel_is_fitted_until_the_panel_stops_growing() {
+        let sheet = |height| Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, height));
+        // One part, 200 to 260 points down.
+        let drawn = || {
+            vec![Rect::from_min_max(
+                Pos2::new(10.0, 20.0),
+                Pos2::new(14.0, 26.0),
+            )]
+        };
+        let mut view = View {
+            offset: Vec2::ZERO,
+            scale: 10.0,
+            fit_pending: false,
+            ..View::default()
+        };
+        let mut frame = |height| {
+            view.keep_in_sight(sheet(height), drawn);
+            let fits = view.fit_pending;
+            if fits {
+                view.fit(
+                    sheet(height),
+                    Some((Point::new(10, 20), Point::new(14, 26))),
+                );
+            }
+            view.last = Some((sheet(height), view.offset, view.scale));
+            fits
+        };
+        let heights = [
+            400.0, 300.0, 230.0, 190.0, 150.0, 120.0, 120.0, 100.0, 400.0,
+        ];
+        let fits = heights.map(&mut frame);
+        assert_eq!(
+            fits,
+            [false, false, false, true, true, true, false, false, false]
+        );
+    }
+
     fn placing(rotation: Rotation, mirror: bool) -> Placing {
         Placing {
             view: View {
                 offset: Vec2::new(500.0, 500.0),
                 scale: 10.0,
                 fit_pending: false,
-                rect: None,
+                ..View::default()
             },
             rect: Rect::from_min_size(Pos2::ZERO, Vec2::splat(1000.0)),
             at: Point::new(0, 0),
@@ -1704,7 +2264,7 @@ mod tests {
             at: [1.2, 2.5],
             align: Align::Left,
         });
-        let [n, v] = caption_places(&placing(Rotation::R0, false), name, value, 12.0);
+        let [n, v] = caption_places(&placing(Rotation::R0, false), None, name, value, 12.0);
         let ((n, na), (v, va)) = (n.unwrap(), v.unwrap());
         assert_eq!((na, va), (Align2::LEFT_CENTER, Align2::LEFT_CENTER));
         assert_eq!((n, v), (Pos2::new(512.0, 515.0), Pos2::new(512.0, 525.0)));
@@ -1714,7 +2274,7 @@ mod tests {
             (Rotation::R270, Align2::CENTER_BOTTOM),
         ] {
             let p = placing(rotation, false);
-            let [n, v] = caption_places(&p, name, value, 12.0);
+            let [n, v] = caption_places(&p, None, name, value, 12.0);
             let ((n, na), (v, va)) = (n.unwrap(), v.unwrap());
             assert_eq!((na, va), (anchor, anchor), "{rotation:?}");
             // One column, at the midpoint of the two points; the name above.
@@ -1728,8 +2288,34 @@ mod tests {
                 _ => assert_eq!(v.y, mid.y),
             }
         }
+        // Over and under a part: the name is the upper one upside down too.
+        let over = Some(TextPlace {
+            at: [4.0, -0.7],
+            align: Align::Center,
+        });
+        let under = Some(TextPlace {
+            at: [4.0, 4.7],
+            align: Align::Center,
+        });
+        for rotation in [Rotation::R0, Rotation::R180] {
+            let p = placing(rotation, false);
+            let [n, v] = caption_places(&p, None, over, under, 12.0);
+            let (n, v) = (n.unwrap().0, v.unwrap().0);
+            let mut ends = [p.point([4.0, -0.7]), p.point([4.0, 4.7])];
+            ends.sort_by(|a, b| a.y.total_cmp(&b.y));
+            assert_eq!([n, v], ends, "{rotation:?}");
+        }
+        // Beside it: from that point of the sheet, one over the other at its height.
+        let p = placing(Rotation::R90, false);
+        let at = p.on_screen([3.5, 4.0]);
+        let [n, v] = caption_places(&p, Some([3.5, 4.0]), over, under, 12.0);
+        let up = Vec2::new(0.0, 6.0);
+        assert_eq!(n, Some((at - up, Align2::LEFT_CENTER)));
+        assert_eq!(v, Some((at + up, Align2::LEFT_CENTER)));
+        let [n, v] = caption_places(&p, Some([3.5, 4.0]), over, None, 12.0);
+        assert_eq!((n, v), (Some((at, Align2::LEFT_CENTER)), None));
         // Only one: at its point.
-        let [n, v] = caption_places(&placing(Rotation::R90, false), name, None, 12.0);
+        let [n, v] = caption_places(&placing(Rotation::R90, false), None, name, None, 12.0);
         assert_eq!(
             n,
             Some((

@@ -137,7 +137,7 @@ a parameter or a state, because formulas give them their own meaning.
 | --- | --- | --- |
 | `name` | yes | The name `X` lines use; the file is `<name>.toml`. |
 | `description` | no | One sentence, shown by `simf components`. |
-| `title` | no | A short name for the window's parts list (`"Red LED"`); without it the list shows `name`. |
+| `title` | no | A short name for the window's parts list and for the part on the sheet (`"Red LED"`); without it they show `name`. A part drawn as a box (no `[symbol]`) shows only the title's first word when the whole does not fit the box, so start with the word that says most: `"74HC595 shift register"`. |
 | `category` | no | The group the window's parts list puts it in, such as `"Lights and switches"`; without it, *Other parts*. The simulation ignores it. |
 | `prefix` | no | What the window names new parts with, before a number: `"LED"` gives `LED1`, `LED2`. A letter, then letters, digits and `_`, not ending in a digit. Without it, `X` (`X1`). A netlist line puts `X` in front of a name that does not start with it (see [Writing schematics](schematics.md)). The simulation ignores it. |
 | `pins` | yes | The pins, in the order an `X` line connects them. At least one. |
@@ -491,8 +491,8 @@ within ±1000. Pins are on grid points (whole numbers); the drawing may use frac
 | `polygons` | Closed outlines of three points or more, `{ points = [...] }`; `fill = true` fills them, and then they must be convex (split a concave shape into convex ones). |
 | `circles` | `{ center = [x, y], radius = r }`, `fill = true` to fill. |
 | `arcs` | `{ center, radius, from, to }`: from the angle `from` counter-clockwise to `to`, in degrees from the right, as seen on the sheet. |
-| `texts` | `{ at, text }`, with `size` (its height in grid units, 0.8) and `align` (`"left"`, `"center"`, the default, or `"right"`). Texts stay upright however the part is turned. |
-| `name`, `value` | Where the part's name and its value (a component's name) are written: `{ at = [x, y] }`, with `align` (`"left"` by default). |
+| `texts` | `{ at, text }`, with `size` (its height in grid units, 0.8) and `align` (`"left"`, `"center"`, the default, or `"right"`). Texts stay upright however the part is turned, but centred words (two letters or more) run upwards on a part on its side. |
+| `name`, `value` | Where the part's name and its value (a component's title) are written: `{ at = [x, y] }`, with `align` (`"left"` by default). Of two centred ones the name is always the upper. When both are over or under the drawing, they go to its right on a part turned on its side. |
 | `pin_labels` | Whether each pin's label is written inside, next to the pin (false). |
 | `controls` | Where the part is worked in a live run, one area per live parameter: `{ parameter, from = [x, y], to = [x, y] }`, the box between two opposite corners (differing in x and in y). Each names a live parameter of the component, once, and every live parameter has one (or none has). A part with `controls` is worked only on its areas, which the window outlines in cyan (filled while pressed); without, the whole part works its first live parameter. The DevKit's RST and BOOT are two such areas. Not in an element's symbol file. |
 

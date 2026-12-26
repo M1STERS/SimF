@@ -9,6 +9,7 @@ use eframe::egui::{self, Align2, RichText, TextStyle};
 use simf_netlist::{ParseError, RunError};
 use simf_schematic::{Connectivity, Generated, ItemId, LineSource, Schematic, SchematicError};
 
+use crate::dialog::{Buttons, Pressed};
 use crate::run::sheet::{PART_SLOT, line_items, shown_message};
 use crate::run::{Analysis, Fields, Spacing, named_items};
 
@@ -534,15 +535,17 @@ impl CommandDialog {
 
     /// Draws it; `sources` are the schematic's sources, for a DC sweep.
     pub fn show(&mut self, ctx: &egui::Context, sources: &[String]) -> DialogAnswer {
+        let colors = crate::theme::of(ctx);
         let mut answer = DialogAnswer::Open;
         let modal = egui::Modal::new(egui::Id::unique("simulation command")).show(ctx, |ui| {
+            ui.set_width(440.0);
             ui.heading("Advanced analysis");
             ui.label(
                 RichText::new(
                     "Play (F5) needs none of this. Run saves the analysis with the circuit \
                      and runs it now.",
                 )
-                .color(crate::theme::WEAK),
+                .color(colors.weak),
             );
             ui.add_space(4.0);
             if let Some(text) = &mut self.text {
@@ -573,31 +576,22 @@ impl CommandDialog {
                     }
                 }
             }
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(result.is_ok(), egui::Button::new("Run"))
-                    .on_hover_text("Save the analysis with the circuit and run it")
-                    .clicked()
-                    && let Ok(command) = result
-                {
-                    answer = DialogAnswer::Command(command);
-                }
-                if ui.button("Cancel").clicked() {
-                    answer = DialogAnswer::Cancel;
-                }
-                if self.has_command
-                    && ui
-                        .button("Clear")
-                        .on_hover_text(format!(
-                            "Remove the circuit's analysis: Play and simf run use {} again",
-                            simf_schematic::DEFAULT_TRANSIENT
-                        ))
-                        .clicked()
-                {
-                    answer = DialogAnswer::Clear;
-                }
-            });
+            let mut buttons = Buttons::new("Run")
+                .can(result.is_ok())
+                .hint("Save the analysis with the circuit and run it");
+            if self.has_command {
+                let hint = format!(
+                    "Remove the circuit's analysis: Play and simf run use {} again",
+                    simf_schematic::DEFAULT_TRANSIENT
+                );
+                buttons = buttons.other("Clear", hint);
+            }
+            match (buttons.show(ui), result) {
+                (Some(Pressed::Main), Ok(command)) => answer = DialogAnswer::Command(command),
+                (Some(Pressed::Cancel), _) => answer = DialogAnswer::Cancel,
+                (Some(Pressed::Other), _) => answer = DialogAnswer::Clear,
+                _ => {}
+            }
         });
         if answer == DialogAnswer::Open && modal.should_close() {
             answer = DialogAnswer::Cancel;
@@ -731,15 +725,17 @@ impl RunForDialog {
 
     /// Draws it. Enter runs, as Run does.
     pub fn show(&mut self, ctx: &egui::Context) -> RunForAnswer {
+        let colors = crate::theme::of(ctx);
         let mut answer = RunForAnswer::Open;
         let modal = egui::Modal::new(egui::Id::unique("run for")).show(ctx, |ui| {
+            ui.set_width(380.0);
             ui.heading("Run for");
             ui.label(
                 RichText::new(
                     "A transient of this length, run as fast as it can; its results go \
                      to Graphs.",
                 )
-                .color(crate::theme::WEAK),
+                .color(colors.weak),
             );
             ui.add_space(4.0);
             let seconds = self.seconds();
@@ -757,7 +753,7 @@ impl RunForDialog {
                     if let Ok(t) = &seconds {
                         ui.label(
                             RichText::new(crate::waves::scale::engineering(*t, "s"))
-                                .color(crate::theme::WEAK),
+                                .color(colors.weak),
                         );
                     }
                     field
@@ -776,21 +772,14 @@ impl RunForDialog {
                 .ok()
                 .and_then(|&t| crate::run::generator::long_run_note(self.sine, t))
             {
-                ui.colored_label(crate::theme::WARN, note);
+                ui.colored_label(colors.warn, note);
             }
-            let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                let run = ui.add_enabled(seconds.is_ok(), egui::Button::new("Run"));
-                if (run.clicked() || enter)
-                    && let Ok(t) = seconds
-                {
-                    answer = RunForAnswer::Run(t);
-                }
-                if ui.button("Cancel").clicked() {
-                    answer = RunForAnswer::Cancel;
-                }
-            });
+            let buttons = Buttons::new("Run").can(seconds.is_ok());
+            match (buttons.show(ui), seconds) {
+                (Some(Pressed::Main), Ok(t)) => answer = RunForAnswer::Run(t),
+                (Some(Pressed::Cancel), _) => answer = RunForAnswer::Cancel,
+                _ => {}
+            }
         });
         if answer == RunForAnswer::Open && modal.should_close() {
             answer = RunForAnswer::Cancel;

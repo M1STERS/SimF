@@ -59,6 +59,10 @@ pub enum Icon {
     OpenOutside,
     /// A cross.
     Close,
+    /// A triangle with an exclamation mark.
+    Warning,
+    /// An octagon with a cross.
+    Error,
 }
 
 /// A polyline in the 24 × 24 box; `true` closes it.
@@ -67,6 +71,28 @@ type Line = (&'static [(f32, f32)], bool);
 /// The lines of `icon`, and the dots and filled shapes it has.
 fn lines(icon: Icon) -> &'static [Line] {
     match icon {
+        Icon::Warning => &[
+            (&[(12.0, 3.0), (22.0, 20.0), (2.0, 20.0)], true),
+            (&[(12.0, 9.0), (12.0, 14.0)], false),
+            (&[(12.0, 16.4), (12.0, 17.6)], false),
+        ],
+        Icon::Error => &[
+            (
+                &[
+                    (8.0, 2.0),
+                    (16.0, 2.0),
+                    (22.0, 8.0),
+                    (22.0, 16.0),
+                    (16.0, 22.0),
+                    (8.0, 22.0),
+                    (2.0, 16.0),
+                    (2.0, 8.0),
+                ],
+                true,
+            ),
+            (&[(8.5, 8.5), (15.5, 15.5)], false),
+            (&[(15.5, 8.5), (8.5, 15.5)], false),
+        ],
         Icon::Select => &[(&[(6.0, 3.0), (18.0, 12.0), (12.0, 13.0), (9.0, 19.0)], true)],
         Icon::Wire => &[(
             &[(3.0, 18.0), (10.0, 18.0), (10.0, 6.0), (21.0, 6.0)],
@@ -252,6 +278,12 @@ const ICON: f32 = 18.0;
 /// A button's height.
 const HEIGHT: f32 = 36.0;
 
+/// A [`button`] with `text`, as wide as it would be with the longest of `texts`: one whose
+/// words change stays where it is, and so does what is beside it.
+pub fn steady_button(ui: &mut Ui, icon: Icon, text: &str, texts: &[&str], look: Look) -> Response {
+    sized_button(ui, icon, Some(text), texts, text, look, false)
+}
+
 /// A button with `icon` and, if given, `text` beside it. `chosen` marks the tool in use.
 /// Without text, `name` is what it reports (and should be its tooltip too).
 pub fn button(
@@ -262,18 +294,33 @@ pub fn button(
     look: Look,
     chosen: bool,
 ) -> Response {
+    sized_button(ui, icon, text, &[], name, look, chosen)
+}
+
+fn sized_button(
+    ui: &mut Ui,
+    icon: Icon,
+    text: Option<&str>,
+    texts: &[&str],
+    name: &str,
+    look: Look,
+    chosen: bool,
+) -> Response {
+    let colors = theme::of(ui.ctx());
     let enabled = ui.is_enabled();
     let font = match look {
         Look::Quiet => FontId::proportional(14.5),
         Look::Primary | Look::Outlined => theme::bold_font(14.5),
     };
-    let galley = text.map(|t| {
+    let lay = |t: &str| {
         ui.painter()
-            .layout_no_wrap(t.to_string(), font, Color32::PLACEHOLDER)
-    });
+            .layout_no_wrap(t.to_string(), font.clone(), Color32::PLACEHOLDER)
+    };
+    let galley = text.map(lay);
+    let widest = texts.iter().map(|t| lay(t).size().x).fold(0.0, f32::max);
     let pad = 10.0;
     let width = match &galley {
-        Some(g) => pad + ICON + 8.0 + g.size().x + pad + 2.0,
+        Some(g) => pad + ICON + 8.0 + g.size().x.max(widest) + pad + 2.0,
         None => HEIGHT,
     };
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, HEIGHT), Sense::click());
@@ -285,37 +332,37 @@ pub fn button(
         let (fill, edge, ink) = match look {
             Look::Primary => (
                 if pressed {
-                    theme::ORANGE_DEEP
+                    colors.button_deep
                 } else {
-                    theme::ORANGE
+                    colors.button
                 },
                 Stroke::NONE,
-                theme::ON_ORANGE,
+                colors.on_button,
             ),
             Look::Outlined => (
                 if hovered {
-                    theme::ORANGE_TINT
+                    colors.touch_tint
                 } else {
                     Color32::TRANSPARENT
                 },
-                Stroke::new(1.5, theme::ORANGE),
-                theme::ORANGE,
+                Stroke::new(1.5, colors.touch),
+                colors.touch,
             ),
             Look::Quiet if chosen => (
-                theme::ORANGE_TINT,
-                Stroke::new(1.0, theme::ORANGE),
-                theme::ORANGE,
+                colors.touch_tint,
+                Stroke::new(1.0, colors.touch),
+                colors.touch,
             ),
             Look::Quiet => (
                 if pressed {
-                    theme::RAISED_ACTIVE
+                    colors.raised_active
                 } else if hovered {
-                    theme::RAISED_HOVER
+                    colors.raised_hover
                 } else {
                     Color32::TRANSPARENT
                 },
                 Stroke::NONE,
-                theme::INK,
+                colors.ink,
             ),
         };
         let fade = |c: Color32| if enabled { c } else { c.gamma_multiply(0.4) };
@@ -331,7 +378,7 @@ pub fn button(
             painter.rect_stroke(
                 rect.expand(2.0),
                 CornerRadius::same(10),
-                Stroke::new(2.0, theme::CYAN),
+                Stroke::new(2.0, colors.told),
                 StrokeKind::Outside,
             );
         }
@@ -356,15 +403,26 @@ pub fn button(
 
 /// A small button of a bar, with `icon` alone; it reports `name`.
 pub fn small(ui: &mut Ui, icon: Icon, name: &str) -> Response {
+    square(ui, icon, name, 28.0)
+}
+
+/// A [`small`] button for a row of text; `name` is its tooltip too.
+pub fn tiny(ui: &mut Ui, icon: Icon, name: &str) -> Response {
+    square(ui, icon, name, 20.0).on_hover_text(name)
+}
+
+/// A square button `side` points wide.
+fn square(ui: &mut Ui, icon: Icon, name: &str, side: f32) -> Response {
+    let colors = theme::of(ui.ctx());
     let enabled = ui.is_enabled();
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(side), Sense::click());
     response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, name));
     if ui.is_rect_visible(rect) {
         let look = ui.style().interact(&response);
         let ink = if enabled {
-            theme::INK
+            colors.ink
         } else {
-            theme::INK.gamma_multiply(0.4)
+            colors.ink.gamma_multiply(0.4)
         };
         ui.painter().rect(
             rect,
@@ -373,24 +431,26 @@ pub fn small(ui: &mut Ui, icon: Icon, name: &str) -> Response {
             look.bg_stroke,
             StrokeKind::Inside,
         );
-        let square = Rect::from_center_size(rect.center(), Vec2::splat(16.0));
-        paint(ui.painter(), square, icon, ink);
+        let drawing = Rect::from_center_size(rect.center(), Vec2::splat(side * 16.0 / 28.0));
+        paint(ui.painter(), drawing, icon, ink);
     }
     response
 }
 
 /// A thin vertical line between groups of buttons.
 pub fn divider(ui: &mut Ui) {
+    let colors = theme::of(ui.ctx());
     let (rect, _) = ui.allocate_exact_size(Vec2::new(13.0, 28.0), Sense::hover());
     ui.painter().line_segment(
         [rect.center_top(), rect.center_bottom()],
-        Stroke::new(1.0, theme::LINE),
+        Stroke::new(1.0, colors.line),
     );
 }
 
 /// A row title in a list: a chevron and `text`, clicked to open or close it. Returns
 /// whether it was clicked.
 pub fn section(ui: &mut Ui, text: &str, count: Option<usize>, open: bool) -> bool {
+    let colors = theme::of(ui.ctx());
     let enabled = ui.is_enabled();
     let width = ui.available_width();
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 28.0), Sense::click());
@@ -398,7 +458,7 @@ pub fn section(ui: &mut Ui, text: &str, count: Option<usize>, open: bool) -> boo
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
         if response.hovered() {
-            painter.rect_filled(rect, CornerRadius::same(6), theme::RAISED);
+            painter.rect_filled(rect, CornerRadius::same(6), colors.raised);
         }
         let chevron = Rect::from_min_size(
             Pos2::new(rect.min.x + 4.0, rect.center().y - 7.0),
@@ -408,14 +468,14 @@ pub fn section(ui: &mut Ui, text: &str, count: Option<usize>, open: bool) -> boo
             painter,
             chevron,
             if open { Icon::Open } else { Icon::Closed },
-            theme::WEAK,
+            colors.weak,
         );
         painter.text(
             Pos2::new(chevron.max.x + 6.0, rect.center().y),
             Align2::LEFT_CENTER,
             text,
             theme::bold_font(13.0),
-            theme::WEAK,
+            colors.weak,
         );
         if let Some(n) = count {
             painter.text(
@@ -423,7 +483,7 @@ pub fn section(ui: &mut Ui, text: &str, count: Option<usize>, open: bool) -> boo
                 Align2::RIGHT_CENTER,
                 n.to_string(),
                 FontId::proportional(12.5),
-                theme::WEAK,
+                colors.weak,
             );
         }
     }
@@ -434,7 +494,9 @@ pub fn section(ui: &mut Ui, text: &str, count: Option<usize>, open: bool) -> boo
 mod tests {
     use super::*;
 
-    const ALL: [Icon; 22] = [
+    const ALL: [Icon; 24] = [
+        Icon::Warning,
+        Icon::Error,
         Icon::Select,
         Icon::Wire,
         Icon::Label,

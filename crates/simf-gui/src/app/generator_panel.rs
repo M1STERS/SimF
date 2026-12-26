@@ -19,7 +19,7 @@ use super::generator::{GeneratorKey, generator_of};
 use super::scope_panel::{Layout, Look, MAX_SCALE, MIN_SCALE};
 use crate::canvas::GeneratorFace;
 use crate::run::generator::{Field, Value, one_period, soft_keys};
-use crate::theme;
+use crate::theme::{self, Palette};
 
 /// The panel's own size, in points; it is scaled to the room it has.
 pub const PANEL: Vec2 = Vec2::new(760.0, 284.0);
@@ -54,13 +54,19 @@ fn shape_title(shape: Shape) -> &'static str {
 }
 
 /// The value text with the lit character (`lit`) marked, as a layout job.
-fn lit_job(text: &str, lit: Option<usize>, font: FontId, color: Color32) -> LayoutJob {
+fn lit_job(
+    glass: &Palette,
+    text: &str,
+    lit: Option<usize>,
+    font: FontId,
+    color: Color32,
+) -> LayoutJob {
     let mut job = LayoutJob::default();
     let plain = TextFormat::simple(font.clone(), color);
     let marked = TextFormat {
-        background: theme::ORANGE.gamma_multiply(0.35),
-        underline: Stroke::new(1.5, theme::ORANGE),
-        ..TextFormat::simple(font, theme::ORANGE)
+        background: glass.touch.gamma_multiply(0.35),
+        underline: Stroke::new(1.5, glass.touch),
+        ..TextFormat::simple(font, glass.touch)
     };
     for (i, c) in text.chars().enumerate() {
         let format = if Some(i) == lit {
@@ -148,13 +154,14 @@ impl SimfApp {
 
     /// The panel of generator `id` in the Instruments tab, or a line to dock it back.
     pub(super) fn generator_in_drawer(&mut self, ui: &mut Ui, id: ItemId, name: &str, k: f32) {
+        let colors = theme::of(ui.ctx());
         if self.generators.get(&id).is_some_and(|g| g.popped) {
             ui.horizontal(|ui| {
                 ui.label(
                     egui::RichText::new(format!(
                         "The panel of signal generator {name} is in its own window."
                     ))
-                    .color(theme::WEAK),
+                    .color(colors.weak),
                 );
                 if ui.button("Dock").clicked() {
                     self.generators.entry(id).or_default().popped = false;
@@ -168,6 +175,7 @@ impl SimfApp {
     /// The windows of the generators whose panels are popped out. A window closed by
     /// its own ✕ docks its panel back.
     pub(super) fn generator_windows(&mut self, ctx: &egui::Context) {
+        let colors = theme::of(ctx);
         let popped: Vec<(ItemId, String)> = self
             .document
             .schematic()
@@ -198,7 +206,7 @@ impl SimfApp {
                     return;
                 }
                 egui::CentralPanel::default()
-                    .frame(egui::Frame::new().fill(theme::CHROME).inner_margin(8.0))
+                    .frame(egui::Frame::new().fill(colors.chrome).inner_margin(8.0))
                     .show(ui, |ui| {
                         let k = panel_scale(ui.available_size());
                         egui::ScrollArea::both()
@@ -274,6 +282,7 @@ impl SimfApp {
     /// The front panel of generator `id`, at scale `k`, in its window (`popped`) or in
     /// the drawer.
     fn generator_panel(&mut self, ui: &mut Ui, id: ItemId, popped: bool, k: f32) {
+        let colors = theme::of(ui.ctx());
         let Some(name) = self.document.schematic().part(id).map(|p| p.name.clone()) else {
             return;
         };
@@ -303,8 +312,8 @@ impl SimfApp {
         painter.rect(
             rect,
             6.0 * k,
-            theme::CHROME,
-            Stroke::new(1.0, theme::LINE),
+            colors.chrome,
+            Stroke::new(1.0, colors.line),
             StrokeKind::Inside,
         );
         painter.text(
@@ -312,7 +321,7 @@ impl SimfApp {
             Align2::LEFT_TOP,
             format!("Signal generator {name}"),
             FontId::new(14.0 * k, theme::bold()),
-            theme::TEXT,
+            colors.text,
         );
         let (label, text) = if popped {
             ("Dock", "Dock")
@@ -325,7 +334,7 @@ impl SimfApp {
             label,
             None,
             text,
-            Look::plain(),
+            Look::plain(&colors),
         )
         .on_hover_text(if popped {
             "Put the panel back in the drawer"
@@ -338,12 +347,13 @@ impl SimfApp {
         }
 
         // The display.
+        let glass = theme::screen(ui.ctx());
         let display = l.at(8.0, 34.0, 440.0, 200.0);
         painter.rect(
             display,
             4.0 * k,
-            theme::SHEET,
-            Stroke::new(1.0, theme::LINE),
+            glass.sheet,
+            Stroke::new(1.0, glass.line),
             StrokeKind::Inside,
         );
         let screen = ui.interact(display, l.id("display"), Sense::hover());
@@ -357,12 +367,12 @@ impl SimfApp {
             Align2::LEFT_CENTER,
             shape_title(s.shape),
             FontId::new(13.0 * k, theme::bold()),
-            theme::CYAN,
+            glass.told,
         );
         let (output, color) = if view.on {
-            ("OUTPUT ON", theme::RUNNING)
+            ("OUTPUT ON", glass.running)
         } else {
-            ("OUTPUT OFF", theme::WEAK)
+            ("OUTPUT OFF", glass.weak)
         };
         painter.text(
             top.right_center(),
@@ -383,7 +393,7 @@ impl SimfApp {
                 Align2::CENTER_CENTER,
                 text,
                 l.font(12.0),
-                theme::WARN,
+                glass.warn,
             );
         }
         // Each value of the shape, the chosen one highlighted with its digit lit.
@@ -395,12 +405,12 @@ impl SimfApp {
                 painter.rect(
                     row,
                     3.0 * k,
-                    theme::RAISED,
-                    Stroke::new(1.0, theme::ORANGE.gamma_multiply(0.6)),
+                    glass.raised,
+                    Stroke::new(1.0, glass.touch.gamma_multiply(0.6)),
                     StrokeKind::Inside,
                 );
             }
-            let color = if chosen { theme::TEXT } else { theme::WEAK };
+            let color = if chosen { glass.text } else { glass.weak };
             painter.text(
                 row.left_center() + Vec2::new(8.0 * k, 0.0),
                 Align2::LEFT_CENTER,
@@ -416,7 +426,7 @@ impl SimfApp {
                     Align2::RIGHT_CENTER,
                     format!("{entry}_"),
                     mono,
-                    theme::ORANGE,
+                    glass.touch,
                 );
             } else {
                 let shown = s.get(f).show(if chosen {
@@ -425,8 +435,9 @@ impl SimfApp {
                     f.first_digit(s.get(f))
                 });
                 let lit = if chosen { shown.lit } else { None };
-                let galley =
-                    ui.fonts_mut(|fonts| fonts.layout_job(lit_job(&shown.text, lit, mono, color)));
+                let galley = ui.fonts_mut(|fonts| {
+                    fonts.layout_job(lit_job(&glass, &shown.text, lit, mono, color))
+                });
                 let at = Align2::RIGHT_CENTER.anchor_size(value_end, galley.size());
                 painter.galley(at.min, galley, color);
                 painter.text(
@@ -442,7 +453,7 @@ impl SimfApp {
         // The wave as set: a few periods, drawn by the code that makes it.
         let picture = l.at(20.0, 170.0, 416.0, 56.0);
         let period = one_period(&s.function());
-        let wave_color = if view.on { theme::CYAN } else { theme::WEAK };
+        let wave_color = if view.on { glass.told } else { glass.weak };
         let mut points = Vec::with_capacity(period.len() * PERIODS);
         for n in 0..PERIODS {
             for p in &period {
@@ -455,7 +466,7 @@ impl SimfApp {
         }
         painter.line_segment(
             [picture.left_center(), picture.right_center()],
-            Stroke::new(1.0, theme::GRID),
+            Stroke::new(1.0, glass.grid),
         );
         painter.add(egui::Shape::line(points, Stroke::new(1.5, wave_color)));
 
@@ -465,16 +476,16 @@ impl SimfApp {
             match key {
                 Some(f) => {
                     let look = if f == field {
-                        Look::lit(theme::ORANGE)
+                        Look::lit(&colors, colors.touch)
                     } else {
-                        Look::plain()
+                        Look::plain(&colors)
                     };
                     if l.key(ui, r, f.label(), None, f.label(), look).clicked() {
                         keys.push(GeneratorKey::Field(f));
                     }
                 }
                 None => {
-                    l.key(ui, r, "Blank soft key", None, "", Look::blank());
+                    l.key(ui, r, "Blank soft key", None, "", Look::blank(&colors));
                 }
             }
         }
@@ -490,9 +501,9 @@ impl SimfApp {
         .enumerate()
         {
             let look = if shape == s.shape {
-                Look::lit(theme::CYAN)
+                Look::lit(&colors, colors.told)
             } else {
-                Look::plain()
+                Look::plain(&colors)
             };
             let r = l.at(464.0 + 98.0 * i as f32, 50.0, 90.0, 28.0);
             if l.key(ui, r, text, None, text, look).clicked() {
@@ -514,7 +525,7 @@ impl SimfApp {
             &caption,
             "Generator knob",
             &step_text,
-            theme::ORANGE,
+            colors.touch,
             None,
         );
         if turned.detents != 0 {
@@ -538,7 +549,7 @@ impl SimfApp {
             ),
         ] {
             let r = l.at(x, 200.0, 36.0, 28.0);
-            let response = l.key(ui, r, label, None, "", Look::plain());
+            let response = l.key(ui, r, label, None, "", Look::plain(&colors));
             let (c, s) = (r.center(), 6.0 * k);
             painter.add(egui::Shape::convex_polygon(
                 vec![
@@ -546,7 +557,7 @@ impl SimfApp {
                     c + Vec2::new(-way * s, -s),
                     c + Vec2::new(-way * s, s),
                 ],
-                theme::TEXT,
+                colors.text,
                 Stroke::NONE,
             ));
             if response.on_hover_text(hover).clicked() {
@@ -574,8 +585,15 @@ impl SimfApp {
                 } else {
                     c.to_string()
                 };
-                if l.key(ui, r, &format!("Keypad {text}"), None, &text, Look::plain())
-                    .clicked()
+                if l.key(
+                    ui,
+                    r,
+                    &format!("Keypad {text}"),
+                    None,
+                    &text,
+                    Look::plain(&colors),
+                )
+                .clicked()
                 {
                     keys.push(GeneratorKey::Press(c));
                 }
@@ -587,9 +605,9 @@ impl SimfApp {
             match units.get(row) {
                 Some(&unit) => {
                     let look = if entry.is_empty() {
-                        Look::plain()
+                        Look::plain(&colors)
                     } else {
-                        Look::lit(theme::ORANGE)
+                        Look::lit(&colors, colors.touch)
                     };
                     if l.key(ui, r, &format!("Unit {}", unit.name), None, unit.name, look)
                         .clicked()
@@ -604,7 +622,7 @@ impl SimfApp {
                         &format!("Blank unit key {row}"),
                         None,
                         "",
-                        Look::blank(),
+                        Look::blank(&colors),
                     );
                 }
             }
@@ -615,7 +633,7 @@ impl SimfApp {
             "Backspace",
             None,
             "Back",
-            Look::plain(),
+            Look::plain(&colors),
         )
         .clicked()
         {
@@ -627,7 +645,7 @@ impl SimfApp {
             "Enter",
             None,
             "Enter",
-            Look::plain(),
+            Look::plain(&colors),
         )
         .on_hover_text("End the number in the value's own unit (Hz, Vpp, V, %)")
         .clicked()
@@ -635,9 +653,9 @@ impl SimfApp {
             keys.push(GeneratorKey::Enter);
         }
         let look = if view.on {
-            Look::lit(theme::RUNNING)
+            Look::lit(&colors, colors.running)
         } else {
-            Look::plain()
+            Look::plain(&colors)
         };
         if l.key(
             ui,
@@ -712,11 +730,18 @@ mod tests {
 
     #[test]
     fn the_lit_digit_is_marked_alone() {
-        let job = lit_job("1.000", Some(2), FontId::monospace(12.0), theme::TEXT);
+        let colors = theme::SIMF;
+        let job = lit_job(
+            &colors,
+            "1.000",
+            Some(2),
+            FontId::monospace(12.0),
+            colors.text,
+        );
         let marked: Vec<_> = job
             .sections
             .iter()
-            .filter(|s| s.format.color == theme::ORANGE)
+            .filter(|s| s.format.color == colors.touch)
             .map(|s| &job.text[s.byte_range.start.0..s.byte_range.end.0])
             .collect();
         assert_eq!(marked, ["0"]);

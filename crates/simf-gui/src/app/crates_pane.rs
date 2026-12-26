@@ -208,14 +208,18 @@ impl SimfApp {
                     Some(Ok(crates)) if crates.is_empty() => weak(ui, "None."),
                     Some(Ok(crates)) => {
                         for d in crates {
-                            row(ui, named(&d.name, &described(d), true), |ui| {
-                                if d.from.is_none()
-                                    && act(ui, free, "Remove", &format!("Remove {}", d.name))
-                                        .clicked()
-                                {
-                                    remove = Some(d.name.clone());
-                                }
-                            });
+                            row(
+                                ui,
+                                named(&theme::of(ui.ctx()), &d.name, &described(d), true),
+                                |ui| {
+                                    if d.from.is_none()
+                                        && act(ui, free, "Remove", &format!("Remove {}", d.name))
+                                            .clicked()
+                                    {
+                                        remove = Some(d.name.clone());
+                                    }
+                                },
+                            );
                         }
                     }
                 }
@@ -269,6 +273,7 @@ impl SimfApp {
 
     /// The crate chosen, and how to add it.
     fn crate_ui(&mut self, ui: &mut egui::Ui, folder: &Path) {
+        let colors = theme::of(ui.ctx());
         egui::Panel::bottom("crates note")
             .frame(egui::Frame::new())
             .show_separator_line(false)
@@ -333,7 +338,10 @@ impl SimfApp {
                     });
                     let can = free && !version.is_empty() && !same;
                     let name = if there.is_some() { "Change" } else { "Add" };
-                    if ui.add_enabled(can, theme::main_button(name)).clicked() {
+                    if ui
+                        .add_enabled(can, theme::main_button(&colors, name))
+                        .clicked()
+                    {
                         add = Some(Add {
                             name: chosen.found.name.clone(),
                             version: version.to_string(),

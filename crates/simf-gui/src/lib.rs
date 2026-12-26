@@ -5,9 +5,11 @@
 //! crate only shows it.
 
 mod app;
+pub mod appearance;
 mod canvas;
 mod cargo_project;
 mod code;
+mod dialog;
 mod editor;
 pub mod examples;
 mod icons;
@@ -16,18 +18,19 @@ mod properties;
 pub mod recent;
 pub mod run;
 mod runner;
+mod said;
+pub mod settings;
+mod slider;
 mod theme;
 pub mod waves;
 #[cfg(windows)]
 pub mod web_view;
 
 pub use app::{
-    Drawer, FindRust, GeneratorKey, GeneratorView, Message, Monitor, SERIAL_NOT_IN_TIME,
-    SerialPort, Servers, SimfApp, WebPage,
+    Drawer, FindRust, GeneratorKey, GeneratorView, KEYS, KeyGroup, Message, Monitor,
+    SERIAL_NOT_IN_TIME, SerialPort, Servers, SimfApp, WebPage,
 };
-pub use canvas::{
-    GeneratorFace, KNOB_NOTCH, KNOB_TRAVEL, MeterFace, ProbeTag, ScopeFace, TagState, View,
-};
+pub use canvas::{GeneratorFace, KNOB_NOTCH, MeterFace, ProbeTag, ScopeFace, TagState, View};
 pub use code::lsp::{Link, Reads, Setup};
 pub use editor::Tool;
 

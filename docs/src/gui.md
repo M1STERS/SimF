@@ -30,10 +30,14 @@ Opened with no file, the window shows its start page:
 - **Open…** opens a schematic (`.simf`), or a netlist as text (Ctrl+O).
 - **Recent** lists the last 8 files you opened or saved; a click opens one. Files
   deleted since are left out.
-- **Examples** are built into the window. A click asks for a folder (it suggests
+- **Examples** are built into the window. A click anywhere on one (or Tab to it and
+  Enter) asks for a folder (it suggests
   `Documents\SimF\examples`), saves a copy of the example there, with its sketch if it
   has one, and opens the copy: change it as you like, the original stays as it was.
   A file of the same name that you changed is never written over; pick another folder.
+
+**Appearance…** changes the window's colours and size ([Themes and
+appearance](gui-appearance.md)).
 
 **File → Start page** shows the page again; **Back to …** returns to what is open.
 
@@ -50,7 +54,8 @@ the oscilloscope shows the supply and the LED. Press **New circuit**, then:
    **Oscilloscope** mirrored once (M), so that its inputs A to D face right. Each part
    gets its name as it is placed: `V1`, `R1`, `LED1`, `VM1`, `Scope1`.
 2. **Wire them.** Press **W**, click the end of a pin, click the end of another: the
-   wire goes across, then up or down (**Space** turns the corner the other way). Press
+   wire goes across, then up or down (**Space** turns the corner the other way), or round
+   the pins in its way. Press
    **Esc** when done. Wire the top of V1 to the resistor, the resistor to the top of
    the LED (its anode), and the LED's anode on to the voltmeter's **+**.
 3. **Ground.** Press **G** and click the bottom of V1, the bottom of the LED and the
@@ -68,7 +73,7 @@ the oscilloscope shows the supply and the LED. Press **New circuit**, then:
 
 The **Messages** tab, under the sheet, lists anything wrong (a part left
 unconnected, two labels on one wire), each with a **Show** button that selects the
-part and brings it into view. Inputs C and D of the scope can stay free.
+part and brings it into view. A triangle marks a warning, an eight-sided sign an error. Inputs C and D of the scope can stay free.
 
 ### Play and measure
 
@@ -100,7 +105,7 @@ A key that does nothing? Keys go to the window that has the focus: click it firs
 On the start page, open the example **Arduino Uno: knob and LED**: an Uno whose
 sketch reads a potentiometer on A0 and dims an LED on D9. Press **Play**: the window
 builds the sketch with arduino-cli first (see [Microcontrollers](microcontrollers.md)
-to install it), then runs it. Turn the knob with the wheel, or drag it up and down:
+to install it), then runs it. Click the potentiometer and drag its slider, or turn the wheel over it:
 the LED follows.
 
 A sketch that prints shows its lines in the **Serial monitor** tab: add
@@ -143,6 +148,7 @@ tab below the sheet, wait until it gives the chip's address, and press **Open in
 | run once, for a given time, or any SPICE analysis | [Running simulations](gui-running.md) |
 | work knobs, buttons and switches while it runs | [Live runs](gui-live.md) |
 | use the meters, the scope and the signal generator | [Instruments](gui-instruments.md) |
+| change the colours, the size, the grid | [Themes and appearance](gui-appearance.md) |
 | zoom, measure and compare waveforms | [Waveforms](waveforms.md) |
 | write a board's program | [The Code tab](gui-code.md) |
 | know what the microcontrollers model | [Microcontrollers](microcontrollers.md) |
@@ -157,10 +163,11 @@ tab below the sheet, wait until it gives the chip's address, and press **Open in
 | [Live runs](gui-live.md) | open-ended runs paced to real time: knobs, buttons and switches worked by the pointer, glowing LEDs, the oscilloscope and the signal generator while live, the Serial monitor (a pane for each chip), a chip's web page over Wi-Fi, firmware rebuilt when its file is saved |
 | [The Code tab](gui-code.md) | the programs of the circuit's boards, written in the window: new programs, files, keys, saving, errors at their lines, completion, and libraries |
 | [Instruments](gui-instruments.md) | DC and AC voltmeters and ammeters: their faces on the sheet, what a reading is (the mean, or the RMS of the AC part, over a window of simulated time), ideal or with a resistance; the oscilloscope as a lab guide: its front panel, a first measurement, triggering, coupling, measurements, cursors; the signal generator: its panel, setting a value by knob or keypad, OUTPUT, what a change does during a run |
+| [Themes and appearance](gui-appearance.md) | the five themes, making your own and sharing it, the interface's size, the grid, the instruments' screens |
 
 ## The look
 
-The window takes its colours from SimF's icon: a navy sheet, **orange for what you
+The window's own theme takes its colours from SimF's icon: a navy sheet, **orange for what you
 touch** (Play, the tool in use, the selection, a part being placed, the controls
 of a live run: knobs, and buttons and switches while on) and **cyan for what the circuit tells you** (voltages on the sheet, the first
 trace, a live run's time). Currents are a softer blue, warnings yellow, errors red.
@@ -171,15 +178,18 @@ Institute to keep letters that look alike apart (`l`, `I`, `1`; `O`, `0`), and v
 netlists and the Serial monitor in Atkinson Hyperlegible Mono; both are shipped with the
 window under the SIL Open Font License (`crates/simf-gui/assets/fonts`). The icons are
 drawn as lines, with no icon font, and each button's words are what a screen reader
-reads. On Windows the icon is in `simf-gui.exe` too, for Explorer and the task bar. A
-light theme is planned (see the [Roadmap](roadmap.md)).
+reads. On Windows the icon is in `simf-gui.exe` too, for Explorer and the task bar.
+There are other themes, a light one among them, and you can make your own: see [Themes and
+appearance](gui-appearance.md).
 
 ## Tests without a screen
 
 The window's tests drive it headless with `egui_kittest`: pointer and key events in,
 the accessibility tree read back (labels, fields, values), no GPU. They cover editing,
-the viewer, batch and live runs, firmware builds and the exit check, and run in CI with
-the rest. What the GPU draws is checked by eye, on screenshots.
+the viewer, batch and live runs, firmware builds and the exit checks, and run in CI with
+the rest. One of them builds and plays a circuit in the smallest window in each theme, and
+looks at the texts at eight moments on the way: whole, with nothing over them, and readable.
+What the GPU draws is checked by eye, on screenshots.
 
 The pictures in this guide come from the same harness with its GPU renderer, drawn
 offscreen (no screen capture), so that they can be made again after a change to the

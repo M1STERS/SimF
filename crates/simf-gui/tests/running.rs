@@ -326,7 +326,7 @@ fn a_part_with_a_bad_value_is_named_highlighted_and_shown() {
         .id;
     assert!(problems[0].items.contains(&r2));
     // Show on its line in Messages selects it.
-    h.get_by_label_contains("error: part `R2`");
+    h.get_by_label_contains("error: part R2");
     h.get_by_label("Show").click();
     h.run();
     assert_eq!(
@@ -886,7 +886,7 @@ fn the_drawer_shows_the_graphs_after_a_run_and_the_messages_after_a_failure() {
     h.state_mut().run();
     until_done(&mut h);
     assert_eq!(h.state().drawer(), Drawer::Messages);
-    h.get_by_label_contains("error: part `R2`");
+    h.get_by_label_contains("error: part R2");
 }
 
 #[test]

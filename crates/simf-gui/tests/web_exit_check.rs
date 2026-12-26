@@ -308,6 +308,11 @@ fn the_examples_page_works_the_circuit() {
         b.step();
         b.h.get_by_label("https://elsewhere.example/");
         assert_eq!(b.h.state().web_page().unwrap().place, None);
+        // The page asked it: an Enter typed meanwhile does not answer it.
+        b.h.key_press(eframe::egui::Key::Enter);
+        b.step();
+        b.step();
+        b.h.get_by_label("https://elsewhere.example/");
         b.click(answer);
         assert_eq!(b.opened.len(), opened, "{answer}");
         assert!(b.h.query_by_label("https://elsewhere.example/").is_none());

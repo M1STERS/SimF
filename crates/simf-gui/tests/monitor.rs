@@ -475,7 +475,7 @@ fn settings_that_cannot_be_read_are_listed_in_messages() {
     assert_eq!(h.state().serial_monitors()[1].settings.baud, 9600);
     h.state_mut().show_drawer(Drawer::Messages);
     h.run();
-    h.get_by_label(&format!("warning: {}", warnings[0]));
+    h.get_by_label(&format!("warning: {}", warnings[0].replace('`', "")));
 }
 
 #[test]

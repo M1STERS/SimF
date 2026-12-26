@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use eframe::egui::{Key, Modifiers, Vec2};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use simf_gui::SimfApp;
 use simf_gui::examples::EXAMPLES;
 use simf_gui::recent::{KEPT, RecentFiles};
@@ -63,8 +63,9 @@ fn the_window_opened_with_no_file_shows_the_start_page() {
     h.get_by_label("Open…");
     h.get_by_label_contains("No recent files yet");
     for example in EXAMPLES {
-        h.get_by_label(example.name);
-        h.get_by_label(example.description);
+        let card = h.get_by_label(example.name);
+        let said = card.accesskit_node().description();
+        assert_eq!(said.as_deref(), Some(example.description));
     }
     // Nothing of the editor behind it: no parts list, no Play.
     assert!(h.query_by_label("Play").is_none());
@@ -419,4 +420,114 @@ fn an_example_whose_sketch_was_changed_writes_nothing() {
         std::fs::read_to_string(dir.join("pot_led/pot_led.ino")).unwrap(),
         "// mine"
     );
+}
+
+/// The start page in front of a sheet with a change not saved: what would open an example
+/// asks first, and no dialog of the system's comes up.
+fn over_a_change(size: Vec2, scale: f32) -> Harness<'static, SimfApp> {
+    let mut document = Document::default();
+    document.change("wire", |s| {
+        s.add_wire(
+            simf_schematic::Point::new(0, 0),
+            simf_schematic::Point::new(5, 0),
+        );
+    });
+    let mut app = SimfApp::new(document, Vec::new());
+    app.show_start_page();
+    let mut h = Harness::builder()
+        .with_size(size / scale)
+        .with_pixels_per_point(scale)
+        .build_ui_state(|ui, app: &mut SimfApp| app.show(ui), app);
+    h.run();
+    h
+}
+
+#[test]
+fn an_example_s_whole_card_opens_it_by_the_mouse_and_by_the_keyboard() {
+    // By a click on its picture, on its words, and near its lower corner.
+    for (x, y) in [(0.5, 0.3), (0.3, 0.75), (0.97, 0.97)] {
+        let mut h = over_a_change(Vec2::new(1400.0, 1000.0), 1.0);
+        let card = h.get_by_label(EXAMPLES[1].name).rect();
+        let at = card.min + card.size() * Vec2::new(x, y);
+        h.hover_at(at);
+        h.drag_at(at);
+        h.drop_at(at);
+        h.run();
+        h.get_by_label("Don't save");
+    }
+    let mut h = over_a_change(Vec2::new(1400.0, 600.0), 1.0);
+    let last = EXAMPLES.last().unwrap().name;
+    h.get_by_label(last).focus();
+    h.run();
+    // The page scrolls to what the keyboard reaches.
+    let card = h.get_by_label(last).rect();
+    assert!(card.bottom() <= 600.0, "{card}");
+    h.key_press(Key::Enter);
+    h.run();
+    h.get_by_label("Don't save");
+}
+
+#[test]
+fn the_cards_of_a_row_are_as_high_as_each_other_and_none_overlaps() {
+    // (The high ones show every card.)
+    let sizes = [
+        (1400.0, 1000.0),
+        (1400.0, 2400.0),
+        (700.0, 3200.0),
+        (1000.0, 700.0),
+        (640.0, 480.0),
+    ];
+    for (size, scale) in sizes
+        .iter()
+        .flat_map(|s| [0.8, 1.0, 2.0].map(|scale| (Vec2::new(s.0, s.1), scale)))
+    {
+        let h = over_a_change(size, scale);
+        let cards: Vec<_> = EXAMPLES
+            .iter()
+            .map(|e| h.get_by_label(e.name).rect())
+            .collect();
+        for (k, a) in cards.iter().enumerate() {
+            assert!(a.left() >= 0.0 && a.right() <= size.x / scale, "{a}");
+            for b in &cards[k + 1..] {
+                assert!(!a.shrink(1.0).intersects(*b), "{a} {b}");
+                if (a.top() - b.top()).abs() < 1.0 {
+                    assert!((a.height() - b.height()).abs() < 0.1, "{a} {b}");
+                }
+            }
+        }
+        // The description is inside its card, whole.
+        for example in EXAMPLES {
+            let text = h.output().shapes.iter().find_map(|s| match &s.shape {
+                eframe::egui::Shape::Text(t) if t.galley.text() == example.description => {
+                    Some(t.galley.rect.translate(t.pos.to_vec2()))
+                }
+                _ => None,
+            });
+            // (Cards below the window's edge are not drawn.)
+            if let Some(text) = text {
+                let card = h.get_by_label(example.name).rect();
+                assert!(card.shrink(8.0).contains_rect(text), "{card} {text}");
+            }
+        }
+    }
+}
+
+/// The pictures have no texts, and are in the middle of their frames as drawn.
+#[test]
+fn an_example_s_picture_is_centred() {
+    use eframe::egui::{Rect, Shape};
+    let h = over_a_change(Vec2::new(1400.0, 1000.0), 1.0);
+    let card = h.get_by_label("RC filter").rect();
+    let frame = Rect::from_min_size(card.min + Vec2::splat(11.0), Vec2::new(260.0, 150.0));
+    let mut drawn = Rect::NOTHING;
+    for s in &h.output().shapes {
+        let at = s.shape.visual_bounding_rect();
+        let text = matches!(s.shape, Shape::Text(_) | Shape::Rect(_));
+        if !text && at.is_positive() && frame.contains_rect(at) {
+            drawn = drawn.union(at);
+        }
+    }
+    assert!(drawn.width() > 60.0, "{drawn}");
+    let off = drawn.center() - frame.center();
+    assert!(off.length() < 10.0, "{off} in {frame}: {drawn}");
 }

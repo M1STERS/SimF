@@ -4,20 +4,52 @@
 //! chooses.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use eframe::egui::{self, RichText, Sense, Vec2};
+use eframe::egui::{self, RichText, Role, Sense, Vec2, WidgetInfo};
 
 use super::{Leave, SimfApp};
 use crate::canvas;
 use crate::examples::{EXAMPLES, suggested_folder};
 use crate::recent::RecentFiles;
+use crate::said;
 use crate::theme;
 
 /// The size of an example's picture, in points.
 const PICTURE: Vec2 = Vec2::new(260.0, 150.0);
 
+/// The size of SimF's icon beside its name, in points.
+const LOGO: Vec2 = Vec2::splat(56.0);
+
+/// Between a card's edge and what is in it, and between its lines, in points.
+const CARD: (f32, f32) = (11.0, 4.0);
+
 /// The widest the page's column grows, in points.
 const COLUMN: f32 = 880.0;
+
+/// SimF's icon at half its pixels, which is near the size it is drawn at.
+fn logo(ctx: &egui::Context) -> egui::TextureHandle {
+    let icon = crate::window_icon();
+    let (w, h) = (icon.width as usize, icon.height as usize);
+    let mut half = Vec::with_capacity(w * h);
+    for (y, x) in (0..h / 2).flat_map(|y| (0..w / 2).map(move |x| (y, x))) {
+        let four = [(0, 0), (0, 1), (1, 0), (1, 1)].map(|(down, right)| {
+            let k = 4 * ((2 * y + down) * w + 2 * x + right);
+            <[u8; 4]>::try_from(&icon.rgba[k..k + 4])
+                .expect("four bytes a pixel")
+                .map(u32::from)
+        });
+        // The mean of the four, each colour by how much of it is there.
+        let alpha: u32 = four.iter().map(|p| p[3]).sum();
+        for c in 0..3 {
+            let sum: u32 = four.iter().map(|p| p[c] * p[3]).sum();
+            half.push((sum / alpha.max(1)) as u8);
+        }
+        half.push((alpha / 4) as u8);
+    }
+    let half = egui::ColorImage::from_rgba_unmultiplied([w / 2, h / 2], &half);
+    ctx.load_texture("SimF", half, egui::TextureOptions::LINEAR)
+}
 
 impl SimfApp {
     /// Shows the start page in place of the sheet (what is open stays open behind it).
@@ -99,16 +131,25 @@ impl SimfApp {
 
     /// The page's title and its buttons.
     fn start_top(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        ui.label(RichText::new("SimF").size(32.0).strong());
-        ui.label(RichText::new("Build a circuit, press Play, and measure it.").color(theme::WEAK));
+        let colors = theme::of(ui.ctx());
+        let logo = self.logo.get_or_insert_with(|| logo(ui.ctx())).id();
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 14.0;
+            ui.image((logo, LOGO));
+            ui.vertical(|ui| {
+                ui.label(RichText::new("SimF").size(32.0).strong());
+                let what = "Build a circuit, press Play, and measure it.";
+                ui.label(RichText::new(what).color(colors.weak));
+            });
+        });
         ui.add_space(16.0);
         ui.horizontal(|ui| {
             let new = egui::Button::new(
                 RichText::new("New circuit")
-                    .color(theme::ON_ORANGE)
+                    .color(colors.on_button)
                     .strong(),
             )
-            .fill(theme::ORANGE)
+            .fill(colors.button)
             .min_size(Vec2::new(140.0, 32.0));
             if ui
                 .add(new)
@@ -126,6 +167,13 @@ impl SimfApp {
             {
                 self.ask_or(Leave::Open, ctx);
             }
+            if ui
+                .add(egui::Button::new("Appearance…").min_size(Vec2::new(110.0, 32.0)))
+                .on_hover_text("Themes, your own colours, the interface's size (Ctrl+,)")
+                .clicked()
+            {
+                self.show_appearance(!self.appearance_open());
+            }
             if let Some(back) = self.back_text()
                 && ui
                     .add(egui::Button::new(back).min_size(Vec2::new(110.0, 32.0)))
@@ -136,7 +184,8 @@ impl SimfApp {
         });
         if let Some(status) = &self.status {
             ui.add_space(8.0);
-            ui.label(RichText::new(status).color(theme::WARN));
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            ui.label(said::job(status, &font, colors.warn));
         }
     }
 
@@ -154,13 +203,14 @@ impl SimfApp {
 
     /// The recent files: a click opens one.
     fn start_recent(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let colors = theme::of(ui.ctx());
         ui.label(RichText::new("Recent").size(18.0).strong());
         ui.add_space(4.0);
         let files = self.recent.files();
         if files.is_empty() {
             ui.label(
                 RichText::new("No recent files yet: the files you open or save are listed here.")
-                    .color(theme::WEAK),
+                    .color(colors.weak),
             );
             return;
         }
@@ -178,7 +228,7 @@ impl SimfApp {
                     self.ask_or(Leave::OpenPath(path.clone()), ctx);
                 }
                 if let Some(folder) = path.parent() {
-                    ui.label(RichText::new(folder.display().to_string()).color(theme::WEAK));
+                    ui.label(RichText::new(folder.display().to_string()).color(colors.weak));
                 }
             });
         }
@@ -187,9 +237,10 @@ impl SimfApp {
     /// The examples: a picture of each, its name and what it shows; a click asks where
     /// to save a copy, then opens it.
     fn start_examples(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let colors = theme::of(ui.ctx());
         ui.label(RichText::new("Examples").size(18.0).strong());
         ui.label(
-            RichText::new("Each opens as a copy, saved in a folder you choose.").color(theme::WEAK),
+            RichText::new("Each opens as a copy, saved in a folder you choose.").color(colors.weak),
         );
         ui.add_space(8.0);
         let pictures = self
@@ -197,52 +248,73 @@ impl SimfApp {
             .get_or_insert_with(|| EXAMPLES.iter().map(|e| e.schematic()).collect())
             .clone();
         let mut chosen = None;
-        // As many cards in a row as fit: a picture, and the frame's margins and gap.
-        let card = PICTURE.x + 2.0 * 10.0 + 2.0;
+        // As many cards in a row as fit; those of a row as high as its highest.
+        let (margin, line) = CARD;
+        let card = PICTURE.x + 2.0 * margin;
         let gap = 16.0;
         let across = (((ui.available_width() + gap) / (card + gap)).floor() as usize).max(1);
+        let text = |ui: &egui::Ui, text: &str, strong: bool| {
+            let color = if strong {
+                ui.visuals().strong_text_color()
+            } else {
+                colors.weak
+            };
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            ui.painter().layout(text.into(), font, color, PICTURE.x)
+        };
         for (row, examples) in EXAMPLES.chunks(across).enumerate() {
             if row > 0 {
                 ui.add_space(gap);
             }
+            let texts: Vec<_> = examples
+                .iter()
+                .map(|e| [text(ui, e.name, true), text(ui, e.description, false)])
+                .collect();
+            let words = |[name, what]: &[Arc<egui::Galley>; 2]| name.size().y + what.size().y;
+            let highest = texts.iter().map(words).fold(0.0, f32::max);
+            let size = Vec2::new(card, PICTURE.y + highest + 2.0 * (margin + line));
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::new(gap, gap);
-                for (k, example) in examples
-                    .iter()
-                    .enumerate()
-                    .map(|(j, e)| (row * across + j, e))
-                {
-                    egui::Frame::new()
-                        .fill(theme::RAISED)
-                        .stroke(egui::Stroke::new(1.0, theme::LINE))
-                        .corner_radius(6.0)
-                        .inner_margin(10.0)
-                        .show(ui, |ui| {
-                            ui.set_width(PICTURE.x);
-                            ui.vertical(|ui| {
-                                ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
-                                let (rect, picture) =
-                                    ui.allocate_exact_size(PICTURE, Sense::click());
-                                canvas::draw_picture(
-                                    ui.painter(),
-                                    rect,
-                                    &pictures[k],
-                                    &self.catalog,
-                                );
-                                ui.label(RichText::new(example.name).strong());
-                                ui.add(egui::Label::new(
-                                    RichText::new(example.description).color(theme::WEAK),
-                                ));
-                                let open = ui.button("Open a copy…");
-                                if picture
-                                    .on_hover_text("Open a copy of this example")
-                                    .clicked()
-                                    || open.clicked()
-                                {
-                                    chosen = Some(k);
-                                }
-                            });
-                        });
+                for (j, (example, [name, what])) in examples.iter().zip(texts).enumerate() {
+                    let k = row * across + j;
+                    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+                    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, example.name));
+                    response.ctx.accesskit_node_builder(response.id, |node| {
+                        node.set_description(example.description);
+                    });
+                    if response.gained_focus() {
+                        response.scroll_to_me(None);
+                    }
+                    if ui.is_rect_visible(rect) {
+                        let lit = response.hovered() || response.has_focus();
+                        let edge = if lit {
+                            ui.visuals().selection.stroke.color
+                        } else {
+                            colors.line
+                        };
+                        let painter = ui.painter();
+                        painter.rect(
+                            rect,
+                            6.0,
+                            colors.raised,
+                            egui::Stroke::new(1.0, edge),
+                            egui::StrokeKind::Inside,
+                        );
+                        let mut at = rect.min + Vec2::splat(margin);
+                        let picture = egui::Rect::from_min_size(at, PICTURE);
+                        canvas::draw_picture(painter, picture, &pictures[k], &self.catalog);
+                        at.y += PICTURE.y + line;
+                        let below = name.size().y + line;
+                        painter.galley(at, name, colors.text);
+                        at.y += below;
+                        painter.galley(at, what, colors.text);
+                    }
+                    let response = response
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text("Open a copy of this example");
+                    if response.clicked() {
+                        chosen = Some(k);
+                    }
                 }
             });
         }

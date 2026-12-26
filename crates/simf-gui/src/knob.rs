@@ -45,7 +45,7 @@ pub struct Knob<'a> {
     salt: Id,
     caption: &'a str,
     value: &'a str,
-    ring: Color32,
+    ring: Option<Color32>,
     size: f32,
     push: Option<&'a str>,
     enabled: bool,
@@ -71,7 +71,7 @@ impl<'a> Knob<'a> {
             salt: Id::unique(caption),
             caption,
             value,
-            ring: theme::LINE,
+            ring: None,
             size: 44.0,
             push: None,
             enabled: true,
@@ -87,7 +87,7 @@ impl<'a> Knob<'a> {
 
     /// The colour of its ring (a selected channel's).
     pub fn ring(mut self, color: Color32) -> Self {
-        self.ring = color;
+        self.ring = Some(color);
         self
     }
 
@@ -124,6 +124,7 @@ impl<'a> Knob<'a> {
 
     /// Draws it and reads what was done to it.
     pub fn show(self, ui: &mut Ui) -> Turned {
+        let colors = theme::of(ui.ctx());
         // Everything but the circle grows with it from its 44-point size.
         let f = self.size / 44.0;
         let caption_font = FontId::proportional(12.0 * f);
@@ -241,7 +242,7 @@ impl<'a> Knob<'a> {
                 Align2::CENTER_TOP,
                 self.caption,
                 caption_font,
-                theme::WEAK,
+                colors.weak,
             );
             let centre = circle.center();
             let r = 0.5 * self.size;
@@ -250,32 +251,32 @@ impl<'a> Knob<'a> {
                 let dir = Vec2::new(a.sin(), -a.cos());
                 painter.line_segment(
                     [centre + dir * (r + 2.0), centre + dir * (r + 5.0)],
-                    Stroke::new(1.0, theme::LINE),
+                    Stroke::new(1.0, colors.line),
                 );
             }
             let focused = response.has_focus();
             let fill = if !self.enabled {
-                theme::RAISED
+                colors.raised
             } else if response.is_pointer_button_down_on() {
-                theme::RAISED_ACTIVE
+                colors.raised_active
             } else if response.hovered() {
-                theme::RAISED_HOVER
+                colors.raised_hover
             } else {
-                theme::RAISED_ACTIVE
+                colors.raised_active
             };
             painter.circle_filled(centre, r, fill);
             let (ring_width, ring) = if focused {
-                (2.5, theme::ORANGE)
+                (2.5, colors.touch)
             } else {
-                (2.0, self.ring)
+                (2.0, self.ring.unwrap_or(colors.line))
             };
             painter.circle_stroke(centre, r - 1.0, Stroke::new(ring_width, ring));
             let a = state.angle.to_radians();
             let dir = Vec2::new(a.sin(), -a.cos());
             let ink = if self.enabled {
-                theme::TEXT
+                colors.text
             } else {
-                theme::WEAK
+                colors.weak
             };
             painter.line_segment(
                 [
@@ -293,8 +294,8 @@ impl<'a> Knob<'a> {
             painter.circle(
                 centre,
                 cap_radius(self.size),
-                theme::RAISED,
-                Stroke::new(1.0, if on_cap { theme::ORANGE } else { theme::LINE }),
+                colors.raised,
+                Stroke::new(1.0, if on_cap { colors.touch } else { colors.line }),
             );
             painter.text(
                 Pos2::new(outer.center().x, circle.bottom() + 6.0 * f),

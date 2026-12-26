@@ -29,7 +29,7 @@ use eframe::egui::{
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use simf_gui::run::{ManualClock, State};
-use simf_gui::{KNOB_TRAVEL, SimfApp, Tool};
+use simf_gui::{SimfApp, Tool};
 use simf_schematic::{Document, Point, Rotation};
 
 // The datasheet's arithmetic: the values the circuit is made of.
@@ -242,6 +242,20 @@ fn key(h: &mut Harness<'_, SimfApp>, key: Key) {
 /// Types `text` over what the property field labelled `label` holds, and leaves it with
 /// Enter.
 fn set(h: &mut Harness<'_, SimfApp>, label: &str, text: &str) {
+    fill(h, label, text);
+    key(h, Key::Enter);
+}
+
+/// Clicks `name` in the open menu: the right pane, at the other side of the window, has a
+/// button of the same name.
+fn menu_item(h: &Harness<'_, SimfApp>, name: &str) {
+    let mut named = h.get_all_by_label(name);
+    let item = named.find(|n| n.rect().right() < 640.0);
+    item.expect("in the menu").click();
+}
+
+/// Types `text` over what the field `label` has, without Enter.
+fn fill(h: &mut Harness<'_, SimfApp>, label: &str, text: &str) {
     let label = label.to_string();
     let find = |h: &Harness<'_, SimfApp>| {
         let label = label.clone();
@@ -257,7 +271,6 @@ fn set(h: &mut Harness<'_, SimfApp>, label: &str, text: &str) {
         .expect("a focused field")
         .type_text(text);
     h.run();
-    key(h, Key::Enter);
 }
 
 /// Selects the part whose body is at `(x, y)` and checks its name.
@@ -507,23 +520,23 @@ fn an_uno_a_potentiometer_and_an_led_built_and_run_in_the_window() {
     // The circuit's own values: File › Circuit properties….
     h.get_by_label("File").click();
     h.run();
-    h.get_by_label("Circuit properties…").click();
+    menu_item(&h, "Circuit properties…");
     h.run();
     set(
         &mut h,
         "Title",
         "Arduino Uno: a potentiometer on A0 sets an LED's brightness on D9",
     );
-    h.get_by_label("Close").click();
-    h.run();
+    // Enter took the title, and closed the dialog.
+    assert!(!h.state().circuit_properties_open());
     // Its analysis, finer than Play's default: Simulate › Advanced analysis…, whose
     // Run saves it and runs it once as a batch (the sketch is built there).
     h.get_by_label("Simulate").click();
     h.run();
-    h.get_by_label("Advanced analysis…").click();
+    menu_item(&h, "Advanced analysis…");
     h.run();
-    set(&mut h, "Time step", "0");
-    set(&mut h, "Stop time", "100m");
+    fill(&mut h, "Time step", "0");
+    fill(&mut h, "Stop time", "100m");
     h.get_by_label("Run").click();
     h.step();
     assert_eq!(h.state().document().schematic().command, ".tran 0 100m");
@@ -614,7 +627,8 @@ fn an_uno_a_potentiometer_and_an_led_built_and_run_in_the_window() {
     h.step();
     assert!((knob(&h) - 0.24).abs() < 1e-9, "{}", knob(&h));
     check_position(&mut h, "wheeled to 0.24", false);
-    // Up half the travel by dragging: about 0.74 (757.76 LSB).
+    // Its slider's handle dragged along half its travel (4.5 of the slider's 8.8 grid
+    // units): about 0.74 (757.76 LSB).
     let button = |h: &Harness<'_, SimfApp>, pos, pressed| {
         h.event(Event::PointerButton {
             pos,
@@ -623,7 +637,18 @@ fn an_uno_a_potentiometer_and_an_led_built_and_run_in_the_window() {
             modifiers: Modifiers::NONE,
         })
     };
-    let target = knob_at - Vec2::new(0.0, 0.5 * KNOB_TRAVEL);
+    // (A click on the part opens it.)
+    button(&h, knob_at, true);
+    h.step();
+    button(&h, knob_at, false);
+    h.step();
+    h.step();
+    let slider = h.get_by_label("XPOT position").rect();
+    let knob_at = Pos2::new(
+        slider.left() + (0.8 + 0.24 * 4.5) / 8.8 * slider.width(),
+        slider.center().y,
+    );
+    let target = knob_at + Vec2::new(0.5 * 4.5 / 8.8 * slider.width(), 0.0);
     h.hover_at(knob_at);
     h.step();
     button(&h, knob_at, true);

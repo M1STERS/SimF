@@ -274,7 +274,7 @@ impl SimfApp {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 for s in self.stations() {
-                    pane_frame().show(ui, |ui| {
+                    pane_frame(&theme::of(ui.ctx())).show(ui, |ui| {
                         ui.set_min_width(ui.available_width());
                         ui.push_id(("network", s.id), |ui| self.station_ui(ui, &s));
                     });
@@ -283,6 +283,7 @@ impl SimfApp {
     }
 
     fn station_ui(&mut self, ui: &mut egui::Ui, s: &Station) {
+        let colors = theme::of(ui.ctx());
         let network = self.network_of(s);
         let protected = network.as_ref().is_some_and(|n| {
             let joining = n.network.access_point.as_ref().map(|(_, j)| j);
@@ -290,7 +291,7 @@ impl SimfApp {
         });
         ui.horizontal(|ui| {
             ui.label(RichText::new(&s.part).strong());
-            ui.label(RichText::new(&s.title).color(theme::WEAK));
+            ui.label(RichText::new(&s.title).color(colors.weak));
         });
         ui.add(egui::Label::new(self.says(s)).wrap());
 
@@ -354,7 +355,7 @@ impl SimfApp {
                         if n == 1 { "" } else { "s" },
                         size(page.bytes)
                     ))
-                    .color(theme::WEAK),
+                    .color(colors.weak),
                 );
             }
         });
@@ -368,7 +369,7 @@ impl SimfApp {
                          its password (none: an open network). It has no internet. Neither \
                          is saved.",
                     )
-                    .color(theme::WEAK),
+                    .color(colors.weak),
                 );
                 ui.horizontal_wrapped(|ui| {
                     let label = ui.label("Network's name");

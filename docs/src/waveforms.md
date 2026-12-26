@@ -30,11 +30,14 @@ Enter: the signal becomes a trace in the active pane.
   move it there.
 - **Traces**: up to eight per pane, each with its own colour, which stays with it
   while others come and go. The legend names every trace (a colour is never the only
-  clue: the light theme's orange, aqua, yellow and pink are pale on white). Click a
-  name or the line to select a trace (drawn thicker); **×** or Delete removes it.
+  clue: two of them can look alike to a colour-blind eye). Click a
+  name or the line to select a trace (drawn thicker); the cross beside the name, or Delete, removes it. A legend
+  with many names takes more rows, up to two fifths of its pane, then scrolls.
 - **Y axes**: a pane has one axis per unit, the first on the left and the second on
   the right (volts and amps together, as in LTspice). A trace of a third unit goes to
-  a new pane, and a ninth trace too.
+  a new pane, and a ninth trace too. Both axes have their labels at the same grid lines
+  (for that, the right axis may show up to twice what its traces need). Where that is
+  not possible, or one of them is logarithmic, the lines are the left axis's.
 - Hovering shows a crosshair and the value of each trace there.
 
 ## Zoom and pan

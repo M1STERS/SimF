@@ -72,6 +72,14 @@ their lines. Find and add Arduino libraries and crates without leaving the windo
 Zoom, cursors, several panes, and magnitude and phase for AC analyses. The viewer opens SimF's
 results files and the `.raw` files of SimF, LTspice and ngspice.
 
+### Make it yours
+
+![SimF in its light theme, with the Appearance panel open](docs/src/images/appearance.png)
+
+Five themes, among them a light one and one of high contrast, and an editor for your own that warns
+when a colour is hard to read. Hide the panels you do not need and set the interface's size: the
+window opens with the size and the panels you left.
+
 ### A real engine underneath
 
 - **Analyses**: operating point, DC sweeps, transients, AC, noise, transfer functions, Fourier
@@ -133,7 +141,7 @@ Save the results with `--simr out.simr` (everything in one file), `--raw out.raw
 
 | Page | What is in it |
 |---|---|
-| [The window](docs/src/gui.md) | The beginner's guide, live runs, instruments, the Code tab |
+| [The window](docs/src/gui.md) | The beginner's guide, live runs, instruments, the Code tab, themes |
 | [Microcontrollers](docs/src/microcontrollers.md) | The two chips, their firmware and what is simulated |
 | [Writing components](docs/src/components.md) | Your own parts, in TOML |
 | [Differences from LTspice](docs/src/ltspice-compat.md) | What a netlist does differently in SimF |

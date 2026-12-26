@@ -9,6 +9,7 @@
   - [Live runs](gui-live.md)
   - [The Code tab](gui-code.md)
   - [Instruments](gui-instruments.md)
+  - [Themes and appearance](gui-appearance.md)
 - [Writing components](components.md)
 - [Microcontrollers](microcontrollers.md)
 - [Architecture](architecture.md)

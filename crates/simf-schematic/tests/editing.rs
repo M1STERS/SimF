@@ -68,8 +68,12 @@ fn clicks_find_the_item_on_top() {
     assert_eq!(hit(&s, &c, [20.0, 20.0], 0.3), None);
     // Beside the wire, further than the tolerance.
     assert_eq!(hit(&s, &c, [1.5, 5.0], 0.3), None);
-    // On the wire's line but past its end: not the wire.
-    assert_eq!(hit(&s, &c, [8.5, 4.0], 0.3), None);
+    // On the wire's line but past its end, where the label is: the label, and nothing
+    // without it.
+    assert_eq!(hit(&s, &c, [8.5, 4.0], 0.3), Some(l));
+    let mut bare = s.clone();
+    bare.remove(l);
+    assert_eq!(hit(&bare, &c, [8.5, 4.0], 0.3), None);
     // Two resistors on top of each other: the one drawn last.
     let r2 = resistor(&mut s, "R2", 0, 0);
     assert_eq!(hit(&s, &c, [0.0, 2.0], 0.3), Some(r2));
@@ -616,7 +620,7 @@ fn several_items_turn_about_their_middle() {
     assert_eq!(pins[0].at, s.wires[0].to);
     // Four turns about the same pivot, or two mirrors, give the start back.
     for _ in 0..3 {
-        assert!(rotate_items_about(&mut s, &ids, pivot));
+        assert!(rotate_items_about(&mut s, &c, &ids, pivot));
     }
     assert_eq!(s, start);
     // About its own middle each time, the group would wander: the pivot is kept.

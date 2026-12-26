@@ -268,6 +268,9 @@ pub struct Label {
     pub name: String,
     /// Where it is.
     pub at: Point,
+    /// Which way it is drawn from its point: right, turned clockwise. `None`: whichever
+    /// is free ([`label_places`](crate::label_places)).
+    pub facing: Option<Rotation>,
 }
 
 /// A ground symbol: the net at its point is node `0`.
@@ -416,11 +419,23 @@ impl Schematic {
 
     /// Adds a net label `name` at `at` and returns its id.
     pub fn add_label(&mut self, name: impl Into<String>, at: Point) -> ItemId {
+        self.add_label_facing(name, at, None)
+    }
+
+    /// Adds a net label `name` at `at`, drawn towards `facing` (`None`: whichever side is
+    /// free), and returns its id.
+    pub fn add_label_facing(
+        &mut self,
+        name: impl Into<String>,
+        at: Point,
+        facing: Option<Rotation>,
+    ) -> ItemId {
         let id = self.take_id();
         self.labels.push(Label {
             id,
             name: name.into(),
             at,
+            facing,
         });
         id
     }

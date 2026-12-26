@@ -18,6 +18,7 @@ use simf_components::{
 
 use crate::document::{Element, Part, PartKind, Schematic};
 use crate::geometry::{Point, place, place_f};
+use crate::label::CAPTION_CHAR_WIDTH;
 
 /// Width of a box symbol with pins on both sides, in grid units.
 const BOX_WIDTH: i32 = 6;
@@ -181,6 +182,12 @@ fn grid(p: Point) -> SymbolPoint {
     [p.x as f32, p.y as f32]
 }
 
+/// How many letters of a caption the body of the [`box_symbol`] of `pins` pins is wide.
+fn box_letters(pins: usize) -> usize {
+    let body = if pins == 2 { 2 } else { BOX_WIDTH - 2 };
+    (body as f32 / CAPTION_CHAR_WIDTH).round() as usize
+}
+
 /// The box symbol of a part whose pins are `pins`, in order.
 pub fn box_symbol<S: AsRef<str>>(pins: &[S]) -> Symbol {
     let pin = |name: &S, at| SymbolPin {
@@ -236,15 +243,18 @@ pub fn box_symbol<S: AsRef<str>>(pins: &[S]) -> Symbol {
         }
     }
     let center = [(a.x + b.x) as f32 / 2.0, (a.y + b.y) as f32 / 2.0];
-    let name = TextPlace {
-        at: [center[0], center[1] - 0.5],
-        align: Align::Center,
-    };
-    let value = TextPlace {
-        at: [center[0], center[1] + 0.5],
-        align: Align::Center,
-    };
     let pin_labels = placed.len() > 2;
+    // Over and under a body full of pin labels, inside an empty one.
+    let (over, under) = if pin_labels {
+        (a.y as f32 - 0.7, b.y as f32 + 0.7)
+    } else {
+        (center[1] - 0.5, center[1] + 0.5)
+    };
+    let text = |y| TextPlace {
+        at: [center[0], y],
+        align: Align::Center,
+    };
+    let (name, value) = (text(over), text(under));
     Symbol::new(placed, shapes, Some(name), Some(value), pin_labels)
 }
 
@@ -418,6 +428,29 @@ impl Catalog {
             return self.element_symbol(e, p_type);
         }
         self.symbol(&part.kind)
+    }
+
+    /// What is written with the name of `part` on the sheet: an element's value, or a
+    /// component's title (its file's name if it has none, or cannot be read). Of a title
+    /// longer than its [`box_symbol`] is wide, the first word: it stands under the box
+    /// among the wires of the pins, or inside it.
+    pub fn caption(&self, part: &Part) -> String {
+        match &part.kind {
+            PartKind::Element(_) => part.value.clone(),
+            PartKind::Component(name) => {
+                let def = self.component(name).ok();
+                let Some(def) = def.filter(|def| !def.title.is_empty()) else {
+                    return name.clone();
+                };
+                let title = def.title.as_str();
+                let long = title.chars().count() > box_letters(def.pins.len());
+                let first = title.split_whitespace().next();
+                match first.filter(|_| def.symbol.is_none() && long) {
+                    Some(word) => word.into(),
+                    None => title.into(),
+                }
+            }
+        }
     }
 
     /// The pins of `part` and where they are on the sheet. An oscilloscope's channels are

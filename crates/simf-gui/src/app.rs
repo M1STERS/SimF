@@ -15,17 +15,20 @@ use simf_schematic::{
 };
 
 use crate::canvas::{self, Scene, View};
+use crate::dialog::{Buttons, Pressed};
 use crate::editor::{Editor, Tool};
 use crate::icons::{self, Icon, Look};
-use crate::properties::Properties;
+use crate::properties::{CircuitAsk, CircuitView, Properties};
 use crate::run::{Job, OpLabel, Outcome, Request, op_labels};
 use crate::runner::{
     CommandDialog, DialogAnswer, Origin, RunForAnswer, RunForDialog, RunProblem, TextNetlist,
     parse_problem, run_problem,
 };
+use crate::said;
 use crate::theme;
 use crate::waves::{PlotKind, Viewer, Waves};
 
+mod appearance_panel;
 mod assist;
 mod code_pane;
 mod crates_pane;
@@ -35,6 +38,7 @@ mod generator_panel;
 mod lamps;
 mod libraries_pane;
 mod live_mode;
+mod menus;
 mod meters;
 mod network_pane;
 mod page_panel;
@@ -49,6 +53,7 @@ mod start_page;
 pub use assist::{FindRust, Servers};
 pub use drawer::Drawer;
 pub use generator::{GeneratorKey, GeneratorView};
+pub use menus::{KEYS, KeyGroup};
 pub(crate) use meters::NO_READING;
 pub use page_panel::WebPage;
 pub(crate) use parts_pane::element_title;
@@ -57,6 +62,21 @@ pub use serial_pane::{Monitor, NOT_IN_TIME as SERIAL_NOT_IN_TIME, SerialPort};
 
 /// How close (in pixels) a probe click must be to a pin's end to take its current.
 const PIN_PIXELS: f32 = 8.0;
+
+/// The room (in pixels) the tools with their names need beside a live run's controls and
+/// what these say of it: with less, the tools are their icons alone while it goes on.
+const TOOLS_AND_RUN: f32 = 1000.0;
+
+/// The room that rotate, mirror and delete, which a live run locks, need to be shown.
+const LOCKED_TOOLS: f32 = 700.0;
+
+/// The room that panels left large in another window leave the sheet, or the code, in this.
+const SHEET: egui::Vec2 = egui::vec2(200.0, 100.0);
+
+/// The widest a panel beside the sheet opens, however wide it was left in another window.
+fn beside(ctx: &egui::Context) -> f32 {
+    (ctx.content_rect().width() - SHEET.x) / 2.0
+}
 
 /// What Export netlist says when the schematic cannot give one.
 const MISTAKES_NOT_EXPORTED: &str = "The schematic has mistakes (see Messages): nothing exported";
@@ -68,6 +88,8 @@ enum AfterTyping {
     Play,
     /// The Code tab.
     Code,
+    /// The Appearance panel, which takes the pane's place.
+    Appearance,
 }
 
 /// What the user asked for that would lose unsaved changes.
@@ -249,6 +271,12 @@ pub struct SimfApp {
     /// Whether the parts list and the property pane were beside the sheet when it was drawn
     /// last.
     panels_shown: bool,
+    /// Whether the parts list was beside the sheet when it was drawn last.
+    parts_drawn: bool,
+    /// The page of the Help menu that is open.
+    help: Option<menus::HelpPage>,
+    /// It was closed in the last frame.
+    help_closed: bool,
     /// How the sheet was shown when a run took their room (its offset and scale).
     view_before: Option<(egui::Vec2, f32)>,
     /// What waits for the property being typed to be entered.
@@ -280,6 +308,8 @@ pub struct SimfApp {
     recent: crate::recent::RecentFiles,
     /// The examples' schematics, read once, for their pictures.
     pictures: Option<Vec<Schematic>>,
+    /// SimF's icon on the start page, once drawn.
+    logo: Option<egui::TextureHandle>,
     /// The Code tab.
     code: code_pane::CodePane,
     /// Completion in it.
@@ -290,6 +320,10 @@ pub struct SimfApp {
     arduino: simf_netlist::arduino::Settings,
     /// How cargo is.
     cargo: simf_netlist::cargo::Settings,
+    /// The window's look: its theme and the other choices about it.
+    look: crate::appearance::Appearance,
+    /// The panel they are made in.
+    look_panel: appearance_panel::AppearancePanel,
 }
 
 /// A number no earlier results or live run had: what a scope tells them apart by.
@@ -336,6 +370,9 @@ impl SimfApp {
             network: network_pane::NetworkPane::default(),
             page: page_panel::PagePanel::default(),
             panels_shown: true,
+            parts_drawn: true,
+            help: None,
+            help_closed: false,
             view_before: None,
             after_typing: None,
             drawer: Drawer::default(),
@@ -362,11 +399,14 @@ impl SimfApp {
             start: false,
             recent: crate::recent::RecentFiles::default(),
             pictures: None,
+            logo: None,
             code: code_pane::CodePane::default(),
             assist: assist::Assist::default(),
             library_pane: libraries_pane::LibrariesPane::default(),
             arduino: simf_netlist::arduino::Settings::default(),
             cargo: simf_netlist::cargo::Settings::default(),
+            look: crate::appearance::Appearance::default(),
+            look_panel: appearance_panel::AppearancePanel::default(),
         };
         app.reload_library();
         app
@@ -557,6 +597,7 @@ impl SimfApp {
 
     fn reload_library(&mut self) {
         self.catalog = Catalog::for_folder(&self.document.folder(), &self.libraries);
+        self.editor.forget_way();
         let (components, errors) = self.catalog.library().list();
         self.components = components;
         self.component_errors = errors.iter().map(ToString::to_string).collect();
@@ -1793,6 +1834,7 @@ impl SimfApp {
         match next {
             AfterTyping::Play => self.play(),
             AfterTyping::Code => self.show_code(true),
+            AfterTyping::Appearance => self.show_appearance(true),
         }
     }
 
@@ -1807,8 +1849,16 @@ impl SimfApp {
                         .into(),
                 );
             }
+            Some(AfterTyping::Appearance) if self.properties.is_typing() => {
+                self.status = Some(
+                    "Appearance is not opened: what is typed in the property pane cannot be \
+                     used. Correct it, or press Esc in its field"
+                        .into(),
+                );
+            }
             Some(AfterTyping::Play) => self.play(),
             Some(AfterTyping::Code) => self.show_code(true),
+            Some(AfterTyping::Appearance) => self.show_appearance(true),
             None => {}
         }
     }
@@ -1826,6 +1876,7 @@ impl SimfApp {
             || self.circuit_open
             || self.code_asks()
             || self.libraries_ask()
+            || self.help.is_some()
         {
             return;
         }
@@ -1833,6 +1884,17 @@ impl SimfApp {
         // typed on it rather than stopping a run.
         self.generator_keyboard(ctx, generator_keys);
         let shift_command = Modifiers::COMMAND | Modifiers::SHIFT;
+        if pressed(Modifiers::NONE, Key::F1) {
+            self.help = Some(menus::HelpPage::Keys);
+            return;
+        }
+        if pressed(Modifiers::COMMAND, Key::Comma) {
+            if self.appearance_open() {
+                self.show_appearance(false);
+            } else {
+                self.once_typed(ctx, AfterTyping::Appearance);
+            }
+        }
         // The start page: only opening a file, or a new one.
         if self.start {
             if pressed(Modifiers::COMMAND, Key::O) {
@@ -1907,327 +1969,6 @@ impl SimfApp {
         self.editor.keys(ctx, &mut self.document, &self.catalog);
     }
 
-    fn menu_bar(&mut self, ui: &mut egui::Ui) {
-        let ctx = ui.ctx().clone();
-        egui::MenuBar::new().ui(ui, |ui| {
-            ui.menu_button("File", |ui| {
-                if ui
-                    .add_enabled(
-                        !self.start && !self.waves_only && self.live.is_none(),
-                        egui::Button::new("Start page"),
-                    )
-                    .on_hover_text("New circuit, Open…, the recent files and the examples")
-                    .clicked()
-                {
-                    self.show_start_page();
-                    ui.close();
-                }
-                if ui.button("New").clicked() {
-                    self.ask_or(Leave::New, &ctx);
-                    ui.close();
-                }
-                if ui
-                    .add(egui::Button::new("Open…").shortcut_text("Ctrl+O"))
-                    .on_hover_text("A schematic (.simf), or a netlist (.cir, .net, .sp) as text")
-                    .clicked()
-                {
-                    self.ask_or(Leave::Open, &ctx);
-                    ui.close();
-                }
-                let code = self.code_shown();
-                if code
-                    && let Some(name) = self.code_name()
-                    && ui
-                        .add(egui::Button::new(format!("Save {name}")).shortcut_text("Ctrl+S"))
-                        .clicked()
-                {
-                    self.save_code();
-                    ui.close();
-                }
-                let (save, save_as) = if code {
-                    ("Save the circuit", "Save the circuit as…")
-                } else {
-                    ("Save", "Save as…")
-                };
-                if ui.button(save).clicked() {
-                    self.save();
-                    ui.close();
-                }
-                if ui.button(save_as).clicked() {
-                    self.save_as();
-                    ui.close();
-                }
-                ui.separator();
-                if ui
-                    .add_enabled(
-                        self.text.is_none() && !self.start,
-                        egui::Button::new("Export netlist…"),
-                    )
-                    .clicked()
-                {
-                    self.export_netlist();
-                    ui.close();
-                }
-                if ui
-                    .add_enabled(
-                        self.text.is_none()
-                            && self.live.is_none()
-                            && !self.waves_only
-                            && !self.start,
-                        egui::Button::new("Circuit properties…"),
-                    )
-                    .on_hover_text("The circuit's title and directives")
-                    .clicked()
-                {
-                    self.circuit_open = true;
-                    ui.close();
-                }
-                ui.separator();
-                if ui.button("Open waveforms…").clicked() {
-                    self.open_waves_dialog();
-                    ui.close();
-                }
-                if ui
-                    .add_enabled(
-                        self.waves.is_some() && !self.waves_only,
-                        egui::Button::new("Close waveforms"),
-                    )
-                    .clicked()
-                {
-                    self.waves = None;
-                    ui.close();
-                }
-                if ui
-                    .add_enabled(
-                        self.results.is_some() && !self.start,
-                        egui::Button::new("Save results as…"),
-                    )
-                    .on_hover_text("The last run's results: a .raw file for each analysis, or everything in one \
-                         .simr file")
-                    .on_disabled_hover_text(
-                        "No results to save: Run for… (Shift+F5) first. Play's points are not \
-                         saved: the viewer thins them as they come",
-                    )
-                    .clicked()
-                {
-                    self.save_results_dialog();
-                    ui.close();
-                }
-                ui.separator();
-                if ui.button("Quit").clicked() {
-                    self.ask_or(Leave::Quit, &ctx);
-                    ui.close();
-                }
-            });
-            // The start page has nothing to edit, run or view.
-            if self.start {
-                return;
-            }
-            ui.menu_button("Edit", |ui| {
-                if self.code_shown() {
-                    self.code_menu(ui);
-                    return;
-                }
-                if self.live.is_some() {
-                    ui.label(RichText::new("Stop Play (Esc) to edit").weak());
-                    return;
-                }
-                let undo = self
-                    .document
-                    .undo_label()
-                    .map_or_else(|| "Undo".to_string(), |l| format!("Undo {l}"));
-                if ui
-                    .add_enabled(
-                        self.document.undo_label().is_some(),
-                        egui::Button::new(undo),
-                    )
-                    .clicked()
-                {
-                    self.document.undo();
-                    ui.close();
-                }
-                let redo = self
-                    .document
-                    .redo_label()
-                    .map_or_else(|| "Redo".to_string(), |l| format!("Redo {l}"));
-                if ui
-                    .add_enabled(
-                        self.document.redo_label().is_some(),
-                        egui::Button::new(redo),
-                    )
-                    .clicked()
-                {
-                    self.document.redo();
-                    ui.close();
-                }
-                ui.separator();
-                let selected = !self.document.selection().is_empty();
-                if ui
-                    .add_enabled(selected, egui::Button::new("Cut").shortcut_text("Ctrl+X"))
-                    .clicked()
-                {
-                    if let Some(text) = self.editor.cut(&mut self.document) {
-                        ctx.copy_text(text);
-                    }
-                    ui.close();
-                }
-                if ui
-                    .add_enabled(selected, egui::Button::new("Copy").shortcut_text("Ctrl+C"))
-                    .clicked()
-                {
-                    if let Some(text) = self.editor.copy(&self.document) {
-                        ctx.copy_text(text);
-                    }
-                    ui.close();
-                }
-                if ui
-                    .add_enabled(
-                        self.editor.can_paste(),
-                        egui::Button::new("Paste").shortcut_text("Ctrl+V"),
-                    )
-                    .clicked()
-                {
-                    self.editor.paste(&mut self.document, None);
-                    ui.close();
-                }
-                if ui
-                    .add_enabled(selected, egui::Button::new("Delete").shortcut_text("Del"))
-                    .clicked()
-                {
-                    self.editor.delete(&mut self.document);
-                    ui.close();
-                }
-                if ui
-                    .add(egui::Button::new("Select all").shortcut_text("Ctrl+A"))
-                    .clicked()
-                {
-                    self.editor.select_all(&mut self.document);
-                    ui.close();
-                }
-                ui.separator();
-                if ui
-                    .add(egui::Button::new("Rotate").shortcut_text("R"))
-                    .clicked()
-                {
-                    self.editor.rotate(&mut self.document, &self.catalog);
-                    ui.close();
-                }
-                if ui
-                    .add(egui::Button::new("Mirror").shortcut_text("M"))
-                    .clicked()
-                {
-                    self.editor.mirror(&mut self.document, &self.catalog);
-                    ui.close();
-                }
-            });
-            ui.menu_button("Simulate", |ui| {
-                let can_run = !self.waves_only && self.running.is_none() && self.live.is_none();
-                let schematic = self.text.is_none() && !self.waves_only;
-                if ui
-                    .add_enabled(can_run, egui::Button::new("Play").shortcut_text("F5"))
-                    .on_hover_text(
-                        "Run the circuit in real time until Stop; its parts are worked by \
-                         the pointer",
-                    )
-                    .clicked()
-                {
-                    self.once_typed(ui.ctx(), AfterTyping::Play);
-                    ui.close();
-                }
-                let paused = self
-                    .live_status()
-                    .is_some_and(|s| s.state == crate::run::State::Paused);
-                if ui
-                    .add_enabled(
-                        self.live.is_some(),
-                        egui::Button::new(if paused { "Resume" } else { "Pause" })
-                            .shortcut_text("F6"),
-                    )
-                    .clicked()
-                {
-                    self.pause_or_resume();
-                    ui.close();
-                }
-                if ui
-                    .add_enabled(
-                        self.running.is_some() || self.live.is_some(),
-                        egui::Button::new("Stop").shortcut_text("Esc"),
-                    )
-                    .clicked()
-                {
-                    self.stop();
-                    ui.close();
-                }
-                ui.separator();
-                if self.text.is_some()
-                    && ui
-                        .add_enabled(can_run, egui::Button::new("Run"))
-                        .on_hover_text("Run the netlist's own commands, as simf run does")
-                        .clicked()
-                {
-                    self.run();
-                    ui.close();
-                }
-                if ui
-                    .add_enabled(
-                        schematic && can_run,
-                        egui::Button::new("Run for…").shortcut_text("Shift+F5"),
-                    )
-                    .on_hover_text("A transient of a set length, run as fast as it can")
-                    .clicked()
-                {
-                    self.open_run_for();
-                    ui.close();
-                }
-                if ui
-                    .add_enabled(
-                        schematic && can_run,
-                        egui::Button::new("Advanced analysis…"),
-                    )
-                    .on_hover_text(
-                        "The circuit's analysis: operating point, DC or AC sweep, transient, \
-                         or a command of your own",
-                    )
-                    .clicked()
-                {
-                    self.edit_command();
-                    ui.close();
-                }
-                ui.separator();
-                ui.menu_button("Linear solver", |ui| {
-                    for (kind, name) in [
-                        (SolverKind::Auto, "Automatic"),
-                        (SolverKind::Dense, "Dense"),
-                        (SolverKind::Sparse, "Sparse"),
-                    ] {
-                        ui.radio_value(&mut self.solver, kind, name);
-                    }
-                    ui.label(RichText::new("It changes the speed, not the results").weak());
-                });
-                ui.menu_button("Threads for .step", |ui| {
-                    ui.radio_value(&mut self.jobs, None, "One per core");
-                    ui.radio_value(&mut self.jobs, Some(1), "One");
-                    ui.label(RichText::new("The results are the same with any number").weak());
-                });
-            });
-            ui.menu_button("View", |ui| {
-                ui.checkbox(&mut self.show_values, "Operating point values");
-                if ui
-                    .add(egui::Button::new("Fit the schematic").shortcut_text("F"))
-                    .clicked()
-                {
-                    self.view.fit_pending = true;
-                    ui.close();
-                }
-                if ui.button("Reload the component library").clicked() {
-                    self.catalog.refresh();
-                    self.reload_library();
-                    ui.close();
-                }
-            });
-        });
-    }
-
     fn save_question(&mut self, ctx: &egui::Context) {
         let Some(action) = self.leaving.clone() else {
             return;
@@ -2246,18 +1987,16 @@ impl SimfApp {
         };
         let mut answer = None;
         let modal = egui::Modal::new(egui::Id::unique("save changes?")).show(ctx, |ui| {
-            ui.label(format!("Save the changes to {name}?"));
-            ui.horizontal(|ui| {
-                if ui.button("Save").clicked() {
-                    answer = Some(true);
-                }
-                if ui.button("Don't save").clicked() {
-                    answer = Some(false);
-                }
-                if ui.button("Cancel").clicked() {
-                    self.leaving = None;
-                }
-            });
+            ui.set_width(380.0);
+            ui.heading(format!("Save the changes to {name}?"));
+            ui.label("Without saving, they are lost.");
+            let buttons = Buttons::new("Save").other("Don't save", String::new());
+            match buttons.show(ui) {
+                Some(Pressed::Main) => answer = Some(true),
+                Some(Pressed::Other) => answer = Some(false),
+                Some(Pressed::Cancel) => self.leaving = None,
+                None => {}
+            }
         });
         // Escape, or a click beside the question: as Cancel.
         if answer.is_none() && modal.should_close() {
@@ -2288,12 +2027,16 @@ impl SimfApp {
             ui.spacing_mut().item_spacing.x = 4.0;
             if self.text.is_none() {
                 self.page_switch(ui);
+                // Beside a live run's controls there is not always room for the names.
+                let words = self.live.is_none() || ui.available_width() >= TOOLS_AND_RUN;
                 if self.code_shown() {
                     // A live run locks the schematic, not the code.
-                    self.code_tools(ui);
+                    self.code_tools(ui, words);
                 } else {
                     let unlocked = self.live.is_none();
-                    ui.add_enabled_ui(unlocked, |ui| self.tools(ui));
+                    // In a small window, what a run locks gives its room to what the run says.
+                    let all = unlocked || ui.available_width() >= LOCKED_TOOLS;
+                    ui.add_enabled_ui(unlocked, |ui| self.tools(ui, words, all));
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -2302,8 +2045,10 @@ impl SimfApp {
         });
     }
 
-    /// The tools, then rotate, mirror and delete, then what is being placed.
-    fn tools(&mut self, ui: &mut egui::Ui) {
+    /// The tools (with their names when `words`), then (when `all`) rotate, mirror and
+    /// delete, then what is being placed.
+    fn tools(&mut self, ui: &mut egui::Ui, words: bool, all: bool) {
+        let colors = theme::of(ui.ctx());
         // Junction is the one tool shown by its icon alone: it is seldom needed.
         let tools = [
             (Tool::Select, Icon::Select, true, "S"),
@@ -2316,12 +2061,22 @@ impl SimfApp {
         for (tool, icon, labelled, key) in tools {
             let on = std::mem::discriminant(&self.editor.tool) == std::mem::discriminant(&tool);
             let name = tool.name();
-            if icons::button(ui, icon, labelled.then_some(name), name, Look::Quiet, on)
-                .on_hover_text(format!("{name} ({key}): {}", tool.hint()))
-                .clicked()
+            if icons::button(
+                ui,
+                icon,
+                (labelled && words).then_some(name),
+                name,
+                Look::Quiet,
+                on,
+            )
+            .on_hover_text(format!("{name} ({key}): {}", tool.hint()))
+            .clicked()
             {
                 self.editor.set_tool(tool);
             }
+        }
+        if !all {
+            return;
         }
         icons::divider(ui);
         if icons::button(ui, Icon::Rotate, None, "Rotate", Look::Quiet, false)
@@ -2353,7 +2108,7 @@ impl SimfApp {
                     .map_or_else(|| c.clone(), |d| d.title.clone()),
             };
             icons::divider(ui);
-            ui.label(RichText::new(format!("Placing: {what}")).color(theme::ORANGE));
+            ui.label(RichText::new(format!("Placing: {what}")).color(colors.touch));
         }
     }
 
@@ -2406,7 +2161,11 @@ impl SimfApp {
                     Some(f) => egui::ProgressBar::new(f as f32),
                     None => egui::ProgressBar::new(0.0).animate(true),
                 };
-                ui.add(bar.text(text).desired_width(320.0));
+                // In the room the tools leave: they can be used during this run.
+                let room = ui.available_width().min(320.0);
+                if room >= 60.0 {
+                    ui.add(bar.text(text).desired_width(room));
+                }
             }
         }
     }
@@ -2508,12 +2267,21 @@ impl SimfApp {
 
     /// The Messages tab's lines, each about a part or a wire with its Show button.
     fn messages_list(&mut self, ui: &mut egui::Ui) -> bool {
+        let colors = theme::of(ui.ctx());
         let messages = self.messages();
         let mut clicked = None;
         let mut find = None;
         for (k, m) in messages.iter().enumerate() {
-            let color = if m.warning { theme::WARN } else { theme::ERROR };
+            let color = if m.warning { colors.warn } else { colors.error };
             ui.horizontal_top(|ui| {
+                let icon = if m.warning {
+                    Icon::Warning
+                } else {
+                    Icon::Error
+                };
+                let (square, _) =
+                    ui.allocate_exact_size(egui::Vec2::splat(18.0), egui::Sense::hover());
+                icons::paint(ui.painter(), square, icon, color);
                 if m.can_show()
                     && ui
                         .small_button("Show")
@@ -2535,7 +2303,14 @@ impl SimfApp {
                     find = m.problem;
                 }
                 // Its lines go beside the button, none under it.
-                ui.add(egui::Label::new(RichText::new(&m.text).color(color)).wrap());
+                let (kind, text) = m.text.split_once(": ").unwrap_or(("", &m.text));
+                let font = egui::TextStyle::Body.resolve(ui.style());
+                let label = ui.add(egui::Label::new(said::job(text, &font, color)).wrap());
+                // The kind too, which the icon shows.
+                label.widget_info(|| {
+                    let text = format!("{kind}: {}", said::plain(text));
+                    egui::WidgetInfo::labeled(egui::accesskit::Role::Label, true, text)
+                });
             });
         }
         if let Some(k) = clicked {
@@ -2576,10 +2351,7 @@ impl SimfApp {
             ui.heading("Circuit properties");
             ui.add_space(4.0);
             self.properties.circuit(ui, &mut self.document);
-            ui.add_space(8.0);
-            if ui.button("Close").clicked() {
-                close = true;
-            }
+            close = Buttons::close().show(ui).is_some();
         });
         if close || modal.should_close() {
             self.close_circuit_properties();
@@ -2613,6 +2385,11 @@ impl SimfApp {
             // use.
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
+        self.look.dress(&ctx);
+        if let Some(message) = self.look.take_message() {
+            self.status = Some(message);
+        }
+        let colors = theme::of(&ctx);
         self.typed();
         // Not while the question waits: Ctrl+Z would change what it asks about.
         if self.leaving.is_none() {
@@ -2634,12 +2411,15 @@ impl SimfApp {
         // Wakes the window to look at the firmware files even while nothing happens.
         ctx.request_repaint_after(rebuild::EVERY);
         egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
+        self.help_page(&ctx);
         if self.start && !self.waves_only {
+            self.appearance_panel(ui);
             egui::CentralPanel::default().show(ui, |ui| self.start_page(ui));
             self.save_question(&ctx);
             return;
         }
         if self.waves_only {
+            self.appearance_panel(ui);
             self.waves_alone(ui);
             // Closes File › Circuit properties… if it was asked for: there is no circuit.
             self.circuit_dialog(&ctx);
@@ -2649,10 +2429,11 @@ impl SimfApp {
         egui::Panel::top("toolbar")
             .frame(
                 egui::Frame::new()
-                    .fill(theme::CHROME)
+                    .fill(colors.chrome)
                     .inner_margin(egui::Margin::symmetric(8, 6)),
             )
             .show(ui, |ui| self.toolbar(ui));
+        self.appearance_panel(ui);
         if self.text.is_some() {
             self.drawer_panel(ui);
             egui::CentralPanel::default().show(ui, |ui| self.text_centre(ui));
@@ -2666,7 +2447,7 @@ impl SimfApp {
             self.update_scopes();
             self.drawer_panel(ui);
             egui::CentralPanel::default()
-                .frame(egui::Frame::new().fill(theme::SHEET))
+                .frame(egui::Frame::new().fill(colors.sheet))
                 .show(ui, |ui| self.code_centre(ui));
             self.windows_and_dialogs(&ctx);
             return;
@@ -2675,16 +2456,27 @@ impl SimfApp {
         // panels, and the circuit stays where it is on the screen.
         let panels = self.live.is_none();
         let changed = std::mem::replace(&mut self.panels_shown, panels) != panels;
-        if panels {
-            egui::Panel::left("parts")
+        let beside = beside(&ctx);
+        let parts = panels && self.look.place().parts_list;
+        let moved = std::mem::replace(&mut self.parts_drawn, parts) != parts;
+        if parts {
+            let size = self.look.panel_size("parts", 250.0, beside);
+            let shown = egui::Panel::left("parts")
                 .resizable(true)
-                .default_size(250.0)
+                .default_size(size)
                 .show(ui, |ui| self.parts_list(ui));
+            let width = shown.response.rect.width();
+            self.look.panel_drawn(ui, "parts", width);
         }
-        if panels {
-            egui::Panel::right("properties")
+        // (The Appearance panel is in its place, so that the sheet keeps its room.)
+        // Hidden, it stays until what is typed in it is entered or given up: a run would be
+        // refused for a name nobody could see.
+        let properties = self.look.place().property_pane || self.properties.is_typing();
+        if panels && properties && !self.appearance_open() {
+            let size = self.look.panel_size("properties", 280.0, beside);
+            let shown = egui::Panel::right("properties")
                 .resizable(true)
-                .default_size(280.0)
+                .default_size(size)
                 .show(ui, |ui| {
                     ui.add_space(4.0);
                     // The netlist of the schematic as it is (the sheet may have changed it
@@ -2694,6 +2486,11 @@ impl SimfApp {
                     let meter = self.meter_view();
                     self.properties
                         .set_scope(self.scope_view().or_else(|| self.generator_property_view()));
+                    let file = self.document.path().and_then(|p| p.file_name());
+                    self.properties.set_circuit(CircuitView {
+                        file: file.map(|f| f.to_string_lossy().into_owned()),
+                        can_change: self.live.is_none() && self.running.is_none(),
+                    });
                     self.properties.show(
                         ui,
                         &mut self.document,
@@ -2702,6 +2499,11 @@ impl SimfApp {
                         probe.as_ref(),
                         meter.as_ref(),
                     );
+                    match self.properties.take_circuit_ask() {
+                        Some(CircuitAsk::Properties) => self.open_circuit_properties(),
+                        Some(CircuitAsk::Analysis) => self.edit_command(),
+                        None => {}
+                    }
                     if let Some(signal) = self.properties.take_plot() {
                         self.plot_signal(&signal);
                     }
@@ -2718,15 +2520,20 @@ impl SimfApp {
                         self.ask_new_program(id);
                     }
                 });
+            let width = shown.response.rect.width();
+            self.look.panel_drawn(ui, "properties", width);
         }
         // Each scope's screen, once, for its panel in the drawer and its face.
         self.update_scopes();
         self.drawer_panel(ui);
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(theme::SHEET))
+            .frame(egui::Frame::new().fill(colors.sheet))
             .show(ui, |ui| {
                 if changed && let Some(before) = self.view.rect {
                     self.panels_moved(before, ui.max_rect(), panels);
+                } else if moved && let Some(before) = self.view.rect {
+                    // The parts list was hidden or shown: the circuit stays where it is.
+                    self.view.offset.x += before.min.x - ui.max_rect().min.x;
                 }
                 self.refresh_netlist();
                 let netlist = self.netlist.as_ref().expect("refreshed");
@@ -2770,6 +2577,7 @@ impl SimfApp {
                     scopes: &scopes,
                     generators: &generators,
                     lamps: &lamps,
+                    grid: self.look.settings().grid,
                 };
                 let live_scene = self.live_scene();
                 let live = match (&live_scene, &mut self.live) {
@@ -2839,7 +2647,7 @@ impl SimfApp {
     /// the run and seen whole is still seen whole after it.
     fn panels_moved(&mut self, before: egui::Rect, now: egui::Rect, back: bool) {
         let whole = |view: &canvas::View, sheet: egui::Rect| {
-            let bounds = simf_schematic::bounds(self.document.schematic(), &self.catalog, None);
+            let bounds = canvas::sheet_bounds(self.document.schematic(), &self.catalog);
             bounds.is_some_and(|(low, high)| {
                 [low, high].into_iter().all(|p| {
                     let at = egui::vec2(p.x as f32, p.y as f32) * view.scale + view.offset;
@@ -2877,7 +2685,9 @@ impl SimfApp {
     /// The window as a viewer only: the viewer, and a status line.
     fn waves_alone(&mut self, ui: &mut egui::Ui) {
         egui::Panel::bottom("status").show(ui, |ui| {
-            ui.label(self.status.as_deref().unwrap_or("Ready"));
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            let text = self.status.as_deref().unwrap_or("Ready");
+            ui.label(said::job(text, &font, ui.visuals().text_color()));
         });
         egui::CentralPanel::default().show(ui, |ui| match &mut self.waves {
             Some(viewer) => viewer.show(ui),

@@ -40,7 +40,16 @@ whose name, letter, description or category has a word starting with what is typ
 (`led` finds the Red LED, not the controlled sources; `595` finds the 74HC595), in
 every category, closed ones too.
 
-The middle shows the schematic. The right pane shows what is selected. During a
+The middle shows the schematic. Each part has its name and its value; a component
+shows its `title` for a value (`DC voltmeter`), or its file's name when it has none. A chip
+drawn as a box has its name above it and its title below, or the first word of a title
+wider than the box (`74HC595`); on its side, it has both at its
+right, and the names of its pins run along them. Pin names too long to face each other
+are written smaller.
+The oscilloscope and the signal generator show only their name. The right
+pane shows what is selected, with the component's file name. With nothing selected it
+shows the circuit: its title, how many parts it has, its analysis if it has one, and
+buttons for **Circuit properties…** and **Advanced analysis…**. During a
 [live run](gui-live.md) both panes give their room to the sheet. The **drawer**
 below the sheet has a tab at a time: **Messages** (the mistakes that stop the netlist,
 whose parts are drawn in red, its warnings, and the problems of the last run, with
@@ -51,12 +60,30 @@ tab](gui-code.md#libraries)), **Instruments** (once there is an oscilloscope or 
 generator, see [Instruments](gui-instruments.md)) and **Netlist** (what a run reads). It starts folded down to its row of tabs when
 the schematic has no messages; a click on a tab opens it there, a click on the tab
 shown folds it again. It opens on Graphs when a run gives results, on Messages when
-one fails, and on Serial when a live run starts with a board's USB-serial line. The status line and the tool's hint are beside the tabs.
+one fails, and on Serial when a live run starts with a board's USB-serial line. The status line and the tool's hint are beside the tabs; where the whole hint does not
+fit, a shorter one takes its place, and the pointer over it shows it all; in a small window
+there may be room for neither.
 
-The menus open, save and export (**File → Export netlist**), edit (**Edit**), run
-(**Simulate**: Play with F5, Run for…, Advanced analysis…; see
-[Running simulations](gui-running.md)), and fit
-the sheet in the window (**View**, or F). **File → Open waveforms…** shows a `.raw` file
+In a dialog the main button is in the lower right corner, with Cancel beside it. Enter
+presses the main one (or the button you went to with Tab), and Esc cancels. Two differ: in a field of several lines Enter
+starts a new line, and the question before a [chip's page](gui-live.md) opens in your
+browser needs a click, because the page asked it, not you.
+
+The menus show the key of each item that has one:
+
+| Menu | What is in it |
+| --- | --- |
+| **File** | new, open, the recent files, the start page; save, export the netlist, the circuit's title and directives; waveform files; quit |
+| **Edit** | undo and redo, the clipboard, delete, select all, rotate, mirror; on the Code tab, the code's own |
+| **Place** | **Part…** (goes to the search of the parts list) and the tools: wire, label, ground, junction, probe; reload the component library |
+| **Simulate** | Play, Pause, Stop, Run for…, Advanced analysis…, the solver (see [Running simulations](gui-running.md)) |
+| **View** | Circuit or Code; **Panels** hides or shows the parts list and the property pane, and opens a tab of the drawer; fit and zoom the sheet; operating point values; the interface's size, the theme and [Appearance](gui-appearance.md) |
+| **Help** | **Keyboard shortcuts** (F1: every key, by the place it works in), the examples, about SimF |
+
+The next window opens as the last one closed: its size (or filling the screen), the panels
+hidden, and the size the parts list, the property pane, Appearance and the drawer's tabs were
+dragged to. (On macOS it does not come back filling the screen.) Where it opens is the system's
+choice. The drawer still opens by itself when there is something to show. **File → Open waveforms…** shows a `.raw` file
 in the Graphs tab (see [Waveforms](waveforms.md)); one-letter keys then act on
 what the pointer is over. **File → Open…** also opens a netlist, as text. Closing the
 window, opening another file or starting a new one with unsaved changes asks first.
@@ -70,18 +97,29 @@ a drag is one step, however far it goes.
 | --- | --- | --- |
 | Select | S, Esc | Click an item to select it, Shift+click to add or remove one. Drag on empty sheet to select what lies **entirely** inside the box (Shift adds). Drag a selected item to move the selection. |
 | Place | click a part in the list | The part follows the pointer; a click places it (named `R1`, `R2`, ...), and the next one follows. R turns it, M mirrors it, Esc or a right click stops. |
-| Wire | W | Click where it starts, then at each corner. Between clicks it runs horizontally, then vertically (Space flips that). A click on something that connects (a pin, a wire, a label, a ground, a junction) ends it there; so do a double click and Esc. A right click takes back its last segment. |
-| Label | L | Click where it goes and type the net's name; Enter places it. |
+| Wire | W | Click where it starts, then at each corner. Between clicks it runs horizontally, then vertically (Space flips that), or finds a way round what it would run into (below). A click on something that connects (a pin, a wire, a label, a ground, a junction) ends it there; so do a double click and Esc. A right click takes back its last segment. |
+| Label | L | Click where it goes and type the net's name; Enter places it. It turns to the side of its point that is free; R turns it before the click, M swaps left and right. |
 | Ground, Junction | G, J | Click where it goes. A junction joins wires that cross there. |
 | Probe | P | A click on a wire places a voltage probe, on the end of a pin a current probe; they show their values after a run (see [Probes](gui-running.md#probes)). |
-| Rotate, Mirror | R, M | One part turns a quarter turn clockwise, or mirrors left to right, about its position; several items about the middle of the selection. Four turns give the items back where they were. A voltage probe alone turns its tag. A probe on the pin of a part turned alone stays where it was, as a label does. |
+| Rotate, Mirror | R, M | One part turns a quarter turn clockwise, or mirrors left to right, about its position; several items about the middle of the selection. Four turns give the items back where they were. A voltage probe alone turns its tag, and a label alone turns about its point. A probe on the pin of a part turned alone stays where it was, as a label does. |
 | Delete | Del, Backspace | Removes the selection. The wires of a deleted part stay; its current probes go with it. |
 | Cut, Copy, Paste | Ctrl+X, Ctrl+C, Ctrl+V | The clipboard holds the items as a `.simf` file's text, so they paste into another window too. Paste puts their top left corner at the pointer (from the menu: where the pointer last was on the sheet), selected; a part whose name is taken gets the next free one (`R1` → `R2`, `XPOT` → `XPOT1`). Title, command and directives are not copied; a part's current probes go with it, and a current probe alone is not copied. |
 | Select all | Ctrl+A | |
 | Pan, zoom | middle drag, right drag (with Select), or Space and drag; the wheel | |
 
+When a panel opens where the whole circuit was, the circuit is fitted in what is left of the
+sheet. While any part of it is still in sight, your zoom and place stay as they were.
+
 One-letter keys do nothing while a text field has the keyboard: there they are typed.
 Esc in a field leaves it as it was.
+
+**A wire goes round what it would connect to.** Between two clicks it passes no pin, wire
+end, label, ground or junction, runs along no other wire and turns on none, since each of
+those would connect. It also keeps off the parts, the labels and the voltage probes where it
+can. It may cross a wire: that connects nothing. The wire is drawn as it will be before the
+click; click on the way to choose another. An end with wires of its own on every side is
+reached along those. Where no way is clear (a pin with other pins on all its sides, for
+example), the wire shows in red and a click draws nothing; the status line says why.
 
 **Moving keeps what is connected.** A wire with an end on a moved pin (or on a moved
 wire's end, label, ground or junction) has that end follow. A wire that was
@@ -189,6 +227,8 @@ at = [12, 6]
 [[label]]
 name = "vcc"
 at = [3, 3]
+rotation = 180                       # the way it goes from its point: 0 right, 90 down,
+                                     # 180 left, 270 up; default: the side that is free
 
 [[ground]]
 at = [12, 10]
@@ -225,6 +265,11 @@ pin = "p"
   `.include`, `.step`, `.options`, `.ic`, couplings (`K`), `POLY` sources, comments.
 - **Paths** in parameters and directives are relative to the schematic's folder, as in
   a netlist in that folder.
+- **Labels** are drawn as a line one grid step long to a small diamond, with the name past
+  it. Only the label's point connects. Without `rotation` a label goes where nothing leaves
+  its point and where it covers the least, and moves when a wire comes that way; turning it
+  (R, M) writes `rotation`. A name above or below its label runs upwards where there
+  is no room for it level.
 - **Probes** (see [Probes](gui-running.md#probes)) are for the window: they do not change
   the netlist, and `simf run` and `simf netlist` ignore them. A voltage probe has `at`
   and, if not 0, `rotation`; a current probe has `part` and `pin` (a pin's name: see

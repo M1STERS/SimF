@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::Parser;
+use simf_gui::appearance::Appearance;
 use simf_gui::recent::RecentFiles;
 use simf_gui::{Servers, SimfApp};
 use simf_schematic::Document;
@@ -21,6 +22,10 @@ struct Cli {
     /// own, as with `simf run --lib`. Can be given several times.
     #[arg(long = "lib", value_name = "DIR")]
     libraries: Vec<PathBuf>,
+    /// The theme to start with, whatever was chosen in the window: `simf` is SimF's own
+    /// look. It lasts until the window is closed or another theme is chosen.
+    #[arg(long, value_name = "NAME")]
+    theme: Option<String>,
 }
 
 /// The window: SimF, and over its page's panel the system's web view, where SimF has one.
@@ -52,10 +57,21 @@ impl eframe::App for Window {
             self.page.follow(&mut self.app, frame, &ctx);
         }
     }
+
+    fn on_exit(&mut self) {
+        self.app.appearance_mut().keep_all();
+    }
 }
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    let mut look = Appearance::for_user();
+    if let Some(name) = &cli.theme
+        && let Err(e) = look.wear_for_session(name)
+    {
+        eprintln!("error: {e}");
+        return ExitCode::FAILURE;
+    }
     let mut app = match &cli.file {
         None => {
             let mut app = SimfApp::new(Document::default(), cli.libraries);
@@ -72,9 +88,10 @@ fn main() -> ExitCode {
     };
     app.set_servers(Servers::system());
     app.use_recent_list(RecentFiles::for_user());
+    let viewport = look.viewport();
+    app.use_appearance(look);
     let options = eframe::NativeOptions {
-        viewport: eframe::egui::ViewportBuilder::default()
-            .with_inner_size([1200.0, 800.0])
+        viewport: viewport
             .with_title("SimF")
             .with_icon(simf_gui::window_icon()),
         ..eframe::NativeOptions::default()
@@ -85,6 +102,7 @@ fn main() -> ExitCode {
         Box::new(|cc| {
             // Before the first frame, so no frame is drawn in egui's own look.
             simf_gui::apply_theme(&cc.egui_ctx);
+            app.appearance_mut().dress(&cc.egui_ctx);
             Ok(Box::new(Window::new(app)))
         }),
     ) {

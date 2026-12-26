@@ -770,7 +770,7 @@ impl SimfApp {
                             ]
                         })
                         .collect();
-                    traces.push((super::scope_panel::channel_color(k), points));
+                    traces.push((k, points));
                 }
             }
             faces.insert(

@@ -141,6 +141,7 @@ struct RawProbe {
 struct RawLabel {
     name: String,
     at: [i32; 2],
+    rotation: Option<Spanned<i64>>,
 }
 
 /// The point `[x, y]` of the item that starts at byte `start` of `text`, within
@@ -309,7 +310,20 @@ impl Schematic {
         for l in raw.label {
             let start = l.span().start;
             let l = l.into_inner();
-            schematic.add_label(l.name, point(text, start, l.at)?);
+            let facing = match l.rotation {
+                None => None,
+                Some(r) => Some(Rotation::from_degrees(*r.get_ref()).ok_or_else(|| {
+                    error(
+                        Some(r.span()),
+                        format!(
+                            "label `{}`: `rotation = {}` must be 0, 90, 180 or 270",
+                            l.name,
+                            r.get_ref()
+                        ),
+                    )
+                })?),
+            };
+            schematic.add_label_facing(l.name, point(text, start, l.at)?, facing);
         }
         for g in raw.ground {
             let start = g.span().start;
@@ -458,6 +472,9 @@ impl Schematic {
                 quoted(&l.name),
                 array(l.at)
             ));
+            if let Some(facing) = l.facing {
+                out.push_str(&format!("rotation = {}\n", facing.degrees()));
+            }
         }
         for g in &self.grounds {
             out.push_str(&format!("\n[[ground]]\nat = {}\n", array(g.at)));

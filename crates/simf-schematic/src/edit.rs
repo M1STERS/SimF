@@ -10,15 +10,9 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use crate::document::{Element, ItemId, Part, PartKind, ProbeKind, Schematic};
 use crate::file::FileError;
 use crate::geometry::{MAX_COORDINATE, Point, Rotation, place, strictly_inside};
+use crate::label::label_places;
 use crate::probe::drawn_place;
 use crate::symbol::Catalog;
-
-/// How wide a label's name is taken to be, in grid units per character, for clicks and
-/// boxes: about the width of the drawn text.
-pub const LABEL_CHAR_WIDTH: f32 = 0.5;
-
-/// How tall a label's name is taken to be, in grid units, above its point.
-pub const LABEL_HEIGHT: f32 = 1.2;
 
 /// A box on the sheet, in grid units: its two corners.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -40,14 +34,34 @@ impl Area {
         Self { low: p, high: p }
     }
 
-    fn grown(self, by: f32) -> Self {
+    /// The box round both.
+    pub(crate) fn with(self, other: Area) -> Self {
+        let (low, high) = (|a: f32, b: f32| a.min(b), |a: f32, b: f32| a.max(b));
+        Self {
+            low: [
+                low(self.low[0], other.low[0]),
+                low(self.low[1], other.low[1]),
+            ],
+            high: [
+                high(self.high[0], other.high[0]),
+                high(self.high[1], other.high[1]),
+            ],
+        }
+    }
+
+    /// Whether they share more than an edge.
+    pub(crate) fn meets(self, other: Area) -> bool {
+        (0..2).all(|k| self.low[k].max(other.low[k]) < self.high[k].min(other.high[k]))
+    }
+
+    pub(crate) fn grown(self, by: f32) -> Self {
         Self {
             low: [self.low[0] - by, self.low[1] - by],
             high: [self.high[0] + by, self.high[1] + by],
         }
     }
 
-    fn contains(self, p: [f32; 2]) -> bool {
+    pub(crate) fn contains(self, p: [f32; 2]) -> bool {
         (self.low[0]..=self.high[0]).contains(&p[0]) && (self.low[1]..=self.high[1]).contains(&p[1])
     }
 
@@ -72,15 +86,8 @@ pub(crate) fn part_area(catalog: &Catalog, part: &Part) -> Area {
     }
 }
 
-/// The box of a label's name, drawn up and to the right of its point.
-fn label_area(name: &str, at: Point) -> Area {
-    let width = 0.2 + LABEL_CHAR_WIDTH * name.chars().count() as f32;
-    let [x, y] = float(at);
-    Area::new([x, y - LABEL_HEIGHT], [x + width, y])
-}
-
 /// The box of a ground symbol at `at`.
-fn ground_area(catalog: &Catalog, at: Point) -> Area {
+pub(crate) fn ground_area(catalog: &Catalog, at: Point) -> Area {
     match catalog.ground() {
         Ok(symbol) => Area::new(
             float(place(symbol.body.0, at, Rotation::R0, false)),
@@ -92,7 +99,7 @@ fn ground_area(catalog: &Catalog, at: Point) -> Area {
 
 /// Whether the segment from `a` to `b`, horizontal or vertical, passes through the
 /// inside of `area` (not only along or up to its edge).
-fn through(area: Area, a: Point, b: Point) -> bool {
+pub(crate) fn through(area: Area, a: Point, b: Point) -> bool {
     let ([x0, y0], [x1, y1]) = (float(a), float(b));
     let (x0, x1) = (x0.min(x1), x0.max(x1));
     let (y0, y1) = (y0.min(y1), y0.max(y1));
@@ -174,11 +181,12 @@ pub fn hit_drawn(
     {
         return Some(j.id);
     }
+    let places = label_places(schematic, catalog);
     if let Some(l) = schematic
         .labels
         .iter()
         .rev()
-        .find(|l| label_area(&l.name, l.at).grown(tolerance).contains(at))
+        .find(|l| places[&l.id].contains(at, tolerance))
     {
         return Some(l.id);
     }
@@ -218,6 +226,7 @@ pub fn hit_drawn(
 /// the order of the schematic's lists.
 pub fn items_in(schematic: &Schematic, catalog: &Catalog, a: [f32; 2], b: [f32; 2]) -> Vec<ItemId> {
     let area = Area::new(a, b);
+    let places = label_places(schematic, catalog);
     let mut found = Vec::new();
     found.extend(
         schematic
@@ -244,7 +253,10 @@ pub fn items_in(schematic: &Schematic, catalog: &Catalog, a: [f32; 2], b: [f32; 
         schematic
             .labels
             .iter()
-            .filter(|l| area.holds(label_area(&l.name, l.at)))
+            .filter(|l| {
+                let (low, high) = places[&l.id].area();
+                area.holds(Area { low, high })
+            })
             .map(|l| l.id),
     );
     found.extend(
@@ -831,13 +843,15 @@ pub fn turn_pivot(
 }
 
 /// Applies `point` to every point of the items `ids`, and `part` to each of their
-/// parts (after its position), unless a point would leave the sheet.
+/// parts (after its position), `turn` to the side of each probe's tag and `face` to the way
+/// each label goes, if set, unless a point would leave the sheet.
 fn transform(
     schematic: &mut Schematic,
     ids: &BTreeSet<ItemId>,
     point: impl Fn(Point) -> Option<Point>,
     part: impl Fn(&mut Part),
     turn: impl Fn(Rotation) -> Rotation,
+    face: impl Fn(Rotation) -> Rotation,
 ) -> bool {
     let mut points = Vec::new();
     points.extend(
@@ -896,6 +910,7 @@ fn transform(
     }
     for l in schematic.labels.iter_mut().filter(|l| ids.contains(&l.id)) {
         l.at = point(l.at);
+        l.facing = l.facing.map(&face);
     }
     for g in schematic.grounds.iter_mut().filter(|g| ids.contains(&g.id)) {
         g.at = point(g.at);
@@ -952,19 +967,52 @@ fn turn_probe(schematic: &mut Schematic, id: ItemId, turn: impl Fn(Rotation) -> 
     }
 }
 
+/// The way a label facing `facing` goes once left and right are swapped.
+fn mirrored(facing: Rotation) -> Rotation {
+    match facing {
+        Rotation::R0 => Rotation::R180,
+        Rotation::R180 => Rotation::R0,
+        up_or_down => up_or_down,
+    }
+}
+
+/// Whether `ids` is one label of `schematic`, alone: it turns about its point.
+fn lone_label(schematic: &Schematic, ids: &BTreeSet<ItemId>) -> Option<ItemId> {
+    lone(ids).filter(|&id| schematic.labels.iter().any(|l| l.id == id))
+}
+
+/// Sets the way the label `id` goes to `turn` of the way it is drawn.
+fn turn_label(
+    schematic: &mut Schematic,
+    catalog: &Catalog,
+    id: ItemId,
+    turn: impl Fn(Rotation) -> Rotation,
+) {
+    let facing = label_places(schematic, catalog)[&id].facing;
+    if let Some(l) = schematic.labels.iter_mut().find(|l| l.id == id) {
+        l.facing = Some(turn(facing));
+    }
+}
+
 /// Turns the items `ids` a quarter turn clockwise (as [`Rotation::next`]): one part
 /// about its own position, several items about their [`turn_pivot`]. Whether
 /// anything turned. To turn the same items again, [`rotate_items_about`] the same
 /// pivot: the pivot of the turned items may differ by half a grid unit.
 pub fn rotate_items(schematic: &mut Schematic, catalog: &Catalog, ids: &BTreeSet<ItemId>) -> bool {
     match turn_pivot(schematic, catalog, ids) {
-        Some(pivot) => rotate_items_about(schematic, ids, pivot),
+        Some(pivot) => rotate_items_about(schematic, catalog, ids, pivot),
         None => false,
     }
 }
 
-/// [`rotate_items`] about `pivot` (one part alone still turns about its position).
-pub fn rotate_items_about(schematic: &mut Schematic, ids: &BTreeSet<ItemId>, pivot: Pivot) -> bool {
+/// [`rotate_items`] about `pivot` (one part, probe or label alone still turns about its
+/// position).
+pub fn rotate_items_about(
+    schematic: &mut Schematic,
+    catalog: &Catalog,
+    ids: &BTreeSet<ItemId>,
+    pivot: Pivot,
+) -> bool {
     if let Some(id) = lone_part(schematic, ids) {
         let part = schematic.part_mut(id).expect("a part");
         part.rotation = part.rotation.next();
@@ -972,6 +1020,10 @@ pub fn rotate_items_about(schematic: &mut Schematic, ids: &BTreeSet<ItemId>, piv
     }
     if let Some(id) = lone_probe(schematic, ids) {
         turn_probe(schematic, id, Rotation::next);
+        return true;
+    }
+    if let Some(id) = lone_label(schematic, ids) {
+        turn_label(schematic, catalog, id, Rotation::next);
         return true;
     }
     let (cx, cy) = pivot.twice;
@@ -984,6 +1036,7 @@ pub fn rotate_items_about(schematic: &mut Schematic, ids: &BTreeSet<ItemId>, piv
             halved(cx - (y - cy), cy + (x - cx))
         },
         |part| part.rotation = part.rotation.next(),
+        Rotation::next,
         Rotation::next,
     )
 }
@@ -1005,6 +1058,10 @@ pub fn mirror_items(schematic: &mut Schematic, catalog: &Catalog, ids: &BTreeSet
         turn_probe(schematic, id, Rotation::reversed);
         return true;
     }
+    if let Some(id) = lone_label(schematic, ids) {
+        turn_label(schematic, catalog, id, mirrored);
+        return true;
+    }
     let Some((lo, hi)) = bounds(schematic, catalog, Some(ids)) else {
         return false;
     };
@@ -1015,6 +1072,7 @@ pub fn mirror_items(schematic: &mut Schematic, catalog: &Catalog, ids: &BTreeSet
         |p| Some(Point::new(i32::try_from(twice - i64::from(p.x)).ok()?, p.y)),
         flip,
         Rotation::reversed,
+        mirrored,
     )
 }
 
@@ -1044,7 +1102,7 @@ pub fn copy_items(schematic: &Schematic, ids: &BTreeSet<ItemId>) -> Option<Strin
         fragment.add_junction(j.at);
     }
     for l in schematic.labels.iter().filter(|l| ids.contains(&l.id)) {
-        fragment.add_label(l.name.clone(), l.at);
+        fragment.add_label_facing(l.name.clone(), l.at, l.facing);
     }
     for g in schematic.grounds.iter().filter(|g| ids.contains(&g.id)) {
         fragment.add_ground(g.at);
@@ -1123,7 +1181,7 @@ pub fn paste(schematic: &mut Schematic, text: &str, at: Point) -> Result<Vec<Ite
         added.push(schematic.add_junction(j.at + delta));
     }
     for l in fragment.labels {
-        added.push(schematic.add_label(l.name, l.at + delta));
+        added.push(schematic.add_label_facing(l.name, l.at + delta, l.facing));
     }
     for g in fragment.grounds {
         added.push(schematic.add_ground(g.at + delta));

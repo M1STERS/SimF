@@ -112,6 +112,16 @@ fn drag(h: &mut Harness<'_, SimfApp>, from: Pos2, to: Pos2) {
     h.step();
 }
 
+/// Where the slider of `name` (its part and parameter) has its handle at `part` of its
+/// travel: the track goes from 0.8 to 5.3 of the slider's 8.8 grid units.
+fn on_slider(h: &Harness<'_, SimfApp>, name: &str, part: f32) -> Pos2 {
+    let r = h.get_by_label(name).rect();
+    Pos2::new(
+        r.left() + (0.8 + 4.5 * part) / 8.8 * r.width(),
+        r.center().y,
+    )
+}
+
 fn newest(h: &Harness<'_, SimfApp>, signal: &str) -> f64 {
     h.state()
         .waves()
@@ -146,10 +156,17 @@ fn a_knob_turned_by_dragging_and_by_the_wheel_changes_the_running_circuit() {
     h.key_press(Key::F);
     h.step();
     h.step();
-    // Up by a quarter of the travel: a quarter of the range.
+    // A drag on the part itself does nothing: its slider is there for that.
     let from = screen(&h, [10.5, 5.5]);
-    let pixels = 0.25 * simf_gui::KNOB_TRAVEL;
-    drag(&mut h, from, from - Vec2::new(0.0, pixels));
+    drag(&mut h, from, from - Vec2::new(0.0, 50.0));
+    assert_eq!(knob_value(&h), 0.25);
+    open_slider(&mut h);
+    // Its handle, along a quarter of the travel: a quarter of the range.
+    let handle = |h: &Harness<'_, SimfApp>, part| on_slider(h, "X1 position", part);
+    let (at, to_half) = (handle(&h, 0.25), handle(&h, 0.5));
+    // (Taken a little off its middle: it does not jump to the pointer.)
+    let off = Vec2::new(3.0, 1.0);
+    drag(&mut h, at + off, to_half + off);
     let value = h.state().live_controls()[0].value;
     assert!((value - 0.5).abs() < 1e-3, "{value}");
     to(&mut h, &clock, 2e-3);
@@ -180,7 +197,9 @@ fn a_knob_turned_by_dragging_and_by_the_wheel_changes_the_running_circuit() {
     assert!((newest(&h, "V(out)") - out(after)).abs() < 1e-6);
     // With Shift held, ten times finer: the whole travel turns it a tenth.
     h.event(Event::ModifiersChanged(Modifiers::SHIFT));
-    drag(&mut h, from, from - Vec2::new(0.0, simf_gui::KNOB_TRAVEL));
+    let at = handle(&h, after as f32);
+    let travel = handle(&h, 1.0) - handle(&h, 0.0);
+    drag(&mut h, at, at + travel);
     h.event(Event::ModifiersChanged(Modifiers::NONE));
     h.step();
     let finer = h.state().live_controls()[0].value;
@@ -188,6 +207,592 @@ fn a_knob_turned_by_dragging_and_by_the_wheel_changes_the_running_circuit() {
     // The schematic itself keeps its value.
     let part = &h.state().document().schematic().parts[2];
     assert_eq!(part.parameters["position"], "0.25");
+}
+
+#[test]
+fn a_knob_s_slider_goes_where_it_is_clicked_and_takes_the_arrow_keys() {
+    let (mut h, clock) = divider();
+    start(&mut h);
+    to(&mut h, &clock, 1e-3);
+    h.key_press(Key::F);
+    h.step();
+    h.step();
+    open_slider(&mut h);
+    let at = |h: &Harness<'_, SimfApp>, part| on_slider(h, "X1 position", part);
+    let pos = at(&h, 0.8);
+    click_at(&mut h, pos);
+    assert!((knob_value(&h) - 0.8).abs() < 1e-3, "{}", knob_value(&h));
+    // A click on the handle leaves it.
+    let value = knob_value(&h);
+    let pos = at(&h, 0.8) + Vec2::new(3.0, 0.0);
+    click_at(&mut h, pos);
+    assert_eq!(knob_value(&h), value);
+    // The keyboard is the slider's since the click.
+    for (key, expected) in [
+        (Key::ArrowRight, value + 0.01),
+        (Key::ArrowDown, value),
+        (Key::Home, 0.0),
+        (Key::ArrowLeft, 0.0),
+        (Key::ArrowUp, 0.01),
+        (Key::End, 1.0),
+    ] {
+        h.key_press(key);
+        h.step();
+        h.step();
+        let now = knob_value(&h);
+        assert!((now - expected).abs() < 1e-9, "{key:?}: {now}");
+    }
+    // Dragged past its end and half the way back: the handle waits for the pointer.
+    let (end, past, back) = (at(&h, 1.0), at(&h, 1.6), at(&h, 1.3));
+    h.hover_at(end);
+    h.step();
+    button(&h, end, true);
+    h.step();
+    for (pos, expected) in [(past, 1.0), (back, 1.0), (at(&h, 0.5), 0.5)] {
+        h.hover_at(pos);
+        h.step();
+        h.step();
+        let now = knob_value(&h);
+        assert!((now - expected).abs() < 1e-3, "{pos:?}: {now}");
+    }
+    let pos = at(&h, 0.5);
+    button(&h, pos, false);
+    h.step();
+    // Let go: the pointer's moves are no longer its own.
+    h.hover_at(end);
+    h.step();
+    h.step();
+    assert!((knob_value(&h) - 0.5).abs() < 1e-3);
+}
+
+/// Opens the slider of [`divider`]'s potentiometer: a click on the part.
+fn open_slider(h: &mut Harness<'_, SimfApp>) {
+    let pot = screen(h, [10.5, 5.5]);
+    click_at(h, pot);
+    h.step(); // It is there the frame after.
+}
+
+#[test]
+fn a_slider_is_open_from_a_click_on_its_part_to_one_outside() {
+    // POT2 stands beside POT1, and both beside a source; nothing is under them.
+    let mut text = String::from(
+        "format = 1\n[simulation]\ncommand = \".tran 0 10m\"\n\
+         [[part]]\nname = \"V1\"\nelement = \"V\"\nat = [-8, 0]\nvalue = \"5\"\n\
+         [[wire]]\nfrom = [-8, 0]\nto = [4, 0]\n[[ground]]\nat = [-8, 4]\n",
+    );
+    for (name, x) in [("POT1", 0), ("POT2", 4)] {
+        text +=
+            &format!("[[part]]\nname = \"{name}\"\ncomponent = \"potentiometer\"\nat = [{x}, 0]\n");
+    }
+    let (mut h, clock) = schematic("two-pots", &text);
+    start(&mut h);
+    to(&mut h, &clock, 1e-3);
+    h.key_press(Key::F);
+    h.step();
+    h.step();
+    let open = |h: &mut Harness<'_, SimfApp>| {
+        h.step(); // A click's effect is there the frame after.
+        ["POT1 position", "POT2 position"].map(|name| h.query_by_label(name).is_some())
+    };
+    let (pot1, pot2) = (screen(&h, [0.0, 2.0]), screen(&h, [4.0, 2.0]));
+    assert_eq!(open(&mut h), [false, false]);
+    click_at(&mut h, pot1);
+    assert_eq!(open(&mut h), [true, false]);
+    // Worked, by a click or a drag, it stays; so it does under a click on its part.
+    let pos = on_slider(&h, "POT1 position", 0.9);
+    click_at(&mut h, pos);
+    let (from, back) = (pos, on_slider(&h, "POT1 position", 0.7));
+    drag(&mut h, from, back);
+    click_at(&mut h, pot1);
+    assert_eq!(open(&mut h), [true, false]);
+    // The other's opens in its place, and works the other.
+    click_at(&mut h, pot2);
+    assert_eq!(open(&mut h), [false, true]);
+    let pos = on_slider(&h, "POT2 position", 0.2);
+    click_at(&mut h, pos);
+    let values: Vec<f64> = h.state().live_controls().iter().map(|c| c.value).collect();
+    assert!((values[0] - 0.7).abs() < 1e-3, "{values:?}");
+    assert!((values[1] - 0.2).abs() < 1e-3, "{values:?}");
+    // An Alt+click probes, and leaves it.
+    let sheet = screen(&h, [-4.0, 2.0]);
+    h.event(Event::ModifiersChanged(Modifiers::ALT));
+    click_at(&mut h, sheet);
+    h.event(Event::ModifiersChanged(Modifiers::NONE));
+    assert_eq!(open(&mut h), [false, true]);
+    // A part without one, the empty sheet, and the rest of the window close it.
+    let source = screen(&h, [-8.0, 2.0]);
+    let elsewhere = h.get_by_label("Pause").rect().center();
+    for outside in [source, sheet, elsewhere] {
+        click_at(&mut h, pot2);
+        assert_eq!(open(&mut h), [false, true]);
+        click_at(&mut h, outside);
+        assert_eq!(open(&mut h), [false, false], "{outside:?}");
+    }
+}
+
+#[test]
+fn pause_and_stop_are_as_large_as_play_and_pause_is_in_its_place() {
+    let (mut h, _) = divider();
+    // In a narrow window too.
+    for width in [1400.0, 900.0] {
+        h.set_size(Vec2::new(width, 1000.0));
+        h.run();
+        let play = h.get_by_label("Play").rect();
+        start(&mut h);
+        let (pause, stop) = (
+            h.get_by_label("Pause").rect(),
+            h.get_by_label("Stop").rect(),
+        );
+        for button in [pause, stop] {
+            assert_eq!(button.height(), play.height());
+            // Its word beside its icon.
+            assert!(button.width() > 1.8 * button.height(), "{button:?}");
+        }
+        assert_eq!(pause.right(), play.right());
+        assert!(stop.right() <= pause.left());
+        // No tool lies under them.
+        let tool = h.get_by_label("Delete").rect();
+        assert!(tool.right() <= stop.left(), "{width}: {tool:?} {stop:?}");
+        click_on(&mut h, "Code");
+        h.step();
+        let tool = h.get_by_label("Open outside").rect();
+        let stop_now = h.get_by_label("Stop").rect();
+        assert!(tool.right() <= stop_now.left(), "{width}: {tool:?}");
+        // What the run says is there too, whole, between the tools and Stop.
+        let said: Vec<_> = h
+            .output()
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                eframe::egui::Shape::Text(t) if t.galley.text().starts_with("live: ") => {
+                    assert!(!t.galley.elided, "{width}");
+                    Some((t.visual_bounding_rect(), s.clip_rect))
+                }
+                _ => None,
+            })
+            .collect();
+        let [(ink, clip)] = said[..] else {
+            panic!("{width}: {said:?}");
+        };
+        assert!(clip.contains_rect(ink), "{width}: {ink:?} in {clip:?}");
+        assert!(
+            tool.right() <= ink.left() && ink.right() <= stop_now.left(),
+            "{width}: {ink:?}"
+        );
+        click_on(&mut h, "Circuit");
+        h.step();
+        click_on(&mut h, "Pause");
+        until(&mut h, "paused", |app| {
+            app.live_status().is_some_and(|s| s.state == State::Paused)
+        });
+        h.step();
+        // Nothing moves under the pointer.
+        assert_eq!(h.get_by_label("Resume").rect(), pause);
+        assert_eq!(h.get_by_label("Stop").rect(), stop);
+        click_on(&mut h, "Stop");
+        until(&mut h, "stopped", |app| !app.is_live());
+        h.run();
+    }
+}
+
+#[test]
+fn the_tools_keep_their_names_during_a_run_in_a_window_of_the_first_size() {
+    let (mut h, _) = divider();
+    // (As main.rs opens it.)
+    h.set_size(Vec2::new(1200.0, 800.0));
+    h.run();
+    let wire = h.get_by_label("Wire").rect();
+    start(&mut h);
+    h.step();
+    assert_eq!(h.get_by_label("Wire").rect(), wire);
+    let said = h.get_by_label_contains("live: ").rect();
+    assert!(h.get_by_label("Delete").rect().right() <= said.left());
+}
+
+#[test]
+fn the_frame_of_a_part_that_is_worked_crosses_none_of_its_texts() {
+    use eframe::egui::Shape;
+    // A knob, a switch and a push button, each as drawn and turned; and a switch of one's own
+    // drawn along its pins, all of it at one side of them.
+    const LEVER: &str = r#"
+format = 1
+[component]
+name = "lever"
+description = "A switch that lies along its pins"
+title = "Lever"
+pins = ["a", "b"]
+[parameters]
+on = { default = 0, min = 0, max = 1, live = true, control = "toggle" }
+[[switch]]
+name = "contact"
+between = ["a", "b"]
+closed = "on"
+ron = "100m"
+roff = "1T"
+[symbol]
+pins = [{ name = "a", at = [0, 0] }, { name = "b", at = [4, 0] }]
+lines = [[[0, 0], [1.3, 0]], [[2.7, 0], [4, 0]], [[1.3, 0], [2.6, -0.8]]]
+name = { at = [2, -2.5], align = "center" }
+value = { at = [2, -1.5], align = "center" }
+"#;
+    let mut text = String::from(
+        "format = 1\n[simulation]\ncommand = \".tran 0 10m\"\n\
+         [[part]]\nname = \"R1\"\nelement = \"R\"\nat = [-8, 0]\nvalue = \"1k\"\n",
+    );
+    let parts = [
+        ("A", "potentiometer"),
+        ("B", "toggle_switch"),
+        ("C", "push_button"),
+        ("D", "lever"),
+    ];
+    for (k, (name, component)) in parts.into_iter().enumerate() {
+        for turn in [0, 90] {
+            let (x, y) = (4 + 12 * k, turn / 6);
+            text += &format!(
+                "[[part]]\nname = \"{name}{turn}\"\ncomponent = \"{component}\"\n\
+                 at = [{x}, {y}]\nrotation = {turn}\n"
+            );
+        }
+    }
+    let sheet = file("frames", "sheet.simf", &text);
+    let folder = sheet.parent().unwrap().to_path_buf();
+    std::fs::write(folder.join("lever.toml"), LEVER).unwrap();
+    let mut document = Document::open(sheet).unwrap();
+    // Each pin has a label on it, all of one net that R1 takes to the ground.
+    let catalog = simf_schematic::Catalog::for_folder(&folder, &[]);
+    document.change("labels", |s| {
+        s.add_ground(Point::new(-8, 4));
+        for part in s.parts.clone() {
+            for pin in &catalog.drawing(&part, s).unwrap().pins {
+                let on_sheet = |p| simf_schematic::place(p, part.at, part.rotation, part.mirror);
+                let at = on_sheet(pin.at);
+                if at != Point::new(-8, 4) {
+                    s.add_label("net", at);
+                }
+                // A wire that comes straight to it leaves a wiper's label no room but beside the part.
+                if pin.name == "wiper" {
+                    let far = on_sheet(Point::new(pin.at.x + 2, pin.at.y));
+                    simf_schematic::add_wire(s, at, far);
+                }
+            }
+        }
+    });
+    let (mut h, clock) = window(document);
+    start(&mut h);
+    to(&mut h, &clock, 1e-3);
+    h.key_press(Key::F);
+    h.step();
+    h.step();
+    let painted = |h: &Harness<'_, SimfApp>| {
+        let canvas = h.state().canvas_rect().unwrap();
+        let (mut frames, mut texts) = (Vec::new(), Vec::new());
+        for s in &h.output().shapes {
+            match &s.shape {
+                Shape::Rect(r) if r.stroke.width == 1.5 && canvas.contains_rect(r.rect) => {
+                    frames.push(r.rect);
+                }
+                Shape::Text(t) if canvas.contains_rect(t.visual_bounding_rect()) => {
+                    texts.push((t.galley.text().to_string(), t.visual_bounding_rect()));
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(frames.len(), 8, "{frames:?}");
+        (frames, texts)
+    };
+    let (frames, texts) = painted(&h);
+    assert!(
+        texts.iter().filter(|t| t.0 == "net").count() >= 18,
+        "{texts:?}"
+    );
+    for frame in &frames {
+        for (text, ink) in &texts {
+            assert!(
+                frame.contains_rect(*ink) || !frame.expand(1.5).intersects(*ink),
+                "{text:?} {ink:?} and {frame:?}"
+            );
+        }
+    }
+    // The levers are in theirs, between their pins.
+    for part in &h.state().document().schematic().parts {
+        if part.name.starts_with('D') {
+            let inside = [Point::new(1, 0), Point::new(3, 0)].map(|p| {
+                let p = simf_schematic::place(p, part.at, part.rotation, part.mirror);
+                h.state().screen_point(p).unwrap()
+            });
+            let whole = |f: &eframe::egui::Rect| inside.iter().all(|&p| f.contains(p));
+            assert!(frames.iter().any(whole), "{}: {frames:?}", part.name);
+        }
+    }
+    // Zoomed out, where the texts are as small as they get: each part's name and value are in
+    // its frame.
+    h.hover_at(h.state().canvas_rect().unwrap().center());
+    h.step();
+    let grid = |h: &Harness<'_, SimfApp>| {
+        let at = |x| h.state().screen_point(Point::new(x, 0)).unwrap().x;
+        at(1) - at(0)
+    };
+    while grid(&h) > 6.0 {
+        h.event(Event::MouseWheel {
+            unit: MouseWheelUnit::Line,
+            delta: Vec2::new(0.0, -1.0),
+            phase: TouchPhase::Move,
+            source: MouseWheelSource::Unknown,
+            modifiers: Modifiers::NONE,
+        });
+        h.step();
+    }
+    let (frames, texts) = painted(&h);
+    let own = ["Potentiometer", "Toggle switch", "Push button", "Lever"];
+    let own =
+        |t: &str| own.contains(&t) || (t.len() > 1 && "ABCD".contains(&t[..1]) && t.ends_with('0'));
+    let own: Vec<_> = texts.iter().filter(|t| own(&t.0)).collect();
+    assert_eq!(own.len(), 16, "{texts:?}");
+    for (text, ink) in own {
+        assert!(
+            frames.iter().any(|f| f.contains_rect(*ink)),
+            "{text:?} {ink:?} and {frames:?}"
+        );
+    }
+}
+
+#[test]
+fn a_double_click_on_play_does_not_pause_the_run() {
+    let (h, _) = divider();
+    let mut app = SimfApp::new(h.state().document().clone(), Vec::new());
+    app.set_live_clock(Arc::new(ManualClock::new()));
+    // (Frames a millisecond apart: both clicks within a double click's time.)
+    let mut h = Harness::builder()
+        .with_size(Vec2::new(1400.0, 1000.0))
+        .with_step_dt(0.001)
+        .build_ui_state(|ui, app: &mut SimfApp| app.show(ui), app);
+    h.run_steps(5);
+    let play = h.get_by_label("Play").rect().center();
+    click_at(&mut h, play);
+    until(&mut h, "the run starts", |app| {
+        app.live_status().is_some_and(|s| s.state == State::Running)
+    });
+    click_at(&mut h, play);
+    // (A pause would take a moment to show.)
+    for _ in 0..40 {
+        std::thread::sleep(Duration::from_millis(5));
+        h.step();
+    }
+    assert_eq!(h.state().live_status().unwrap().state, State::Running);
+}
+
+#[test]
+fn the_status_row_says_what_can_be_worked_during_a_run() {
+    let (mut h, _) = divider();
+    // The whole text of the row that starts so, when none of it is cut off.
+    let whole = |h: &Harness<'_, SimfApp>, start: &str| {
+        let shapes = &h.output().shapes;
+        shapes.iter().find_map(|s| match &s.shape {
+            eframe::egui::Shape::Text(t) if t.galley.text().starts_with(start) => {
+                (!t.galley.elided).then(|| t.galley.text().to_owned())
+            }
+            _ => None,
+        })
+    };
+    // In full where there is room, in short where there is not.
+    h.set_size(Vec2::new(1700.0, 1000.0));
+    h.run();
+    let full = "Click to select (Shift adds), drag to move, drag on empty sheet to select a box";
+    assert_eq!(whole(&h, "Click to select").as_deref(), Some(full));
+    h.set_size(Vec2::new(900.0, 1000.0));
+    h.run();
+    let short = "Click selects, drag moves";
+    assert_eq!(whole(&h, "Click selects").as_deref(), Some(short));
+    start(&mut h);
+    h.step();
+    let live = "Click knobs; Alt+click plots";
+    assert_eq!(whole(&h, "Click knobs").as_deref(), Some(live));
+    h.state_mut().stop();
+    until(&mut h, "stopped", |app| !app.is_live());
+    h.run();
+    assert!(h.query_by_label(live).is_none());
+}
+
+#[test]
+fn a_knob_says_its_value_while_its_slider_is_closed() {
+    let (mut h, _) = divider();
+    start(&mut h);
+    let shown = |h: &Harness<'_, SimfApp>, value: &str| {
+        let shapes = &h.output().shapes;
+        let texts = shapes.iter().filter(
+            |s| matches!(&s.shape, eframe::egui::Shape::Text(t) if t.galley.text() == value),
+        );
+        texts.count()
+    };
+    h.step();
+    assert_eq!(shown(&h, "0.25"), 1);
+    // The slider says it in its place, and it follows the value.
+    open_slider(&mut h);
+    assert_eq!(shown(&h, "0.25"), 1);
+    h.state_mut()
+        .set_live_value("X1", "position", 0.75)
+        .unwrap();
+    let outside = screen(&h, [5.0, 5.0]);
+    click_at(&mut h, outside);
+    h.step();
+    assert!(h.query_by_label("X1 position").is_none());
+    assert_eq!((shown(&h, "0.75"), shown(&h, "0.25")), (1, 0));
+}
+
+#[test]
+fn a_pot_zoomed_out_opens_its_slider_among_its_labels() {
+    let text = "format = 1\n[simulation]\ncommand = \".tran 0 10m\"\n\
+         [[part]]\nname = \"V1\"\nelement = \"V\"\nat = [-8, 0]\nvalue = \"5\"\n\
+         [[part]]\nname = \"X1\"\ncomponent = \"potentiometer\"\nat = [0, 0]\n\
+         [[label]]\nname = \"vcc\"\nat = [-8, 0]\n[[label]]\nname = \"vcc\"\nat = [0, 0]\n\
+         [[ground]]\nat = [-8, 4]\n[[ground]]\nat = [0, 4]\n";
+    let (mut h, clock) = schematic("small-pot", text);
+    start(&mut h);
+    to(&mut h, &clock, 1e-3);
+    let unit = |h: &Harness<'_, SimfApp>| screen(h, [1.0, 0.0]).x - screen(h, [0.0, 0.0]).x;
+    while unit(&h) > 4.5 {
+        h.get_by_label("View").click();
+        h.step();
+        h.step();
+        h.get_by_label("Zoom out").click();
+        h.step();
+        h.step();
+    }
+    for y in [1.0, 2.0, 3.0] {
+        let outside = screen(&h, [30.0, 2.0]);
+        click_at(&mut h, outside);
+        h.step();
+        assert!(h.query_by_label("X1 position").is_none());
+        let pot = screen(&h, [0.0, y]);
+        click_at(&mut h, pot);
+        h.step();
+        assert!(h.query_by_label("X1 position").is_some(), "at {y}");
+    }
+}
+
+#[test]
+fn a_slider_takes_the_wheel_and_leaves_alt_click_to_the_probe() {
+    let (mut h, clock) = divider();
+    start(&mut h);
+    to(&mut h, &clock, 1e-3);
+    h.key_press(Key::F);
+    h.step();
+    h.step();
+    open_slider(&mut h);
+    let over = on_slider(&h, "X1 position", 0.9);
+    h.hover_at(over);
+    h.step();
+    h.event(Event::MouseWheel {
+        unit: MouseWheelUnit::Line,
+        delta: Vec2::new(0.0, 3.0),
+        phase: TouchPhase::Move,
+        source: MouseWheelSource::Unknown,
+        modifiers: Modifiers::NONE,
+    });
+    h.step();
+    assert!((knob_value(&h) - 0.28).abs() < 1e-9, "{}", knob_value(&h));
+    h.event(Event::ModifiersChanged(Modifiers::ALT));
+    let before = h.state().status().map(String::from);
+    click_at(&mut h, over);
+    h.event(Event::ModifiersChanged(Modifiers::NONE));
+    h.step();
+    // Nothing is under it here, which the probe says.
+    let said = h.state().status().map(String::from);
+    assert_ne!(said, before);
+    assert!((knob_value(&h) - 0.28).abs() < 1e-9, "{}", knob_value(&h));
+}
+
+#[test]
+fn a_run_stopped_with_its_slider_held_gives_the_sheet_back() {
+    let (mut h, clock) = divider();
+    start(&mut h);
+    to(&mut h, &clock, 1e-3);
+    open_slider(&mut h);
+    let (from, over) = (
+        on_slider(&h, "X1 position", 0.25),
+        on_slider(&h, "X1 position", 0.6),
+    );
+    h.hover_at(from);
+    h.step();
+    button(&h, from, true);
+    h.step();
+    h.state_mut().stop();
+    until(&mut h, "stopped", |app| !app.is_live());
+    h.hover_at(over);
+    h.step();
+    button(&h, over, false);
+    h.step();
+    assert!(h.query_by_label("X1 position").is_none());
+    // The keys are the sheet's again, and the next run starts from the file's value.
+    h.key_press(Key::W);
+    h.step();
+    assert_eq!(h.state().tool().name(), "Wire");
+    start(&mut h);
+    assert_eq!(knob_value(&h), 0.25);
+    assert!(h.query_by_label("X1 position").is_none());
+}
+
+/// The middle of each light on the sheet (a mesh of many vertices), and how far it goes.
+fn lights(h: &Harness<'_, SimfApp>) -> Vec<(Pos2, f32)> {
+    let mut out = Vec::new();
+    for clipped in &h.output().shapes {
+        if let eframe::egui::Shape::Mesh(mesh) = &clipped.shape
+            && mesh.vertices.len() > 400
+        {
+            let first = &mesh.vertices[0];
+            let last = mesh.vertices.last().unwrap();
+            assert!(first.color.a() > last.color.a());
+            assert_eq!(last.color.a(), 0, "it fades out to nothing");
+            out.push((first.pos, first.pos.distance(last.pos)));
+        }
+    }
+    out
+}
+
+#[test]
+fn an_led_s_light_is_centred_on_its_diode_however_it_is_turned() {
+    // The diode is between the pins, at (0, 2) of the symbol, whose arrows are beside it.
+    for (rotation, mirror, middle) in [
+        (0, false, [0.0, 2.0]),
+        (0, true, [0.0, 2.0]),
+        (90, false, [-2.0, 0.0]),
+        (180, false, [0.0, -2.0]),
+        (270, true, [2.0, 0.0]),
+    ] {
+        let text = format!(
+            "format = 1\n[simulation]\ncommand = \".tran 0 10m\"\n\
+             [[part]]\nname = \"I1\"\nelement = \"I\"\nat = [12, 0]\nvalue = \"10m\"\n\
+             [[part]]\nname = \"LED1\"\ncomponent = \"led\"\nat = [0, 0]\n\
+             rotation = {rotation}\nmirror = {mirror}\n\
+             [[label]]\nname = \"a\"\nat = [0, 0]\n[[label]]\nname = \"a\"\nat = [12, 4]\n\
+             [[ground]]\nat = [12, 0]\n[[ground]]\nat = [{}, {}]\n",
+            2.0 * middle[0],
+            2.0 * middle[1]
+        );
+        let (mut h, clock) = schematic(&format!("light-{rotation}-{mirror}"), &text);
+        start(&mut h);
+        to(&mut h, &clock, 5e-3);
+        assert!((h.state().live_brightness("LED1").unwrap() - 0.5).abs() < 1e-3);
+        let lit = lights(&h);
+        assert_eq!(lit.len(), 1, "{rotation} {mirror}");
+        // It reaches past the pins, 4 grid units apart, by 1.2.
+        let unit = screen(&h, [1.0, 0.0]).x - screen(&h, [0.0, 0.0]).x;
+        assert!((lit[0].1 / unit - 3.2).abs() < 1e-2, "{}", lit[0].1 / unit);
+        // Under the diode's filled triangle.
+        let shapes = &h.output().shapes;
+        let at = |is: &dyn Fn(&eframe::egui::Shape) -> bool| {
+            shapes.iter().position(|s| is(&s.shape)).unwrap()
+        };
+        let light = at(&|s| matches!(s, eframe::egui::Shape::Mesh(m) if m.vertices.len() > 400));
+        let diode = shapes.iter().position(|s| {
+            matches!(&s.shape, eframe::egui::Shape::Path(p)
+                if p.closed && p.points.len() == 3 && s.shape.visual_bounding_rect()
+                    .contains(screen(&h, middle)))
+        });
+        assert!(light < diode.expect("the triangle"), "under the symbol");
+        let off = lit[0].0.distance(screen(&h, middle));
+        assert!(off < 0.5, "{rotation} {mirror}: {off} pixels off");
+    }
 }
 
 #[test]
@@ -431,7 +1036,7 @@ fn a_view_left_alone_during_a_run_is_as_it_was_after_it() {
     // Moved to the right, partly out of the sheet between the panels.
     let sheet = h.state().canvas_rect().unwrap();
     let from = sheet.center_bottom() - Vec2::new(0.0, 30.0);
-    let by = Vec2::new(100.0, 0.0);
+    let by = Vec2::new(160.0, 0.0);
     for (pos, pressed) in [
         (from, Some(true)),
         (from + by, None),

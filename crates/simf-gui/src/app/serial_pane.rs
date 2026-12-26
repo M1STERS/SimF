@@ -16,7 +16,7 @@ use crate::run::{
     UsbLine, UsbLines, View, chip_gpios, chip_lines, has_baud, is_line, is_uart1, lamp, line_bytes,
     stamp, typed_line,
 };
-use crate::theme;
+use crate::theme::{self, Palette};
 
 /// What the monitor's text comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -894,6 +894,7 @@ impl SimfApp {
 
     /// The Serial monitor tab.
     pub(super) fn serial_ui(&mut self, ui: &mut egui::Ui) {
+        let colors = theme::of(ui.ctx());
         if self.text.is_some() {
             self.picker_ui(ui);
             return;
@@ -906,7 +907,7 @@ impl SimfApp {
                      ATmega328P, an ESP32-C3 DevKit or an ESP32-C3, and press Play to \
                      see what it sends.",
                 )
-                .color(theme::WEAK),
+                .color(colors.weak),
             );
             return;
         }
@@ -938,7 +939,7 @@ impl SimfApp {
         });
         let shown: Vec<Monitor> = monitors.into_iter().filter(|m| m.settings.shown).collect();
         if shown.is_empty() {
-            ui.label(RichText::new("No pane shown: tick one below.").color(theme::WEAK));
+            ui.label(RichText::new("No pane shown: tick one below.").color(colors.weak));
             return;
         }
         if self.serial.merged {
@@ -974,11 +975,12 @@ impl SimfApp {
 
     /// In the drawer, in the place of a pane in its own window.
     fn docked_note(&mut self, ui: &mut egui::Ui, m: &Monitor) {
-        pane_frame().show(ui, |ui| {
+        let colors = theme::of(ui.ctx());
+        pane_frame(&theme::of(ui.ctx())).show(ui, |ui| {
             ui.set_min_size(ui.available_size());
             ui.label(
                 RichText::new(format!("{}'s monitor is in its own window.", m.part))
-                    .color(theme::WEAK),
+                    .color(colors.weak),
             );
             if ui.button("Dock").clicked() {
                 self.serial.panes.entry(m.id).or_default().popped = false;
@@ -989,12 +991,13 @@ impl SimfApp {
     /// One pane: its header, its screen and its line; in its own window (`popped`) or
     /// in the drawer.
     fn pane_ui(&mut self, ui: &mut egui::Ui, m: &Monitor, popped: bool) {
+        let colors = theme::of(ui.ctx());
         let mut set = m.settings;
         let (rx, tx) = self.serial_lamps(&m.part);
         let mut clear = false;
         let mut pop = None;
         let mut tab = None;
-        pane_frame().show(ui, |ui| {
+        pane_frame(&theme::of(ui.ctx())).show(ui, |ui| {
             ui.set_min_size(ui.available_size());
             // The part, its line's baud and the lamps; then how it shows, and the keys.
             ui.horizontal(|ui| {
@@ -1003,7 +1006,7 @@ impl SimfApp {
                         .truncate(),
                 );
                 if has_baud(&m.line.tab) {
-                    let label = ui.label(RichText::new("Baud").small().color(theme::WEAK));
+                    let label = ui.label(RichText::new("Baud").small().color(colors.weak));
                     egui::ComboBox::from_id_salt(("serial baud", m.id, popped))
                         .width(80.0)
                         .selected_text(m.settings.baud.to_string())
@@ -1020,7 +1023,7 @@ impl SimfApp {
                         );
                 }
                 if is_uart1(&m.line) {
-                    let label = ui.label(RichText::new("RX pin").small().color(theme::WEAK));
+                    let label = ui.label(RichText::new("RX pin").small().color(colors.weak));
                     let name = |rx: Option<u8>| rx.map_or("none".into(), |n| format!("GPIO{n}"));
                     egui::ComboBox::from_id_salt(("serial rx", m.id, popped))
                         .width(70.0)
@@ -1121,13 +1124,14 @@ impl SimfApp {
 
     /// A pane's line: type, choose the ending, Send; or why it cannot type.
     fn line_ui(&mut self, ui: &mut egui::Ui, m: &Monitor, set: &mut MonitorSettings, popped: bool) {
+        let colors = theme::of(ui.ctx());
         let typing = self.way(m);
         let proposed = self.proposed(m);
         let mut accept = false;
         let mut send = false;
         ui.horizontal(|ui| match &typing {
             Err(why) => {
-                ui.label(RichText::new(why).color(theme::WEAK));
+                ui.label(RichText::new(why).color(colors.weak));
                 if let Some(pin) = proposed {
                     accept = ui
                         .button(format!("Type into GPIO{pin}"))
@@ -1149,7 +1153,7 @@ impl SimfApp {
                     send = true;
                     field.request_focus();
                 }
-                let label = ui.label(RichText::new("Ending").small().color(theme::WEAK));
+                let label = ui.label(RichText::new("Ending").small().color(colors.weak));
                 egui::ComboBox::from_id_salt(("serial ending", m.id, popped))
                     .width(100.0)
                     .selected_text(set.ending.label())
@@ -1191,7 +1195,7 @@ impl SimfApp {
             _ if rows.is_empty() => Some("Nothing received yet".to_string()),
             _ => None,
         };
-        pane_frame().show(ui, |ui| {
+        pane_frame(&theme::of(ui.ctx())).show(ui, |ui| {
             ui.set_min_size(ui.available_size());
             screen_ui(ui, "serial log", rows, placeholder);
         });
@@ -1200,6 +1204,7 @@ impl SimfApp {
     /// The windows of the panes popped out. A window closed by its own ✕ docks its
     /// pane back.
     pub(super) fn serial_windows(&mut self, ctx: &egui::Context) {
+        let colors = theme::of(ctx);
         let popped: Vec<Monitor> = self
             .serial_monitors()
             .into_iter()
@@ -1226,7 +1231,7 @@ impl SimfApp {
                     return;
                 }
                 egui::CentralPanel::default()
-                    .frame(egui::Frame::new().fill(theme::CHROME).inner_margin(8.0))
+                    .frame(egui::Frame::new().fill(colors.chrome).inner_margin(8.0))
                     .show(ui, |ui| self.pane_ui(ui, &m, true));
             });
         }
@@ -1311,21 +1316,22 @@ impl SimfApp {
 }
 
 /// A pane's frame.
-pub(super) fn pane_frame() -> egui::Frame {
+pub(super) fn pane_frame(colors: &Palette) -> egui::Frame {
     egui::Frame::new()
-        .fill(theme::SHEET)
-        .stroke(egui::Stroke::new(1.0, theme::LINE))
+        .fill(colors.sheet)
+        .stroke(egui::Stroke::new(1.0, colors.line))
         .corner_radius(4.0)
         .inner_margin(6.0)
 }
 
 /// A lamp, lit or not, and its name.
 fn lamp_ui(ui: &mut egui::Ui, name: &str, lit: bool, hint: &str) {
+    let colors = theme::of(ui.ctx());
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(10.0), egui::Sense::hover());
-    let color = if lit { theme::WARN } else { theme::LINE };
+    let color = if lit { colors.warn } else { colors.line };
     ui.painter().circle_filled(rect.center(), 4.0, color);
     response.on_hover_text(hint);
-    ui.label(RichText::new(name).small().color(theme::WEAK));
+    ui.label(RichText::new(name).small().color(colors.weak));
 }
 
 /// A screen of rows (typed ones in orange, the others in cyan), kept at its bottom as
@@ -1336,8 +1342,9 @@ fn screen_ui(
     rows: Vec<(String, bool)>,
     placeholder: Option<String>,
 ) {
+    let colors = theme::of(ui.ctx());
     if let Some(text) = placeholder {
-        ui.label(RichText::new(text).color(theme::WEAK));
+        ui.label(RichText::new(text).color(colors.weak));
         return;
     }
     let height = ui.text_style_height(&egui::TextStyle::Monospace);
@@ -1348,7 +1355,7 @@ fn screen_ui(
         .stick_to_bottom(true)
         .show_rows(ui, height, rows.len(), |ui, range| {
             for (text, typed) in &rows[range] {
-                let color = if *typed { theme::ORANGE } else { theme::CYAN };
+                let color = if *typed { colors.touch } else { colors.told };
                 ui.add(
                     egui::Label::new(RichText::new(text).monospace().color(color))
                         .wrap_mode(egui::TextWrapMode::Extend),

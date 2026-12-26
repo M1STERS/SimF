@@ -354,14 +354,20 @@ fn typing_before_a_match_that_is_not_ascii() {
 
 #[test]
 fn letters_typed_while_a_question_is_open_stay_out_of_the_code() {
-    let (mut h, _) = code("question");
+    let (mut h, dir) = code("question");
     text(&mut h, "x");
     key(&mut h, CTRL, Key::N);
     h.get_by_label("Cancel");
     text(&mut h, "q");
-    key(&mut h, NONE, Key::Enter);
     click(&mut h, "Cancel");
     assert_eq!(shown(&h), format!("x{SKETCH}"));
+    // Enter answers it (Save), and is no new line in what is saved.
+    key(&mut h, CTRL, Key::N);
+    text(&mut h, "q");
+    key(&mut h, NONE, Key::Enter);
+    assert!(h.query_by_label("Cancel").is_none());
+    let saved = std::fs::read_to_string(dir.join("blink/blink.ino")).unwrap();
+    assert_eq!(saved, format!("x{SKETCH}"));
 }
 
 #[test]

@@ -10,6 +10,7 @@
 use eframe::egui::{self, RichText};
 
 use super::SimfApp;
+use crate::dialog::{Buttons, Pressed};
 use crate::icons::{self, Icon, Look};
 use crate::theme;
 
@@ -163,13 +164,14 @@ impl SimfApp {
     /// The panel over the sheet, which is at `sheet`: its header, by which it is moved, and
     /// a place for the web view, or why there is none.
     pub(super) fn page_panel(&mut self, ctx: &egui::Context, sheet: egui::Rect) {
+        let colors = theme::of(ctx);
         if !self.page_shown() || sheet.height() < LOW {
             return;
         }
         // The edges stay egui's: they resize the panel.
         let frame = egui::Frame::new()
-            .fill(theme::CHROME)
-            .stroke(egui::Stroke::new(1.0, theme::FIELD_LINE))
+            .fill(colors.chrome)
+            .stroke(egui::Stroke::new(1.0, colors.field_line))
             .corner_radius(8)
             .inner_margin(8);
         // Clear of the circuit, the first time; then where and as large as the user has it.
@@ -245,6 +247,7 @@ impl SimfApp {
     }
 
     fn page_body(&mut self, ui: &mut egui::Ui) {
+        let colors = theme::of(ui.ctx());
         let place = ui.available_rect_before_wrap();
         let Some(why) = &self.page.failed else {
             ui.allocate_rect(place, egui::Sense::hover());
@@ -254,11 +257,12 @@ impl SimfApp {
         let text = format!("The page cannot be shown in the window: {why}");
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
-            .show(ui, |ui| ui.label(RichText::new(text).color(theme::WARN)));
+            .show(ui, |ui| ui.label(RichText::new(text).color(colors.warn)));
     }
 
     /// The question about an address outside; then whether something is over the page.
     pub(super) fn page_question(&mut self, ctx: &egui::Context) {
+        let colors = theme::of(ctx);
         if let Some(address) = self.page.asks.clone() {
             let mut answer = None;
             let modal = egui::Modal::new(egui::Id::unique("page asks")).show(ctx, |ui| {
@@ -269,17 +273,11 @@ impl SimfApp {
                 ui.add(egui::Label::new(RichText::new(shortened(&address)).monospace()).wrap());
                 ui.label(
                     RichText::new("If you do not, it asks no more until you press Show here.")
-                        .color(theme::WEAK),
+                        .color(colors.weak),
                 );
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if ui.button("Open").clicked() {
-                        answer = Some(true);
-                    }
-                    if ui.button("Do not open").clicked() {
-                        answer = Some(false);
-                    }
-                });
+                // The page opens this question, maybe while the user types in it.
+                let buttons = Buttons::new("Open").cancel("Do not open").without_enter();
+                answer = buttons.show(ui).map(|choice| choice == Pressed::Main);
             });
             if modal.should_close() {
                 answer = answer.or(Some(false));

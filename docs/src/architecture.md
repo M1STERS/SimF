@@ -66,7 +66,7 @@
   dependency, and needs the engine's Rust.
 - **simf-gui**: the `simf-gui` window (egui and eframe): its look (`theme.rs`, where every
   colour and typeface is set, apart from a glowing part's light, which its component
-  file gives; `icons.rs`, icons drawn as lines), the canvas, the
+  file gives, see [Themes](#themes); `icons.rs`, icons drawn as lines), the canvas, the
   tools, the parts list, the property pane, the drawer below the sheet, the waveform viewer (see [Waveforms](#waveforms)), running
   simulations (see [Running from the window](#running-from-the-window)) and live runs
   (see [Live runs from the window](#live-runs-from-the-window)). Its tests drive the
@@ -365,6 +365,16 @@ netlist does not.
   and pasting as `.simf` text. The GUI (`editor.rs`) only turns the pointer and keys
   into these calls, each inside one `Document::change`, so every edit is tested without
   a window and is one undo step.
+- **Labels' places** (`label.rs`): `label_places` gives each label's way, the box it takes
+  and how its name is written, for the drawing, for clicks and for the wires' ways. A label
+  without a `facing` takes the way that nothing leaves its point by, then the one that covers
+  the least of the parts, their names, the grounds, the wires and the labels before it.
+- **A new wire's way** (`route.rs`): `route` searches the grid points round the two ends (A*,
+  a state being a point and the direction it was reached in). A point where something
+  connects cannot be entered and a corner cannot be on a wire, so none runs along one
+  either; corners, crossings, parts and labels cost. Its tests ask `connect` what is joined,
+  which shares no code with it. The editor keeps the way it found until the pointer's grid
+  point, the corner asked for or the document changes.
 - **Checks while editing** use the netlist's own code: `name_problem` and
   `label_name_problem` give `generate`'s messages, and
   `simf_netlist::check_parameters` runs the range and formula checks of a component
@@ -408,9 +418,8 @@ The viewer (`simf-gui/src/waves/`) keeps egui out of everything but its drawing:
   prefixes (the CLI's rule), dB and phase.
 - `view.rs` (egui): panes, legends, axes, cursors, the picker. A run with more than two
   points per pixel column in view is drawn as one mesh of per-column bands; otherwise
-  as anti-aliased lines through its points. The trace colours are a fixed list of
-  eight (one set per theme), checked for colour-blind separation and contrast against
-  egui's plot backgrounds; a pane holds at most eight traces, so no colour repeats.
+  as anti-aliased lines through its points. The trace colours are the theme's
+  eight, checked for colour-blind separation and contrast against its sheet; a pane holds at most eight traces, so no colour repeats.
 
 The user's side is in [Waveforms](waveforms.md).
 
@@ -499,13 +508,17 @@ simf-core is unchanged by it.
   `LIVE_BUDGET` points a table), and `Waves::push` appends each piece by signal name,
   thinning as `Table::push` does. The view follows the newest `.tran`-stop-time of x
   while its scale is the one it set; a zoom or pan changes the scale, which ends it.
-- **Parts** (`app/live_mode.rs`, `canvas.rs`): the component files' `control` and
+- **Parts** (`app/live_mode.rs`, `canvas.rs`, `slider.rs`): the component files' `control` and
   `[glow]` say which parts are worked and which glow; the canvas turns the pointer into
   `LiveAction`s, the window into `LiveJob::set`. A symbol with `controls` areas (the
   DevKit's RST and BOOT) is worked only on them: `Symbol::control_at` finds the area
   under the pointer from the part's placement, and the canvas outlines each in
-  `theme::CYAN` in place of the part's outline. A glow (`run/glow.rs`) is a meter's
-  `Window` (below) over the last 20 ms of the glow pin's current: its mean.
+  the theme's `told` colour in place of the part's outline. A glow (`run/glow.rs`) is a meter's
+  `Window` (below) over the last 20 ms of the glow pin's current: its mean. Its light is a
+  mesh fading outwards, centred between the symbol's pins and drawn under the sheet. A
+  knob's slider is a widget above the canvas while its part is the one last clicked
+  (`Gesture::open`); `slider::place` puts it where it covers the
+  least of the drawing, at the size it has on the screen.
 - **Lamps** (`run/lamp.rs`, `app/lamps.rs`): a component's `[[lamp]]` reads
   V(a) − V(b) of its two pins' nets (from the run's connectivity, a lone pin's own net
   too; ground, or a net not recorded, is 0 V) point by point as a live run's pieces
@@ -652,9 +665,9 @@ simf-core is unchanged by it.
   user picks (a changed file of the same name is never written over) and opened from
   there; their pictures are the canvas's own drawing (`draw_picture`) without texts.
   The recent files (8) are a TOML list in the user's settings folder, written at
-  each open or save; files deleted since are left out. Only the File menu is there,
-  with its items that act on the circuit behind (Export netlist…, Circuit properties…,
-  Save results as…) off, and only Ctrl+O and Ctrl+N answer; opening waveforms leaves
+  each open or save; files deleted since are left out. Only File and Help are there,
+  File with its items that act on the circuit behind (Export netlist…, Circuit properties…,
+  Save results as…) off, and only Ctrl+O, Ctrl+N, Ctrl+, and F1 answer; opening waveforms leaves
   the page.
 - **Names** (`simf-schematic`: `Part::netlist_name`, `Schematic::name_taken`): a
   part is stored and shown under its own name (`LED1`, a component file's `prefix`
@@ -703,6 +716,46 @@ only the next:
 
 `simf-gui/tests/network.rs` fetches pages with the operating system's own TCP, and
 `tests/web_exit_check.rs` is the phase's exit check.
+
+## Themes
+
+The user's side is in [Themes and appearance](gui-appearance.md).
+
+- `theme/palette.rs`: a `Palette` has one field for each use of a colour, and `ROLES`
+  lists them, made from the same list by a macro. SimF's own five palettes are written out
+  number by number; the first, `SIMF`, is compared by a test with the numbers it had before
+  there were themes.
+- `theme.rs`: the colours a window wears are kept in its egui context. Code asks for them as
+  it draws: `theme::of(ctx)`, or `theme::screen(ctx)` for the glass of an instrument. There
+  is no global, so that tests with different themes run at the same time. What is laid out
+  once and kept (the code editor's text) remembers the palette it was laid out in. A test
+  reads the source and fails if another module writes a colour.
+- `theme/custom.rs`: a user's theme is one of SimF's (`base`) and the colours set. A colour
+  that is not set follows from its parents: it moves in Oklab as its parent did, or lies
+  as far between a surface and a colour as in the base. When a surface or the text goes from dark
+  to light, what stood out by being lighter stands out by being darker. What is read is
+  then made readable by its lightness alone. A theme with nothing set is its base exactly.
+  `READS` says which colours lie on which: the tests of SimF's themes and the panel's "Hard
+  to read" use the same list.
+- `theme/color.rs`: WCAG 2.2's contrast, Oklab, and `readable`. `theme/file.rs`: the file.
+- `dialog.rs`: the last row of every dialog (the main button, Cancel, a third choice) and
+  its Enter. `said.rs`: names between backquotes in a message, drawn in the monospace font.
+- `appearance.rs` and `settings.rs`: the theme worn, undo, and the files, written once the
+  pointer is up, each to a file beside it that then takes its place. The window gets them from
+  `main` only, so no test touches the user's own.
+- **What the next window starts with** (`settings::Place`, the table `[window]` of
+  `settings.toml`): the window's size in the system's points (`Appearance::follow_window`; not
+  while it is minimized or fills the screen), the panels hidden, and the size of each panel
+  of the window whose edge was dragged (not the list of signals inside the viewer). It is written only as the window closes, apart from the look, so a
+  window that closes does not undo a theme chosen in another; a
+  window left as it opened writes nothing, and of two that changed, the last one closed is
+  kept (panel by panel for the sizes). A `settings.toml` that cannot be read is left alone. A value that makes no sense is left out alone, and a panel left large
+  opens smaller in a window without room for it. The place on the screens is not kept.
+- `app/menus.rs`: `KEYS`, the list of Help › Keyboard shortcuts. `tests/keys.rs` presses
+  most of the keys in it (other tests press the rest), and reads the window's source for keys
+  that are not in it.
+- `app/appearance_panel.rs`: the panel, drawn in the base theme's colours
+  (`theme::in_colors`).
 
 ## Expressions
 

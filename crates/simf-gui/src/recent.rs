@@ -80,9 +80,9 @@ fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
-/// Where the list is kept: `SimF\recent.toml` in the user's settings folder
-/// (`%APPDATA%` on Windows, `$XDG_CONFIG_HOME` or `~/.config` elsewhere).
-pub fn settings_file() -> Option<PathBuf> {
+/// The user's settings folder: `SimF` in `%APPDATA%` on Windows, in `$XDG_CONFIG_HOME` or
+/// `~/.config` elsewhere.
+pub fn settings_folder() -> Option<PathBuf> {
     let folder = if cfg!(windows) {
         PathBuf::from(std::env::var_os("APPDATA")?)
     } else if let Some(config) = std::env::var_os("XDG_CONFIG_HOME") {
@@ -90,5 +90,10 @@ pub fn settings_file() -> Option<PathBuf> {
     } else {
         PathBuf::from(std::env::var_os("HOME")?).join(".config")
     };
-    Some(folder.join("SimF").join("recent.toml"))
+    Some(folder.join("SimF"))
+}
+
+/// Where the list is kept: `recent.toml` in the user's settings folder.
+pub fn settings_file() -> Option<PathBuf> {
+    Some(settings_folder()?.join("recent.toml"))
 }

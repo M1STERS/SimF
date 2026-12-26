@@ -6,6 +6,7 @@
 use eframe::egui::{self, RichText};
 
 use super::SimfApp;
+use crate::said;
 use crate::theme;
 
 /// A tab of the drawer.
@@ -89,7 +90,7 @@ impl SimfApp {
     /// it is chosen; Network while it has an ESP32-C3; Graphs while there are waveforms; Libraries under a program;
     /// Instruments while the schematic has an oscilloscope or a signal generator; Netlist
     /// for a schematic.
-    fn drawer_tabs(&self) -> Vec<Drawer> {
+    pub(super) fn drawer_tabs(&self) -> Vec<Drawer> {
         let mut tabs = vec![Drawer::Messages];
         if self.has_serial_tab() || self.drawer == Drawer::Serial {
             tabs.push(Drawer::Serial);
@@ -163,10 +164,14 @@ impl SimfApp {
             } else {
                 ("drawer", 260.0)
             };
-            egui::Panel::bottom(id)
+            let most = ui.available_height() - super::SHEET.y;
+            let size = self.look.panel_size(id, size, most);
+            let shown = egui::Panel::bottom(id)
                 .resizable(true)
                 .default_size(size)
                 .show(ui, |ui| self.drawer_ui(ui));
+            let height = shown.response.rect.height();
+            self.look.panel_drawn(ui, id, height);
         } else {
             egui::Panel::bottom("drawer folded")
                 .resizable(false)
@@ -177,6 +182,7 @@ impl SimfApp {
     /// The drawer's tabs and the status line. A click on a tab opens the drawer on it;
     /// on the tab shown, it folds the drawer.
     fn drawer_tabs_row(&mut self, ui: &mut egui::Ui) {
+        let colors = theme::of(ui.ctx());
         let tabs = self.drawer_tabs();
         if !tabs.contains(&self.drawer) {
             self.drawer = Drawer::Messages;
@@ -208,7 +214,7 @@ impl SimfApp {
                     }
                 }
                 if tab == Drawer::Messages && count > 0 {
-                    ui.label(RichText::new(count.to_string()).small().color(theme::WARN));
+                    ui.label(RichText::new(count.to_string()).small().color(colors.warn));
                 }
             }
             ui.separator();
@@ -219,25 +225,35 @@ impl SimfApp {
                 // and column at the right, the status in the room left.
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if let Some(position) = self.code_position() {
-                        ui.label(RichText::new(position).color(theme::WEAK));
+                        ui.label(RichText::new(position).color(colors.weak));
                     }
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         if let Some(status) = &self.status {
-                            ui.add(egui::Label::new(RichText::new(status).strong()).truncate());
+                            status_ui(ui, status);
                         }
                     });
                 });
                 return;
             }
             if let Some(status) = self.editor.message.as_ref().or(self.status.as_ref()) {
-                ui.add(egui::Label::new(RichText::new(status).strong()).truncate());
+                status_ui(ui, status);
                 ui.separator();
             }
             if self.text.is_none() {
-                ui.add(
-                    egui::Label::new(RichText::new(self.editor.tool.hint()).color(theme::WEAK))
-                        .truncate(),
-                );
+                let (short, full) = match self.live_scene() {
+                    Some((controls, _)) => super::live_mode::live_hint(&controls),
+                    None if self.live.is_some() => Default::default(),
+                    None => {
+                        let tool = &self.editor.tool;
+                        (tool.short_hint().into(), tool.hint().into())
+                    }
+                };
+                // In full where there is room, in short where there is not, and not at all
+                // rather than in part.
+                if let Some(shown) = fitting(ui, &[&full, &short]) {
+                    let hint = egui::Label::new(RichText::new(shown).color(colors.weak));
+                    ui.add(hint.extend()).on_hover_text(&full);
+                }
             }
         });
     }
@@ -269,18 +285,20 @@ impl SimfApp {
 
     /// The problems of the last run, then the schematic's mistakes and warnings.
     fn messages_ui(&mut self, ui: &mut egui::Ui) {
+        let colors = theme::of(ui.ctx());
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 let any = self.messages_list(ui);
                 if !any {
-                    ui.label(RichText::new("No problems.").color(theme::WEAK));
+                    ui.label(RichText::new("No problems.").color(colors.weak));
                 }
             });
     }
 
     /// The netlist the schematic gives: what Run reads.
     fn netlist_ui(&mut self, ui: &mut egui::Ui) {
+        let colors = theme::of(ui.ctx());
         self.refresh_netlist();
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
@@ -298,10 +316,31 @@ impl SimfApp {
                                 "The schematic has mistakes, so it gives no netlist: see \
                                  Messages.",
                             )
-                            .color(theme::WEAK),
+                            .color(colors.weak),
                         );
                     }
                 }
             });
     }
+}
+
+/// The first of `texts` that the room left in the row takes whole.
+pub(super) fn fitting<'t>(ui: &egui::Ui, texts: &[&'t str]) -> Option<&'t str> {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let color = ui.visuals().text_color();
+    let width = |text: &str| {
+        let galley = ui
+            .painter()
+            .layout_no_wrap(text.into(), font.clone(), color);
+        galley.size().x
+    };
+    let room = ui.available_width();
+    texts.iter().copied().find(|text| width(text) <= room)
+}
+
+/// The status line: `text`, cut short to the room left.
+fn status_ui(ui: &mut egui::Ui, text: &str) {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let job = said::job(text, &font, ui.visuals().strong_text_color());
+    ui.add(egui::Label::new(job).truncate());
 }

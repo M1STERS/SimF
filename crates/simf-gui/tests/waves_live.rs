@@ -162,3 +162,76 @@ fn the_follow_box_follows_again_after_a_zoom() {
         "{x:?}"
     );
 }
+
+/// The names stay where they are while their values change in length.
+#[test]
+fn a_live_legend_does_not_move_with_its_values() {
+    for width in (620..=1000).step_by(60) {
+        let mut h = Harness::builder()
+            .with_size(Vec2::new(width as f32, 400.0))
+            .build_ui_state(
+                |ui, v: &mut Viewer| v.show(ui),
+                Viewer::new(Waves::live(&points(times(0, 1)), "x")),
+            );
+        simf_gui::apply_theme(&h.ctx);
+        h.state_mut().add_signal(0);
+        h.state_mut().add_signal(1);
+        let mut places = Vec::new();
+        // t = 1 ms (I = 1 mA) and others of up to six digits.
+        for (from, to) in [(1, 101), (101, 124), (124, 201), (201, 334)] {
+            h.state_mut().push(&points(times(from, to))).unwrap();
+            h.run();
+            let cross = |h: &Harness<'_, Viewer>, name: &str| h.get_by_label(name).rect();
+            places.push((
+                cross(&h, "Remove V(a)"),
+                cross(&h, "Remove I(b)"),
+                h.state().plot_rect(0).unwrap(),
+            ));
+        }
+        places.dedup();
+        assert_eq!(places.len(), 1, "{width}: {places:?}");
+    }
+}
+
+/// A steady trace on the right axis stays where it is while the left one's grows, until
+/// it has to move.
+#[test]
+fn a_steady_trace_on_the_right_axis_does_not_jump_with_the_left_one() {
+    let data = |from: usize, to: usize| {
+        let mut data = points(times(from, to));
+        // The left axis's trace grows without an end; the right one's goes between 0 and 5.
+        let t = data.axis.as_ref().unwrap().values.clone();
+        data.signals[0].values = t.iter().map(|t| 100.0 * t).collect();
+        data.signals[1].values = (from..to).map(|k| (k % 2) as f64 * 5.0).collect();
+        data
+    };
+    let mut h = Harness::builder()
+        .with_size(Vec2::new(800.0, 400.0))
+        .build_ui_state(
+            |ui, v: &mut Viewer| v.show(ui),
+            Viewer::new(Waves::live(&data(0, 2), "x")),
+        );
+    simf_gui::apply_theme(&h.ctx);
+    h.state_mut().add_signal(0);
+    h.state_mut().add_signal(1);
+    let mut before: Option<f64> = None;
+    let mut jumps = 0;
+    for k in 1..400 {
+        h.state_mut().push(&data(5 * k, 5 * (k + 1))).unwrap();
+        h.step();
+        let scale = h.state().y_scale(0, 1).unwrap();
+        let (low, high) = (scale.fraction(0.0), scale.fraction(5.0));
+        assert!(
+            low >= 0.0 && high <= 1.0,
+            "all of it is shown: {low} {high}"
+        );
+        // At least 40 % of the height is the trace's.
+        assert!(high - low >= 0.4, "{low} {high} at {k}");
+        if before.is_some_and(|b| (high - b).abs() > 0.05) {
+            jumps += 1;
+        }
+        before = Some(high);
+    }
+    // The left axis grows from 0.05 to 2, forty times: five steps of 1, 2 and 5.
+    assert!(jumps <= 6, "{jumps} jumps");
+}

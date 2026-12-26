@@ -11,8 +11,10 @@ use eframe::egui::{
 use simf_core::Dataset;
 
 use super::load::{Plot, PlotKind, Waves};
-use super::scale::{self, Scale};
+use super::scale::{self, Scale, Shared};
 use super::store::{Edges, Table};
+use crate::icons::{self, Icon};
+use crate::said;
 use crate::theme;
 
 /// Traces one pane holds: one per colour, so a colour is never used twice in a pane.
@@ -29,16 +31,60 @@ pub const LIST_HINT: &str = "Nothing plotted yet: double-click a signal on the l
 const LEFT_MARGIN: f32 = 64.0;
 const RIGHT_MARGIN: f32 = 64.0;
 const BOTTOM_MARGIN: f32 = 20.0;
-/// How near (in points) the pointer must be to grab a cursor or pick a trace.
-const NEAR: f32 = 6.0;
 
-fn palette(ui: &Ui) -> &'static [Color32; 8] {
-    if ui.visuals().dark_mode {
-        &theme::TRACES
-    } else {
-        &theme::TRACES_LIGHT
+/// What the mouse and the keys do over a pane.
+const KEYS: &str = "Wheel: zoom x; Ctrl+wheel: zoom y; drag: zoom box; right or middle drag: \
+                    pan. Keys: 1 and 2 place the cursors, F fits, Backspace goes back, Delete \
+                    removes the selected trace.";
+
+/// The same for a narrow window.
+const SHORT_KEYS: &str = "Wheel, drag: zoom; right drag: pan; 1, 2: cursors; F: fit";
+
+/// Between a pane's legend and its plot, in points.
+const LEGEND_GAP: f32 = 4.0;
+
+/// The width of a trace's line in the legend, and of the button that removes it.
+const SWATCH: f32 = 18.0;
+const REMOVE: f32 = 20.0;
+
+/// The height of a legend's row, in points.
+const LEGEND_ROW: f32 = 24.0;
+
+/// The labels under an x axis, from the left: one that has no room is left out.
+struct XLabels<'a> {
+    painter: &'a egui::Painter,
+    font: FontId,
+    color: Color32,
+    top: f32,
+    /// Where the room for the next begins, and where all of it ends.
+    from: f32,
+    to: f32,
+}
+
+impl XLabels<'_> {
+    /// `text` under `x`, moved to the left if it would pass the end.
+    fn add(&mut self, x: f32, text: String) {
+        let text = self
+            .painter
+            .layout_no_wrap(text, self.font.clone(), self.color);
+        let width = text.size().x;
+        let left = (x - width / 2.0).min(self.to - width);
+        // (Its tick is over it, wherever it was moved.)
+        if left < self.from || left + width < x {
+            return;
+        }
+        self.from = left + width + 6.0;
+        self.painter
+            .galley(Pos2::new(left, self.top), text, self.color);
     }
 }
+
+/// About how many labels a y axis `height` points high has.
+fn y_ticks(height: f32) -> usize {
+    (height / 36.0).max(2.0) as usize
+}
+/// How near (in points) the pointer must be to grab a cursor or pick a trace.
+const NEAR: f32 = 6.0;
 
 /// Run `r` of `n` of a trace: its colour, shading towards the text colour for the later
 /// runs (an ordered family, as `.step` values usually are).
@@ -150,6 +196,9 @@ struct Pane {
     axes: Vec<Axis>,
     /// The y axes follow what is visible (until the user zooms or pans them).
     auto_y: bool,
+    /// How the right axis shares the left one's lines, if it does. A zoom or a pan moves
+    /// both axes by the same share of the pane, which keeps it true.
+    shared: Option<Shared>,
 }
 
 impl Default for Pane {
@@ -158,6 +207,7 @@ impl Default for Pane {
             traces: Vec::new(),
             axes: Vec::new(),
             auto_y: true,
+            shared: None,
         }
     }
 }
@@ -207,6 +257,8 @@ pub struct Viewer {
     last_wheel: f64,
     rect: Option<Rect>,
     plot_rects: Vec<Rect>,
+    /// How high each pane's legend is, all its rows.
+    legend_heights: Vec<f32>,
     message: Option<String>,
     /// Showing the newest stretch of x as points are pushed (a live run).
     follow: Option<Follow>,
@@ -253,6 +305,7 @@ impl Viewer {
             last_wheel: f64::NEG_INFINITY,
             rect: None,
             plot_rects: Vec::new(),
+            legend_heights: Vec::new(),
             message: None,
             follow: None,
             follow_width: None,
@@ -382,6 +435,11 @@ impl Viewer {
     /// Where pane `p`'s plot area was in the last frame.
     pub fn plot_rect(&self, p: usize) -> Option<Rect> {
         self.plot_rects.get(p).copied()
+    }
+
+    /// The scale of pane `p`'s y axis `a` (0 on the left, 1 on the right).
+    pub fn y_scale(&self, p: usize, a: usize) -> Option<Scale> {
+        Some(self.panes.get(p)?.axes.get(a)?.scale)
     }
 
     /// Shows plot `index` of the file, in one empty pane, all of it.
@@ -773,10 +831,16 @@ impl Viewer {
     /// Switches y axis `a` of pane `p` between linear and logarithmic. A range that
     /// reaches 0 or below is fitted again (logarithmic only if the values allow).
     pub fn set_log_y(&mut self, p: usize, a: usize, log: bool) {
-        let Some(s) = self.panes.get_mut(p).and_then(|pane| pane.axes.get_mut(a)) else {
+        let Some(pane) = self.panes.get_mut(p) else {
+            return;
+        };
+        let Some(s) = pane.axes.get_mut(a) else {
             return;
         };
         let s = &mut s.scale;
+        // Its values are at other places now: the next autoscale shares the lines again,
+        // if it can.
+        pane.shared = None;
         if !log || Scale::can_be_log(s.lo, s.hi) {
             s.log = log;
         } else {
@@ -834,6 +898,23 @@ impl Viewer {
             let (lo, hi) = scale::padded(lo, hi, log, Some(size));
             axis.scale = Scale { lo, hi, log };
         }
+        // The right axis on the left one's grid lines, where that does not squash it.
+        let height = self.plot_rects.get(p).map_or(200.0, |r| r.height());
+        let pane = &mut self.panes[p];
+        let mut shared = None;
+        if let [left, right] = pane.axes.as_mut_slice()
+            && !left.scale.log
+            && !right.scale.log
+        {
+            let step = scale::nice_step(left.scale.hi - left.scale.lo, y_ticks(height));
+            let Scale { lo, hi, .. } = right.scale;
+            shared = Shared::kept_or_new(pane.shared, lo, hi, &left.scale, step);
+            if let Some(shared) = shared {
+                let (lo, hi) = shared.ends(&left.scale);
+                right.scale = Scale::linear(lo, hi);
+            }
+        }
+        pane.shared = shared;
     }
 
     // -----------------------------------------------------------------------------
@@ -1143,6 +1224,8 @@ impl Viewer {
         });
         egui::ScrollArea::vertical()
             .id_salt("signal list")
+            // No taller than its room: its last names are reached in a small window too.
+            .min_scrolled_height(0.0)
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 for s in matches {
@@ -1200,32 +1283,37 @@ impl Viewer {
         egui::Panel::bottom("wave readout").show(ui, |ui| {
             let lines = self.readout();
             if lines.is_empty() {
+                // All of it where there is room, else the short one; both whole.
+                let font = egui::TextStyle::Body.resolve(ui.style());
+                let fits = |text: &str| {
+                    let ink = ui.visuals().text_color();
+                    let text = ui.painter().layout_no_wrap(text.into(), font.clone(), ink);
+                    text.size().x <= ui.available_width()
+                };
+                let keys = [KEYS, SHORT_KEYS].into_iter().find(|k| fits(k));
                 ui.add(
-                    egui::Label::new(
-                        RichText::new(
-                            "Keys over a pane: 1 and 2 place the cursors, F fits, Backspace goes \
-                         back, Delete removes the selected trace. Wheel: zoom x; Ctrl+wheel: \
-                         zoom y; drag: zoom box; right or middle drag: pan.",
-                        )
-                        .weak(),
-                    )
-                    .truncate(),
-                );
+                    egui::Label::new(RichText::new(keys.unwrap_or(SHORT_KEYS)).weak()).truncate(),
+                )
+                .on_hover_text(KEYS);
             }
             for line in lines {
                 ui.add(egui::Label::new(RichText::new(line).monospace()).extend());
             }
             if let Some(m) = &self.message {
-                ui.colored_label(ui.visuals().warn_fg_color, m);
+                let font = egui::TextStyle::Body.resolve(ui.style());
+                ui.label(said::job(m, &font, ui.visuals().warn_fg_color));
             }
         });
         let available = ui.available_rect_before_wrap();
         let n = self.panes.len();
-        let legend_height = 22.0;
         let pane_height = ((available.height() - BOTTOM_MARGIN) / n as f32).max(40.0);
         self.plot_rects.clear();
+        self.legend_heights.resize(n, 0.0);
         let mut top = available.top();
         for p in 0..n {
+            // As high as its names took the last time, but not most of the pane.
+            let one = ui.spacing().interact_size.y.max(LEGEND_ROW);
+            let legend_height = self.legend_heights[p].min(pane_height * 0.4).max(one);
             let legend = Rect::from_min_size(
                 Pos2::new(available.left() + LEFT_MARGIN, top),
                 Vec2::new(
@@ -1234,33 +1322,56 @@ impl Viewer {
                 ),
             );
             let plot_rect = Rect::from_min_max(
-                Pos2::new(available.left() + LEFT_MARGIN, top + legend_height),
+                Pos2::new(
+                    available.left() + LEFT_MARGIN,
+                    top + legend_height + LEGEND_GAP,
+                ),
                 Pos2::new(available.right() - RIGHT_MARGIN, top + pane_height - 4.0),
             );
             self.plot_rects.push(plot_rect);
-            self.legend(ui, p, legend);
+            let height = self.legend(ui, p, legend);
+            if (height - self.legend_heights[p]).abs() > 0.5 {
+                self.legend_heights[p] = height;
+                ui.ctx().request_discard("the legend's rows");
+            }
             self.pane(ui, p, plot_rect, p + 1 == n);
             top += pane_height;
         }
-        if self.panes.iter().any(|p| p.auto_y) {
-            for p in 0..self.panes.len() {
-                if self.panes[p].auto_y {
-                    self.autoscale_pane(p);
+        for p in 0..self.panes.len() {
+            if self.panes[p].auto_y {
+                let ends = |pane: &Pane| -> Vec<(f64, f64)> {
+                    let scales = pane.axes.iter().map(|a| a.scale);
+                    scales.map(|s| (s.lo, s.hi)).collect()
+                };
+                let before = ends(&self.panes[p]);
+                self.autoscale_pane(p);
+                // Another height, other lines: drawn as they are now.
+                if ends(&self.panes[p]) != before {
+                    ui.ctx().request_repaint();
                 }
             }
         }
         ui.advance_cursor_after_rect(available);
     }
 
-    fn legend(&mut self, ui: &mut Ui, p: usize, rect: Rect) {
-        let colors = palette(ui);
+    /// Pane `p`'s traces by name, in as many rows as they need: how high those are.
+    fn legend(&mut self, ui: &mut Ui, p: usize, rect: Rect) -> f32 {
+        let colors = theme::of(ui.ctx()).traces;
         let text = ui.visuals().text_color();
         let mut remove = None;
         let mut select = None;
         let active = p == self.active;
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
-        {
-            child.horizontal(|ui| {
+        child.shrink_clip_rect(rect);
+        // (The names are dragged to other panes: the wheel scrolls.)
+        let scroll = egui::ScrollArea::vertical()
+            .id_salt(("legend", p))
+            .max_height(rect.height())
+            .min_scrolled_height(0.0)
+            .scroll_source(egui::scroll_area::ScrollSource::MOUSE_WHEEL);
+        let shown = scroll.show(&mut child, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(4.0, 2.0);
                 if self.panes.len() > 1
                     && ui
                         .selectable_label(active, format!("pane {}", p + 1))
@@ -1271,44 +1382,68 @@ impl Viewer {
                 }
                 for (t, trace) in self.panes[p].traces.iter().enumerate() {
                     let color = colors[trace.slot];
-                    let (swatch, _) = ui.allocate_exact_size(Vec2::new(18.0, 12.0), Sense::hover());
+                    let info = &self.waves.plots[self.plot].signals[trace.signal];
+                    let name = info.name.clone();
+                    let plain = self.label(&name);
+                    // A live run's newest value beside the name.
+                    let shown = match self.newest(&name).filter(|_| self.live) {
+                        Some(v) => format!("{plain} = {}", value_text(v, &info.unit)),
+                        None => plain.clone(),
+                    };
+                    // The line, the name and the button go to the next row together.
+                    let font = egui::TextStyle::Button.resolve(ui.style());
+                    let long = |words: String| {
+                        let words = ui.painter().layout_no_wrap(words, font.clone(), text);
+                        words.size().x
+                    };
+                    // A live value has the room of a long one, so that no name moves when
+                    // the value changes.
+                    let room = if self.live {
+                        long(format!("{plain} = {}", value_text(-888.888e-3, &info.unit)))
+                    } else {
+                        0.0
+                    };
+                    let taken = long(shown.clone());
+                    let spare = (room - taken).max(0.0);
+                    let padding = 2.0 * ui.spacing().button_padding.x;
+                    let whole = SWATCH + taken + spare + padding + REMOVE + 2.0 * 4.0;
+                    let begun = ui.cursor().left() > rect.left() + 1.0;
+                    if begun && ui.available_size_before_wrap().x < whole {
+                        ui.end_row();
+                    }
+                    let (swatch, _) =
+                        ui.allocate_exact_size(Vec2::new(SWATCH, 12.0), Sense::hover());
                     ui.painter().line_segment(
                         [swatch.left_center(), swatch.right_center()],
                         Stroke::new(3.0, color),
                     );
-                    let info = &self.waves.plots[self.plot].signals[trace.signal];
-                    let name = info.name.clone();
-                    // A live run's newest value beside the name.
-                    let shown = match self.newest(&name).filter(|_| self.live) {
-                        Some(v) => format!("{} = {}", self.label(&name), value_text(v, &info.unit)),
-                        None => self.label(&name),
-                    };
                     let selected = self.selected == Some((p, t));
                     let id = ui.scope_id().with(("trace", p, t));
                     let response = ui
                         .dnd_drag_source(id, (p, t), |ui| {
-                            ui.selectable_label(selected, RichText::new(&shown).color(text))
+                            let name = RichText::new(&shown).color(text);
+                            let name = egui::Button::selectable(selected, name);
+                            ui.add(name.wrap_mode(egui::TextWrapMode::Extend))
                         })
                         .inner;
                     if response.clicked() {
                         select = Some(t);
                     }
-                    if ui
-                        .small_button("×")
-                        .on_hover_text(format!("remove {name}"))
-                        .clicked()
-                    {
+                    ui.add_space(spare);
+                    if icons::tiny(ui, Icon::Close, &format!("Remove {plain}")).clicked() {
                         remove = Some(t);
                     }
+                    ui.add_space(8.0);
                 }
             });
-        }
+        });
         if let Some(t) = select {
             self.select_trace(p, t);
         }
         if let Some(t) = remove {
             self.remove_trace(p, t);
         }
+        shown.content_size.y
     }
 
     /// The screen position of `(x, y)` in `rect` on the y axis `axis`.
@@ -1454,6 +1589,23 @@ impl Viewer {
         let font = FontId::proportional(11.0);
         let plot = self.waves.plots[self.plot].clone_header();
 
+        // The x axis's name in the lower right corner, and its labels up to there.
+        let mut labels = XLabels {
+            painter: &painter,
+            font: font.clone(),
+            color: weak,
+            top: rect.bottom() + 3.0,
+            from: rect.left() - LEFT_MARGIN,
+            to: rect.right() + RIGHT_MARGIN,
+        };
+        if last {
+            let name = painter.layout_no_wrap(plot.axis.name.clone(), font.clone(), weak);
+            let right = rect.right() + RIGHT_MARGIN - 4.0;
+            let at = (right - name.size().x).min(rect.right() + 8.0);
+            labels.to = at - 8.0;
+            painter.galley(Pos2::new(at, labels.top), name, weak);
+        }
+
         // x grid, and its labels under the last pane.
         let largest_x = self.x.lo.abs().max(self.x.hi.abs());
         let log_ticks = if self.x.log {
@@ -1474,13 +1626,7 @@ impl Viewer {
                     Stroke::new(1.0, color),
                 );
                 if last && t.major {
-                    painter.text(
-                        Pos2::new(sx, rect.bottom() + 3.0),
-                        Align2::CENTER_TOP,
-                        scale::engineering(t.value, &plot.axis.unit),
-                        font.clone(),
-                        weak,
-                    );
+                    labels.add(sx, scale::engineering(t.value, &plot.axis.unit));
                 }
             }
         } else {
@@ -1498,30 +1644,14 @@ impl Viewer {
                     Stroke::new(1.0, grid),
                 );
                 if last {
-                    painter.text(
-                        Pos2::new(sx, rect.bottom() + 3.0),
-                        Align2::CENTER_TOP,
-                        scale::tick_label(v, step, largest_x, &plot.axis.unit),
-                        font.clone(),
-                        weak,
-                    );
+                    labels.add(sx, scale::tick_label(v, step, largest_x, &plot.axis.unit));
                 }
             }
         }
-        if last {
-            painter.text(
-                rect.right_bottom() + Vec2::new(RIGHT_MARGIN - 4.0, 3.0),
-                Align2::RIGHT_TOP,
-                &plot.axis.name,
-                font.clone(),
-                weak,
-            );
-        }
-
         // y grid from the left axis, labels on both sides.
         let axes: Vec<Axis> = self.panes[p].axes.clone();
         for (a, axis) in axes.iter().enumerate() {
-            let count = (rect.height() / 36.0).max(2.0) as usize;
+            let count = y_ticks(rect.height());
             let s = axis.scale;
             let (lo, hi) = (s.lo.min(s.hi), s.lo.max(s.hi));
             let decibel_like = axis.unit == "dB" || axis.unit == "°";
@@ -1532,7 +1662,18 @@ impl Viewer {
             };
             let (ticks, step) = scale::linear_ticks(lo, hi, count);
             let left = a == 0;
-            let ticks: Vec<(f64, String)> = if s.log && !scale::log_ticks(lo, hi).is_empty() {
+            // The right axis has its labels at the left one's lines, if it shares them.
+            let shared = axes[0].scale;
+            let shares = !left && self.panes[p].shared.is_some();
+            let ticks: Vec<(f64, String)> = if shares {
+                let (ticks, step) = scale::linear_ticks(shared.lo, shared.hi, count);
+                let step = step * (hi - lo) / (shared.hi - shared.lo).abs();
+                ticks
+                    .into_iter()
+                    .map(|v| s.value(shared.fraction(v)))
+                    .map(|v| (v, scale::tick_label(v, step, largest, &axis.unit)))
+                    .collect()
+            } else if s.log && !scale::log_ticks(lo, hi).is_empty() {
                 scale::log_ticks(lo, hi)
                     .into_iter()
                     .filter(|t| t.major)
@@ -1581,7 +1722,7 @@ impl Viewer {
         }
 
         // The traces.
-        let colors = palette(ui);
+        let colors = theme::of(ui.ctx()).traces;
         let pixels = ((rect.width() * ui.ctx().pixels_per_point()).ceil() as usize).max(1);
         let runs = plot.runs;
         let shown: Vec<usize> = (0..runs).filter(|&r| self.is_run_shown(r)).collect();

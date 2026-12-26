@@ -9,14 +9,18 @@ use std::collections::BTreeSet;
 
 use eframe::egui::{self, Key, Modifiers, PointerButton, Pos2, Response};
 use simf_schematic::{
-    Catalog, Document, ItemId, Part, PartKind, Pivot, Point, Rotation, Schematic, TagBoxes,
-    add_wire, all_items, copy_items, delete_items, hit_drawn, is_connection_point, items_in,
-    label_name_problem, mirror_items, move_items, paste, place_part, rotate_items_about,
-    turn_pivot,
+    Catalog, Document, ItemId, LabelPlace, Part, PartKind, Pivot, Point, Rotation, Schematic,
+    TagBoxes, add_wire, all_items, copy_items, delete_items, hit_drawn, is_connection_point,
+    items_in, label_name_problem, label_places, mirror_items, move_items, paste, place_part,
+    plain_way, rotate_items_about, route, turn_pivot,
 };
 
 /// How near the pointer must be to an item to click it, in pixels.
 const CLICK_PIXELS: f32 = 6.0;
+
+/// Why a click draws no wire.
+const NO_WAY: &str = "No wire drawn: no way there is clear of other pins and wires. Click \
+                      nearer points on the way, or move the parts apart";
 
 /// What a click on the sheet does.
 #[derive(Debug, Clone, PartialEq)]
@@ -58,7 +62,20 @@ impl Tool {
         }
     }
 
-    /// What to do with it, for the status line.
+    /// What to do with it, short enough for the status row ([`Tool::hint`] says all).
+    pub fn short_hint(&self) -> &'static str {
+        match self {
+            Tool::Select => "Click selects, drag moves",
+            Tool::Place { .. } => "Click to place; R turns",
+            Tool::Wire => "Click corners; Esc ends",
+            Tool::Label => "Click where it goes",
+            Tool::Ground => "Click to place a ground",
+            Tool::Junction => "Click where wires cross",
+            Tool::Probe => "Click a wire or a pin",
+        }
+    }
+
+    /// What to do with it, in full: the tools' tooltips, and the status row where it fits.
     pub fn hint(&self) -> &'static str {
         match self {
             Tool::Select => {
@@ -67,9 +84,12 @@ impl Tool {
             Tool::Place { .. } => "Click to place; R turns, M mirrors; Esc stops",
             Tool::Wire => {
                 "Click to start and at each corner; a click on a connection, a double click or \
-                 Esc ends; Space flips the corner; right click takes back the last segment"
+                 Esc ends; it goes round what it would connect to; Space flips the corner; right \
+                 click takes back the last segment"
             }
-            Tool::Label => "Click where the label goes, then type its name and press Enter",
+            Tool::Label => {
+                "Click where the label goes, then type its name and press Enter; R turns it"
+            }
             Tool::Ground => "Click to place a ground",
             Tool::Junction => "Click to place a junction (it connects wires that cross)",
             Tool::Probe => {
@@ -104,6 +124,20 @@ struct LabelDraft {
 struct WireDraft {
     points: Vec<Point>,
     revisions: Vec<u64>,
+    /// The way last found from the last point, kept while the pointer stays on its grid
+    /// point.
+    way: Option<Way>,
+}
+
+/// A way a wire may take, and what it was found for. (A change to the document ends the wire
+/// under way, and this with it.)
+#[derive(Debug, Clone, PartialEq)]
+struct Way {
+    to: Point,
+    vertical_first: bool,
+    /// Its ends and corners; when no way is clear, the plain ones.
+    points: Vec<Point>,
+    clear: bool,
 }
 
 /// What is drawn over the schematic while an edit is under way.
@@ -115,8 +149,12 @@ pub struct Overlay {
     pub ghost: Option<Part>,
     /// The wire about to be drawn.
     pub wire: Vec<(Point, Point)>,
+    /// Whether it cannot be drawn: it would connect what lies on its way.
+    pub blocked: bool,
     /// The selection box, on the sheet.
     pub area: Option<([f32; 2], [f32; 2])>,
+    /// The label about to be placed: where it would be drawn, and its name so far.
+    pub label: Option<(LabelPlace, String)>,
     /// The point a label, ground or junction would go.
     pub spot: Option<Point>,
 }
@@ -130,6 +168,10 @@ pub struct Editor {
     wire: WireDraft,
     /// The wire's corner: horizontal first, unless flipped with Space.
     vertical_first: bool,
+    /// The way the next label goes, once turned (`None`: whichever is free), and the way
+    /// it was last drawn.
+    label_facing: Option<Rotation>,
+    label_drawn: Rotation,
     label: Option<LabelDraft>,
     /// The pivot of the last turn: the selection it turned and the revision it left.
     pivot: Option<(BTreeSet<ItemId>, u64, Pivot)>,
@@ -161,6 +203,8 @@ impl Default for Editor {
             drag: None,
             wire: WireDraft::default(),
             vertical_first: false,
+            label_facing: None,
+            label_drawn: Rotation::R0,
             label: None,
             pivot: None,
             clipboard: None,
@@ -181,15 +225,6 @@ fn snap(p: [f32; 2]) -> Point {
     Point::new(p[0].round() as i32, p[1].round() as i32)
 }
 
-/// The corner of a wire from `a` to `b`: horizontal first, or vertical first.
-fn corner(a: Point, b: Point, vertical_first: bool) -> Point {
-    if vertical_first {
-        Point::new(a.x, b.y)
-    } else {
-        Point::new(b.x, a.y)
-    }
-}
-
 impl Editor {
     /// Where the canvas drew probes' tags last frame, in grid units of the sheet.
     pub fn tag_boxes(&self) -> &TagBoxes {
@@ -207,6 +242,7 @@ impl Editor {
         self.drag = None;
         self.wire = WireDraft::default();
         self.label = None;
+        self.label_facing = None;
     }
 
     /// Escape: ends what is under way, or goes back to selecting, or clears the
@@ -230,10 +266,14 @@ impl Editor {
         self.label.is_some()
     }
 
-    /// Turns the part being placed, or the selection, a quarter turn.
+    /// Turns the part or the label being placed, or the selection, a quarter turn.
     pub fn rotate(&mut self, document: &mut Document, catalog: &Catalog) {
         if let Tool::Place { rotation, .. } = &mut self.tool {
             *rotation = rotation.next();
+            return;
+        }
+        if self.tool == Tool::Label {
+            self.label_facing = Some(self.label_drawn.next());
             return;
         }
         let ids = document.selection().clone();
@@ -254,13 +294,13 @@ impl Editor {
             },
         };
         if document.change("Rotate", |s| {
-            rotate_items_about(s, &ids, pivot);
+            rotate_items_about(s, catalog, &ids, pivot);
         }) {
             self.pivot = Some((ids, document.revision(), pivot));
         }
     }
 
-    /// Mirrors the part being placed, or the selection.
+    /// Mirrors the part or the label being placed, or the selection.
     pub fn mirror(&mut self, document: &mut Document, catalog: &Catalog) {
         if let Tool::Place {
             mirror, rotation, ..
@@ -269,6 +309,14 @@ impl Editor {
             // As on the sheet: left and right swap whatever the turn.
             *mirror = !*mirror;
             *rotation = rotation.reversed();
+            return;
+        }
+        if self.tool == Tool::Label {
+            self.label_facing = Some(match self.label_drawn {
+                Rotation::R0 => Rotation::R180,
+                Rotation::R180 => Rotation::R0,
+                up_or_down => up_or_down,
+            });
             return;
         }
         let ids = document.selection().clone();
@@ -629,9 +677,10 @@ impl Editor {
                 }
             }
             Tool::Wire => {
-                if let (Some(&last), Some(at)) = (self.wire.points.last(), self.pointer) {
-                    let c = corner(last, at, self.vertical_first);
-                    overlay.wire = vec![(last, c), (c, at)];
+                if let Some(at) = self.pointer {
+                    let (way, clear) = self.wire_way(at, document, catalog);
+                    overlay.wire = way.windows(2).map(|w| (w[0], w[1])).collect();
+                    overlay.blocked = !clear;
                 }
                 if response.double_clicked() {
                     // Its first click already drew up to here.
@@ -656,7 +705,19 @@ impl Editor {
                         focus: true,
                     });
                 }
-                overlay.spot = self.label.as_ref().map(|l| l.at).or(self.pointer);
+                let (at, name) = match &self.label {
+                    Some(draft) => (Some(draft.at), draft.name.as_str()),
+                    None => (self.pointer, ""),
+                };
+                overlay.spot = at;
+                if let Some(at) = at {
+                    let mut with = document.schematic().clone();
+                    let id = with.add_label_facing(name, at, self.label_facing);
+                    if let Some(place) = label_places(&with, catalog).remove(&id) {
+                        self.label_drawn = place.facing;
+                        overlay.label = Some((place, name.into()));
+                    }
+                }
             }
             Tool::Ground | Tool::Junction => {
                 if response.clicked()
@@ -681,6 +742,41 @@ impl Editor {
         overlay
     }
 
+    /// The way the wire takes from its last point to `at` (nothing before its first): the
+    /// ends and the corners between them, and whether it is clear of what lies there.
+    fn wire_way(
+        &mut self,
+        at: Point,
+        document: &Document,
+        catalog: &Catalog,
+    ) -> (Vec<Point>, bool) {
+        let Some(&last) = self.wire.points.last() else {
+            return (Vec::new(), true);
+        };
+        let vertical_first = self.vertical_first;
+        let kept = self.wire.way.as_ref().filter(|w| {
+            (w.to, w.vertical_first) == (at, vertical_first) && w.points.first() == Some(&last)
+        });
+        if let Some(way) = kept {
+            return (way.points.clone(), way.clear);
+        }
+        let found = route(document.schematic(), catalog, last, at, vertical_first);
+        let clear = found.is_some();
+        let points = found.unwrap_or_else(|| plain_way(last, at, vertical_first));
+        self.wire.way = Some(Way {
+            to: at,
+            vertical_first,
+            points: points.clone(),
+            clear,
+        });
+        (points, clear)
+    }
+
+    /// Forgets the way found for the wire under way: the parts' pins may have moved.
+    pub(crate) fn forget_way(&mut self) {
+        self.wire.way = None;
+    }
+
     /// A click with the wire tool at `at`: starts a wire, or draws up to `at` (ending
     /// there when something connects at `at`).
     fn wire_click(&mut self, at: Point, document: &mut Document, catalog: &Catalog) {
@@ -693,10 +789,18 @@ impl Editor {
             return;
         }
         let ends_here = is_connection_point(document.schematic(), catalog, at);
-        let c = corner(last, at, self.vertical_first);
+        let (way, clear) = self.wire_way(at, document, catalog);
+        if !clear {
+            self.message = Some(NO_WAY.into());
+            return;
+        }
+        if self.message.as_deref() == Some(NO_WAY) {
+            self.message = None;
+        }
         let changed = document.change("Wire", |s| {
-            add_wire(s, last, c);
-            add_wire(s, c, at);
+            for leg in way.windows(2) {
+                add_wire(s, leg[0], leg[1]);
+            }
         });
         if ends_here {
             self.wire = WireDraft::default();
@@ -773,8 +877,11 @@ impl Editor {
         match done {
             Some(true) => {
                 let draft = self.label.take().expect("a draft");
+                let facing = self.label_facing.take();
                 let mut added = None;
-                document.change("Label", |s| added = Some(s.add_label(draft.name, draft.at)));
+                document.change("Label", |s| {
+                    added = Some(s.add_label_facing(draft.name, draft.at, facing));
+                });
                 if let Some(id) = added {
                     document.select([id]);
                 }

@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{Event, Key, Modifiers, Vec2};
 use egui_kittest::Harness;
+use simf_gui::appearance::Appearance;
 use simf_gui::examples::EXAMPLES;
 use simf_gui::recent::RecentFiles;
 use simf_gui::run::{ManualClock, State};
@@ -128,6 +129,9 @@ fn main() {
     if wanted("playing") {
         playing(&out, &first);
     }
+    if wanted("appearance") {
+        appearance(&out, &first);
+    }
     if wanted("waveforms") {
         waveforms(&out, &work);
     }
@@ -233,6 +237,18 @@ fn playing(out: &Path, path: &Path) {
     h.key_press(eframe::egui::Key::F);
     play_to(&mut h, &clock, 0.2);
     save(&mut h, &out.join("playing.png"));
+}
+
+/// The first circuit in the light theme, with the Appearance panel open.
+fn appearance(out: &Path, path: &Path) {
+    let mut look = Appearance::default();
+    look.choose("simf-light");
+    let mut app = SimfApp::from_path(path, Vec::new()).expect("opened");
+    app.use_appearance(look);
+    app.show_appearance(true);
+    let mut h = harness(app);
+    h.key_press(Key::F);
+    save(&mut h, &out.join("appearance.png"));
 }
 
 /// The Uno example with a sketch that prints each new code, the knob turned twice.

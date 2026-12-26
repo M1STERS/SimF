@@ -739,6 +739,8 @@ fn mode_force_single_and_run_stop_work_from_their_keys() {
 #[test]
 fn cursors_dragged_to_two_rises_read_one_period() {
     let mut h = ran("cursors");
+    h.set_size(Vec2::new(1900.0, 800.0));
+    h.run();
     set(&mut h, |s| {
         s.level = 2.5;
         s.time = 200e-6;
@@ -780,6 +782,42 @@ fn cursors_dragged_to_two_rises_read_one_period() {
     // Voltage cursors start 2 divisions either side of A's middle.
     tap(&mut h, "Mode: Time");
     assert_eq!(settings(&h).cursors, [-2.0, 2.0]);
+    // Each follows the pointer by the screen's height, whatever its width: from 2
+    // divisions of 1 V over the middle to 3.
+    assert_eq!(settings(&h).channels[0].scale, 1.0);
+    let division = screen_rect.height() / 8.0;
+    assert!(screen_rect.width() / 10.0 > 1.1 * division, "a wide screen");
+    let at = |up: f32| screen_rect.center() - Vec2::new(-40.0, up * division);
+    drag(&mut h, at(2.0), at(3.0));
+    let volts = settings(&h).cursors[1];
+    assert!((volts - 3.0).abs() <= 2.0 / f64::from(division), "{volts}");
+}
+
+/// The lines and the fine ticks of a wide screen: 8 divisions down, 5 ticks in each.
+#[test]
+fn a_wide_screen_s_grid_divides_its_height_by_eight() {
+    use eframe::egui::Shape;
+    let mut h = ran("grid");
+    h.set_size(Vec2::new(1900.0, 800.0));
+    h.run();
+    let screen = rect(&h, "Screen");
+    assert!(screen.width() / 10.0 > 1.1 * screen.height() / 8.0);
+    let mut ticks: Vec<f32> = Vec::new();
+    for s in &h.output().shapes {
+        if let Shape::LineSegment { points: [a, b], .. } = &s.shape
+            && a.y == b.y
+            && ((a.x + b.x) / 2.0 - screen.center().x).abs() < 0.1
+            && (b.x - a.x) < 10.0
+            && screen.expand(1.0).contains(*a)
+        {
+            ticks.push(a.y);
+        }
+    }
+    assert_eq!(ticks.len(), 41);
+    for (k, y) in ticks.iter().enumerate() {
+        let expected = screen.top() + k as f32 * screen.height() / 40.0;
+        assert!((y - expected).abs() < 0.1, "{k}: {y} {expected}");
+    }
 }
 
 #[test]
@@ -1113,5 +1151,53 @@ fn running(h: &mut Harness<'_, SimfApp>) {
         );
         std::thread::sleep(Duration::from_millis(1));
         h.step();
+    }
+}
+
+/// What the panel has in the drawer, `size` points of window at `scale`: each key and
+/// readout apart from the others, all in the panel, and the panel as wide as the drawer.
+#[test]
+fn the_panel_uses_the_drawer_s_width_and_shows_no_empty_key() {
+    for (size, scale) in [
+        (Vec2::new(1400.0, 900.0), 1.0),
+        (Vec2::new(1920.0, 1000.0), 0.8),
+        (Vec2::new(1200.0, 800.0), 2.0),
+    ] {
+        let path = folder("width").join("scope.simf");
+        std::fs::write(&path, circuit(".tran 0 5m", WAVE, "")).unwrap();
+        let mut h = Harness::builder()
+            .with_size(size)
+            .with_pixels_per_point(scale)
+            .build_ui_state(
+                |ui, app: &mut SimfApp| app.show(ui),
+                SimfApp::from_path(&path, Vec::new()).unwrap(),
+            );
+        h.run();
+        h.state_mut().show_drawer(Drawer::Instruments);
+        h.run();
+        let screen = rect(&h, "Screen");
+        let force = rect(&h, "FORCE");
+        // (A panel at its smallest scale and with its screen at its widest is what it is.)
+        let left = rect(&h, "Circuit properties…").left() - force.right();
+        let widest = screen.width() >= 2.0 * 1.25 * screen.height() - 1.0;
+        assert!(left < 40.0 || widest, "{left} of {size} left at {force}");
+        assert!(force.right() <= size.x, "{force}");
+        assert!(screen.right() < rect(&h, "Pop out").left());
+        // No menu: no soft key, and nothing drawn where they come.
+        let gap = Rect::from_min_max(
+            Pos2::new(screen.right() + 2.0, screen.top()),
+            Pos2::new(rect(&h, "SINGLE").left() - 2.0, screen.bottom()),
+        );
+        let boxes = |h: &Harness<'_, SimfApp>| {
+            let shapes = h.output().shapes.iter();
+            let boxed = |s: &eframe::egui::Shape| matches!(s, eframe::egui::Shape::Rect(r) if gap.contains_rect(r.rect));
+            shapes.filter(|s| boxed(&s.shape)).count()
+        };
+        assert_eq!(boxes(&h), 0);
+        tap(&mut h, "MEASURE");
+        assert_eq!(boxes(&h), 4);
+        for key in ["Source: A", "Add", "Clear"] {
+            assert!(gap.contains_rect(rect(&h, key)), "{key}");
+        }
     }
 }

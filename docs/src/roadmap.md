@@ -24,9 +24,9 @@ microcontrollers depend on it.
 | 15 | The ESP32-C3 completed: RMT, typing into every Serial port, GDMA, an I2C slave, ADC2 | The DevKit's RGB LED lights; the three esp-hal examples that cannot run today pass | **Done** (the RGB LED lights in the window from `esp-hal-smartled`; every Serial port takes typing, the native USB one too; six more of esp-hal's examples pass, fourteen with those of Phase 10; ADC2 converts and is warned of, as the real one does not work properly; on a laptop on its adaptor a program that redraws the RGB LED 50 times a second plays at 1.00 of real time, with [a small margin](performance.md#the-esp32-c3s-new-peripherals-phase-15)) |
 | 16 | Wi-Fi, with a web view of the chip's page (it started with a measurement, as Phase 11 did) | A simulated chip serves a web page that the user works while the circuit runs | **Done** (an ESP32-C3's Wi-Fi programs, as an access point or a station, in a network SimF simulates; the chip's page in the system's browser, and on Windows inside the window; see [A chip's page](gui-live.md#a-chips-page). The exit check: on the start page's example, the page's button lights an LED with the current its values give (0.5 % allowed), the page shows three positions of a knob exactly, and 100 presses all count) |
 | 17 | The engine completed: `.save`, pin currents, `.lib` sections, a DC fallback, `.noise`, `.tf`, `.ac list`, `.four`, its own results format | Each against a closed form | **Done** (each new analysis agrees with hand calculations or published formulas; TI's LMx58B follower into 100 Ω on 5 V finds an operating point; the circuits of `tests/circuits` give the same results as before to the last bit; see [Phase 17](#phase-17-the-engine-completed)) |
-| 18 | The window polished: a light theme, the model downloader | | |
+| 18 | The window polished: themes, and a cleaner interface | In the smallest window and in each theme, a test goes from the start page to a played circuit whose meter reads what hand arithmetic gives, with no text cut off, overlapping or hard to read | **Done** (five themes, and your own; the test passes in each; see [Phase 18](#phase-18-the-window-polished)) |
 | 19 | More microcontrollers: more AVRs, then STM32 (Cortex-M), then the classic ESP32 (Xtensa) | Each against its datasheet | |
-| 20 | The ecosystem: KiCad import, Verilog-A through OSDI, WASM component plugins, devices evaluated in parallel | | |
+| 20 | The ecosystem: a downloader for vendor models, KiCad import, Verilog-A through OSDI, WASM component plugins, devices evaluated in parallel | | |
 | 21 | Bluetooth LE for the ESP32-C3 | A phone's app, or a program in its place, talks to a simulated chip | |
 
 ## After the MVP
@@ -161,10 +161,17 @@ text), `.four` in live runs, and noise from behavioral sources.
 
 ### Phase 18: the window polished
 
-- **A light theme** for the window. Phase 9's theme is dark, taken from the app's icon.
-- **A model downloader.** A command that fetches a third-party model from its vendor
-  for the user, respecting each vendor's licence and download limits. Until then
-  `library/third-party/README.md` says where to get each file.
+Done:
+
+- **Themes**: four beside SimF's own, a light one among them, and any you make from them (see
+  [Themes and appearance](gui-appearance.md)). SimF's own colours have not changed.
+- **The sheet**: net labels keep clear of parts and pins, parts show their titles, an LED's
+  light fades out around it, a knob has a slider, and a wire finds its way round what it
+  would connect to.
+- **The menus**, a list of every key (F1), and one set of rules for every dialog.
+- **Panels** that can be hidden, an interface from 80 to 200 %, and a window that opens with
+  the size and the panels the last one had.
+- **The start page, the messages, the oscilloscope's panel and the graphs** tidied.
 
 ### Phase 19: more microcontrollers
 
@@ -173,6 +180,9 @@ then the classic ESP32 (Xtensa), whose core is poorly documented.
 
 ### Phase 20: the ecosystem
 
+- **A model downloader** (first planned for Phase 18). A command that fetches a third-party
+  model from its vendor for the user, respecting each vendor's licence and download limits.
+  Until then `library/third-party/README.md` says where to get each file.
 - **KiCad import.**
 - **Verilog-A models** through OSDI.
 - **WASM component plugins.**

@@ -103,6 +103,78 @@ pub fn linear_ticks(lo: f64, hi: f64, count: usize) -> (Vec<f64>, f64) {
     (ticks, step)
 }
 
+/// How a right axis (linear) lies on the grid lines of the left one (linear too): both then
+/// share the lines, each with its own round values at them.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Shared {
+    /// The left axis's step between its lines.
+    step: f64,
+    /// The right axis's.
+    own: f64,
+    /// The right axis's value at the left one's 0, in its own steps.
+    offset: f64,
+}
+
+impl Shared {
+    /// The most room taken for the values, as so many times what they need.
+    const MOST: f64 = 2.0;
+
+    /// The one that holds the values from `lo` to `hi` best on the lines of `left`, `step`
+    /// apart. None when they would be squashed: the lines are too few, or in the wrong
+    /// places.
+    pub fn new(lo: f64, hi: f64, left: &Scale, step: f64) -> Option<Self> {
+        // The left axis in steps: where it starts, and how many it shows.
+        let start = left.lo / step;
+        let steps = (left.hi - left.lo) / step;
+        let raw = (hi - lo) / steps;
+        if !(raw > 0.0 && raw.is_finite() && start.is_finite()) {
+            return None;
+        }
+        let power = 10f64.powf(raw.log10().floor());
+        // The first round step with which the values fit.
+        let rounds = [
+            1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0, 15.0, 20.0,
+        ];
+        rounds.into_iter().find_map(|m| {
+            let own = m * power;
+            // Its ends lie `start` steps from a round value; whole steps move them. The
+            // room left is the same above and below, as nearly as they allow.
+            let highest = (lo / own - start + 1e-9).floor();
+            let lowest = (hi / own - start - steps - 1e-9).ceil();
+            let offset = ((highest + lowest) / 2.0).round();
+            let shared = Self { step, own, offset };
+            (lowest <= highest && shared.holds(lo, hi, left)).then_some(shared)
+        })
+    }
+
+    /// This one while the values from `lo` to `hi` still lie well on the lines of `left`,
+    /// `step` apart, so that a steady trace stays where it is as the other axis moves;
+    /// else the best one.
+    pub fn kept_or_new(
+        old: Option<Self>,
+        lo: f64,
+        hi: f64,
+        left: &Scale,
+        step: f64,
+    ) -> Option<Self> {
+        old.filter(|s| step >= s.step * (1.0 - 1e-9) && s.holds(lo, hi, left))
+            .or_else(|| Self::new(lo, hi, left, step))
+    }
+
+    /// The right axis's ends beside `left`.
+    pub fn ends(&self, left: &Scale) -> (f64, f64) {
+        let at = |v: f64| self.own * (v / self.step + self.offset);
+        (at(left.lo), at(left.hi))
+    }
+
+    /// Whether the values from `lo` to `hi` are shown beside `left`, and not squashed.
+    fn holds(&self, lo: f64, hi: f64, left: &Scale) -> bool {
+        let (from, to) = self.ends(left);
+        let slack = 1e-9 * (hi - lo);
+        from <= lo + slack && to >= hi - slack && to - from <= Self::MOST * (hi - lo) + slack
+    }
+}
+
 /// A tick of a logarithmic axis.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LogTick {
@@ -158,12 +230,21 @@ pub fn tick_label(value: f64, step: f64, largest: f64, unit: &str) -> String {
     let exponent = group(largest);
     let scale = 10f64.powi(exponent);
     let scaled_step = step / scale;
+    let scaled = value / scale;
     let decimals = if scaled_step > 0.0 && scaled_step.is_finite() {
-        (-scaled_step.log10() - 1e-9).ceil().max(0.0) as usize
+        let least = (-scaled_step.log10() - 1e-9).ceil().max(0.0) as usize;
+        // More when the step or the value is not whole at those (2.5, 15.75); one more
+        // when it never is.
+        let whole = |v: f64, d: usize| {
+            let v = v * 10f64.powi(d as i32);
+            (v - v.round()).abs() < 1e-6 * (scaled_step * 10f64.powi(d as i32)).max(1.0)
+        };
+        (least..least + 3)
+            .find(|&d| whole(scaled_step, d) && whole(scaled, d))
+            .unwrap_or(least + 1)
     } else {
         0
     };
-    let scaled = value / scale;
     let text = format!("{scaled:.decimals$}");
     // No "-0.0".
     let text = if text
@@ -314,6 +395,72 @@ mod tests {
         assert_eq!(engineering(999.9999, "V"), "1 kV");
         assert_eq!(engineering(1e-20, "A"), "0.00001 fA");
         assert_eq!(engineering(f64::NAN, "V"), "NaN V");
+    }
+
+    #[test]
+    fn a_second_axis_has_round_values_on_the_lines_of_the_first() {
+        let (mut shared, mut all) = (0, 0);
+        for (left_lo, left_hi) in [(-60.0, 3.0), (-0.25, 1.05), (0.0, 5.0), (1.0, 2.0)] {
+            let left = Scale::linear(left_lo, left_hi);
+            for count in [2, 4, 6, 12] {
+                let step = nice_step(left.hi - left.lo, count);
+                for (lo, hi) in [(-94.5, 4.5), (-1.1e-3, 1.1e-3), (4.9, 5.1), (-3.0, 700.0)] {
+                    all += 1;
+                    let Some(s) = Shared::new(lo, hi, &left, step) else {
+                        continue;
+                    };
+                    shared += 1;
+                    let (a, b) = s.ends(&left);
+                    assert!(a <= lo + 1e-9 * (hi - lo), "{a} {lo}");
+                    assert!(b >= hi - 1e-9 * (hi - lo), "{b} {hi}");
+                    assert!(b - a <= 2.001 * (hi - lo), "{a} {b}");
+                    // On every line of the left axis: a whole number of steps of two digits.
+                    let own = Scale::linear(a, b);
+                    let pitch = (b - a) * step / (left.hi - left.lo);
+                    let two = pitch / 10f64.powf(pitch.log10().floor() - 1.0);
+                    assert!((two - two.round()).abs() < 1e-6, "{pitch}");
+                    for tick in linear_ticks(left.lo, left.hi, count).0 {
+                        let v = own.value(left.fraction(tick)) / pitch;
+                        assert!((v - v.round()).abs() < 1e-6, "{v}");
+                    }
+                }
+            }
+        }
+        // With more than a few lines there is nearly always a place.
+        assert!(4 * shared >= 3 * all, "{shared} of {all}");
+        // Nothing to share with.
+        assert_eq!(Shared::new(0.0, 1.0, &Scale::linear(2.0, 2.0), 1.0), None);
+    }
+
+    /// The left axis grows from 1 to 2 with its lines 0.5 apart; what the right one holds
+    /// does not change.
+    #[test]
+    fn a_steady_second_axis_moves_only_when_it_must() {
+        let places = |keep: bool| {
+            let mut last: Option<(Shared, f64)> = None;
+            let mut jumps = 0;
+            for k in 0..=100 {
+                let left = Scale::linear(-0.05, 1.0 + f64::from(k) / 100.0);
+                let old = last.filter(|_| keep).map(|l| l.0);
+                let s = Shared::kept_or_new(old, -0.25, 5.25, &left, 0.5).unwrap();
+                let (a, b) = s.ends(&left);
+                assert!(a <= -0.25 + 1e-6 && b >= 5.25 - 1e-6);
+                let place = Scale::linear(a, b).fraction(5.0);
+                jumps += usize::from(last.is_some_and(|l| (l.1 - place).abs() > 0.03));
+                last = Some((s, place));
+            }
+            jumps
+        };
+        let (kept, anew) = (places(true), places(false));
+        assert!(kept < anew && kept <= 1, "{kept} {anew}");
+    }
+
+    #[test]
+    fn a_label_has_the_decimals_its_value_needs() {
+        assert_eq!(tick_label(2.5, 2.5, 10.0, "V"), "2.5 V");
+        assert_eq!(tick_label(25e-3, 25e-3, 0.1, "A"), "25 mA");
+        assert_eq!(tick_label(0.5, 1.0, 5.0, "V"), "0.5 V");
+        assert_eq!(tick_label(1.0 / 3.0, 1.0, 5.0, "V"), "0.3 V");
     }
 
     #[test]
