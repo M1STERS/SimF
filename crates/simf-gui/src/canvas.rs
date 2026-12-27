@@ -6,7 +6,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use eframe::egui::{
     self, Align2, Color32, FontId, Painter, PointerButton, Pos2, Rect, Sense, Stroke, Vec2,
 };
-use simf_components::Control;
+use simf_components::{Control, LightShape, Shaft};
 use simf_schematic::{
     Align, Catalog, Connectivity, Document, ItemId, LABEL_LEAD, LABEL_MARK, LabelPlace, LabelText,
     Part, PartKind, Point, ProbeKind, Rotation, Schematic, Shape, Symbol, SymbolPoint, TagBoxes,
@@ -262,8 +262,34 @@ pub struct Scene<'a> {
     pub generators: &'a HashMap<ItemId, GeneratorFace>,
     /// The colour each lit lamp shows, by part and lamp name (a lamp not here is dark).
     pub lamps: &'a HashMap<(ItemId, String), [u8; 3]>,
+    /// The shapes of the parts' components lit now (a display's segments), by part and
+    /// name: how brightly, and in which colour.
+    pub lights: &'a HashMap<(ItemId, String), (f32, [u8; 3])>,
+    /// How each turning part of a symbol (a motor's shaft) stands, by part (one not here
+    /// stands at 0 and says nothing).
+    pub shafts: &'a HashMap<ItemId, ShaftFace>,
+    /// What each part's screen shows, by part (one not here shows nothing).
+    pub screens: &'a HashMap<ItemId, ScreenFace>,
     /// How the grid is drawn.
     pub grid: Grid,
+}
+
+/// How the turning part of a symbol is drawn.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ShaftFace {
+    /// How far it has turned, in degrees, the way its component file says.
+    pub degrees: f32,
+    /// What is written beside it: its speed (`246 rpm`) or its angle (`90.0°`).
+    pub text: String,
+}
+
+/// What the screen of a part's symbol shows.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScreenFace {
+    /// Its characters.
+    pub screen: simf_core::Screen,
+    /// The colour of its dots.
+    pub color: [u8; 3],
 }
 
 /// What an oscilloscope's small screen on the sheet shows: the traces of its panel.
@@ -683,6 +709,30 @@ pub fn show(
     draw_meters(&painter, *view, rect, schematic, scene.meters);
     draw_scopes(&painter, *view, rect, schematic, scene.scopes);
     draw_generators(&painter, *view, rect, schematic, scene.generators);
+    draw_lights(
+        &painter,
+        *view,
+        rect,
+        schematic,
+        scene.catalog,
+        scene.lights,
+    );
+    draw_screens(
+        &painter,
+        *view,
+        rect,
+        schematic,
+        scene.catalog,
+        scene.screens,
+    );
+    draw_shafts(
+        &painter,
+        *view,
+        rect,
+        schematic,
+        scene.catalog,
+        scene.shafts,
+    );
     draw_lamps(&painter, *view, rect, schematic, scene.catalog, scene.lamps);
     if overlay.moved.is_none() {
         draw_values(&painter, *view, rect, scene);
@@ -860,7 +910,7 @@ fn grid_pos(p: Point) -> Pos2 {
 /// What the drawing of `schematic` takes on the sheet, in grid units: its parts with their
 /// names and values, its wires, its labels, its grounds and its probes. A text's width is
 /// an estimate, a probe's tag has room for any reading: what a run shows moves no slider.
-fn drawn(schematic: &Schematic, catalog: &Catalog) -> Vec<Rect> {
+pub(crate) fn drawn(schematic: &Schematic, catalog: &Catalog) -> Vec<Rect> {
     /// A probe's tag with a long reading.
     const TAG: Vec2 = Vec2::new(5.5, 1.2);
     let item = |id: ItemId| {
@@ -1337,6 +1387,227 @@ pub struct MeterFace {
     pub state: TagState,
     /// The display's box on the symbol, `[[left, top], [right, bottom]]`.
     pub display: [SymbolPoint; 2],
+}
+
+/// The shapes of the parts' components that light up (`[lights]`, a display's segments):
+/// dark, or as much of their colour as they are lit (from `lit`).
+fn draw_lights(
+    painter: &Painter,
+    view: View,
+    rect: Rect,
+    schematic: &Schematic,
+    catalog: &Catalog,
+    lit: &HashMap<(ItemId, String), (f32, [u8; 3])>,
+) {
+    let colors = theme::of(painter.ctx());
+    for part in &schematic.parts {
+        let PartKind::Component(name) = &part.kind else {
+            continue;
+        };
+        let Ok(def) = catalog.component(name) else {
+            continue;
+        };
+        let Some(lights) = &def.lights else {
+            continue;
+        };
+        let to = |p: SymbolPoint| {
+            let [x, y] = place_f(p, part.at, part.rotation, part.mirror);
+            rect.min + view.offset + Vec2::new(x, y) * view.scale
+        };
+        for light in &lights.shapes {
+            let light_now = lit.get(&(part.id, light.name.clone()));
+            let (color, edge) = match light_now {
+                Some(&(brightness, [r, g, b])) => {
+                    let color = Color32::from_rgb(r, g, b);
+                    let lit = theme::lit_shape(&colors, color, brightness);
+                    (lit, theme::light_edge(&colors, color))
+                }
+                None => (colors.line, None),
+            };
+            let edge = edge.map_or(Stroke::NONE, |edge| Stroke::new(1.0, edge));
+            match &light.shape {
+                LightShape::Polygon(points) => {
+                    let points = points.iter().map(|&p| to(p)).collect();
+                    painter.add(egui::Shape::convex_polygon(points, color, edge));
+                }
+                LightShape::Circle { center, radius } => {
+                    painter.circle(to(*center), radius * view.scale, color, edge);
+                }
+            }
+        }
+    }
+}
+
+/// The dots of the character displays (`[screen]`), over their backlights: each a small
+/// square, with the gap of a dot between characters and between rows.
+fn draw_screens(
+    painter: &Painter,
+    view: View,
+    rect: Rect,
+    schematic: &Schematic,
+    catalog: &Catalog,
+    faces: &HashMap<ItemId, ScreenFace>,
+) {
+    for part in &schematic.parts {
+        let (PartKind::Component(name), Some(face)) = (&part.kind, faces.get(&part.id)) else {
+            continue;
+        };
+        let Ok(def) = catalog.component(name) else {
+            continue;
+        };
+        let Some(place) = &def.screen else {
+            continue;
+        };
+        let to = |p: SymbolPoint| {
+            let [x, y] = place_f(p, part.at, part.rotation, part.mirror);
+            rect.min + view.offset + Vec2::new(x, y) * view.scale
+        };
+        let color = theme::screen_dot(face.color, face.screen.contrast as f32);
+        // The dots are whole pixels, from a centre moved to the nearest one.
+        let pixels = painter.ctx().pixels_per_point();
+        let [[left, top], [right, bottom]] = place.area;
+        let center = to([(left + right) / 2.0, (top + bottom) / 2.0]);
+        let shift = (center * pixels).round() / pixels - center;
+        let mut mesh = egui::Mesh::default();
+        for (square, light) in dots(&face.screen, place.area, view.scale * pixels) {
+            let [left, top, right, bottom] = square;
+            let first = mesh.vertices.len() as u32;
+            for corner in [[left, top], [right, top], [right, bottom], [left, bottom]] {
+                mesh.colored_vertex(to(corner) + shift, color.gamma_multiply(light));
+            }
+            mesh.add_triangle(first, first + 1, first + 2);
+            mesh.add_triangle(first, first + 2, first + 3);
+        }
+        if color != Color32::TRANSPARENT {
+            painter.add(egui::Shape::mesh(mesh));
+        }
+    }
+}
+
+/// The lit dots of `screen` in the middle of `area`, on a sheet of `pixels` to the grid unit:
+/// rectangles (left, top, right and bottom) and how strong each is.
+///
+/// Every dot has the same whole number of pixels and the same gap, or some gaps would be
+/// drawn a pixel wide and others not at all: lines across the text that no display has. So
+/// the text takes at most the area, with what is left around it. A gap thinner than a pixel is
+/// a pixel that is partly the dot's.
+fn dots(screen: &simf_core::Screen, area: [SymbolPoint; 2], pixels: f32) -> Vec<([f32; 4], f32)> {
+    /// The gap between two dots, as a part of the distance between them.
+    const GAP: f32 = 0.12;
+    let [[left, top], [right, bottom]] = area;
+    // Five dots and a gap for each character, eight and a gap for each row.
+    let across = (6 * screen.columns).saturating_sub(1).max(1) as f32;
+    let down = (9 * screen.rows).saturating_sub(1).max(1) as f32;
+    let wide = (right - left) * pixels / across;
+    let high = (bottom - top) * pixels / down;
+    // Too small for whole pixels: only a grey of text is seen.
+    let whole = wide.min(high) >= 1.99;
+    let size = |s: f32| if whole { (s + 0.01).floor() } else { s };
+    // Neither side of a dot is more than a third longer than the other.
+    let (wide, high) = (size(wide), size(high));
+    let (wide, high) = (wide.min(size(1.34 * high)), high.min(size(1.34 * wide)));
+    let start = |dots: f32, size: f32| {
+        let start = -dots * size / 2.0;
+        if whole { start.floor() } else { start }
+    };
+    let (from_x, from_y) = (start(across, wide), start(down, high));
+    // Each side of a dot: its own part, then its gap and what is seen of the dot in it.
+    let parts = |size: f32| {
+        let gap = GAP * size;
+        if !whole {
+            [(0.0, size, 1.0), (size, size, 0.0)]
+        } else if gap < 1.0 {
+            [(0.0, size - 1.0, 1.0), (size - 1.0, size, 1.0 - gap)]
+        } else {
+            [(0.0, size - gap.round(), 1.0), (size, size, 0.0)]
+        }
+    };
+    let (sides_x, sides_y) = (parts(wide), parts(high));
+    let (middle_x, middle_y) = ((left + right) / 2.0, (top + bottom) / 2.0);
+    let mut rectangles = Vec::new();
+    for (k, cell) in screen.cells.iter().enumerate() {
+        let (row, column) = (k / screen.columns, k % screen.columns);
+        for (y, line) in cell.iter().enumerate() {
+            for x in (0..5).filter(|x| line >> (4 - x) & 1 == 1) {
+                let at_x = from_x + wide * (6 * column + x) as f32;
+                let at_y = from_y + high * (9 * row + y) as f32;
+                for (x0, x1, light_x) in sides_x {
+                    for (y0, y1, light_y) in sides_y {
+                        if light_x * light_y > 0.0 {
+                            let square = [
+                                middle_x + (at_x + x0) / pixels,
+                                middle_y + (at_y + y0) / pixels,
+                                middle_x + (at_x + x1) / pixels,
+                                middle_y + (at_y + y1) / pixels,
+                            ];
+                            rectangles.push((square, light_x * light_y));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    rectangles
+}
+
+/// Where the point `p` of `shaft` is on the symbol when it has turned by `degrees`.
+fn turned(p: SymbolPoint, shaft: &Shaft, degrees: f32) -> SymbolPoint {
+    // (y goes down: a positive angle is clockwise as seen.)
+    let clockwise = if shaft.clockwise { degrees } else { -degrees };
+    let (sin, cos) = clockwise.to_radians().sin_cos();
+    let center = shaft.center;
+    let (x, y) = (p[0] - center[0], p[1] - center[1]);
+    [center[0] + x * cos - y * sin, center[1] + x * sin + y * cos]
+}
+
+/// The turning parts of the symbols (`[shaft]`): a motor's shaft as it stands in a live
+/// run (from `faces`), its speed or angle beside it; at 0, saying nothing, without one.
+fn draw_shafts(
+    painter: &Painter,
+    view: View,
+    rect: Rect,
+    schematic: &Schematic,
+    catalog: &Catalog,
+    faces: &HashMap<ItemId, ShaftFace>,
+) {
+    let colors = theme::of(painter.ctx());
+    for part in &schematic.parts {
+        let PartKind::Component(name) = &part.kind else {
+            continue;
+        };
+        let Ok(def) = catalog.component(name) else {
+            continue;
+        };
+        let Some(shaft) = &def.shaft else {
+            continue;
+        };
+        let to = |p: SymbolPoint| {
+            let [x, y] = place_f(p, part.at, part.rotation, part.mirror);
+            rect.min + view.offset + Vec2::new(x, y) * view.scale
+        };
+        let face = faces.get(&part.id);
+        let degrees = face.map_or(0.0, |f| f.degrees);
+        for polygon in &shaft.polygons {
+            let points = polygon
+                .iter()
+                .map(|&p| to(turned(p, shaft, degrees)))
+                .collect();
+            painter.add(egui::Shape::convex_polygon(
+                points,
+                colors.told,
+                Stroke::NONE,
+            ));
+        }
+        if let Some(face) = face {
+            painter.text(
+                to(shaft.reading),
+                Align2::LEFT_CENTER,
+                &face.text,
+                FontId::monospace((view.scale * 0.8).clamp(7.0, 24.0)),
+                colors.told,
+            );
+        }
+    }
 }
 
 /// The lamps of the parts' components (`[[lamp]]`): a small round light on the symbol,
@@ -1926,6 +2197,7 @@ fn draw_symbol(
                 text,
                 size,
                 align,
+                ..
             } => {
                 let font = FontId::proportional((size * scale).max(4.0));
                 let along = placing.direction([1.0, 0.0]);
@@ -2024,6 +2296,55 @@ pub fn draw_picture(painter: &Painter, rect: Rect, schematic: &Schematic, catalo
     );
 }
 
+/// Draws the whole of `schematic` with its texts, nothing selected and nothing running, on the
+/// sheet's colour: a picture for a document. The sheet's origin is at `offset`, and `scale`
+/// points are a grid unit.
+pub(crate) fn draw_whole(
+    painter: &Painter,
+    offset: Vec2,
+    scale: f32,
+    schematic: &Schematic,
+    catalog: &Catalog,
+    connectivity: &Connectivity,
+) {
+    let rect = painter.clip_rect();
+    painter.rect_filled(rect, 0.0, theme::of(painter.ctx()).sheet);
+    let view = View {
+        offset,
+        scale,
+        fit_pending: false,
+        ..View::default()
+    };
+    let sheet = Sheet {
+        painter,
+        view,
+        rect,
+        texts: true,
+    };
+    let none = BTreeSet::new();
+    sheet.draw(
+        schematic,
+        &none,
+        &HashSet::new(),
+        Some(connectivity),
+        catalog,
+        None,
+    );
+    // What the sheet shows before Play: lights that are off, shafts that stand still.
+    draw_lights(painter, view, rect, schematic, catalog, &HashMap::new());
+    draw_shafts(painter, view, rect, schematic, catalog, &HashMap::new());
+    draw_lamps(painter, view, rect, schematic, catalog, &HashMap::new());
+    draw_probes(
+        painter,
+        view,
+        rect,
+        schematic,
+        &none,
+        catalog,
+        &HashMap::new(),
+    );
+}
+
 /// Draws `symbol` as small as fits in `rect`, centred, for a list of parts: its
 /// drawing and pins without their labels, in `color`.
 pub fn draw_thumbnail(painter: &Painter, rect: Rect, symbol: &Symbol, color: Color32) {
@@ -2102,6 +2423,91 @@ mod tests {
             source: egui::MouseWheelSource::Unknown,
             modifiers: egui::Modifiers::NONE,
         }
+    }
+
+    /// A display of 16 by 2 with every dot lit.
+    fn all_lit() -> simf_core::Screen {
+        simf_core::Screen {
+            columns: 16,
+            rows: 2,
+            cells: vec![[0x1F; 8]; 32],
+            contrast: 1.0,
+        }
+    }
+
+    #[test]
+    fn a_screen_s_dots_are_where_its_characters_say() {
+        let mut screen = all_lit();
+        (screen.columns, screen.cells) = (2, vec![[0; 8]; 4]);
+        // The left top dot of the first character, the right bottom one of the last.
+        screen.cells[0][0] = 0x10;
+        screen.cells[3][7] = 0x01;
+        // 11 dots by 17, each of 20 pixels, and gaps of 2.4: 2 pixels.
+        let squares = dots(&screen, [[1.0, 2.0], [12.0, 19.0]], 20.0);
+        let near = |a: [f32; 4], b: [f32; 4]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-4);
+        assert_eq!(squares.len(), 2);
+        assert!(near(squares[0].0, [1.0, 2.0, 1.9, 2.9]), "{squares:?}");
+        assert!(near(squares[1].0, [11.0, 18.0, 11.9, 18.9]), "{squares:?}");
+    }
+
+    /// At any zoom each column and each row of dots looks as the others do, and the text is in
+    /// its area. (Unequal gaps drew lines through it.)
+    #[test]
+    fn a_screen_s_dots_are_all_alike_at_any_zoom() {
+        let screen = all_lit();
+        let area = [[0.0, 0.0], [18.0, 3.3]];
+        for zoom in 0..400 {
+            let pixels = 11.0 + 0.25 * zoom as f32;
+            let mut widths = BTreeSet::new();
+            for ([left, top, right, bottom], light) in dots(&screen, area, pixels) {
+                // From the text's middle, which the canvas puts on a pixel.
+                let edges = [
+                    (left - 9.0) * pixels,
+                    (right - 9.0) * pixels,
+                    (top - 1.65) * pixels,
+                    (bottom - 1.65) * pixels,
+                ];
+                for edge in edges {
+                    assert!((edge - edge.round()).abs() < 0.01, "{pixels}: {edge}");
+                }
+                let [left_edge, right_edge, top_edge, bottom_edge] =
+                    edges.map(|e| e.round() as i32);
+                widths.insert((
+                    right_edge - left_edge,
+                    bottom_edge - top_edge,
+                    (light * 1000.0) as i32,
+                ));
+                assert!(left_edge as f32 >= -9.0 * pixels - 1.0);
+                assert!(right_edge as f32 <= 9.0 * pixels + 1.0);
+                assert!(bottom_edge as f32 <= 1.65 * pixels + 1.0);
+            }
+            // Each dot is itself, and at most its gap's two sides and their corner.
+            assert!(widths.len() <= 4, "{pixels}: {widths:?}");
+            let rectangles = dots(&screen, area, pixels).len();
+            assert!(
+                [1280, 2 * 1280, 4 * 1280].contains(&rectangles),
+                "{pixels}: {rectangles}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_shaft_turns_the_way_its_file_says() {
+        let mut shaft = Shaft {
+            turned: simf_components::TurnedBy::Angle("angle".into()),
+            clockwise: true,
+            center: [2.0, 1.0],
+            polygons: Vec::new(),
+            reading: [0.0, 0.0],
+        };
+        let near = |p: SymbolPoint, x: f32, y: f32| {
+            assert!((p[0] - x).hypot(p[1] - y) < 1e-5, "{p:?}, not {x}, {y}");
+        };
+        // From the right, a quarter clockwise is down on the sheet; the other way, up.
+        near(turned([5.0, 1.0], &shaft, 90.0), 2.0, 4.0);
+        shaft.clockwise = false;
+        near(turned([5.0, 1.0], &shaft, 90.0), 2.0, -2.0);
+        near(turned([5.0, 1.0], &shaft, 0.0), 5.0, 1.0);
     }
 
     #[test]

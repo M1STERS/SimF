@@ -16,6 +16,7 @@ path = "src/main.rs"
 [dependencies]
 clap.workspace = true
 eframe.workspace = true
+flate2.workspace = true
 rfd.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -25,7 +26,9 @@ simf-core.workspace = true
 simf-esp32.workspace = true
 simf-esp32c3.workspace = true
 simf-io.workspace = true
+simf-kicad.workspace = true
 simf-mcu.workspace = true
+simf-models.workspace = true
 simf-net.workspace = true
 simf-netlist.workspace = true
 simf-schematic.workspace = true

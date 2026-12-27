@@ -14,9 +14,11 @@ use crate::{canvas, icons, theme};
 /// The categories in the order the list shows them, and whether each starts open.
 /// A component file names its own (`category`); one it does not know is shown after
 /// these, before [`OTHER`].
-const CATEGORIES: [(&str, bool); 9] = [
+const CATEGORIES: [(&str, bool); 11] = [
     ("Basic", true),
     ("Lights and switches", true),
+    ("Displays", true),
+    ("Motors", true),
     ("Semiconductors", true),
     ("Power", true),
     ("Sensors", true),
@@ -60,7 +62,7 @@ enum Placed {
 #[derive(Debug, Clone)]
 struct Entry {
     placed: Placed,
-    /// The name it is listed by ("Resistor", "Red LED").
+    /// The name it is listed by ("Resistor", "LED").
     title: String,
     /// What is written small beside it: the element's letter (a component's name is in
     /// its tooltip: it would crowd the title).
@@ -72,6 +74,8 @@ struct Entry {
     description: String,
     /// The tooltip.
     hint: String,
+    /// The component's file.
+    file: String,
 }
 
 impl Entry {
@@ -112,6 +116,7 @@ fn entries(components: &[Arc<ComponentDef>]) -> Vec<Entry> {
                 e.description(),
                 e.pins().join(", ")
             ),
+            file: String::new(),
         })
         .collect();
     out.push(Entry {
@@ -122,6 +127,7 @@ fn entries(components: &[Arc<ComponentDef>]) -> Vec<Entry> {
         category: "Power".into(),
         description: "0 V: where every voltage is measured from".into(),
         hint: "Ground: where every voltage is measured from (G)".into(),
+        file: String::new(),
     });
     out.extend(components.iter().map(|c| Entry {
         placed: Placed::Part(PartKind::Component(c.name.clone())),
@@ -145,6 +151,7 @@ fn entries(components: &[Arc<ComponentDef>]) -> Vec<Entry> {
             c.pins.join(", "),
             c.file
         ),
+        file: c.file.clone(),
     }));
     out
 }
@@ -221,6 +228,7 @@ impl SimfApp {
         let searching = !self.parts.search.trim().is_empty();
         let groups = grouped(&all, &self.parts.search);
         let mut chosen_now = None;
+        let mut delete = None;
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -246,8 +254,21 @@ impl SimfApp {
                             (Placed::Ground, Tool::Ground) => true,
                             _ => false,
                         };
-                        if self.part_row(ui, entry, chosen).clicked() {
+                        let row = self.part_row(ui, entry, chosen);
+                        if row.clicked() {
                             chosen_now = Some(entry.placed.clone());
+                        }
+                        if let Some(model) = self.installed_model(&entry.name, &entry.file) {
+                            row.context_menu(|ui| {
+                                let what = match model.component_file {
+                                    Some(_) => "Delete this part…",
+                                    None => "Delete its model…",
+                                };
+                                if ui.button(what).clicked() {
+                                    delete = Some(model.clone());
+                                    ui.close();
+                                }
+                            });
                         }
                     }
                     ui.add_space(4.0);
@@ -256,6 +277,9 @@ impl SimfApp {
                     ui.colored_label(colors.error, e);
                 }
             });
+        if let Some(model) = delete {
+            self.ask_delete_model(model);
+        }
         match chosen_now {
             Some(Placed::Part(kind)) => self.editor.set_tool(Tool::Place {
                 kind,
@@ -352,7 +376,7 @@ mod tests {
     fn categories_come_in_the_list_order_unknown_ones_before_other_parts() {
         let parts = [
             component("zz", "", ""),
-            component("motor", "Motor", "Motors"),
+            component("motor", "Motor", "Gadgets"),
             component("lamp", "Lamp", "Lights and switches"),
             component("chip", "Chip", "Boards and chips"),
         ];
@@ -366,7 +390,7 @@ mod tests {
                 "Semiconductors",
                 "Power",
                 "Boards and chips",
-                "Motors",
+                "Gadgets",
                 OTHER,
                 ADVANCED
             ]
@@ -421,7 +445,7 @@ mod tests {
     #[test]
     fn logic_ics_and_the_spice_elements_start_closed() {
         assert!(open_at_start("Basic"));
-        assert!(open_at_start("Motors"), "an unknown category starts open");
+        assert!(open_at_start("Gadgets"), "an unknown category starts open");
         assert!(!open_at_start("Logic ICs"));
         assert!(!open_at_start(ADVANCED));
     }

@@ -1,0 +1,130 @@
+# HC-SR04 ultrasonic distance sensor: a pulse on `trig` makes it send a click, and `echo` is
+# high for as long as the click takes to go to the object and back.
+#
+# Source: Elecfreaks, "Ultrasonic Ranging Module HC - SR04" (see datasheets.md):
+#
+#   trigger: a high of 10 µs or more, TTL levels
+#   then eight cycles of 40 kHz (200 µs), and `echo` goes high
+#   `echo` lasts twice the distance over the speed of sound
+#   2 cm to 4 m; 5 V, 15 mA
+#
+# The sheet takes 340 m/s, or 58 µs for each centimetre (345 m/s). `sound` is 343 m/s, air at
+# 20 °C: 58.3 µs for each centimetre.
+#
+# `distance` is live: a knob moves the object. It is flat, large and straight ahead: there is
+# no angle, no second echo and no noise. The sensor is exact (the sheet: 3 mm).
+#
+# Assumptions, where the sheet says nothing: the click is sent when the trigger falls; a
+# trigger is ignored until `echo` has fallen; with nothing nearer than 4 m, `echo` lasts 38 ms
+# (as other makers' sheets have it); below 4 V it does not answer; `echo` drives through
+# 200 Ω; `trig` has 100 kΩ to ground.
+#
+#   X1 vcc trig echo 0 hc_sr04 distance=30
+
+format = 1
+
+[component]
+name = "hc_sr04"
+description = "HC-SR04 ultrasonic distance sensor: its echo lasts as long as the sound's way there and back"
+title = "HC-SR04 distance sensor"
+category = "Sensors"
+prefix = "US"
+pins = ["vcc", "trig", "echo", "gnd"]
+
+[parameters]
+distance = { default = 50, unit = "cm", min = 2, max = 450, live = true, control = "knob", description = "Distance to the object; more than 400 is out of its reach" }
+sound = { default = 343, unit = "m/s", min = 100, max = 2000, description = "Speed of sound" }
+
+[state]
+pressed = 0         # whether the trigger is high
+since = 0           # when it went high
+phase = 0           # 0 waiting, 1 sending, 2 listening
+until = 0           # when this phase ends
+
+[[when]]
+name = "trigger_high"
+if = "V(trig, gnd) > 2"
+set = { pressed = 1, since = "time" }
+
+# (A tenth of a microsecond less than 10, for the time the pulse's edges take.)
+[[when]]
+name = "send"
+if = "V(trig, gnd) < 0.8"
+while = ["pressed > 0.5", "time - since > 9.9u", "phase < 0.5", "V(vcc, gnd) > 4"]
+set = { phase = 1, until = "time + 200u" }
+
+[[when]]
+name = "trigger_low"
+if = "V(trig, gnd) < 0.8"
+set = { pressed = 0 }
+
+[[when]]
+name = "echo_rises"
+if = "time > until"
+while = ["phase > 0.5", "phase < 1.5"]
+set = { phase = 2, until = "time + if(distance <= 400, 2*distance/100/sound, 38m)" }
+
+[[when]]
+name = "echo_falls"
+if = "time > until"
+while = ["phase > 1.5"]
+set = { phase = 0 }
+
+[[resistor]]
+name = "input"
+between = ["trig", "gnd"]
+value = "100k"
+
+[[switch]]
+name = "high"
+between = ["vcc", "echo"]
+closed = "phase > 1.5"
+ron = 200
+
+[[switch]]
+name = "low"
+between = ["echo", "gnd"]
+closed = "phase <= 1.5"
+ron = 200
+
+# The pin's capacitance (an assumption). It also makes the run take short steps at each edge:
+# without it the edge would show only at the run's next point, centimetres of sound later.
+[[capacitor]]
+name = "pin"
+between = ["echo", "gnd"]
+value = "10p"
+
+[[current_source]]
+name = "supply"
+between = ["vcc", "gnd"]
+value = "15m * min(1, max(0, V(vcc, gnd)))"
+
+# Nothing in the sheet: it gives the pin a voltage when it is not wired.
+[[resistor]]
+name = "leak"
+between = ["vcc", "gnd"]
+value = "1Meg"
+
+[symbol]
+pin_labels = true
+pins = [
+  { name = "vcc", at = [0, 0], label = "VCC" },
+  { name = "trig", at = [0, 1], label = "TRIG" },
+  { name = "echo", at = [0, 2], label = "ECHO" },
+  { name = "gnd", at = [0, 3], label = "GND" },
+]
+lines = [
+  [[1, -1], [12, -1], [12, 4], [1, 4], [1, -1]],
+  [[0, 0], [1, 0]],
+  [[0, 1], [1, 1]],
+  [[0, 2], [1, 2]],
+  [[0, 3], [1, 3]],
+]
+circles = [
+  { center = [6, 1.5], radius = 1.7 },
+  { center = [6, 1.5], radius = 1.2 },
+  { center = [10, 1.5], radius = 1.7 },
+  { center = [10, 1.5], radius = 1.2 },
+]
+name = { at = [1, -2.6] }
+value = { at = [1, -1.6] }

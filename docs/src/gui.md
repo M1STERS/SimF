@@ -49,7 +49,7 @@ the oscilloscope shows the supply and the LED. Press **New circuit**, then:
 1. **Place the parts.** Click a part in the list on the left, then click on the sheet
    to put it there; it stays in your hand for another one until you press **Esc**.
    Press **R** before the click to turn it, **M** to mirror it. Place a **Voltage
-   source**, a **Resistor** turned once (R) to lie on its side, a **Red LED** to the
+   source**, a **Resistor** turned once (R) to lie on its side, an **LED** to the
    right of it, a **DC voltmeter** above and to the right of the LED, and the
    **Oscilloscope** mirrored once (M), so that its inputs A to D face right. Each part
    gets its name as it is placed: `V1`, `R1`, `LED1`, `VM1`, `Scope1`.
@@ -151,13 +151,16 @@ tab below the sheet, wait until it gives the chip's address, and press **Open in
 | change the colours, the size, the grid | [Themes and appearance](gui-appearance.md) |
 | zoom, measure and compare waveforms | [Waveforms](waveforms.md) |
 | write a board's program | [The Code tab](gui-code.md) |
+| use an op amp or any model a vendor publishes | [Vendors' models](vendor-models.md) |
+| simulate a schematic drawn in KiCad | [KiCad schematics](kicad.md) |
+| put a picture of the circuit in a document | [Exporting a picture](schematics.md#exporting-a-picture) |
 | know what the microcontrollers model | [Microcontrollers](microcontrollers.md) |
 
 ## The pages of this part
 
 | Page | What it covers |
 | --- | --- |
-| [Schematics](schematics.md) | the window's layout, placing and wiring parts, the property pane, symbols, the `.simf` file, how wires become nets, exporting the netlist |
+| [Schematics](schematics.md) | the window's layout, placing and wiring parts, the property pane, symbols, the `.simf` file, how wires become nets, exporting the netlist and pictures |
 | [Waveforms](waveforms.md) | the viewer: panes, traces, zoom and pan, cursors, AC plots, `.step` families, files of millions of points |
 | [Running simulations](gui-running.md) | Play, Run for… and Advanced analysis, the default transient, problems shown at their parts, `.op` values on the schematic, probes on the sheet and their values, netlists opened as text |
 | [Live runs](gui-live.md) | open-ended runs paced to real time: knobs, buttons and switches worked by the pointer, glowing LEDs, the oscilloscope and the signal generator while live, the Serial monitor (a pane for each chip), a chip's web page over Wi-Fi, firmware rebuilt when its file is saved |

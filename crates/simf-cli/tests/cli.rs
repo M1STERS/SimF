@@ -5,6 +5,11 @@ use std::process::{Command, Output};
 
 fn simf(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_simf"))
+        // Never the models of whoever runs the tests.
+        .env(
+            "SIMF_MODELS_DIR",
+            concat!(env!("CARGO_TARGET_TMPDIR"), "/no-models"),
+        )
         .args(args)
         .output()
         .expect("simf runs")
@@ -426,6 +431,11 @@ fn jobs_must_be_a_positive_number() {
 /// Runs `simf` in `dir`.
 fn simf_in(dir: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_simf"))
+        // Never the models of whoever runs the tests.
+        .env(
+            "SIMF_MODELS_DIR",
+            concat!(env!("CARGO_TARGET_TMPDIR"), "/no-models"),
+        )
         .args(args)
         .current_dir(dir)
         .output()

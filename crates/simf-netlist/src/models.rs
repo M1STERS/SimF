@@ -299,9 +299,9 @@ fn read<M>(
     Ok(model)
 }
 
-/// Checks the model `def` of a diode, bipolar transistor or MOSFET as [`Models::read`]
-/// does, for a model that is not written on a `.model` line: the inline model of a
-/// component file. The error says which of its parameters is wrong (by index), or
+/// Checks the model `def` as [`Models::read`] does, for one whose mistakes are to be told
+/// somewhere else than at a `.model` line of the netlist: the inline model of a component
+/// file, or a model of a vendor's file. The error says which of its parameters is wrong (by index), or
 /// `None` when the model as a whole is (a value out of range).
 pub(crate) fn check(def: &ModelDef) -> Result<(), (Option<usize>, String)> {
     fn check_with<M>(
@@ -321,6 +321,38 @@ pub(crate) fn check(def: &ModelDef) -> Result<(), (Option<usize>, String)> {
         validate(&model).map_err(|r| (None, r))
     }
     match def.kind.as_str() {
+        "sw" | "csw" => {
+            let kind = if def.kind == "sw" {
+                SwitchKind::Voltage
+            } else {
+                SwitchKind::Current
+            };
+            check_with(
+                def,
+                SwitchModel::new(kind),
+                SwitchModel::set,
+                SwitchModel::validate,
+            )
+        }
+        "vswitch" | "iswitch" => {
+            let kind = if def.kind == "vswitch" {
+                SwitchKind::Voltage
+            } else {
+                SwitchKind::Current
+            };
+            check_with(
+                def,
+                SmoothSwitchModel::new(kind),
+                SmoothSwitchModel::set,
+                SmoothSwitchModel::validate,
+            )
+        }
+        "res" => check_with(
+            def,
+            ResistorModel::default(),
+            ResistorModel::set,
+            ResistorModel::validate,
+        ),
         "d" => check_with(
             def,
             DiodeModel::default(),

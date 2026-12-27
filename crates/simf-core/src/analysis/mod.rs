@@ -19,7 +19,7 @@ mod transient;
 pub use ac::{AcScale, AcSweep, FrequencySweep};
 pub use newton::DcStrategy;
 pub use small_signal::{Noise, Output, TransferFunction};
-pub use transient::{NetworkEvent, Progress, Transient, TransientRun};
+pub use transient::{NetworkEvent, Progress, ScreenEvent, Transient, TransientRun};
 
 /// Largest number of points a single DC sweep may have.
 const MAX_SWEEP_POINTS: usize = 10_000_000;
@@ -164,6 +164,8 @@ pub struct Simulator {
     /// While such a run goes on, what the parts did on their networks and the run has
     /// not taken yet.
     fresh_network: Vec<NetworkEvent>,
+    /// And what their screens showed.
+    fresh_screens: Vec<ScreenEvent>,
     /// The number of the analysis now running, or last run: each starts by raising it,
     /// so that a [`TransientRun`](crate::TransientRun) can tell that another analysis
     /// has started since it began.
@@ -379,6 +381,7 @@ impl Simulator {
             events: Vec::new(),
             fresh_events: None,
             fresh_network: Vec::new(),
+            fresh_screens: Vec::new(),
             analysis: 0,
             warnings: Vec::new(),
             formulas: FormulaScratch::default(),
@@ -507,6 +510,7 @@ impl Simulator {
         self.events.clear();
         self.fresh_events = None;
         self.fresh_network.clear();
+        self.fresh_screens.clear();
         self.analysis += 1;
         for device in self.circuit.devices_mut() {
             if let Some(source) = device.as_source_mut() {

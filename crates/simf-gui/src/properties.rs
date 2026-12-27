@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 
 use eframe::egui::{self, RichText};
-use simf_components::ParameterKind;
+use simf_components::{Parameter, ParameterKind};
 use simf_netlist::arduino::{CompileError, check_folder, is_source};
 use simf_netlist::{ParameterProblem, check_parameters};
 use simf_schematic::{
@@ -718,7 +718,12 @@ impl Properties {
                     if let Some(description) = &parameter.description {
                         heading.response.on_hover_text(description);
                     }
-                    let field = self.field(ui, heading.inner, &key, &current, &default, false);
+                    let mut chosen = if parameter.choices.is_empty() {
+                        self.field(ui, heading.inner, &key, &current, &default, false)
+                            .committed
+                    } else {
+                        choice(ui, heading.inner, &key, parameter, &current, &default)
+                    };
                     let mine: Vec<&str> = problems
                         .iter()
                         .filter(|p| {
@@ -731,7 +736,6 @@ impl Properties {
                     for message in &mine {
                         ui.colored_label(error, *message);
                     }
-                    let mut chosen = field.committed;
                     if parameter.file {
                         // A program is edited here; what is already built, or an EEPROM's
                         // contents, only outside.
@@ -829,6 +833,43 @@ impl Properties {
             }
         }
     }
+}
+
+/// The list of a parameter chosen from `choices`, labelled by the widget `label`: the
+/// name picked, or an empty value for the default's. `current` is what the part gives, a
+/// name or a formula of its place in the list (from a netlist's `.param`), or nothing.
+fn choice(
+    ui: &mut egui::Ui,
+    label: egui::Id,
+    key: &str,
+    parameter: &Parameter,
+    current: &str,
+    default: &str,
+) -> Option<String> {
+    let written = current.trim().trim_matches('"');
+    let now = match written {
+        "" => parameter.choice(default),
+        name => parameter.choice(name),
+    };
+    let shown = |name: &str| name.replace('_', " ");
+    let mut chosen = None;
+    egui::ComboBox::from_id_salt(key)
+        .selected_text(now.map_or(written.to_string(), |k| shown(&parameter.choices[k])))
+        .show_ui(ui, |ui| {
+            for (k, name) in parameter.choices.iter().enumerate() {
+                if ui.selectable_label(now == Some(k), shown(name)).clicked() && now != Some(k) {
+                    let is_default = parameter.choice(default) == Some(k);
+                    chosen = Some(if is_default {
+                        String::new()
+                    } else {
+                        name.clone()
+                    });
+                }
+            }
+        })
+        .response
+        .labelled_by(label);
+    chosen
 }
 
 /// The kinds of file Browse… offers first for a file parameter: sketches, source code,

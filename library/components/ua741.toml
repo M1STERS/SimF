@@ -1,0 +1,45 @@
+# UA741: general-purpose operational amplifier, by Texas Instruments' PSpice macromodel.
+#
+# SimF ships no vendor's model: this file says only where TI's is and which pin is which.
+# Download it from TI, under TI's terms, and add it with `simf models add` or in the window
+# (docs: Vendors' models), or put `UA741.301` beside the circuit or in a `--lib` folder.
+#
+#   X1 inp inn vcc vee out ua741
+
+format = 1
+
+[component]
+name = "ua741"
+description = "UA741 operational amplifier (needs TI's model, which you download)"
+title = "UA741 op amp"
+category = "Integrated circuits"
+prefix = "U"
+pins = ["inp", "inn", "vcc", "vee", "out"]
+
+[subcircuit]
+file = "UA741.301"
+name = "UA741"
+pins = ["inp", "inn", "vcc", "vee", "out"]
+
+# The triangle: the input + above, the output at its tip, the supplies on its sides.
+[symbol]
+pins = [
+  { name = "inp", at = [0, 0] },
+  { name = "inn", at = [0, 2] },
+  { name = "vcc", at = [3, -2] },
+  { name = "vee", at = [3, 4] },
+  { name = "out", at = [6, 1] },
+]
+lines = [
+  [[0, 0], [1, 0]],
+  [[0, 2], [1, 2]],
+  [[5, 1], [6, 1]],
+  [[3, -2], [3, 0]],
+  [[3, 4], [3, 2]],
+  [[1.4, 0], [2, 0]],
+  [[1.7, -0.3], [1.7, 0.3]],
+  [[1.4, 2], [2, 2]],
+]
+polygons = [{ points = [[1, -1], [5, 1], [1, 3]] }]
+name = { at = [3.6, -1.3] }
+value = { at = [3.6, 3.3] }

@@ -18,6 +18,7 @@ simf-esp32c3.workspace = true
 simf-expr.workspace = true
 simf-io.workspace = true
 simf-mcu.workspace = true
+simf-parts.workspace = true
 rayon.workspace = true
 thiserror.workspace = true
 

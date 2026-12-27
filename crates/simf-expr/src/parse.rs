@@ -3,6 +3,13 @@
 use crate::expr::{BinaryOp, Comparison, Expr, LogicOp};
 use crate::lex::{Token, lex};
 
+/// How many parentheses, conditions or signs may be open at once.
+const MAX_NESTING: usize = 200;
+
+/// How many operators in a row, `a + b + c...`, a formula may have in all: each makes the
+/// tree one level higher.
+const MAX_OPERATORS: usize = 1000;
+
 /// Parses `text` into a tree. Names are kept as written; [`fold`](crate::fold)
 /// resolves them.
 pub fn parse(text: &str) -> Result<Expr, String> {
@@ -10,6 +17,8 @@ pub fn parse(text: &str) -> Result<Expr, String> {
     let mut parser = Parser {
         tokens: &tokens,
         position: 0,
+        nesting: 0,
+        operators: 0,
     };
     let expr = parser.ternary()?;
     if let Some(extra) = parser.peek() {
@@ -21,6 +30,8 @@ pub fn parse(text: &str) -> Result<Expr, String> {
 struct Parser<'a> {
     tokens: &'a [Token],
     position: usize,
+    nesting: usize,
+    operators: usize,
 }
 
 impl Parser<'_> {
@@ -48,8 +59,39 @@ impl Parser<'_> {
         }
     }
 
+    /// What `inner` parses, one level deeper.
+    fn nested(
+        &mut self,
+        inner: impl FnOnce(&mut Self) -> Result<Expr, String>,
+    ) -> Result<Expr, String> {
+        if self.nesting >= MAX_NESTING {
+            return Err(format!(
+                "the formula is nested more than {MAX_NESTING} levels deep"
+            ));
+        }
+        self.nesting += 1;
+        let value = inner(self);
+        self.nesting -= 1;
+        value
+    }
+
+    /// Counts an operator.
+    fn chained(&mut self) -> Result<(), String> {
+        self.operators += 1;
+        if self.operators > MAX_OPERATORS {
+            return Err(format!(
+                "the formula has more than {MAX_OPERATORS} operators"
+            ));
+        }
+        Ok(())
+    }
+
     /// `or ? ternary : ternary`.
     fn ternary(&mut self) -> Result<Expr, String> {
+        self.nested(Self::condition)
+    }
+
+    fn condition(&mut self) -> Result<Expr, String> {
         let condition = self.or()?;
         if !self.accept("?") {
             return Ok(condition);
@@ -68,6 +110,7 @@ impl Parser<'_> {
     fn or(&mut self) -> Result<Expr, String> {
         let mut value = self.and()?;
         while self.accept("|") {
+            self.chained()?;
             value = Expr::Logic(LogicOp::Or, Box::new(value), Box::new(self.and()?));
         }
         Ok(value)
@@ -77,6 +120,7 @@ impl Parser<'_> {
     fn and(&mut self) -> Result<Expr, String> {
         let mut value = self.comparison()?;
         while self.accept("&") {
+            self.chained()?;
             value = Expr::Logic(LogicOp::And, Box::new(value), Box::new(self.comparison()?));
         }
         Ok(value)
@@ -113,6 +157,7 @@ impl Parser<'_> {
             } else {
                 return Ok(value);
             };
+            self.chained()?;
             value = Expr::Binary(op, Box::new(value), Box::new(self.product()?));
         }
     }
@@ -127,6 +172,7 @@ impl Parser<'_> {
             } else {
                 return Ok(value);
             };
+            self.chained()?;
             value = Expr::Binary(op, Box::new(value), Box::new(self.power()?));
         }
     }
@@ -138,7 +184,7 @@ impl Parser<'_> {
         if !self.accept("**") {
             return Ok(base);
         }
-        let exponent = self.power()?;
+        let exponent = self.nested(Self::power)?;
         Ok(Expr::Binary(
             BinaryOp::Pow,
             Box::new(base),
@@ -148,11 +194,11 @@ impl Parser<'_> {
 
     fn unary(&mut self) -> Result<Expr, String> {
         if self.accept("!") {
-            Ok(Expr::Not(Box::new(self.unary()?)))
+            Ok(Expr::Not(Box::new(self.nested(Self::unary)?)))
         } else if self.accept("-") {
-            Ok(Expr::Neg(Box::new(self.unary()?)))
+            Ok(Expr::Neg(Box::new(self.nested(Self::unary)?)))
         } else if self.accept("+") {
-            self.unary()
+            self.nested(Self::unary)
         } else {
             self.primary()
         }

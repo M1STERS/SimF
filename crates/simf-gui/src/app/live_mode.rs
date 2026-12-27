@@ -6,15 +6,18 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use eframe::egui::{self, RichText};
-use simf_components::Control;
+use simf_components::{ComponentDef, Control, GlowColor};
 use simf_core::{Dataset, Event};
 use simf_netlist::parse_value;
 use simf_schematic::{DEFAULT_TRANSIENT, ItemId, PartKind, Schematic, is_analysis};
 
 use super::generator::{LiveGenerator, live_generators};
 use super::lamps::{LiveLamp, live_lamps};
+use super::lights::{LiveLight, live_lights};
 use super::meters::{LiveMeter, live_meters};
 use super::scope::{LiveScope, live_scopes};
+use super::screens::{LiveScreen, live_screens};
+use super::shafts::{LiveShaft, live_shafts};
 use super::{Drawer, Ran, SimfApp};
 use crate::canvas::{ControlState, Gesture, GlowState, LiveAction};
 use crate::icons::{self, Icon, Look};
@@ -49,6 +52,12 @@ pub(super) struct LiveRun {
     pub(super) meters: Vec<LiveMeter>,
     /// The lamps of the parts on the sheet.
     pub(super) lamps: Vec<LiveLamp>,
+    /// The lit shapes of the parts on the sheet.
+    pub(super) lights: Vec<LiveLight>,
+    /// The turning parts of the symbols on the sheet.
+    pub(super) shafts: Vec<LiveShaft>,
+    /// The screens of the parts on the sheet.
+    pub(super) screens: Vec<LiveScreen>,
     /// The oscilloscopes on the sheet, each with its newest points.
     pub(super) scopes: Vec<LiveScope>,
     /// The signal generators on the sheet, as their panels set them.
@@ -132,6 +141,56 @@ pub(super) fn value_of(
         .or_else(|| default.and_then(parse_value))
 }
 
+/// The current at which what a part of the component `def` lights is fully lit: `full`, a
+/// parameter's name or a value.
+pub(super) fn full_current(
+    full: &str,
+    parameters: &std::collections::BTreeMap<String, String>,
+    def: &ComponentDef,
+) -> f64 {
+    let full = match def.parameter(full) {
+        Some(p) => value_of(
+            parameters,
+            &p.name,
+            p.default.as_ref().map(|d| d.text.as_str()),
+        ),
+        None => parse_value(full),
+    };
+    full.unwrap_or(f64::INFINITY)
+}
+
+/// The colour a part of the component `def` with these parameters glows in.
+pub(super) fn glow_color(
+    color: &GlowColor,
+    parameters: &std::collections::BTreeMap<String, String>,
+    def: &ComponentDef,
+) -> [u8; 3] {
+    let (parameter, colors) = match color {
+        GlowColor::Fixed(color) => return *color,
+        GlowColor::By { parameter, colors } => (parameter, colors),
+    };
+    let chosen = def.parameter(parameter).map_or(0, |p| {
+        let written = parameters
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(parameter))
+            .map(|(_, v)| v.trim().trim_matches('"'));
+        let place = |text: &str| {
+            p.choice(text)
+                .or_else(|| parse_value(text).map(|v| v as usize))
+        };
+        written
+            .and_then(place)
+            .or_else(|| p.default.as_ref().and_then(|d| place(&d.text)))
+            .unwrap_or(0)
+    });
+    // The reader checked that there is one for each choice.
+    colors
+        .get(chosen)
+        .or(colors.first())
+        .copied()
+        .unwrap_or([255; 3])
+}
+
 /// The parts of `schematic` a live run lets one work, with their requests, and the
 /// parts that glow.
 fn parts(
@@ -166,20 +225,12 @@ fn parts(
             ));
         }
         if let Some(glow) = &def.glow {
-            let full = match def.parameter(&glow.full) {
-                Some(p) => value_of(
-                    &part.parameters,
-                    &p.name,
-                    p.default.as_ref().map(|d| d.text.as_str()),
-                ),
-                None => parse_value(&glow.full),
-            };
             glows.push(LiveGlow {
                 part: part.id,
                 name: part.name.clone(),
                 signal: format!("I({}:{})", part.netlist_name(), glow.pin),
-                full: full.unwrap_or(f64::INFINITY),
-                color: glow.color,
+                full: full_current(&glow.full, &part.parameters, &def),
+                color: glow_color(&glow.color, &part.parameters, &def),
                 glow: Glow::new(),
             });
         }
@@ -188,7 +239,7 @@ fn parts(
 }
 
 /// The values of signal `name` (in any case) in `points`, with their times.
-fn series<'a>(points: &'a Dataset, name: &str) -> Option<(&'a [f64], &'a [f64])> {
+pub(super) fn series<'a>(points: &'a Dataset, name: &str) -> Option<(&'a [f64], &'a [f64])> {
     let t = &points.axis.as_ref()?.values;
     let s = points
         .signals
@@ -267,6 +318,9 @@ impl SimfApp {
                 glows: Vec::new(),
                 meters: Vec::new(),
                 lamps: Vec::new(),
+                lights: Vec::new(),
+                shafts: Vec::new(),
+                screens: Vec::new(),
                 scopes: Vec::new(),
                 generators: Vec::new(),
                 generation: super::next_generation(),
@@ -316,6 +370,9 @@ impl SimfApp {
             &self.catalog,
             &ran.generated.connectivity,
         );
+        let lights = live_lights(self.document.schematic(), &self.catalog);
+        let shafts = live_shafts(self.document.schematic(), &self.catalog);
+        let screens = live_screens(self.document.schematic(), &self.catalog);
         let lamps = live_lamps(
             self.document.schematic(),
             &self.catalog,
@@ -350,6 +407,9 @@ impl SimfApp {
             glows,
             meters,
             lamps,
+            lights,
+            shafts,
+            screens,
             scopes,
             generators,
             generation: super::next_generation(),
@@ -548,6 +608,7 @@ impl SimfApp {
             }
         }
         let output = live.job.take();
+        super::screens::push(&mut live.screens, output.screens);
         if let Some(points) = output.points {
             for g in &mut live.glows {
                 if let Some((t, i)) = series(&points, &g.signal) {
@@ -561,6 +622,12 @@ impl SimfApp {
             }
             for meter in &mut live.meters {
                 meter.push(&points);
+            }
+            for light in &mut live.lights {
+                light.push(&points);
+            }
+            for shaft in &mut live.shafts {
+                shaft.push(&points);
             }
             for lamp in &mut live.lamps {
                 lamp.push(&points);

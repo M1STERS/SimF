@@ -176,7 +176,7 @@ impl SimfApp {
     }
 
     /// Whether the window's centre is the sheet, not code, text or waveforms.
-    fn sheet_shown(&self) -> bool {
+    pub(super) fn sheet_shown(&self) -> bool {
         self.text.is_none() && !self.waves_only && !self.start && !self.code_shown()
     }
 
@@ -208,6 +208,12 @@ impl SimfApp {
                 }
             });
         });
+        if item(ui, true, "Import KiCad schematic…", "")
+            .on_hover_text("A .kicad_sch file of KiCad 8 or later, as a new circuit")
+            .clicked()
+        {
+            self.ask_or(Leave::ImportKicad, &ctx);
+        }
         let can_start = !self.start && !self.waves_only && self.live.is_none();
         if item(ui, can_start, "Start page", "")
             .on_hover_text("New circuit, Open…, the recent files and the examples")
@@ -239,6 +245,23 @@ impl SimfApp {
         if item(ui, circuit, "Export netlist…", "").clicked() {
             self.export_netlist();
         }
+        let image = circuit && !self.waves_only && !self.document.schematic().is_empty();
+        ui.add_enabled_ui(image, |ui| {
+            ui.menu_button("Export image", |ui| {
+                if item(ui, true, "On white…", "")
+                    .on_hover_text("The whole circuit in light colours, for a document")
+                    .clicked()
+                {
+                    self.export_image(&ctx, true);
+                }
+                if item(ui, true, "In this theme's colours…", "")
+                    .on_hover_text("The whole circuit as the sheet shows it")
+                    .clicked()
+                {
+                    self.export_image(&ctx, false);
+                }
+            });
+        });
         let can_edit = circuit && self.live.is_none() && !self.waves_only;
         if item(ui, can_edit, "Circuit properties…", "")
             .on_hover_text("The circuit's title and directives")
@@ -366,6 +389,7 @@ impl SimfApp {
             }
         }
         ui.separator();
+        self.models_menu(ui);
         if item(ui, true, "Reload the component library", "")
             .on_hover_text("Reads the component files again, after a change to one")
             .clicked()

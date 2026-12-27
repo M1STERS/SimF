@@ -65,7 +65,12 @@ part's name. The shipped ones:
 | --- | --- | --- |
 | `potentiometer` (`position`) | knob | A click on it opens its **slider**, beside it: drag its handle, or click where it should go; ten times finer with Shift. Once the slider is clicked, the arrow keys turn it 1 % at a time, Home and End to its ends. Or the wheel, over the slider or the part: 1 % a notch (the wheel does not zoom there). |
 | `push_button` (`pressed`) | press | Pressed while the left button is held on it; released when the button is let go or the pointer leaves it. |
-| `toggle_switch` (`on`) | toggle | A click flips it. |
+| `toggle_switch`, `slide_switch` (`on`) | toggle | A click flips it. |
+| `lm35` (`temp`) | knob | As the potentiometer: its temperature. |
+| `dc_motor`, `servo`, `sg90` and the steppers (`load`) | knob | As the potentiometer: how hard the shaft is braked. |
+| `lcd_16x2_i2c`, `lcd_20x4_i2c` (`contrast`) | knob | As the potentiometer: the trimmer on the back of the board. |
+| `hc_sr04` (`distance`) | knob | As the potentiometer: how far the object is, in centimetres. |
+| `keypad_4x4`, `keypad_4x3` (`k11`...) | press | Each key is pressed while the left button is held on it. |
 | `esp32c3_devkit` (`rst`, `boot`), `esp32_devkit_v1` (EN is `rst`, `boot`) | press | Each button is pressed while the left button is held on it, on the board's symbol: only there, so the pins beside them stay clear. |
 
 A click outside a slider and its part closes it (an Alt+click only probes), and a click on another knob opens
@@ -75,7 +80,7 @@ the sheet is zoomed out. While it is closed, the knob's value is written there.
 The other parts worked show their state beside them (`pressed`, `on`, `off`),
 and an outline round the part, its name and its value, orange while a button is pressed or a
 switch is on. A part whose
-symbol has areas of its own for its controls (the DevKit's RST and BOOT, the
+symbol has areas of its own for its controls (the DevKit's RST and BOOT, a keypad's keys, the
 [`controls`](components.md#symbol-how-a-schematic-draws-it) of its file) has no
 outline: each area is outlined in cyan, filled while it is pressed. Each change
 is applied at the run's time and logged as an event of the run (`X1:position = 0.47`),
@@ -87,17 +92,41 @@ A part whose component file has a [`[glow]`](components.md#glow-serial-and-instr
 table, such as the `led`, glows with the average current into its glow pin over the
 last 20 ms of simulated time, divided by the current at which it is fully lit (the
 LED's `irated`, 20 mA): linear, from dark at 0 (or a reverse current) to full at
-`irated` and above. A light of its colour shows it, strongest at the middle of the part's
+`irated` and above. (The window reads both the current and a `color` as they are written: one
+given by a formula, such as `color={k}`, shows as the default colour, though the simulation
+uses the right one.) A light of its colour shows it, strongest at the middle of the part's
 pins and fading out to nothing, under the symbol and its name; the pointer over it says
 `XLED: 7.2 mA average over the last 20 ms, 36 % lit`. An average over 20 ms, not over
 each frame of the window, because a frame covers only a few milliseconds of a slow
 run, and a 490 Hz PWM would flicker.
+
+A display's segments shine the same way, each by the current of its own LED, fully at the
+display's `irated`, 10 mA: digits lit one after the other each show their share. A dim
+segment is drawn as an eye sees it, not in proportion to its light: at a quarter of
+`irated` it has about half of its colour. The symbol draws an unlit segment as dark as its
+lines.
 
 The glow pin's current is recorded in every run of a schematic, batch or live, without
 a probe, so a probe on the LED's pin, or an Alt+click on it, plots it without another
 run. As for any [probed pin](gui-running.md#probes), this puts a 0 V source in series
 with the pin, which can change the other results in their last digits from a
 `simf run` without `--pin-current`.
+
+## Turning motors
+
+A motor's shaft turns on its symbol, and its speed is written beside it (`185 rpm`, negative
+when it turns back); a servo's arm and a stepper's shaft stand at their angle (`90.0°`). They turn in simulated time:
+in a run at half of real time, at half the speed. A DC motor's shaft faster than 300 turns a
+minute is drawn at 300, because a screen would show it standing or turning back; what is written is the
+real speed. Before Play they stand at 0. Any component can have
+[one](components.md#shaft-a-part-of-the-symbol-that-turns).
+
+## Character displays
+
+A display shows its dots on its symbol, over its backlight, as its controller has them: the
+text, the cursor and the characters of your own. Too low a contrast shows nothing, as on a
+real one, and before Play the glass is empty. Any component can have
+[one](components.md#screen-where-a-displays-dots-are).
 
 ## A board's lamps
 

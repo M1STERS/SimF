@@ -4123,6 +4123,8 @@ dependencies = [
  "simf-components",
  "simf-core",
  "simf-io",
+ "simf-kicad",
+ "simf-models",
  "simf-netlist",
  "simf-schematic",
 ]
@@ -4190,6 +4192,7 @@ dependencies = [
  "clap",
  "eframe",
  "egui_kittest",
+ "flate2",
  "rfd",
  "serde",
  "serde_json",
@@ -4199,7 +4202,9 @@ dependencies = [
  "simf-esp32",
  "simf-esp32c3",
  "simf-io",
+ "simf-kicad",
  "simf-mcu",
+ "simf-models",
  "simf-net",
  "simf-netlist",
  "simf-schematic",
@@ -4218,11 +4223,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "simf-kicad"
+version = "0.1.0"
+dependencies = [
+ "simf-components",
+ "simf-core",
+ "simf-netlist",
+ "simf-schematic",
+]
+
+[[package]]
 name = "simf-mcu"
 version = "0.1.0"
 dependencies = [
  "serde_json",
  "simf-core",
+]
+
+[[package]]
+name = "simf-models"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "sha2",
+ "simf-components",
+ "simf-netlist",
+ "toml",
 ]
 
 [[package]]
@@ -4249,7 +4275,15 @@ dependencies = [
  "simf-io",
  "simf-mcu",
  "simf-net",
+ "simf-parts",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "simf-parts"
+version = "0.1.0"
+dependencies = [
+ "simf-core",
 ]
 
 [[package]]

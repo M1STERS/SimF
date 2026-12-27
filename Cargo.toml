@@ -21,10 +21,13 @@ simf-digital = { path = "crates/simf-digital" }
 simf-esp32 = { path = "crates/simf-esp32" }
 simf-esp32c3 = { path = "crates/simf-esp32c3" }
 simf-expr = { path = "crates/simf-expr" }
+simf-kicad = { path = "crates/simf-kicad" }
 simf-mcu = { path = "crates/simf-mcu" }
+simf-models = { path = "crates/simf-models" }
 simf-net = { path = "crates/simf-net" }
 simf-io = { path = "crates/simf-io" }
 simf-netlist = { path = "crates/simf-netlist" }
+simf-parts = { path = "crates/simf-parts" }
 simf-riscv = { path = "crates/simf-riscv" }
 simf-schematic = { path = "crates/simf-schematic" }
 simf-xtensa = { path = "crates/simf-xtensa" }
@@ -38,6 +41,8 @@ criterion = { version = "0.7.0", default-features = false, features = ["cargo_be
 eframe = "=0.37.0"
 egui_kittest = "=0.37.0"
 faer = { version = "0.24", default-features = false, features = ["std", "linalg"] }
+# Unpacks the ZIP files vendors publish their models in (simf-models).
+flate2 = "1.1"
 num-complex = "0.4"
 # Runs the steps of a `.step` in parallel, on a thread pool local to each simulation.
 rayon = "1.10"
@@ -58,6 +63,8 @@ smoltcp = { version = "=0.12.0", default-features = false, features = [
     "socket-tcp",
     "socket-udp",
 ] }
+# Tells which version of a vendor's model a file is (simf-models).
+sha2 = "0.11"
 thiserror = "2.0"
 toml = "1.2"
 

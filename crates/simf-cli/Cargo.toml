@@ -17,6 +17,8 @@ clap.workspace = true
 simf-components.workspace = true
 simf-core.workspace = true
 simf-io.workspace = true
+simf-kicad.workspace = true
+simf-models.workspace = true
 simf-netlist.workspace = true
 simf-schematic.workspace = true
 

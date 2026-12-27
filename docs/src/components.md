@@ -94,7 +94,9 @@ For an `X` line that names no `.subckt` in scope, SimF looks for the file
 
 1. next to the netlist;
 2. in each folder given with `--lib`, in order;
-3. among the components shipped with SimF, which are built into the program.
+3. in your [models folder](vendor-models.md#where-they-are-kept), where the parts of models you
+   added are;
+4. among the components shipped with SimF, which are built into the program.
 
 The first one found is used, so a file of your own replaces a shipped component of
 the same name. A component used inside another (see
@@ -137,7 +139,7 @@ a parameter or a state, because formulas give them their own meaning.
 | --- | --- | --- |
 | `name` | yes | The name `X` lines use; the file is `<name>.toml`. |
 | `description` | no | One sentence, shown by `simf components`. |
-| `title` | no | A short name for the window's parts list and for the part on the sheet (`"Red LED"`); without it they show `name`. A part drawn as a box (no `[symbol]`) shows only the title's first word when the whole does not fit the box, so start with the word that says most: `"74HC595 shift register"`. |
+| `title` | no | A short name for the window's parts list and for the part on the sheet (`"Push button"`); without it they show `name`. A part drawn as a box (no `[symbol]`) shows only the title's first word when the whole does not fit the box, so start with the word that says most: `"74HC595 shift register"`. |
 | `category` | no | The group the window's parts list puts it in, such as `"Lights and switches"`; without it, *Other parts*. The simulation ignores it. |
 | `prefix` | no | What the window names new parts with, before a number: `"LED"` gives `LED1`, `LED2`. A letter, then letters, digits and `_`, not ending in a digit. Without it, `X` (`X1`). A netlist line puts `X` in front of a name that does not start with it (see [Writing schematics](schematics.md)). The simulation ignores it. |
 | `pins` | yes | The pins, in the order an `X` line connects them. At least one. |
@@ -159,6 +161,7 @@ r = { default = "10k", unit = "ohm", min = 0, max = 1e6, description = "Load" }
 | `type` | no | `"number"` (the default) or `"text"`. |
 | `unit` | no | Shown by `simf components`: `ohm`, `V`, `degC`... |
 | `min`, `max` | no | Plain numbers (`1e6`, not `"1Meg"`); every instance's value must be within them. |
+| `choices` | no | For a parameter chosen from a list: the names, two or more (see below). |
 | `description` | no | Shown by `simf components`. |
 | `live` | no | `true` for a number that may change while the circuit runs, such as a potentiometer's position or a button being pressed (see below). |
 | `control` | no | For a live parameter: how the window's [live runs](gui-live.md#working-the-parts) work it. `"knob"` (the default: any value from `min` to `max`, which it needs), `"press"` (1 while held, 0 otherwise) or `"toggle"` (a click flips 0 and 1); `min` and `max` of the last two must allow 0 and 1. |
@@ -186,6 +189,24 @@ naming it: in a subcomponent's or an mcu's `parameters`, a value that is the nam
 text parameter gives that parameter its text (`parameters = { firmware = "firmware" }`).
 A file a text names is looked for next to the file that wrote the text: the netlist (or
 included file) of the `X` line, or the component file for a default.
+
+A parameter **chosen from a list** gives its names in `choices`; its default is one of
+them:
+
+```toml
+[parameters]
+color = { default = "red", choices = ["red", "green", "blue"] }
+vf = "table(color, color_red, 1.8, color_green, 2.1, color_blue, 3.1)"
+```
+
+The `X` line gives a name, in any case (`color=green`), and the window shows a list to
+pick from. A name is of letters, digits and `_` (which the window shows as a space), and
+starts with a letter. In formulas the parameter's value is the place of the name in the
+list, from 0, and `color_red`, `color_green`... are the places of the names: so
+`table(color, color_red, ...)` picks a value, and `when = "color == color_blue"` a part.
+An `X` line may give the place too, as a formula (`color={k}`, for a `.step`), and so does
+a subcomponent's `parameters`, which takes no names. Such a parameter has no `type`,
+`unit`, `min` or `max`, and cannot be live.
 
 A **live parameter** (`live = true`) is one the user may change while the circuit
 runs, in the window's [live runs](gui-live.md): turning a knob, pressing a button;
@@ -222,6 +243,7 @@ Every node is a pin, an internal node or `0`.
 | `[[nmos]]`, `[[pmos]]` | `name`, `drain`, `gate`, `source`, `bulk`, `l`, `w`, `model` | A level-1 MOSFET. `bulk` is the source if not given. |
 | `[[subcomponent]]` | `name`, `component`, `connect`, `parameters` | Another component. |
 | `[[mcu]]` | `name`, `model`, `connect`, `parameters` | A microcontroller that runs its program (see [`mcu`](#mcu)). |
+| `[[chip]]` | `name`, `model`, `connect`, `parameters` | A chip whose logic SimF has (see [`chip`](#chip)). |
 | `[[nand]]`, `[[dflop]]`... | see [Digital parts](#digital-parts) | Logic gates, flip-flops, tri-state buffers and logic expressions, which follow the supply of `[logic]`. |
 
 A part's `value` that uses only parameters gives a plain element. One that reads the
@@ -302,7 +324,7 @@ than one so large that it still changes the last digits. A `when` reads paramete
 only, and not live ones: it is evaluated once, when the run starts. It cannot read
 the circuit (`V(...)`, `I(...)`, `time`) or a state. Nothing may read the current of
 a part with a `when` (`I(name)` is refused), because the part may not be there.
-Digital parts and `[[mcu]]` have no `when`.
+Digital parts, `[[mcu]]` and `[[chip]]` have no `when`.
 
 #### `subcomponent`
 
@@ -360,6 +382,54 @@ file: at the `[[mcu]]` table for a pin, at a parameter's line for a parameter. M
 circuits use the shipped
 [`atmega328p`](#atmega328p-microcontroller) or
 [`esp32c3`](#esp32c3-microcontroller) instead, on an `X` line or as a subcomponent.
+
+### `chip`
+
+A chip with logic of its own, which is part of SimF (the crate `simf-parts`):
+
+```toml
+[[chip]]
+name = "lcd"
+model = "hd44780"
+connect = { db0 = "d0", db1 = "d1" }
+parameters = { columns = 16, rows = 2 }
+```
+
+`connect` works as an `[[mcu]]`'s; `parameters` are formulas, and each must be given.
+
+| `model` | Pins | `parameters` |
+| --- | --- | --- |
+| `hd44780` | `vdd`, `gnd`, `vo`, `e`, `rs`, `rw`, `db0` to `db7` | `columns` (1 to 40; 20 at most with 4 rows), `rows` (1, 2 or 4) |
+| `pcf8574` | `vdd`, `gnd`, `scl`, `sda`, `a0` to `a2`, `p0` to `p7` | `base`, its address with `a0` to `a2` low: 32 (0x20) or 56 (0x38) |
+
+The model has the chip's logic, the strength of its outputs and its delays. Pull-ups and its
+supply current are parts of the file.
+
+### `[subcircuit]`: a vendor's model
+
+In place of parts, a component can be a `.subckt` of a model file that a vendor publishes:
+
+```toml
+[subcircuit]
+file = "UA741.301"
+name = "UA741"
+pins = ["inp", "inn", "vcc", "vee", "out"]
+```
+
+| Key | Required | What it is |
+| --- | --- | --- |
+| `file` | yes | The model file. It is looked for beside the component file, then next to the netlist, then in the folders above. |
+| `name` | yes | The `.subckt` in it. |
+| `pins` | yes | For each node of the `.subckt`, in its order, the pin of the component it is, or `0` for ground. |
+
+Such a component has no other parts, nodes or states. The instance gives the same results, with
+the same names (`V(x1:6)`, `I(X1:R1)`), as an `X` line of the subcircuit with the file in an
+`.include`, but the file is read apart from the netlist: its models and parameters cannot clash
+with yours. Of the lines outside the file's subcircuits, only its `.param`, `.func` and
+`.model` lines count.
+
+**Place → Add a model file…** and `simf models add` write a component like this for you (see
+[Vendors' models](vendor-models.md)).
 
 ### `[state]` and `[[when]]`
 
@@ -491,7 +561,7 @@ within ±1000. Pins are on grid points (whole numbers); the drawing may use frac
 | `polygons` | Closed outlines of three points or more, `{ points = [...] }`; `fill = true` fills them, and then they must be convex (split a concave shape into convex ones). |
 | `circles` | `{ center = [x, y], radius = r }`, `fill = true` to fill. |
 | `arcs` | `{ center, radius, from, to }`: from the angle `from` counter-clockwise to `to`, in degrees from the right, as seen on the sheet. |
-| `texts` | `{ at, text }`, with `size` (its height in grid units, 0.8) and `align` (`"left"`, `"center"`, the default, or `"right"`). Texts stay upright however the part is turned, but centred words (two letters or more) run upwards on a part on its side. |
+| `texts` | `{ at, text }`; or `{ at, from, word }`, the word number `word` (from 1) of the text parameter `from`, which each part may give its own (a keypad's `labels`). With `size` (its height in grid units, 0.8) and `align` (`"left"`, `"center"`, the default, or `"right"`). Texts stay upright however the part is turned, but centred words (two letters or more) run upwards on a part on its side. |
 | `name`, `value` | Where the part's name and its value (a component's title) are written: `{ at = [x, y] }`, with `align` (`"left"` by default). Of two centred ones the name is always the upper. When both are over or under the drawing, they go to its right on a part turned on its side. |
 | `pin_labels` | Whether each pin's label is written inside, next to the pin (false). |
 | `controls` | Where the part is worked in a live run, one area per live parameter: `{ parameter, from = [x, y], to = [x, y] }`, the box between two opposite corners (differing in x and in y). Each names a live parameter of the component, once, and every live parameter has one (or none has). A part with `controls` is worked only on its areas, which the window outlines in cyan (filled while pressed); without, the whole part works its first live parameter. The DevKit's RST and BOOT are two such areas. Not in an element's symbol file. |
@@ -520,7 +590,7 @@ A bare chip's table adds `only_if_free = true` (the `atmega328p`'s: `pin = "pd0"
 | --- | --- | --- |
 | `[glow]` | `pin` | The pin whose current into the part lights it. |
 | | `full` | The current at which it is fully lit: the name of a number parameter whose default is a plain value above 0 (an instance may give another), or a value such as `"20m"`. |
-| | `color` | Its light's colour, `"#rrggbb"`. |
+| | `color` | Its light's colour, `"#rrggbb"`; or one for each choice of a parameter with `choices`: `{ by = "color", red = "#e8231e", green = "#5cd62b" }`, with every choice. |
 | `[serial]` | `pin` | The pin the part's serial line drives: the chip's receive pin. |
 | | `r` | The resistance between the line and the pin, a plain value above 0, such as `"1k"`. |
 | | `v` | Optional, `"5"` at first: the line's high level in volts, a plain value above 0 (`"3.3"` for the ESP32-C3 and its DevKit). |
@@ -636,6 +706,71 @@ decode = "sk68xx"
 
 One of `color` and `decode`; each other mistake (no `[symbol]`, a pin the component
 has not, a name twice) is refused at its line. Before a live run, a lamp is dark.
+
+### `[lights]`: shapes that light up
+
+A display's segments: shapes on the component's `[symbol]`, each lit by the current of its
+own diode. The simulation ignores the table.
+
+```toml
+[lights]
+full = "irated"
+color = { by = "color", red = "#ff3b1f", green = "#5cd62b" }
+shapes = [
+  { name = "a", diodes = ["d_a"], points = [[3, 1], [5, 1], [5, 2], [3, 2]] },
+  { name = "dp", diodes = ["d_dp"], center = [6, 7], radius = 0.3 },
+]
+```
+
+| Key | What it is |
+| --- | --- |
+| `full` | The average current at which a shape is fully lit, as `[glow]`'s. |
+| `color` | Their light's colour, as `[glow]`'s. |
+| `shapes` | Each shape: its `name`; `diodes`, the `[[diode]]`s of the file that light it (the currents of those the instance has are added: a `when` may choose among them); and `points`, the corners of a convex shape in order, or `center` and `radius`, in the symbol's grid. |
+
+In a live run a shape shines by its diodes' average current over the last 20 ms, as a
+glowing part does (see [Glowing LEDs](gui-live.md#glowing-leds)).
+
+### `[shaft]`: a part of the symbol that turns
+
+A motor's shaft or a servo's arm, turned in a live run by a voltage inside the component.
+The simulation ignores the table.
+
+```toml
+[shaft]
+speed = "speed"
+center = [0, 2.7]
+polygons = [[[-0.28, 3], [0, 1.5], [0.28, 3]]]
+reading = [2.6, 4.7]
+```
+
+| Key | What it is |
+| --- | --- |
+| `speed` or `angle` | One of the two: the internal node (one of `nodes`) whose voltage to ground is the speed in turns a minute, or the angle in degrees. |
+| `clockwise` | Optional, `true` at first: which way a positive speed or angle turns it, as seen on the symbol. |
+| `center` | The point it turns about. |
+| `polygons` | What is drawn of it, as it stands at 0 degrees: convex shapes, each its corners in order. |
+| `reading` | Where the speed or the angle is written, from that point to the right. |
+
+### `[screen]`: where a display's dots are
+
+What a `[[chip]]` with a display shows, drawn on the symbol in a live run. The simulation ignores
+the table.
+
+```toml
+[screen]
+chip = "lcd"
+area = [[0.5, 2.5], [14.5, 5.5]]
+color = "#101010"
+```
+
+| Key | What it is |
+| --- | --- |
+| `chip` | The name of the `[[chip]]`; one in a subcomponent is `subcomponent:chip`. |
+| `area` | The left top and the right bottom corners of the place for its characters, in the symbol's grid. They are drawn in its middle, as large as fits with every dot a whole number of pixels, so that all look alike. |
+| `color` | The dots' colour, as a light's (see `[glow]`). |
+
+Give the light behind it with [`[lights]`](#lights-shapes-that-light-up).
 
 ## Formulas
 
@@ -1253,6 +1388,18 @@ t_high = ln2·(Ra+Rb)·C to 1e-6, and its t_low is 0.2 % above ln2·Rb·C becaus
 discharge switch's 10 Ω (8e-6 from the exact value with them); a monostable's pulse
 is within 0.1 % of ln3·R·C (8e-6 from the exact value).
 
+### `ua741` and `lm358`: op amps
+
+`X1 inp inn vcc vee out ua741`
+
+A symbol and pins for Texas Instruments' models of the UA741 and of the LMx58B and LM2904B, which
+SimF does not ship: [Vendors' models](vendor-models.md) says how to get them. An `lm358` is one of
+the chip's two amplifiers.
+
+Checked, with TI's files: the results are those of the vendor's subcircuit on an `X` line, bit for
+bit; a follower of 1 V is within 5 mV, and an amplifier of 10 within 50 mV
+(`crates/simf-netlist/tests/vendor_components.rs`).
+
 ### `relay`
 
 `X1 coil1 coil2 com no nc relay [rcoil=400] [lcoil=0.5] [ipull=22.5m] [idrop=3m] [rcontact=50m]`
@@ -1268,21 +1415,279 @@ Checked: the pull-in time after a voltage step, −(L/R)·ln(1 − I_pull·R/V),
 drop-out time after release, both to 1e-5; and a coil-voltage sweep up then down
 switches at 9 V and at 1.2 V.
 
-### `led`: red LED
+### `led`: LED in five colours
 
-`X1 a k led [irated=20m]`
+`X1 a k led [color=red] [irated=20m]`
 
-A 5 mm red LED: a diode whose IS, N and RS are fitted to the typical forward curve of
-Vishay's TLHR5400 (`datasheets.md` gives the document, the points read and the fit), with
-its typical 50 pF junction capacitance. From 0.1 to 50 mA its forward voltage is within
-2 % (at least 20 mV) of the curve read from the datasheet: the model gives 1.77 V at
-10 mA and 1.90 V at 20 mA, where the plot reads 1.79 V and 1.92 V. No reverse
-breakdown is modeled. `irated`, the datasheet's test current, is the current at which
-the window shows it fully lit (its `[glow]` table names it); the simulation does not
-read it.
+A 5 mm LED, `color` red, green, yellow, blue or white. The colour changes its light and its
+diode, so its forward voltage. IS, N and RS are fitted to the forward curve of one
+datasheet for each: Vishay's TLHR5400 (red) and Kingbright's WP7113GD (green), WP7113YD
+(yellow), WP7113QBC/D (blue) and WP7113QWC/D (white). `datasheets.md` gives the documents,
+the points read and the fits. The model's forward voltage:
 
-Checked: the forward voltage at the eight points read, and the reverse current at −5 V
-(`crates/simf-netlist/tests/new_parts.rs`).
+| | red | green | yellow | blue, white |
+| --- | --- | --- | --- | --- |
+| at 10 mA | 1.77 V | 2.04 V | 1.96 V | 3.00 V |
+| at 20 mA | 1.90 V | 2.19 V | 2.09 V | 3.28 V |
+
+Each is within 2 % (at least 20 mV) of the curve read, from 0.1 to 50 mA for the red and
+from 0.5 to 20 mA (green, yellow) or 30 mA (blue, white) for the others. The blue and white
+datasheets show the same curve. The junction capacitance is the datasheet's typical one;
+the yellow and blue datasheets give none, and take that of the green and the white. No
+reverse breakdown is modeled. `irated` is the current at which the window shows it fully
+lit (its `[glow]` table names it); the simulation does not read it.
+
+Checked: the forward voltage at every point read, and the reverse current at −5 V
+(`crates/simf-netlist/tests/new_parts.rs`, `everyday_parts.rs`).
+
+### `seven_segment` and `seven_segment_4`: 7-segment displays
+
+`X1 a b c d e f g dp com seven_segment [common=cathode] [color=red] [irated=10m]`
+
+`X1 a b c d e f g dp com1 com2 com3 com4 seven_segment_4 [common=cathode] [color=red]
+[irated=10m]`
+
+One digit, and four that share their segments' pins (`com1` is the left one). `common` is
+what the LEDs of a digit share, `cathode` or `anode`; `color` is one of the LED's five.
+Every segment and decimal point is a diode of its own, so each segment needs its resistor,
+and digits shown one after the other work as on a real display. In a live run each segment
+shines by its own average current, fully at `irated`.
+
+The red one is fitted to the forward curve of Kingbright's SC56-11EWA, SA56-11EWA,
+CC56-12EWA and CA56-12EWA (the same in all four): 1.90 V at 10 mA. The other colours take
+the LED's curves, an assumption. The component files say which pin of the real case is
+which.
+
+Checked: every segment of every digit with both kinds of common pin, at 10 mA, and segment
+`a` from 1 to 20 mA, within 2 % (at least 20 mV) of the curve read; the other colours
+against the LED's
+(`crates/simf-netlist/tests/everyday_parts.rs`).
+
+### `2n2222`: NPN transistor
+
+`X1 c b e 2n2222`
+
+A Gummel-Poon model fitted by SimF to the typical curves of onsemi's P2N2222A (TO-92; its
+tables give only limits). Its gain at VCE = 10 V is within 8 % of the curve from 0.1 to
+300 mA (213 read at 10 mA, 243 at 150 mA), VBE(on) within 20 mV and VCE(sat) within 10 mV
+(94 mV read at 150 mA with 15 mA into the base). At VCE = 1 V the gain follows up to
+100 mA only: above that the real one falls faster than this kind of model can (51 read at
+500 mA, where the model gives about twice as much). No breakdown is modeled. Other makers'
+TO-92 parts may have their pins in another order.
+
+Checked: those points, VBE(sat) within 45 mV, the storage time at 150 mA within 5 ns of the
+135 ns read, and fT at 20 mA within 8 % of 320 MHz
+(`crates/simf-netlist/tests/everyday_parts.rs`).
+
+### `lm35`: temperature sensor
+
+`X1 vs out gnd lm35 [temp=25] [rout=0.4]`
+
+10 mV for each degree Celsius, behind 0.4 Ω, with the supply current of TI's datasheet
+(56 µA at 25 °C, 0.39 µA more for each degree). `temp`, from −55 to 150 °C, is live: a knob
+turns it while the circuit runs. As the datasheet says, the output only gives current (it
+takes 1 µA at most, down to `gnd`), so on a single supply it stops at 0 V below 0 °C; a
+resistor to a
+negative supply lets it go on. The sensor is exact, has no output current limit, and does
+not take time to warm. What it does below the lowest supply (3.21 V at 25 °C) is an
+assumption: the output falls with the supply.
+
+Checked: the output from 2 to 150 °C and at −20 and −55 °C, the supply current, the drop at
+1 mA, the 1 µA, no load at all, and the lowest supply at four temperatures (`crates/simf-netlist/tests/everyday_parts.rs`).
+
+### `dc_motor`: DC motor with a gearbox
+
+`X1 a b dc_motor [load=0] [tload=0.3] [r=3.75] [l=1.5m] [k=4.214m] [j=0.17u] [friction=0.593m] [drag=64.5n] [gear=48]`
+
+A brushed motor: its winding (`r`, `l`), the voltage it gives back as it turns (`k`), and its
+rotor (`j`, `friction`, `drag`), behind a gear. `V(x1:speed)` is the speed of the shaft in
+turns a minute. `load` is live: a knob that brakes the shaft, up to `tload` newton-metres. With
+`+` on `a` it turns clockwise.
+
+The defaults are the yellow 3 to 6 V gear motor, 1:48, from the measurements of one motor in
+its seller's sheet. At 4.5 V the model is what was measured (185 rpm, 155 mA, 1.2 A stalled);
+at 3 and 6 V its speed is within 5 % and its stall current is 0.8 A and 1.6 A, where 1.1 A and
+1.5 A were measured. The inductance and the inertia are not in the sheet: they are estimates,
+which change how fast it starts and not where it ends. Not modeled: the gearbox's losses and
+play, heating, the brushes' ripple. A motor that its friction should hold still creeps very
+slowly.
+
+Checked: those measurements, both time constants, the speed under a load, the slowing when it
+is let go, and that the energy taken is heat plus motion within 0.1 %
+(`crates/simf-netlist/tests/motors.rs`).
+
+### `l298n` and `l298n_module`: H bridges for motors
+
+`X1 sense_a out1 out2 vs in1 en_a in2 gnd vss in3 en_b in4 out3 out4 sense_b l298n`
+
+`X1 vs gnd v5 ena in1 in2 in3 in4 enb out1 out2 out3 out4 l298n_module`
+
+`l298n` is the IC alone, its pins in the order of their numbers: it needs `vss` (5 V, for its
+logic), its `sense` pins to ground, and diodes at its outputs when it drives a motor.
+`l298n_module` is the red board: the same IC with its eight diodes, a 5 V regulator and a power
+light. On the board, `vs` is the terminal marked +12V, and `v5` gives 5 V.
+
+| Enable | Inputs | Motor |
+| --- | --- | --- |
+| high | IN1 high, IN2 low | forward |
+| high | IN1 low, IN2 high | reverse |
+| high | both alike | stops fast |
+| low | any | runs free until it stops |
+
+A PWM on the enable sets the speed. The transistors take their voltage from the motor, as ST's
+datasheet draws it: together 2.55 V at 1 A and 3.7 V at 2 A, so a 6 V motor needs more than 6 V.
+Below 0.8 A, where the datasheet's curves begin, their drop is an assumption, and so is the
+board's: its document gives no type for the diodes and no figures for the regulator. The changes
+are at once (the real ones take up to 4 µs), and nothing limits the current or heats: the real
+IC is destroyed above 3 A.
+
+The board comes with jumpers on ENA and ENB, which keep both bridges on. Here an enable that is
+not wired is on, and one wired to a pin obeys it; on the real board, take the jumper off before
+you wire it.
+
+Checked: both drops from 0.8 to 2.4 A, the table above, the input levels (1.5 V and 2.3 V), the
+supply currents, the current of the sense pin, and that the winding's current goes back to the
+supply through the board's diodes (`crates/simf-netlist/tests/motors.rs`).
+
+### `stepper_bipolar`, `stepper_unipolar` and `stepper_28byj48`: stepper motors
+
+`X1 a1 a2 b1 b2 stepper_bipolar [load=0] [step=1.8] [gear=1] [r=1.4] [l=3m] [k=0.2086] [j=8.2u] [friction=10m] [detent=20m] [tload=0.6]`
+
+`X1 a b c d com1 com2 stepper_unipolar [load=0] [step=11.25] [gear=64] [r=50] [l=30m] [k=24m] [j=50n] [friction=0.65m] [detent=0.1m] [tload=0.1]`
+
+`X1 blue pink yellow orange red stepper_28byj48 [load=0]`
+
+The rotor follows the currents of its coils: it steps, rings about each step, and misses steps
+when they come too fast, when the current is too weak or when the shaft is braked too hard.
+`V(x1:angle)` is the shaft's angle in degrees since the start and `V(x1:speed)` its turns a
+minute. `load` is live: a knob that brakes the shaft, up to `tload`.
+
+- `stepper_bipolar` has four wires and needs two H bridges (an `l298n_module`). Its defaults
+  are a NEMA 17 of 1.8 degrees, 2 A and 0.59 N·m, from its drawing.
+- `stepper_28byj48` is the small 5 V geared motor, 4096 half steps a turn. Its sheet gives no
+  inductance, torque constant or inertia: they are estimates that make it do what the sheet
+  promises. Which way it turns is an assumption too.
+- `stepper_unipolar` is yours to set, and starts as a 28BYJ-48. It has six wires; for a motor of
+  five, join `com1` and `com2`.
+
+Not modeled: iron that saturates or loses energy, heating, and gears' play. Without the losses
+of the iron, a motor driven by ideal *current* sources has little to calm it, and at some step
+rates it resonates and misses steps. Driven by voltages, as by a bridge, it does not.
+
+Checked: the count of steps at four rates and after ten turns, steps missed when they are too
+fast or the brake too strong, the frequency the rotor rings at, the coils' R and L, the balance
+of the energy within 0.2 %, and for the 28BYJ-48 its sheet's promises: it starts at 600 half
+steps a second, runs at 1000, moves 34.3 mN·m at 120 and holds as much with no current,
+(`crates/simf-netlist/tests/steppers.rs`).
+
+### `uln2003a` and `uln2003_module`: drivers for coils
+
+`X1 in1 in2 in3 in4 in5 in6 in7 gnd com out7 out6 out5 out4 out3 out2 out1 uln2003a`
+
+`X1 in1 in2 in3 in4 vcc gnd a b c d com uln2003_module`
+
+`uln2003a` is the IC: seven outputs that pull to ground while their input is high, each with a
+diode to `com`, for relays, motors and lamps. `uln2003_module` is the board sold with the
+28BYJ-48: the IC, a light for each of its four channels, and the motor's connector (`a` to `d`
+and `com` go to blue, pink, yellow, orange and red).
+
+An output keeps 0.9 V at 100 mA and 1.2 V at 350 mA, as TI's datasheet says. Below 100 mA its
+voltage is an assumption. Nothing limits the current or heats.
+
+Checked: that voltage at three currents, the input current and the diode's voltage
+(`crates/simf-netlist/tests/steppers.rs`).
+
+### `servo` and `sg90`: hobby servos
+
+`X1 sig vcc gnd sg90 [load=0]`
+
+`X1 sig vcc gnd servo [load=0] [range=180] [shortest=1m] [longest=2m] [slew=0.15] [deadband=5u] [idle=10m] [moving=150m] [stall=1]`
+
+The arm goes to the angle that the length of each pulse on `sig` says, from `shortest` (0
+degrees) to `longest` (`range` degrees), at `slew` seconds for 60 degrees. `V(x1:angle)` is
+where it stands. `load` is live: a knob that slows the arm, and stops it at 1. `servo` is yours
+to set; `sg90` has the values of the SG90's sheet: 0 to 180 degrees for 500 to 2400 µs, 0.1 s
+for 60 degrees, a dead band of 10 µs.
+
+Sellers' sheets for the SG90 differ from each other (some say 1 to 2 ms for the whole travel),
+and so do the servos: compare yours if the last degrees matter. The supply currents are
+estimates. A load does not push the arm off its angle, and with no pulses it stays where it is.
+
+Checked: the angle at seven pulse lengths, the speed with and without a load, the dead band, no
+supply, and that `servo` set as an `sg90` gives the same results to the last bit
+(`crates/simf-netlist/tests/motors.rs`); a sketch on an Uno drives an `sg90` and, through the
+board, a motor (`crates/simf-cli/tests/arduino.rs`).
+
+### `lcd_16x2`, `lcd_20x4` and their `_i2c` versions: character displays
+
+`X1 vss vdd vo rs rw e d0 d1 d2 d3 d4 d5 d6 d7 a k lcd_16x2 [color=green]`
+
+`X1 gnd vcc sda scl lcd_16x2_i2c [address=x27] [color=green] [contrast=0.9]`
+
+A display of 16 by 2 or 20 by 4 characters with an HD44780, on its 16 pins or with the I2C
+board (a PCF8574) on its back. It does the controller's instructions, by 8 bits or 4: text,
+cursor, blinking, scrolling, characters of your own, and reading back. Only the taller font of
+5 by 10 dots is left out. In a live run the sheet
+shows its dots; `simf run --events` prints its text once it has stayed the same for 5 ms.
+
+- **It is busy** for 37 µs after each instruction or character, 1.52 ms after clearing, and
+  10 ms after power comes up (a run that starts from its operating point finds it already up).
+  What a program sends meanwhile is lost, with a warning.
+- **Contrast**: `vo` must be well below `vdd` (at 5 V, near ground), or nothing is seen. The glass
+  follows the mean of `vo` over some 50 ms (an assumption), so a PWM dims it. The I2C version
+  has the trimmer of its board, the live parameter `contrast`.
+- **`address`** is written as in a sketch, with `x` for `0x`: `x20` to `x27`, or `x38` to `x3F`
+  for a board with a PCF8574A.
+- **Supply**: 5 V. The I2C board pulls the bus up to its supply, so an ESP32 needs a
+  `level_converter`.
+
+The letters are SimF's own drawings, so some dots differ from a real display's. Japanese
+characters show as a hollow box. The controller's sheet does not say how four rows are arranged,
+where contrast begins, what the backlight takes, or how long clearing takes (SimF uses the time of
+returning home): the files of these components list what is assumed.
+
+Checked: the sheet's own example, the start by instructions with 4 bits, the busy times and flag,
+the order of addresses, scrolling, characters of your own (`crates/simf-parts`), and the
+displays in circuits with the sheet's shortest pulses, a blinking cursor, a PWM as the contrast,
+and the supply lost and back (`crates/simf-netlist/tests/displays.rs`).
+
+### `pcf8574`: eight pins on I2C
+
+`X1 a0 a1 a2 p0 p1 p2 p3 gnd p4 p5 p6 p7 int scl sda vcc pcf8574`
+
+An I2C port expander at address 0x20 plus its pins A2 to A0. A pin written high is only pulled up
+by about 100 µA, so it is an input too; written low it sinks 25 mA with 1 V. Its bus is for
+100 kHz. `int` is not modeled.
+
+Checked: writes, reads, every address, the acknowledge, and the pins' levels under load
+(`crates/simf-parts`, `crates/simf-netlist/tests/displays.rs`).
+
+### `hc_sr04`: ultrasonic distance sensor
+
+`X1 vcc trig echo gnd hc_sr04 [distance=50] [sound=343]`
+
+A high of 10 µs or more on `trig` makes it send its click; 200 µs after it ends, `echo` goes high
+for the time sound takes to the object and back: 58.3 µs for each centimetre. `distance`, from 2
+to 450 cm, is live: a knob moves the object. Beyond 400 cm it hears nothing, and `echo` lasts
+38 ms. The object is flat and straight ahead, with no noise, no angle and no
+second echo. Its `echo` is at 5 V: an ESP32 needs a `level_converter` or a divider.
+
+Checked: the echo at 2, 50 and 400 cm, nothing in reach, triggers too short or too soon, too low
+a supply (`crates/simf-netlist/tests/modules.rs`), and a sketch that measures with `pulseIn`
+(`crates/simf-cli/tests/arduino.rs`).
+
+### `level_converter`: 3.3 V to 5 V, 8 channels
+
+`X1 lv lv1 … lv8 gnd hv hv1 … hv8 level_converter [r=10k]`
+
+Joins the logic of two supplies, both ways: `lv` is the lower one (3.3 V), `hv` the higher (5 V).
+Each channel is a BSS138 transistor and two resistors of `r`, so either side pulls the other
+low, and a side let go is pulled up to its own supply. It suits I2C and other slow signals: what
+rises does it through 10 kΩ.
+
+Checked: both ways, the currents, the rise into 100 pF, and the transistor against its
+datasheet's resistance at two gate voltages, threshold, transconductance and diode
+(`crates/simf-netlist/tests/modules.rs`).
 
 ### `push_button` and `toggle_switch`
 
@@ -1297,6 +1702,30 @@ the contact moves at that instant. Contact bounce is not modeled. The default `r
 the contact resistance tactile switches' datasheets commonly give as their limit.
 
 Checked: open and closed, and pressed then released during a run.
+
+### `slide_switch`
+
+`X1 a com b slide_switch [on=0] [ron=100m] [roff=1T]`
+
+Two positions: `com` is joined to `a` when off, to `b` when on. `on` is live, a click in the
+window. The change is at once, with no bounce.
+
+Checked: both positions, and moved during a run.
+
+### `keypad_4x4` and `keypad_4x3`: matrix keypads
+
+`X1 r1 r2 r3 r4 c1 c2 c3 c4 keypad_4x4 [labels="1 2 3 A ..."] [k11=0] ... [ron=100m] [roff=1T]`
+
+`X1 r1 r2 r3 r4 c1 c2 c3 keypad_4x3 [labels="1 2 3 4 ..."] [k11=0] ... [ron=100m] [roff=1T]`
+
+A contact at each crossing of a row (`r1` the top one) and a column (`c1` the left one).
+`k23` is the key of row 2, column 3: live, pressed on its own square in the window. `labels`
+is what the keys say, row by row with spaces between: one word a key, which only the drawing
+reads. There are no diodes, so three keys held at the corners of a rectangle make the fourth
+look pressed, as in a real one; contact bounce is not modeled. They are no one maker's, so
+they have no datasheet: a membrane keypad's contacts can have a far higher `ron`.
+
+Checked: each key joins its row and its column and no other pin.
 
 ### `arduino_uno`: Arduino Uno board
 

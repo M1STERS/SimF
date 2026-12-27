@@ -37,7 +37,7 @@ category opens or closes it. A component is listed by its `title` and put in its
 schematic's folder can use is there (see
 [Where SimF looks](components.md#where-simf-looks)). **Search parts** keeps the parts
 whose name, letter, description or category has a word starting with what is typed
-(`led` finds the Red LED, not the controlled sources; `595` finds the 74HC595), in
+(`led` finds the LED, not the controlled sources; `595` finds the 74HC595), in
 every category, closed ones too.
 
 The middle shows the schematic. Each part has its name and its value; a component
@@ -351,6 +351,23 @@ more than one line, a directive or command starting with `+` (which would contin
 line before it), a coordinate beyond ±1,000,000. **Warnings** do not
 stop it: a pin connected to nothing, a wire end touching nothing, a label or ground off
 every wire and pin.
+
+## Exporting a picture
+
+**File → Export image** writes a picture of the whole circuit, whatever part of it the window
+shows:
+
+- **On white…** uses SimF's light colours, for a document or a printer.
+- **In this theme's colours…** uses the colours the window has now.
+
+Choose the kind of file in the dialog. A **PNG** opens everywhere: it has 40 pixels for each step
+of the grid, and fewer on a sheet so large that it would pass 40 million pixels. An **SVG** stays
+sharp at any size, and its texts are texts: it is the one to edit in a drawing program. An SVG
+names its typeface and does not contain it, so another program may show another one, at the same
+width.
+
+The picture has the parts, wires, labels and their names, without the grid. Lights and displays are
+off, as before Play: the picture does not have what a run adds, such as glowing LEDs, meters' readings or a scope's trace.
 
 ## Exporting the netlist
 

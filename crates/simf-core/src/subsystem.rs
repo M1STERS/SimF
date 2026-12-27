@@ -20,7 +20,9 @@
 
 use std::fmt;
 
-use crate::{AcSolution, Complex64, NetworkInput, NetworkOutput, NodeId, SimError, Solution};
+use crate::{
+    AcSolution, Complex64, NetworkInput, NetworkOutput, NodeId, Screen, SimError, Solution,
+};
 
 /// An analog voltage a subsystem reads as a logic value: `V(p) - V(n)` reads high from
 /// `rising` up and low from `falling` down; in between it keeps what it read. A plain
@@ -290,6 +292,12 @@ pub trait Subsystem: fmt::Debug + Send + Sync {
     /// with its time, final as an event is
     /// ([`take_events`](Self::take_events)). None by default.
     fn take_network(&mut self, out: &mut Vec<(f64, NetworkOutput)>) {
+        let _ = out;
+    }
+
+    /// Pushes what its screen shows, each time it changed since the last call, with the time.
+    /// No screen by default.
+    fn take_screens(&mut self, out: &mut Vec<(f64, Screen)>) {
         let _ = out;
     }
 

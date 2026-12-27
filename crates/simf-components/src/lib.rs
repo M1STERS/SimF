@@ -43,6 +43,8 @@
 //!   two nodes; `diode`, `npn`, `pnp`, `nmos` and `pmos` name their terminals and take
 //!   an inline `model`; a `subcomponent` uses another component file; an `mcu` is a
 //!   microcontroller of a model SimF has, which runs its program.
+//! - `[subcircuit]`, in place of parts and memory: the component is a subcircuit of a
+//!   vendor's model file ([`Subcircuit`]), which the user downloads.
 //! - Memory: `[state]` gives state variables their initial values, and each `[[when]]`
 //!   rule sets states (`set`) when its trigger (`if`) becomes true while the conditions
 //!   in `while` hold.
@@ -77,13 +79,14 @@ mod read;
 mod symbol;
 
 pub use def::{
-    BoolExpr, ComponentDef, Control, DigitalKind, GENERATOR_SHAPES, Generator, Glow, Instrument,
-    InstrumentKind, Lamp, LampShows, LogicKeys, LogicTable, Meter, MeterMode, Origin, Parameter,
-    ParameterKind, Part, PartKind, Polarity, Rule, SerialLine, State, Text, check_generator_value,
+    BoolExpr, ComponentDef, Control, DigitalKind, GENERATOR_SHAPES, Generator, Glow, GlowColor,
+    Instrument, InstrumentKind, Lamp, LampShows, Light, LightShape, Lights, LogicKeys, LogicTable,
+    Meter, MeterMode, Origin, Parameter, ParameterKind, Part, PartKind, Polarity, Rule,
+    ScreenPlace, SerialLine, Shaft, State, Subcircuit, Text, TurnedBy, check_generator_value,
 };
 pub use error::ComponentError;
 pub use library::{Library, SHIPPED, SHIPPED_SYMBOLS, Shipped, shipped_symbol};
 pub use symbol::{
     Align, ControlArea, MAX_SYMBOL_COORDINATE, Shape, SymbolDef, SymbolPinDef, SymbolPoint,
-    TextPlace,
+    TextPlace, WordOf,
 };

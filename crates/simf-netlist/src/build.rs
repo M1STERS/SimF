@@ -147,6 +147,11 @@ impl Netlist {
     /// Creates the circuit described by the elements, as `settings` say (whether its
     /// microcontrollers run ahead of the solver).
     pub fn build_with(&self, settings: &RunSettings) -> Result<Circuit, BuildError> {
+        // Formulas are as deep here as where the netlist was read.
+        crate::elaborate::on_large_stack(|| self.build_here(settings))
+    }
+
+    fn build_here(&self, settings: &RunSettings) -> Result<Circuit, BuildError> {
         let defaults = self.waveform_defaults();
         let models = Models::read(&self.models)?;
         let mut circuit = Circuit::new();
@@ -161,7 +166,10 @@ impl Netlist {
         for element in &self.elements {
             // Digital parts are built together, once every analog node is known, and
             // microcontrollers just before them.
-            if matches!(element.kind, ElementKind::Digital(_) | ElementKind::Mcu(_)) {
+            if matches!(
+                element.kind,
+                ElementKind::Digital(_) | ElementKind::Mcu(_) | ElementKind::Chip(_)
+            ) {
                 continue;
             }
             let device = self.build_device(
@@ -186,6 +194,7 @@ impl Netlist {
             })?;
         }
         crate::mcu::build(self, &mut circuit, settings.mcu_lockstep)?;
+        crate::chip::build(self, &mut circuit)?;
         crate::digital::build::build(self, &mut circuit)?;
         Ok(circuit)
     }
@@ -594,6 +603,9 @@ impl Netlist {
             }
             ElementKind::Digital(_) => {
                 unreachable!("digital parts are built by `digital::build`, not one by one")
+            }
+            ElementKind::Chip(_) => {
+                unreachable!("chips are built by `chip::build`, with their drivers")
             }
             ElementKind::Mcu(_) => {
                 unreachable!("microcontrollers are built by `mcu::build`, with their drivers")

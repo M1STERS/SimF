@@ -1,0 +1,97 @@
+# DC motor with brushes and a gearbox. The defaults are the yellow "TT" gear motor of
+# small robots, 3 to 6 V.
+#
+# The winding: V = R·i + L·di/dt + K·w, where w is the motor's own speed in rad/s.
+# The rotor:   J·dw/dt = K·i − friction − load.
+# The shaft turns `gear` times slower than the motor. The voltage of the internal node
+# `speed` is the shaft's speed in turns a minute: `V(X1:speed)`.
+#
+# Source: Adafruit product 3777, "DC Gearbox Motor - TT Motor - 200RPM - 3 to 6VDC"
+# (4-30-18; see datasheets.md). It gives a gear of 1:48 and what was measured on one motor:
+#
+#            no load            stalled
+#   3 V      150 mA, 120 rpm    1.1 A
+#   4.5 V    155 mA, 185 rpm    1.2 A
+#   6 V      160 mA, 250 rpm    1.5 A
+#
+#   `r` = 4.5 V / 1.2 A. `k` = (4.5 V − 155 mA·r) / (185 rpm · 48). `friction` and
+#   `drag`: `k` times the no-load current at rest and its growth, from the line through the
+#   three (141 mA, and 77 µA more for each rpm of the shaft).
+#
+# So the model is right at 4.5 V. It turns within 5 % of the other two speeds; stalled, it
+# takes 0.8 A at 3 V (1.1 measured) and 1.6 A at 6 V (1.5 measured): the three measured
+# points are not on one straight line. The sheet's figures for the torque disagree with
+# each other (0.15 to 0.60 N·m, and 0.8 kg·cm = 0.078 N·m when stalled at 6 V) and are not
+# used: this model gives 0.30 N·m.
+#
+# Not in the sheet, estimated: `l`, and `j` (an 8 g iron rotor 13 mm across). They set how
+# fast it starts (36 ms to 63 % of its speed), not where it ends.
+#
+# Not modeled: the gearbox's losses under load and its play, heating, and the ripple of the
+# brushes. The friction needs some speed to be all there (76 % of it at 1 rad/s of the
+# motor, 0.2 rpm of the shaft), so a motor that friction holds still creeps instead.
+#
+#   X1 a b dc_motor load=0.5
+
+format = 1
+
+[component]
+name = "dc_motor"
+description = "DC motor with a gearbox: turns, stalls, coasts and gives voltage back"
+title = "DC motor"
+category = "Motors"
+prefix = "M"
+pins = ["a", "b"]
+nodes = ["m", "e", "speed"]
+
+[parameters]
+load = { default = 0, min = 0, max = 1, live = true, control = "knob", description = "How hard the shaft is braked, as a part of `tload`" }
+tload = { default = 0.3, unit = "N·m", min = 0, description = "The brake's torque on the shaft when `load` is 1" }
+r = { default = 3.75, unit = "ohm", min = 1e-3, description = "Resistance of the winding" }
+l = { default = "1.5m", unit = "H", min = 1e-9, description = "Inductance of the winding" }
+k = { default = "4.214m", unit = "V·s/rad", min = 1e-9, description = "Voltage for each rad/s of the motor, and torque (N·m) for each ampere" }
+j = { default = "0.17u", unit = "kg·m2", min = 1e-15, description = "Inertia of the rotor, with that of the load divided by `gear` squared" }
+friction = { default = "0.593m", unit = "N·m", min = 0, description = "Friction at the motor, the same at any speed" }
+drag = { default = "64.5n", unit = "N·m·s/rad", min = 0, description = "Friction that grows with the motor's speed" }
+gear = { default = 48, min = 1e-3, description = "Turns of the motor for one of the shaft" }
+
+[[resistor]]
+name = "winding"
+between = ["a", "m"]
+value = "r"
+
+[[inductor]]
+name = "coil"
+between = ["m", "e"]
+value = "l"
+
+[[voltage_source]]
+name = "back"
+between = ["e", "b"]
+value = "k * gear*pi/30 * V(speed)"
+
+# The rotor, in turns a minute of the shaft: 1 rpm of the shaft is gear·π/30 rad/s of the
+# motor.
+[[capacitor]]
+name = "rotor"
+between = ["speed", "0"]
+value = "j * gear*pi/30"
+
+[[current_source]]
+name = "torque"
+between = ["0", "speed"]
+value = "k * I(coil) - (friction + load*tload/gear) * tanh(gear*pi/30 * V(speed)) - drag * gear*pi/30 * V(speed)"
+
+[shaft]
+speed = "speed"
+center = [0, 2.7]
+polygons = [[[-0.28, 3], [0, 1.5], [0.28, 3]]]
+reading = [2.6, 4.7]
+
+[symbol]
+pins = [{ name = "a", at = [0, 0] }, { name = "b", at = [0, 6] }]
+lines = [[[0, 0], [0, 0.6]], [[0, 5.4], [0, 6]]]
+circles = [{ center = [0, 3], radius = 2.4 }, { center = [0, 2.7], radius = 1.4 }]
+texts = [{ at = [0, 4.7], text = "M", size = 0.8 }, { at = [0.7, 0.35], text = "+", size = 0.7 }]
+name = { at = [2.6, 1.6] }
+value = { at = [2.6, 2.6] }

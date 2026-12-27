@@ -147,13 +147,15 @@ Save the results with `--simr out.simr` (everything in one file), `--raw out.raw
 | [The window](docs/src/gui.md) | The beginner's guide, live runs, instruments, the Code tab, themes |
 | [Microcontrollers](docs/src/microcontrollers.md) | The two chips, their firmware and what is simulated |
 | [Writing components](docs/src/components.md) | Your own parts, in TOML |
+| [Vendors' models](docs/src/vendor-models.md) | Models published by the makers of chips: getting and adding them |
+| [KiCad schematics](docs/src/kicad.md) | Simulating a schematic drawn in KiCad |
 | [Differences from LTspice](docs/src/ltspice-compat.md) | What a netlist does differently in SimF |
 | [Architecture](docs/src/architecture.md) | How SimF works inside, crate by crate |
 | [Performance](docs/src/performance.md) | The benchmarks and their numbers |
 | [Roadmap](docs/src/roadmap.md) | What is done and what comes next |
 
 Vendor models are not included, because most of their licences do not allow it. [This
-page](library/third-party/README.md) says where to download each one.
+page](docs/src/vendor-models.md) says how to download one and add it.
 
 ## Made with AI
 

@@ -48,6 +48,11 @@ fn simf(dir: &Path, args: &[&str]) -> Output {
 fn simf_in(dir: &Path, cache: &Path, args: &[&str]) -> Output {
     let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     Command::new(env!("CARGO_BIN_EXE_simf"))
+        // Never the models of whoever runs the tests.
+        .env(
+            "SIMF_MODELS_DIR",
+            concat!(env!("CARGO_TARGET_TMPDIR"), "/no-models"),
+        )
         .args(args)
         .current_dir(dir)
         .env("SIMF_CACHE_DIR", cache)
@@ -270,4 +275,141 @@ fn run_prints_what_compiled_the_firmware_and_no_warning_for_a_blink() {
     // The core's init() sets up the three timers and the ADC, which SimF models (the
     // ADC since 7g1): no warning.
     assert!(!stderr.contains("warning:"), "{stderr}");
+}
+
+/// A sketch turns a motor through the L298N board, its speed by a PWM on ENA, and points an
+/// SG90 with Timer 1's pulses: the parts obey a real program's pins.
+#[test]
+fn a_sketch_drives_a_motor_and_a_servo() {
+    if !installed("a_sketch_drives_a_motor_and_a_servo") {
+        return;
+    }
+    let dir = folder("motors");
+    // Timer 1 counts 0.5 µs up to 20 ms, and pin 9 is high for the first OCR1A of them.
+    write(
+        &dir,
+        "drive/drive.ino",
+        "void setup() {\n  pinMode(7, OUTPUT); pinMode(8, OUTPUT); pinMode(9, OUTPUT);\n  \
+         digitalWrite(8, HIGH);\n  analogWrite(5, 191);\n  \
+         TCCR1A = _BV(COM1A1) | _BV(WGM11);\n  TCCR1B = _BV(WGM13) | _BV(WGM12) | _BV(CS11);\n  \
+         ICR1 = 39999;\n  OCR1A = 4000;\n}\nvoid loop() {}\n",
+    );
+    write(
+        &dir,
+        "drive.cir",
+        "drive\nVB vs 0 7.4\n\
+         XU d0 d1 d2 d3 d4 ena d6 in1 in2 pulse d10 d11 d12 d13 a0 a1 a2 a3 a4 a5 v5 0 aref reset arduino_uno firmware=drive/drive.ino\n\
+         XD vs 0 b5 ena in1 in2 0 0 enb o1 o2 o3 o4 l298n_module\n\
+         XM o1 o2 dc_motor\nXS pulse v5 0 sg90\n.save V(xm:speed) V(xs:angle)\n.tran 0 0.45\n",
+    );
+    let out = simf(&dir, &["run", "-q", "drive.cir", "--csv", "out.csv"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let csv = std::fs::read_to_string(dir.join("out.csv")).unwrap();
+    let names: Vec<String> = csv
+        .lines()
+        .next()
+        .unwrap()
+        .split(',')
+        .map(str::to_lowercase)
+        .collect();
+    let last: Vec<f64> = csv
+        .lines()
+        .last()
+        .unwrap()
+        .split(',')
+        .map(|v| v.parse().unwrap())
+        .collect();
+    let value = |name: &str| last[names.iter().position(|n| n == name).expect(name)];
+    // 2000 µs of 500 to 2400.
+    let angle = 180.0 * 1500.0 / 1900.0;
+    assert!((value("v(xs:angle)") - angle).abs() < 0.2, "{last:?}");
+    // IN2 is the high one, so it turns back. ENA is high 0.766 ms of each 1.02 ms. Then the
+    // current rises to (5.69 V − E) / 3.75 Ω (7.4 V less the bridge's drops at 0.2 A) with
+    // L/R = 0.4 ms; after it, it falls in some 40 µs through the diodes. Its mean must be
+    // what the friction takes, 0.156 A, so E = 4.34 V: 205 turns a minute.
+    let rpm = value("v(xm:speed)");
+    assert!((rpm + 205.0).abs() < 0.03 * 205.0, "{rpm}");
+}
+
+/// A sketch measures the distance as every HC-SR04 sketch does, with `pulseIn`, and steps a
+/// 28BYJ-48 through its board by as many half steps as centimetres.
+#[test]
+fn a_sketch_measures_a_distance_and_steps_a_motor() {
+    if !installed("a_sketch_measures_a_distance_and_steps_a_motor") {
+        return;
+    }
+    let dir = folder("distance");
+    write(
+        &dir,
+        "far/far.ino",
+        "const byte PHASES[8] = {1, 3, 2, 6, 4, 12, 8, 9};\nvoid setup() {\n  \
+         for (byte p = 8; p < 12; p++) pinMode(p, OUTPUT);\n  pinMode(2, OUTPUT);\n  \
+         digitalWrite(8, HIGH);\n  digitalWrite(2, HIGH);\n  delayMicroseconds(10);\n  \
+         digitalWrite(2, LOW);\n  int cm = (pulseIn(3, HIGH) + 29) / 58;\n  \
+         for (int k = 1; k <= cm; k++) {\n    \
+         for (byte p = 0; p < 4; p++) digitalWrite(8 + p, bitRead(PHASES[k % 8], p));\n    \
+         delay(3);\n  }\n}\nvoid loop() {}\n",
+    );
+    write(
+        &dir,
+        "far.cir",
+        "far\n\
+         XU d0 d1 trig echo d4 d5 d6 d7 in1 in2 in3 in4 d12 d13 a0 a1 a2 a3 a4 a5 v5 0 aref reset arduino_uno firmware=far/far.ino\n\
+         XE v5 trig echo 0 hc_sr04 distance=40\n\
+         XD in1 in2 in3 in4 v5 0 a b c d com uln2003_module\nXM a b c d com stepper_28byj48\n\
+         .save V(xm:angle)\n.tran 0 0.25\n",
+    );
+    let out = simf(&dir, &["run", "-q", "far.cir", "--csv", "out.csv"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let csv = std::fs::read_to_string(dir.join("out.csv")).unwrap();
+    let angle: f64 = csv
+        .lines()
+        .last()
+        .unwrap()
+        .split(',')
+        .next_back()
+        .unwrap()
+        .parse()
+        .unwrap();
+    // 40 cm are 2 332 µs at 343 m/s: 40 of the 58 µs the sketch counts.
+    let steps = angle / (5.625 / 64.0);
+    assert!((steps - 40.0).abs() < 0.7, "{steps} half steps");
+}
+
+/// A sketch writes on a display by I2C with Arduino's own Wire library, and finds it by its
+/// acknowledge.
+#[test]
+fn a_sketch_writes_on_a_display_by_i2c() {
+    if !installed("a_sketch_writes_on_a_display_by_i2c") {
+        return;
+    }
+    let dir = folder("display");
+    write(
+        &dir,
+        "say/say.ino",
+        "#include <Wire.h>\nbyte found = 0;\nvoid half(byte rs, byte b) {\n  \
+         byte out = (b & 0xF0) | 8 | rs;\n  Wire.beginTransmission(found);\n  \
+         Wire.write(out | 4);\n  Wire.write(out);\n  Wire.endTransmission();\n}\n\
+         void send(byte rs, byte b) { half(rs, b); half(rs, b << 4); delayMicroseconds(40); }\n\
+         void setup() {\n  Wire.begin();\n  \
+         for (byte a = 0x20; a < 0x28; a++) {\n    Wire.beginTransmission(a);\n    \
+         if (Wire.endTransmission() == 0) found = a;\n  }\n  \
+         for (byte k = 0; k < 3; k++) { half(0, 0x30); delay(5); }\n  half(0, 0x20);\n  \
+         send(0, 0x28); send(0, 0x0C); send(0, 0x01); delay(2); send(0, 0x06);\n  \
+         send(1, 'A' + (found & 7));\n  send(0, 0xC0);\n  \
+         for (const char *t = \"by I2C\"; *t; t++) send(1, *t);\n}\nvoid loop() {}\n",
+    );
+    write(
+        &dir,
+        "say.cir",
+        "say\n\
+         XU d0 d1 d2 d3 d4 d5 d6 d7 d8 d9 d10 d11 d12 d13 a0 a1 a2 a3 sda scl v5 0 aref reset arduino_uno firmware=say/say.ino\n\
+         XD 0 v5 sda scl lcd_16x2_i2c address=x25\n.save V(sda)\n.tran 0 0.15\n",
+    );
+    let out = simf(&dir, &["run", "-q", "--events", "say.cir"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    // Found at 0x25: an F.
+    let told = text(&out.stdout);
+    assert!(told.contains("shows \"F\" / \"by I2C\""), "{told}");
+    assert!(!text(&out.stderr).contains("busy"), "{}", text(&out.stderr));
 }

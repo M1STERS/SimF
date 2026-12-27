@@ -26,8 +26,9 @@ microcontrollers depend on it.
 | 17 | The engine completed: `.save`, pin currents, `.lib` sections, a DC fallback, `.noise`, `.tf`, `.ac list`, `.four`, its own results format | Each against a closed form | **Done** (each new analysis agrees with hand calculations or published formulas; TI's LMx58B follower into 100 Ω on 5 V finds an operating point; the circuits of `tests/circuits` give the same results as before to the last bit; see [Phase 17](#phase-17-the-engine-completed)) |
 | 18 | The window polished: themes, and a cleaner interface | In the smallest window and in each theme, a test goes from the start page to a played circuit whose meter reads what hand arithmetic gives, with no text cut off, overlapping or hard to read | **Done** (five themes, and your own; the test passes in each; see [Phase 18](#phase-18-the-window-polished)) |
 | 19 | More microcontrollers: the Arduino Nano and Mega 2560, then the classic ESP32 (Xtensa) | Each against its datasheet, and a board where there is one | **Done** (the Nano, the Mega and the ESP32 DevKit run, the last two compared with real boards; see [Phase 19](#phase-19-more-microcontrollers)) |
-| 20 | The ecosystem: a downloader for vendor models, KiCad import, Verilog-A through OSDI, WASM component plugins, devices evaluated in parallel | | |
-| 21 | Bluetooth LE for the ESP32-C3 | A phone's app, or a program in its place, talks to a simulated chip | |
+| 20 | The ecosystem: vendors' models as parts, more components (displays, motors, a servo, a keypad), KiCad import, pictures of a schematic | The parts against their datasheets; KiCad's nets the same before and after the import, pin by pin | **Done** (see [Phase 20](#phase-20-the-ecosystem)) |
+| 21 | Speed: faster runs of circuits with microcontrollers and with many parts that move or light | Measured against Phase 20, with the same results | |
+| 22 | Bluetooth LE for the ESP32-C3 | A phone's app, or a program in its place, talks to a simulated chip | |
 
 ## After the MVP
 
@@ -190,12 +191,25 @@ Done:
 
 ### Phase 20: the ecosystem
 
-- **A model downloader** (first planned for Phase 18). A command that fetches a third-party
-  model from its vendor for the user, respecting each vendor's licence and download limits.
-  Until then `library/third-party/README.md` says where to get each file.
-- **KiCad import.**
-- **Verilog-A models** through OSDI.
-- **WASM component plugins.**
+- **Vendors' models** (first planned for Phase 18, as a downloader). SimF says where a model is,
+  your browser downloads it, and SimF checks it and makes it a part (see [Vendors'
+  models](vendor-models.md)). SimF itself contacts no vendor: some forbid automatic downloads.
+- **More components**: LEDs with a colour you choose, 7-segment and character displays (also with an
+  I2C board), a keypad, DC motors, steppers and servos with their drivers, the LM35, the HC-SR04, a
+  level converter and the 2N2222. A part that turns or lights shows it on the sheet.
+- **KiCad import** (see [KiCad schematics](kicad.md)): in the window and as `simf import`. What
+  SimF does not know is asked, and a drawing whose nets differ from KiCad's is refused. Buses are
+  not read yet, and SimF does not write KiCad files.
+- **Pictures of a schematic**, PNG or SVG (see [Exporting a
+  picture](schematics.md#exporting-a-picture)).
+
+Circuits with a microcontroller run slower than real time with some of these parts, the character
+displays above all. Phase 21 is about that.
+
+
+Left out of this phase, and maybe later: Verilog-A models through OSDI, component plugins in
+WASM, and evaluating devices in parallel:
+
 - **Evaluating devices in parallel.** Phase 4e evaluated the nonlinear devices on
   several threads in each Newton iteration and wrote the matrix on one. The
   1,000-stage inverter chain became only 1.03 to 1.11 times faster on 8 threads (see
@@ -236,8 +250,8 @@ Done:
   components written for SimF by its users and developers; and third-party models
   published by component vendors. The first two ship with SimF. Third-party files are
   never added to the repository, because vendor licences differ and most do not allow
-  redistribution: the user downloads them into `library/third-party/`, and the
-  test circuits that need one are skipped until it is there.
+  redistribution: the user downloads them. The test circuits that need one look for it in
+  `library/third-party/`, and are skipped until it is there.
 - **Names are looked up where a subcircuit is defined.** A subcircuit sees its own
   parameters and models, those of the definition it is written inside, and the global
   ones, but not those of the circuit that uses it. A subcircuit therefore means the

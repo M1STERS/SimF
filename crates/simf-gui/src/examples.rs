@@ -56,6 +56,36 @@ pub const EXAMPLES: &[Example] = &[
         ],
     },
     Example {
+        name: "Arduino Uno: keypad and display",
+        description: "Press a key on the keypad: its digit comes in on a 4-digit \
+                      7-segment display.",
+        files: &[
+            (
+                "keypad_display.simf",
+                include_str!("../../../examples/schematics/keypad_display.simf"),
+            ),
+            (
+                "keypad_display/keypad_display.ino",
+                include_str!("../../../examples/schematics/keypad_display/keypad_display.ino"),
+            ),
+        ],
+    },
+    Example {
+        name: "Arduino Uno: motor and servo",
+        description: "A knob sets a motor's speed and direction, through an L298N module, and \
+                      points an SG90 servo.",
+        files: &[
+            (
+                "motor_servo.simf",
+                include_str!("../../../examples/schematics/motor_servo.simf"),
+            ),
+            (
+                "motor_servo/motor_servo.ino",
+                include_str!("../../../examples/schematics/motor_servo/motor_servo.ino"),
+            ),
+        ],
+    },
+    Example {
         name: "ATmega328P: knob and LED",
         description: "The same sketch on a bare ATmega328P chip.",
         files: &[

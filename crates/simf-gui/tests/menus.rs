@@ -279,3 +279,25 @@ fn the_start_page_does_not_offer_to_save() {
         );
     }
 }
+
+#[test]
+fn file_exports_the_sheet_as_a_picture() {
+    let mut h = window();
+    choose(&mut h, &["File", "Export image"]);
+    assert!(h.query_by_label("On white…").is_some());
+    assert!(h.query_by_label("In this theme's colours…").is_some());
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("menus-image");
+    std::fs::create_dir_all(&dir).unwrap();
+    let ctx = h.ctx.clone();
+    let mut export = |name: &str, white: bool| {
+        let path = dir.join(name);
+        let _ = std::fs::remove_file(&path);
+        let app = h.state_mut();
+        app.export_image_to(&ctx, &path, white).unwrap();
+        std::fs::read(&path).unwrap()
+    };
+    let (white, dark) = (export("a.png", true), export("b.png", false));
+    assert!(white.starts_with(b"\x89PNG") && dark.starts_with(b"\x89PNG"));
+    assert_ne!(white, dark, "the window's theme is dark");
+    assert!(export("a.svg", true).starts_with(b"<svg "));
+}

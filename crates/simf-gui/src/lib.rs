@@ -14,6 +14,7 @@ mod editor;
 pub mod examples;
 mod icons;
 pub mod knob;
+pub mod picture;
 mod properties;
 pub mod recent;
 pub mod run;

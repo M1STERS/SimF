@@ -1,0 +1,46 @@
+# LM358: one of the two operational amplifiers of the package, by Texas Instruments' PSpice
+# model of the LM358B and LM2904B.
+#
+# SimF ships no vendor's model: this file says only where TI's is and which pin is which.
+# Download it from TI, under TI's terms, and add it with `simf models add` or in the window
+# (docs: Vendors' models), or put `lmx58b_lm2904b.lib` beside the circuit or in a `--lib` folder.
+#
+#   X1 inp inn vcc vee out lm358
+
+format = 1
+
+[component]
+name = "lm358"
+description = "LM358B operational amplifier, one of the two in the package (needs TI's model, which you download)"
+title = "LM358 op amp"
+category = "Integrated circuits"
+prefix = "U"
+pins = ["inp", "inn", "vcc", "vee", "out"]
+
+[subcircuit]
+file = "lmx58b_lm2904b.lib"
+name = "LMX58B_LM2904B"
+pins = ["inp", "inn", "vcc", "vee", "out"]
+
+# The triangle: the input + above, the output at its tip, the supplies on its sides.
+[symbol]
+pins = [
+  { name = "inp", at = [0, 0] },
+  { name = "inn", at = [0, 2] },
+  { name = "vcc", at = [3, -2] },
+  { name = "vee", at = [3, 4] },
+  { name = "out", at = [6, 1] },
+]
+lines = [
+  [[0, 0], [1, 0]],
+  [[0, 2], [1, 2]],
+  [[5, 1], [6, 1]],
+  [[3, -2], [3, 0]],
+  [[3, 4], [3, 2]],
+  [[1.4, 0], [2, 0]],
+  [[1.7, -0.3], [1.7, 0.3]],
+  [[1.4, 2], [2, 2]],
+]
+polygons = [{ points = [[1, -1], [5, 1], [1, 3]] }]
+name = { at = [3.6, -1.3] }
+value = { at = [3.6, 3.3] }

@@ -17,8 +17,11 @@
                                                |
                                           simf-riscv (the RISC-V core)
 
+  simf-parts (chips with logic of their own; on simf-core, used by simf-netlist)
   simf-expr (expressions)   simf-io (.raw, .simr, CSV)
   simf-net (the network a chip's Wi-Fi meets; on simf-core, used by simf-gui)
+  simf-models (vendors' models the user downloads; on simf-netlist, used by both programs)
+  simf-kicad (KiCad's schematics; on simf-schematic, used by both programs)
 ```
 
 - **simf-core**: the engine. It must not depend on file formats or user interfaces.
@@ -31,6 +34,11 @@
 - **simf-digital**: the event-driven digital engine: logic values, gates, flip-flops
   and the event queue (see [Digital engine](#digital-engine)), and its bridges to the
   analog circuit (see [Analog–digital bridges](#analogdigital-bridges)).
+- **simf-parts**: chips with logic of their own that a component file names with `[[chip]]`: a
+  character display's controller and an I2C port expander. Each works at the edges of its
+  pins; `ChipSystem` is their subsystem. It needs no rollback, as `McuSystem` does: it never
+  runs ahead of the solver. What a display shows goes to the window as a `Screen`
+  (`Subsystem::take_screens`), beside the points.
 - **simf-mcu**: microcontrollers in a circuit, whatever their core: the `Mcu` trait,
   the wiring of a processor's pins and inputs, and `McuSystem`, the subsystem that runs
   its program ahead of the solver and rolls it back (see [In a
@@ -54,6 +62,10 @@
   [The ESP32](#the-esp32)).
 - **simf-net**: the network a chip's Wi-Fi meets, in memory only: it opens no socket (see
   [A chip's network and its page](#a-chips-network-and-its-page)).
+- **simf-models**: the models of component vendors, which SimF does not ship: where to get
+  those its own components need, a ZIP reader, the checks of a downloaded file, and the user's
+  models folder. It has no network code. Only the two programs name that folder, so the engine
+  and the tests do not see it (see [Vendors' models](vendor-models.md)).
 - **simf-netlist**: turns SPICE text into a `Circuit`, runs its analyses and writes
   their results as `.raw` plots (see
   [From netlist to circuit](#from-netlist-to-circuit)).
@@ -69,6 +81,11 @@
   the wires connect, the netlist text a schematic is simulated from (see
   [Schematics](#schematics)), and what its probes read (`probe.rs`). It has no GUI
   dependency, and needs the engine's Rust.
+- **simf-kicad**: reads KiCad's schematics. `nets.rs` finds what is connected, by rules read from
+  what KiCad itself connects; `plan.rs` says what each symbol becomes, or what must be asked;
+  `draw.rs` draws it, compares each net with KiCad's pin by pin, and refuses a drawing that
+  differs. A file is data from outside: its depth, its size and its number of sheets are limited,
+  and a sheet on another computer is not opened.
 - **simf-gui**: the `simf-gui` window (egui and eframe): its look (`theme.rs`, where every
   colour and typeface is set, apart from a glowing part's light, which its component
   file gives, see [Themes](#themes); `icons.rs`, icons drawn as lines), the canvas, the

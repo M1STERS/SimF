@@ -11,6 +11,8 @@
   - [Instruments](gui-instruments.md)
   - [Themes and appearance](gui-appearance.md)
 - [Writing components](components.md)
+- [Vendors' models](vendor-models.md)
+- [KiCad schematics](kicad.md)
 - [Microcontrollers](microcontrollers.md)
 - [Architecture](architecture.md)
 - [Differences from LTspice](ltspice-compat.md)

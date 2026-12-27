@@ -111,3 +111,20 @@ fn function_errors() {
         );
     }
 }
+
+/// Each use of an argument copies the names in it: a long name used very many times is
+/// refused before it fills the memory.
+#[test]
+fn a_function_does_not_copy_a_long_name_without_end() {
+    let netlist = |length: usize| {
+        let (name, uses) = ("a".repeat(length), "+x".repeat(600));
+        format!("t\n.func f(x) {{x{uses}}}\nV1 {name} 0 1\nB1 c 0 V=f(V({name}))\n.op\n")
+    };
+    assert!((op(&netlist(10), "V(c)") - 601.0).abs() < 1e-9);
+    let e = parse(&netlist(1_000_000)).unwrap_err().to_string();
+    assert!(
+        e.contains("too large to work out"),
+        "{}",
+        &e[e.len() - 200..]
+    );
+}

@@ -1,0 +1,193 @@
+# Matrix keypad, 4 rows by 3 columns: a push button at each crossing.
+#
+# Generic: no one maker's part, so no datasheet. The pins are the rows from the top, then
+# the columns from the left. Pressing a key joins its row and its column through `ron`;
+# there are no diodes, so three keys held at the corners of a rectangle make the fourth
+# look pressed, as in a real one. Contact bounce is not modeled.
+#
+# The default `ron`, 100 mΩ, is the push button's (`push_button.toml`); a membrane
+# keypad's contacts can be far higher: give its datasheet's value.
+#
+# `labels` is what the keys say on the sheet, row by row, with spaces between; the
+# simulation does not read it.
+#
+#   X1 r1 r2 r3 r4 c1 c2 c3 keypad_4x3 k11=1
+
+format = 1
+
+[component]
+name = "keypad_4x3"
+description = "Matrix keypad, 4 rows by 3 columns, with the keys' labels to choose"
+title = "Keypad 4x3"
+category = "Lights and switches"
+prefix = "KEY"
+pins = ["r1", "r2", "r3", "r4", "c1", "c2", "c3"]
+
+[parameters]
+labels = { type = "text", default = "1 2 3 4 5 6 7 8 9 * 0 #", description = "What the keys say, row by row, with spaces between" }
+ron = { default = "100m", unit = "ohm", min = 0, description = "Resistance of a pressed key" }
+roff = { default = "1T", unit = "ohm", min = 0, description = "Resistance of a key not pressed" }
+k11 = { default = 0, min = 0, max = 1, live = true, control = "press", description = "Whether the key of row 1, column 1 is pressed (1) or not (0)" }
+k12 = { default = 0, min = 0, max = 1, live = true, control = "press", description = "Whether the key of row 1, column 2 is pressed (1) or not (0)" }
+k13 = { default = 0, min = 0, max = 1, live = true, control = "press", description = "Whether the key of row 1, column 3 is pressed (1) or not (0)" }
+k21 = { default = 0, min = 0, max = 1, live = true, control = "press", description = "Whether the key of row 2, column 1 is pressed (1) or not (0)" }
+k22 = { default = 0, min = 0, max = 1, live = true, control = "press", description = "Whether the key of row 2, column 2 is pressed (1) or not (0)" }
+k23 = { default = 0, min = 0, max = 1, live = true, control = "press", description = "Whether the key of row 2, column 3 is pressed (1) or not (0)" }
+k31 = { default = 0, min = 0, max = 1, live = true, control = "press", description = "Whether the key of row 3, column 1 is pressed (1) or not (0)" }
+k32 = { default = 0, min = 0, max = 1, live = true, control = "press", description = "Whether the key of row 3, column 2 is pressed (1) or not (0)" }
+k33 = { default = 0, min = 0, max = 1, live = true, control = "press", description = "Whether the key of row 3, column 3 is pressed (1) or not (0)" }
+k41 = { default = 0, min = 0, max = 1, live = true, control = "press", description = "Whether the key of row 4, column 1 is pressed (1) or not (0)" }
+k42 = { default = 0, min = 0, max = 1, live = true, control = "press", description = "Whether the key of row 4, column 2 is pressed (1) or not (0)" }
+k43 = { default = 0, min = 0, max = 1, live = true, control = "press", description = "Whether the key of row 4, column 3 is pressed (1) or not (0)" }
+
+[[switch]]
+name = "s11"
+between = ["r1", "c1"]
+closed = "k11"
+ron = "ron"
+roff = "roff"
+
+[[switch]]
+name = "s12"
+between = ["r1", "c2"]
+closed = "k12"
+ron = "ron"
+roff = "roff"
+
+[[switch]]
+name = "s13"
+between = ["r1", "c3"]
+closed = "k13"
+ron = "ron"
+roff = "roff"
+
+[[switch]]
+name = "s21"
+between = ["r2", "c1"]
+closed = "k21"
+ron = "ron"
+roff = "roff"
+
+[[switch]]
+name = "s22"
+between = ["r2", "c2"]
+closed = "k22"
+ron = "ron"
+roff = "roff"
+
+[[switch]]
+name = "s23"
+between = ["r2", "c3"]
+closed = "k23"
+ron = "ron"
+roff = "roff"
+
+[[switch]]
+name = "s31"
+between = ["r3", "c1"]
+closed = "k31"
+ron = "ron"
+roff = "roff"
+
+[[switch]]
+name = "s32"
+between = ["r3", "c2"]
+closed = "k32"
+ron = "ron"
+roff = "roff"
+
+[[switch]]
+name = "s33"
+between = ["r3", "c3"]
+closed = "k33"
+ron = "ron"
+roff = "roff"
+
+[[switch]]
+name = "s41"
+between = ["r4", "c1"]
+closed = "k41"
+ron = "ron"
+roff = "roff"
+
+[[switch]]
+name = "s42"
+between = ["r4", "c2"]
+closed = "k42"
+ron = "ron"
+roff = "roff"
+
+[[switch]]
+name = "s43"
+between = ["r4", "c3"]
+closed = "k43"
+ron = "ron"
+roff = "roff"
+
+# The keys as they are on the keypad, each pressed on its own square; the ribbon's pins
+# below.
+[symbol]
+pin_labels = true
+pins = [
+  { name = "r1", at = [1, 11], label = "R1" },
+  { name = "r2", at = [2, 11], label = "R2" },
+  { name = "r3", at = [3, 11], label = "R3" },
+  { name = "r4", at = [4, 11], label = "R4" },
+  { name = "c1", at = [5, 11], label = "C1" },
+  { name = "c2", at = [6, 11], label = "C2" },
+  { name = "c3", at = [7, 11], label = "C3" },
+]
+lines = [
+  [[1, 11], [1, 10]],
+  [[2, 11], [2, 10]],
+  [[3, 11], [3, 10]],
+  [[4, 11], [4, 10]],
+  [[5, 11], [5, 10]],
+  [[6, 11], [6, 10]],
+  [[7, 11], [7, 10]],
+]
+polygons = [
+  { points = [[0, 0], [8, 0], [8, 10], [0, 10]] },
+  { points = [[1.2, 0.6], [2.8, 0.6], [2.8, 2.2], [1.2, 2.2]] },
+  { points = [[3.2, 0.6], [4.8, 0.6], [4.8, 2.2], [3.2, 2.2]] },
+  { points = [[5.2, 0.6], [6.8, 0.6], [6.8, 2.2], [5.2, 2.2]] },
+  { points = [[1.2, 2.6], [2.8, 2.6], [2.8, 4.2], [1.2, 4.2]] },
+  { points = [[3.2, 2.6], [4.8, 2.6], [4.8, 4.2], [3.2, 4.2]] },
+  { points = [[5.2, 2.6], [6.8, 2.6], [6.8, 4.2], [5.2, 4.2]] },
+  { points = [[1.2, 4.6], [2.8, 4.6], [2.8, 6.2], [1.2, 6.2]] },
+  { points = [[3.2, 4.6], [4.8, 4.6], [4.8, 6.2], [3.2, 6.2]] },
+  { points = [[5.2, 4.6], [6.8, 4.6], [6.8, 6.2], [5.2, 6.2]] },
+  { points = [[1.2, 6.6], [2.8, 6.6], [2.8, 8.2], [1.2, 8.2]] },
+  { points = [[3.2, 6.6], [4.8, 6.6], [4.8, 8.2], [3.2, 8.2]] },
+  { points = [[5.2, 6.6], [6.8, 6.6], [6.8, 8.2], [5.2, 8.2]] },
+]
+texts = [
+  { at = [2, 1.4], from = "labels", word = 1, size = 1 },
+  { at = [4, 1.4], from = "labels", word = 2, size = 1 },
+  { at = [6, 1.4], from = "labels", word = 3, size = 1 },
+  { at = [2, 3.4], from = "labels", word = 4, size = 1 },
+  { at = [4, 3.4], from = "labels", word = 5, size = 1 },
+  { at = [6, 3.4], from = "labels", word = 6, size = 1 },
+  { at = [2, 5.4], from = "labels", word = 7, size = 1 },
+  { at = [4, 5.4], from = "labels", word = 8, size = 1 },
+  { at = [6, 5.4], from = "labels", word = 9, size = 1 },
+  { at = [2, 7.4], from = "labels", word = 10, size = 1 },
+  { at = [4, 7.4], from = "labels", word = 11, size = 1 },
+  { at = [6, 7.4], from = "labels", word = 12, size = 1 },
+]
+controls = [
+  { parameter = "k11", from = [1.2, 0.6], to = [2.8, 2.2] },
+  { parameter = "k12", from = [3.2, 0.6], to = [4.8, 2.2] },
+  { parameter = "k13", from = [5.2, 0.6], to = [6.8, 2.2] },
+  { parameter = "k21", from = [1.2, 2.6], to = [2.8, 4.2] },
+  { parameter = "k22", from = [3.2, 2.6], to = [4.8, 4.2] },
+  { parameter = "k23", from = [5.2, 2.6], to = [6.8, 4.2] },
+  { parameter = "k31", from = [1.2, 4.6], to = [2.8, 6.2] },
+  { parameter = "k32", from = [3.2, 4.6], to = [4.8, 6.2] },
+  { parameter = "k33", from = [5.2, 4.6], to = [6.8, 6.2] },
+  { parameter = "k41", from = [1.2, 6.6], to = [2.8, 8.2] },
+  { parameter = "k42", from = [3.2, 6.6], to = [4.8, 8.2] },
+  { parameter = "k43", from = [5.2, 6.6], to = [6.8, 8.2] },
+]
+name = { at = [0, -1.6] }
+value = { at = [0, -0.6] }

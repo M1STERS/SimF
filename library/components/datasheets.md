@@ -340,12 +340,12 @@ Rev. 04 (the board's RGB LED). File: `esp32c3_devkit.toml`.
 | TXD drives VOH ≥ VIO − 0.7 V at −7 mA, VOL ≤ 0.6 V at 13.5 mA (High Drive) | CP2102N, Table 3.7 | `[serial]` types into RX through 100 Ω, about what those give |
 | T0H 0.2 to 0.4 µs, T1H 0.62 to 1.0 µs, 1.20 µs a bit or more, reset > 80 µs, GRB, MSB first | SK68XXMINI-HS, p. 6, §12 | The RGB lamp's decoder (`crates/simf-gui/src/run/lamp.rs`) |
 
-## The red LED
+## The LEDs
 
 Vishay's datasheet *TLHR540., TLHY540. - High Efficiency LED, 5 mm Tinted Diffused
 Package*, document 83012, rev. 2.7 (25-Jan-2024), at
 [vishay.com](https://www.vishay.com/docs/83012/tlhr540x_tlhy540x.pdf). File: `led.toml`,
-fitted to the red TLHR5400.
+fitted to the red TLHR5400. The other colours follow it below.
 
 | Value | Where |
 | --- | --- |
@@ -362,6 +362,106 @@ curve. Every point is within the tolerance fixed before the fit, 2 % of the read
 least 20 mV); the largest difference is 28.5 mV at 2 mA. The table's typical VF at
 20 mA, 2.0 V, is 0.08 V above the plot's 1.92 V (the model gives 1.90 V). CJO is the
 table's 50 pF. No breakdown is modeled: the datasheet gives no reverse curve.
+
+The other colours are fitted to Kingbright's 5 mm LEDs, saved by hand from
+[kingbrightusa.com](https://www.kingbrightusa.com). The curve is "Forward Current vs.
+Forward Voltage" on page 3 of each (25 °C; pulsed or not is not said), read from the
+drawing's own coordinates (±10 mV from 5 mA up in the green and yellow, ±15 mV in the blue
+and white; up to ±50 mV at 0.5 mA). The rest is from the tables of page 2.
+
+| | Green | Yellow | Blue | White |
+| --- | --- | --- | --- | --- |
+| Part | WP7113GD | WP7113YD | WP7113QBC/D | WP7113QWC/D |
+| Document | DSAE9335 | DSAF2448 | DSAG3481 | DSAI6407 |
+| Revision | V.12B, 04/02/2019 | V.11B, 01/08/2026 | V.18B, 03/26/2025 | V.6B, 10/09/2023 |
+| VF typ (±0.1 V), at | 2.0 V, 10 mA | 1.95 V, 10 mA | 3.3 V, 20 mA | 3.3 V, 20 mA |
+| Capacitance typ, no condition given | 15 pF | not given | not given | 100 pF |
+| Dominant wavelength typ | 568 nm | 588 nm | 465 nm | x = y = 0.31 |
+| IS | 1.345e-34 A | 6.38e-34 A | 3.894e-14 A | the blue one's |
+| N | 1 | 1 | 4.118 | the blue one's |
+| RS | 13.912 Ω | 10.526 Ω | 20.247 Ω | the blue one's |
+
+| IF (mA) | 0.5 | 1 | 2 | 5 | 10 | 15 | 20 | 25 | 30 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Green, VF read (V) | 1.831 | 1.858 | 1.884 | 1.943 | 2.032 | 2.115 | 2.200 | | |
+| Yellow | 1.798 | 1.821 | 1.835 | 1.874 | 1.950 | 2.022 | 2.100 | | |
+| Blue and white | 2.499 | 2.573 | 2.659 | 2.805 | 3.001 | 3.162 | 3.297 | 3.404 | 3.503 |
+
+The largest difference of the fits is 7 mV for the green, 19 mV for the yellow and 21 mV
+for the blue and white. N was not let below 1, where the green and yellow stop. The
+capacitance of the yellow and the blue is taken from the LED of the same family (the green
+and the white): an assumption.
+
+## The 7-segment displays
+
+Kingbright's 0.56" High Efficiency Red displays, saved by hand from the same site. Files:
+`seven_segment.toml`, `seven_segment_4.toml`.
+
+| Part | What it is | Document, revision |
+| --- | --- | --- |
+| SC56-11EWA | One digit, common cathode | DSAP6671, V.1A, 03/04/2019 |
+| SA56-11EWA | One digit, common anode | DSAP8372, V.1A, 03/09/2020 |
+| CC56-12EWA | Four digits, common cathode | DSAP8261, V.1A, 02/26/2020 |
+| CA56-12EWA | Four digits, common anode | DSAP8253, V.1A, 02/26/2020 |
+
+| Value | Where |
+| --- | --- |
+| The pins, which segment is on which | p. 1, the internal circuit diagram |
+| VF typ 1.9 V, max 2.3 V, at 10 mA; C typ 15 pF; brightness given at 10 mA | p. 2 and p. 1 |
+| The IF–VF curve, the same in all four: 1 mA 1.65 V, 2 mA 1.70 V, 5 mA 1.80 V, 10 mA 1.905 V, 12 mA 1.93 V, 15 mA 1.95 V, 20 mA 2.00 V (±10 mV of reading) | p. 3 |
+| Brightness in proportion to the current, from 0 to 20 mA | p. 3 |
+
+The fit: IS = 1.867e-11 A, N = 3.557, RS = 4.57 Ω, within 11 mV of every point. The four
+digits' drawing shows two dots between digits 2 and 3 that no pin and no diagram mentions:
+left out. The symbols are SimF's own drawing.
+
+## The 2N2222
+
+onsemi, *P2N2222A, Amplifier Transistors, NPN Silicon*, P2N2222A/D, Rev. 7 (January 2013),
+at [onsemi.com](https://www.onsemi.com/pdf/datasheet/p2n2222a-d.pdf), saved by hand. File:
+`2n2222.toml`. Its tables give limits and no typical value, so the model is a fit to the
+typical curves (25 °C), read from the drawings' own coordinates (gain, capacitance, fT and
+times ±3 %, voltages ±5 mV).
+
+| Value | Where |
+| --- | --- |
+| hFE at VCE = 10 V: 105, 154, 213, 260, 256, 243, 205, 163 at 0.1, 1, 10, 50, 100, 150, 300, 500 mA | p. 3, Fig. 3 |
+| hFE at VCE = 1 V: 93, 140, 200, 223, 214, 180, 97, 51 at the same currents | Fig. 3 |
+| Emitter and collector capacitances: 17.6 pF and 7.1 pF at 1 V | p. 5, Fig. 9 |
+| fT at VCE = 20 V: 89, 226, 289, 320, 297, 204 MHz at 1, 5, 10, 20, 50, 100 mA | p. 5, Fig. 10 |
+| VBE(on), VBE(sat) and VCE(sat) (the file has the points) | p. 5, Fig. 11 |
+| Storage and fall times at 150 mA, IB1 = IB2 = 15 mA: t's 134 ns (ts − tf/8), tf 11 ns | p. 4, Fig. 6 |
+| Pins 1 collector, 2 base, 3 emitter; limits VCEO 40 V, IC 600 mA | p. 1 |
+
+## The LM35
+
+TI, *LM35 Precision Centigrade Temperature Sensors*, SNIS159H (revised December 2017), at
+[ti.com](https://www.ti.com/lit/ds/symlink/lm35.pdf). File: `lm35.toml`, which lists each
+value with its section. The document contradicts itself on the output resistance (0.1 Ω on
+p. 1, 0.5 Ω in §7.1): SimF takes the typical load regulation of the tables, 0.4 mV/mA.
+
+## The motors, their drivers and the modules
+
+Each file lists its values with their tables, and says what is an estimate because the document
+does not give it.
+
+| File | Document |
+| --- | --- |
+| `dc_motor.toml` | Adafruit, product 3777, *DC Gearbox Motor - "TT Motor" - 200RPM - 3 to 6VDC* (4-30-18), at [static.chipdip.ru](https://static.chipdip.ru/lib/350/DOC011350884.pdf) (a reseller's copy) |
+| `l298n.toml` | ST, *L298, Dual full-bridge driver*, DS0218 Rev 5 (October 2023), at [st.com](https://www.st.com/resource/en/datasheet/l298.pdf): Table 4 and Fig. 3 |
+| `l298n_module.toml` | Handson Technology, *L298N Dual H-Bridge Motor Driver*, MDU-1049 (no date): the schematic of p. 2, the terminals of p. 3 |
+| `sg90.toml` | *SG90 9 g Micro Servo* (no date), a file of several sellers' sheets, at [friendlywire.com](https://www.friendlywire.com/projects/ne555-servo-safe/SG90-datasheet.pdf) |
+| `stepper_bipolar.toml` | StepperOnline, drawing 17HS19-2004S1 (10.30.2020), at [omc-stepperonline.com](https://www.omc-stepperonline.com/download/17HS19-2004S1.pdf) |
+| `stepper_28byj48.toml`, `stepper_unipolar.toml` | Kiatronics, *28BYJ-48 - 5V Stepper Motor* (no date), at [cern.ch](https://microcontroller-course.web.cern.ch/Project_Material/resources/stepd-01-data-sheet-1143075.pdf) (a copy on a course's site) |
+| `uln2003a.toml`, and in `uln2003_module.toml` | TI, *ULN200x, ULQ200x High-Voltage, High-Current Darlington Transistor Arrays*, SLRS027T (revised March 2025), at [ti.com](https://www.ti.com/lit/ds/symlink/uln2003a.pdf) |
+| `hc_sr04.toml` | Elecfreaks, *Ultrasonic Ranging Module HC - SR04* (no date), at [sparkfun.com](https://cdn.sparkfun.com/datasheets/Sensors/Proximity/HCSR04.pdf) |
+| `lcd_16x2.toml`, `lcd_20x4.toml`, and in their `_i2c` versions | Hitachi, *HD44780U (LCD-II)*, ADE-207-272(Z), '99.9, at [sparkfun.com](https://www.sparkfun.com/datasheets/LCD/HD44780.pdf): the controller; the displays themselves have no document |
+| `pcf8574.toml`, and in the `_i2c` displays | TI, *PCF8574 Remote 8-Bit I/O Expander for I2C Bus*, SCPS068K (revised September 2024), at [ti.com](https://www.ti.com/lit/ds/symlink/pcf8574.pdf) |
+| `level_converter.toml` | onsemi, *BSS138*, BSS138/D Rev. 7 (April 2024), at [onsemi.com](https://www.onsemi.com/pdf/datasheet/bss138-d.pdf); the board itself has no document |
+
+The SG90's sheets disagree: 0.10 or 0.12 s for 60 degrees, 1.8 or 1.2 kgf·cm, and pulses of 500
+to 2400 µs or of 1 to 2 ms. SimF takes the first times of each, those of the TowerPro SG90's own
+sheets; it does not model the torque.
 
 ## Not shipped yet
 

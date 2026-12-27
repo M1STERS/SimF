@@ -1,0 +1,243 @@
+# Bidirectional level converter, 8 channels: the small board that joins 5 V and 3.3 V logic, I2C
+# included. Each channel is one transistor and two 10 kΩ resistors: either side pulls the
+# other low, and each is pulled up to its own supply.
+#
+# `lv` is the lower supply (3.3 V) and `hv` the higher (5 V). The transistors' gates are on
+# `lv`, their sources on `lv1` to `lv8`, their drains on `hv1` to `hv8`.
+#
+# The transistor: onsemi, "BSS138", BSS138/D Rev. 7, April 2024 (see datasheets.md), typical
+# values: threshold 1.3 V at 1 mA; 0.7 Ω at VGS = 10 V and 1.0 Ω at 4.5 V, 0.22 A; its diode
+# 0.8 V at 0.44 A; Ciss 27 pF, Coss 13 pF and Crss 6 pF at 25 V. `kp` and `rd` are from the
+# two resistances: they give a transconductance of 0.54 S at 0.22 A, where the sheet has
+# 0.5 S, which was not used.
+#
+# The board has no document: the circuit and the 10 kΩ are how these boards are commonly
+# made. The rise of a signal is slow, as in the real ones: 10 kΩ and the capacitance of the
+# wires.
+#
+#   X1 v33 a1 a2 0 0 0 0 0 0 0 v5 b1 b2 0 0 0 0 0 0 level_converter
+
+format = 1
+
+[component]
+name = "level_converter"
+description = "Level converter, 3.3 V to 5 V and back, 8 channels"
+title = "Level converter, 8 channels"
+category = "Integrated circuits"
+prefix = "LC"
+pins = ["lv", "lv1", "lv2", "lv3", "lv4", "lv5", "lv6", "lv7", "lv8", "gnd", "hv", "hv1", "hv2", "hv3", "hv4", "hv5", "hv6", "hv7", "hv8"]
+
+[parameters]
+r = { default = "10k", unit = "ohm", min = 1, description = "Each of the resistors to a supply" }
+
+[[nmos]]
+name = "m1"
+drain = "hv1"
+gate = "lv"
+source = "lv1"
+l = 1e-6
+w = 1e-6
+model = { vto = 1.245, kp = 0.659, rd = 0.526, is = 1.17e-10, cgso = 21e-6, cgdo = 6e-6, cbd = 40e-12, pb = 0.8, mj = 0.5 }
+
+[[resistor]]
+name = "low1"
+between = ["lv", "lv1"]
+value = "r"
+
+[[resistor]]
+name = "high1"
+between = ["hv", "hv1"]
+value = "r"
+
+[[nmos]]
+name = "m2"
+drain = "hv2"
+gate = "lv"
+source = "lv2"
+l = 1e-6
+w = 1e-6
+model = { vto = 1.245, kp = 0.659, rd = 0.526, is = 1.17e-10, cgso = 21e-6, cgdo = 6e-6, cbd = 40e-12, pb = 0.8, mj = 0.5 }
+
+[[resistor]]
+name = "low2"
+between = ["lv", "lv2"]
+value = "r"
+
+[[resistor]]
+name = "high2"
+between = ["hv", "hv2"]
+value = "r"
+
+[[nmos]]
+name = "m3"
+drain = "hv3"
+gate = "lv"
+source = "lv3"
+l = 1e-6
+w = 1e-6
+model = { vto = 1.245, kp = 0.659, rd = 0.526, is = 1.17e-10, cgso = 21e-6, cgdo = 6e-6, cbd = 40e-12, pb = 0.8, mj = 0.5 }
+
+[[resistor]]
+name = "low3"
+between = ["lv", "lv3"]
+value = "r"
+
+[[resistor]]
+name = "high3"
+between = ["hv", "hv3"]
+value = "r"
+
+[[nmos]]
+name = "m4"
+drain = "hv4"
+gate = "lv"
+source = "lv4"
+l = 1e-6
+w = 1e-6
+model = { vto = 1.245, kp = 0.659, rd = 0.526, is = 1.17e-10, cgso = 21e-6, cgdo = 6e-6, cbd = 40e-12, pb = 0.8, mj = 0.5 }
+
+[[resistor]]
+name = "low4"
+between = ["lv", "lv4"]
+value = "r"
+
+[[resistor]]
+name = "high4"
+between = ["hv", "hv4"]
+value = "r"
+
+[[nmos]]
+name = "m5"
+drain = "hv5"
+gate = "lv"
+source = "lv5"
+l = 1e-6
+w = 1e-6
+model = { vto = 1.245, kp = 0.659, rd = 0.526, is = 1.17e-10, cgso = 21e-6, cgdo = 6e-6, cbd = 40e-12, pb = 0.8, mj = 0.5 }
+
+[[resistor]]
+name = "low5"
+between = ["lv", "lv5"]
+value = "r"
+
+[[resistor]]
+name = "high5"
+between = ["hv", "hv5"]
+value = "r"
+
+[[nmos]]
+name = "m6"
+drain = "hv6"
+gate = "lv"
+source = "lv6"
+l = 1e-6
+w = 1e-6
+model = { vto = 1.245, kp = 0.659, rd = 0.526, is = 1.17e-10, cgso = 21e-6, cgdo = 6e-6, cbd = 40e-12, pb = 0.8, mj = 0.5 }
+
+[[resistor]]
+name = "low6"
+between = ["lv", "lv6"]
+value = "r"
+
+[[resistor]]
+name = "high6"
+between = ["hv", "hv6"]
+value = "r"
+
+[[nmos]]
+name = "m7"
+drain = "hv7"
+gate = "lv"
+source = "lv7"
+l = 1e-6
+w = 1e-6
+model = { vto = 1.245, kp = 0.659, rd = 0.526, is = 1.17e-10, cgso = 21e-6, cgdo = 6e-6, cbd = 40e-12, pb = 0.8, mj = 0.5 }
+
+[[resistor]]
+name = "low7"
+between = ["lv", "lv7"]
+value = "r"
+
+[[resistor]]
+name = "high7"
+between = ["hv", "hv7"]
+value = "r"
+
+[[nmos]]
+name = "m8"
+drain = "hv8"
+gate = "lv"
+source = "lv8"
+l = 1e-6
+w = 1e-6
+model = { vto = 1.245, kp = 0.659, rd = 0.526, is = 1.17e-10, cgso = 21e-6, cgdo = 6e-6, cbd = 40e-12, pb = 0.8, mj = 0.5 }
+
+[[resistor]]
+name = "low8"
+between = ["lv", "lv8"]
+value = "r"
+
+[[resistor]]
+name = "high8"
+between = ["hv", "hv8"]
+value = "r"
+
+# (The board's ground only joins the two sides': nothing on it uses it. This gives it, and a
+# supply that is not wired, a voltage.)
+[[resistor]]
+name = "leak_lv"
+between = ["lv", "gnd"]
+value = "10Meg"
+
+[[resistor]]
+name = "leak_hv"
+between = ["hv", "gnd"]
+value = "10Meg"
+
+[symbol]
+pin_labels = true
+pins = [
+  { name = "lv", at = [0, 0], label = "LV" },
+  { name = "gnd", at = [0, 1], label = "GND" },
+  { name = "hv", at = [8, 0], label = "HV" },
+  { name = "lv1", at = [0, 2], label = "LV1" },
+  { name = "hv1", at = [8, 2], label = "HV1" },
+  { name = "lv2", at = [0, 3], label = "LV2" },
+  { name = "hv2", at = [8, 3], label = "HV2" },
+  { name = "lv3", at = [0, 4], label = "LV3" },
+  { name = "hv3", at = [8, 4], label = "HV3" },
+  { name = "lv4", at = [0, 5], label = "LV4" },
+  { name = "hv4", at = [8, 5], label = "HV4" },
+  { name = "lv5", at = [0, 6], label = "LV5" },
+  { name = "hv5", at = [8, 6], label = "HV5" },
+  { name = "lv6", at = [0, 7], label = "LV6" },
+  { name = "hv6", at = [8, 7], label = "HV6" },
+  { name = "lv7", at = [0, 8], label = "LV7" },
+  { name = "hv7", at = [8, 8], label = "HV7" },
+  { name = "lv8", at = [0, 9], label = "LV8" },
+  { name = "hv8", at = [8, 9], label = "HV8" },
+]
+lines = [
+  [[1, -1], [7, -1], [7, 10], [1, 10], [1, -1]],
+  [[0, 0], [1, 0]],
+  [[0, 1], [1, 1]],
+  [[0, 2], [1, 2]],
+  [[0, 3], [1, 3]],
+  [[0, 4], [1, 4]],
+  [[0, 5], [1, 5]],
+  [[0, 6], [1, 6]],
+  [[0, 7], [1, 7]],
+  [[0, 8], [1, 8]],
+  [[0, 9], [1, 9]],
+  [[7, 0], [8, 0]],
+  [[7, 2], [8, 2]],
+  [[7, 3], [8, 3]],
+  [[7, 4], [8, 4]],
+  [[7, 5], [8, 5]],
+  [[7, 6], [8, 6]],
+  [[7, 7], [8, 7]],
+  [[7, 8], [8, 8]],
+  [[7, 9], [8, 9]],
+]
+name = { at = [1, -2.6] }
+value = { at = [1, -1.6] }

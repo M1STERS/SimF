@@ -479,7 +479,7 @@ fn an_uno_a_potentiometer_and_an_led_built_and_run_in_the_window() {
     // Room on the left for the LED.
     pan(&mut h, 6.0);
     place(&mut h, "Resistor", 1, false, -2, 9);
-    place(&mut h, "Red LED", 1, false, -6, 9);
+    place(&mut h, "LED", 1, false, -6, 9);
     // Everything in view.
     key(&mut h, Key::F);
     let parts = &h.state().document().schematic().parts;

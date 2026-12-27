@@ -12,7 +12,7 @@ pub struct ComponentDef {
     pub name: String,
     /// What it is, in a sentence; empty if the file gives none.
     pub description: String,
-    /// A short name for parts lists ("Red LED"); empty if the file gives none, when a
+    /// A short name for parts lists ("Push button"); empty if the file gives none, when a
     /// list shows `name`.
     pub title: String,
     /// The group a parts list puts it in ("Lights and switches"); empty if the file gives
@@ -29,6 +29,9 @@ pub struct ComponentDef {
     pub parameters: Vec<Parameter>,
     /// The parts, in file order.
     pub parts: Vec<Part>,
+    /// The vendor's subcircuit it is (`[subcircuit]`), in place of parts of its own;
+    /// `None` for a component made of parts.
+    pub subcircuit: Option<Subcircuit>,
     /// The state variables, in file order.
     pub states: Vec<State>,
     /// The rules (`[[when]]`), in file order.
@@ -46,6 +49,15 @@ pub struct ComponentDef {
     /// Its lamps (`[[lamp]]`), in file order, for a schematic editor: lights on its
     /// symbol. The simulation ignores them.
     pub lamps: Vec<Lamp>,
+    /// Its lit shapes (`[lights]`), for a schematic editor: a display's segments. The
+    /// simulation ignores them.
+    pub lights: Option<Lights>,
+    /// The turning part of its symbol (`[shaft]`), for a schematic editor: a motor's
+    /// shaft. The simulation ignores it.
+    pub shaft: Option<Shaft>,
+    /// Where the screen of one of its chips is on its symbol (`[screen]`), for a schematic
+    /// editor. The simulation ignores it.
+    pub screen: Option<ScreenPlace>,
     /// What it measures (`[instrument]`); `None` for a component that is not an
     /// instrument.
     pub instrument: Option<Instrument>,
@@ -132,6 +144,25 @@ impl ComponentDef {
             .find(|p| p.name.eq_ignore_ascii_case(name))
     }
 
+    /// The names that formulas may use for the choices of its parameters, `color_green`
+    /// for the choice `green` of `color`, each with its place in the list.
+    pub fn choice_constants(&self) -> impl Iterator<Item = (String, usize)> + '_ {
+        self.parameters.iter().flat_map(|p| {
+            p.choices
+                .iter()
+                .enumerate()
+                .map(|(k, choice)| (format!("{}_{choice}", p.name), k))
+        })
+    }
+
+    /// The place in its list of the choice that a formula names `name` (in any case):
+    /// one of [`choice_constants`](Self::choice_constants).
+    pub fn choice_constant(&self, name: &str) -> Option<usize> {
+        self.choice_constants()
+            .find(|(n, _)| n.eq_ignore_ascii_case(name))
+            .map(|(_, k)| k)
+    }
+
     /// The text parameter that `value`, a value of a part's `parameters`, passes on: the
     /// one it names, if it is the name of a text parameter. Any other value is a
     /// formula.
@@ -148,6 +179,25 @@ impl ComponentDef {
             .find(|n| n.eq_ignore_ascii_case(name))
             .map(String::as_str)
     }
+}
+
+/// A subcircuit of a component vendor's model file (the `[subcircuit]` table). SimF ships no
+/// vendor's file: the user downloads it, and it is read when a circuit uses the component.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Subcircuit {
+    /// The model file, such as `UA741.301`.
+    pub file: String,
+    /// The name after `.subckt` in it.
+    pub name: String,
+    /// The component's pin (as declared, or `0`) for each node of the `.subckt` line, in
+    /// that line's order. A pin of the component may be in none.
+    pub pins: Vec<String>,
+    /// The line of its `file` key.
+    pub file_line: usize,
+    /// The line of its `name` key.
+    pub name_line: usize,
+    /// The line of its `pins` key.
+    pub pins_line: usize,
 }
 
 /// Where a component file comes from.
@@ -198,6 +248,9 @@ pub struct Parameter {
     pub min: Option<f64>,
     /// The largest value it may have.
     pub max: Option<f64>,
+    /// The names it is chosen from (`choices`); empty for any other parameter. Its value
+    /// is then the place of the chosen name in the list, from 0.
+    pub choices: Vec<String>,
     /// What it is.
     pub description: Option<String>,
     /// Whether it may change during a run (`live = true`), when the program running the
@@ -213,6 +266,15 @@ pub struct Parameter {
     /// Whether that path may be a folder's too (`folder = true`): a sketch's, a Cargo
     /// project's.
     pub folder: bool,
+}
+
+impl Parameter {
+    /// The place in [`choices`](Self::choices) of `name` (in any case).
+    pub fn choice(&self, name: &str) -> Option<usize> {
+        self.choices
+            .iter()
+            .position(|c| c.eq_ignore_ascii_case(name.trim()))
+    }
 }
 
 /// How a live parameter is worked while the circuit runs (its `control` key).
@@ -267,8 +329,99 @@ pub struct Glow {
     /// default is a plain value (an instance may give another), or a value such as
     /// `20m`.
     pub full: String,
-    /// The colour of its light, red, green and blue.
-    pub color: [u8; 3],
+    /// The colour of its light.
+    pub color: GlowColor,
+}
+
+/// The colour of a light: red, green and blue.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GlowColor {
+    /// Always the same.
+    Fixed([u8; 3]),
+    /// By a parameter chosen from a list.
+    By {
+        /// The parameter, as declared.
+        parameter: String,
+        /// The colour of each of its choices, in their order.
+        colors: Vec<[u8; 3]>,
+    },
+}
+
+/// The shapes of a component's symbol that light up (its `[lights]` table), for a
+/// schematic editor: a display's segments, each lit by the current of its own diode. The
+/// simulation ignores them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Lights {
+    /// The average current at which one is fully lit, as [`Glow::full`].
+    pub full: String,
+    /// The colour of their light.
+    pub color: GlowColor,
+    /// The shapes, in file order.
+    pub shapes: Vec<Light>,
+}
+
+/// One lit shape.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Light {
+    /// Its name, as written.
+    pub name: String,
+    /// The `[[diode]]`s whose currents, added, light it, in the component's spelling:
+    /// those of them that the instance has (a diode may have a `when`).
+    pub diodes: Vec<String>,
+    /// Where it is on the symbol.
+    pub shape: LightShape,
+}
+
+/// The shape of a [`Light`], in the symbol's grid.
+#[derive(Debug, Clone, PartialEq)]
+pub enum LightShape {
+    /// A convex polygon, by its corners.
+    Polygon(Vec<crate::SymbolPoint>),
+    /// A disc.
+    Circle {
+        /// Its centre.
+        center: crate::SymbolPoint,
+        /// Its radius.
+        radius: f32,
+    },
+}
+
+/// The part of a component's symbol that turns (its `[shaft]` table), for a schematic
+/// editor: a motor's shaft, a servo's arm. The simulation ignores it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Shaft {
+    /// What turns it.
+    pub turned: TurnedBy,
+    /// Whether it turns clockwise, as seen on the symbol, when what turns it is positive.
+    pub clockwise: bool,
+    /// The point it turns about.
+    pub center: SymbolPoint,
+    /// What is drawn of it, filled: convex polygons, as they are at the angle 0.
+    pub polygons: Vec<Vec<SymbolPoint>>,
+    /// Where its speed or its angle is written, from there to the right.
+    pub reading: SymbolPoint,
+}
+
+/// Where a component's symbol shows what one of its chips displays (its `[screen]` table),
+/// for a schematic editor. The simulation ignores it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScreenPlace {
+    /// The chip, as the run names it after the component's own name: `lcd`, or
+    /// `display:lcd` in a subcomponent.
+    pub chip: String,
+    /// The left top and the right bottom corners of its characters.
+    pub area: [SymbolPoint; 2],
+    /// The dots' colour.
+    pub color: GlowColor,
+}
+
+/// What turns a [`Shaft`]: the voltage of an internal node of the component to ground.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TurnedBy {
+    /// Its speed in turns a minute, 1 V each; the node, as declared.
+    Speed(String),
+    /// Its angle in degrees, 1 V each; the node, as declared.
+    Angle(String),
 }
 
 /// A measuring instrument (its `[instrument]` table), for a schematic editor: what the
@@ -723,6 +876,17 @@ pub enum PartKind {
         /// name of a text parameter of this component, whose text they pass on.
         parameters: Vec<(String, Text)>,
     },
+    /// `[[chip]]`: a chip with logic of its own (the crate `simf-parts`), whose model, pins
+    /// and parameters are checked when an instance is built, as an [`Mcu`](Self::Mcu)'s.
+    Chip {
+        /// The model, such as `hd44780`.
+        model: String,
+        /// The model's pins that `connect` names, each with its node of this component; the
+        /// others connect to the pin or node of their name.
+        connect: Vec<(String, String)>,
+        /// Values for the model's parameters: formulas.
+        parameters: Vec<(String, Text)>,
+    },
     /// A digital part (`[[nand]]`, `[[dflop]]`...), which follows the supply of
     /// [`ComponentDef::logic`].
     Digital {
@@ -760,6 +924,7 @@ impl PartKind {
             PartKind::Mosfet { .. } => "a MOSFET",
             PartKind::Subcomponent { .. } => "a subcomponent",
             PartKind::Mcu { .. } => "a microcontroller",
+            PartKind::Chip { .. } => "a chip",
             PartKind::Digital { kind, .. } => match kind {
                 DigitalKind::Buf => "a buffer",
                 DigitalKind::Inv => "an inverter",

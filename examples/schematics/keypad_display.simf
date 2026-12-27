@@ -1,0 +1,365 @@
+format = 1
+title = "Arduino Uno: a keypad's digits on a 4-digit display"
+
+[simulation]
+command = ".tran 0 100m"
+
+[[part]]
+name = "XUNO"
+component = "arduino_uno"
+at = [0, 0]
+parameters = { firmware = "keypad_display/keypad_display.ino" }
+
+[[part]]
+name = "KEY1"
+component = "keypad_4x3"
+at = [-18, 0]
+
+[[part]]
+name = "DS1"
+component = "seven_segment_4"
+at = [26, 0]
+
+[[part]]
+name = "R1"
+element = "R"
+at = [20, 0]
+rotation = 90
+value = "220"
+
+[[part]]
+name = "R2"
+element = "R"
+at = [20, 3]
+rotation = 90
+value = "220"
+
+[[part]]
+name = "R3"
+element = "R"
+at = [20, 6]
+rotation = 90
+value = "220"
+
+[[part]]
+name = "R4"
+element = "R"
+at = [20, 9]
+rotation = 90
+value = "220"
+
+[[part]]
+name = "R5"
+element = "R"
+at = [20, 12]
+rotation = 90
+value = "220"
+
+[[part]]
+name = "R6"
+element = "R"
+at = [20, 15]
+rotation = 90
+value = "220"
+
+[[part]]
+name = "R7"
+element = "R"
+at = [20, 18]
+rotation = 90
+value = "220"
+
+[[part]]
+name = "Q1"
+component = "2n2222"
+at = [32, 14]
+
+[[part]]
+name = "R8"
+element = "R"
+at = [32, 16]
+rotation = 90
+value = "1k"
+
+[[part]]
+name = "Q2"
+component = "2n2222"
+at = [44, 14]
+
+[[part]]
+name = "R9"
+element = "R"
+at = [44, 16]
+rotation = 90
+value = "1k"
+
+[[part]]
+name = "Q3"
+component = "2n2222"
+at = [56, 14]
+
+[[part]]
+name = "R10"
+element = "R"
+at = [56, 16]
+rotation = 90
+value = "1k"
+
+[[part]]
+name = "Q4"
+component = "2n2222"
+at = [68, 14]
+
+[[part]]
+name = "R11"
+element = "R"
+at = [68, 16]
+rotation = 90
+value = "1k"
+
+[[label]]
+name = "row1"
+at = [0, 2]
+
+[[label]]
+name = "row2"
+at = [0, 3]
+
+[[label]]
+name = "row3"
+at = [0, 4]
+
+[[label]]
+name = "row4"
+at = [0, 5]
+
+[[label]]
+name = "col1"
+at = [0, 6]
+
+[[label]]
+name = "col2"
+at = [0, 7]
+
+[[label]]
+name = "col3"
+at = [0, 8]
+
+[[label]]
+name = "digit1"
+at = [0, 9]
+
+[[label]]
+name = "digit2"
+at = [0, 10]
+
+[[label]]
+name = "digit3"
+at = [0, 11]
+
+[[label]]
+name = "digit4"
+at = [0, 12]
+
+[[label]]
+name = "g"
+at = [0, 13]
+
+[[label]]
+name = "a"
+at = [10, 0]
+
+[[label]]
+name = "b"
+at = [10, 1]
+
+[[label]]
+name = "c"
+at = [10, 2]
+
+[[label]]
+name = "d"
+at = [10, 3]
+
+[[label]]
+name = "e"
+at = [10, 4]
+
+[[label]]
+name = "f"
+at = [10, 5]
+
+[[label]]
+name = "row1"
+at = [-17, 11]
+
+[[label]]
+name = "row2"
+at = [-16, 11]
+
+[[label]]
+name = "row3"
+at = [-15, 11]
+
+[[label]]
+name = "row4"
+at = [-14, 11]
+
+[[label]]
+name = "col1"
+at = [-13, 11]
+
+[[label]]
+name = "col2"
+at = [-12, 11]
+
+[[label]]
+name = "col3"
+at = [-11, 11]
+
+[[label]]
+name = "a"
+at = [16, 0]
+
+[[label]]
+name = "seg_a"
+at = [20, 0]
+
+[[label]]
+name = "seg_a"
+at = [26, 0]
+
+[[label]]
+name = "b"
+at = [16, 3]
+
+[[label]]
+name = "seg_b"
+at = [20, 3]
+
+[[label]]
+name = "seg_b"
+at = [26, 1]
+
+[[label]]
+name = "c"
+at = [16, 6]
+
+[[label]]
+name = "seg_c"
+at = [20, 6]
+
+[[label]]
+name = "seg_c"
+at = [26, 2]
+
+[[label]]
+name = "d"
+at = [16, 9]
+
+[[label]]
+name = "seg_d"
+at = [20, 9]
+
+[[label]]
+name = "seg_d"
+at = [26, 3]
+
+[[label]]
+name = "e"
+at = [16, 12]
+
+[[label]]
+name = "seg_e"
+at = [20, 12]
+
+[[label]]
+name = "seg_e"
+at = [26, 4]
+
+[[label]]
+name = "f"
+at = [16, 15]
+
+[[label]]
+name = "seg_f"
+at = [20, 15]
+
+[[label]]
+name = "seg_f"
+at = [26, 5]
+
+[[label]]
+name = "g"
+at = [16, 18]
+
+[[label]]
+name = "seg_g"
+at = [20, 18]
+
+[[label]]
+name = "seg_g"
+at = [26, 6]
+
+[[label]]
+name = "digit1"
+at = [28, 16]
+
+[[label]]
+name = "com1"
+at = [34, 14]
+
+[[label]]
+name = "com1"
+at = [30, 9]
+
+[[label]]
+name = "digit2"
+at = [40, 16]
+
+[[label]]
+name = "com2"
+at = [46, 14]
+
+[[label]]
+name = "com2"
+at = [35, 9]
+
+[[label]]
+name = "digit3"
+at = [52, 16]
+
+[[label]]
+name = "com3"
+at = [58, 14]
+
+[[label]]
+name = "com3"
+at = [40, 9]
+
+[[label]]
+name = "digit4"
+at = [64, 16]
+
+[[label]]
+name = "com4"
+at = [70, 14]
+
+[[label]]
+name = "com4"
+at = [45, 9]
+
+[[ground]]
+at = [34, 18]
+
+[[ground]]
+at = [46, 18]
+
+[[ground]]
+at = [58, 18]
+
+[[ground]]
+at = [70, 18]
+
+[[ground]]
+at = [10, 13]

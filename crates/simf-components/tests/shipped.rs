@@ -168,7 +168,9 @@ fn every_shipped_component_names_its_new_parts() {
     for component in &components {
         let expected = match component.name.as_str() {
             n if n.starts_with("74hc") => "U",
-            "timer555" | "atmega328p" | "atmega2560" | "esp32" | "esp32c3" => "U",
+            "timer555" | "lm358" | "ua741" | "atmega328p" | "atmega2560" | "esp32" | "esp32c3" => {
+                "U"
+            }
             "arduino_uno" => "Uno",
             "arduino_nano" => "Nano",
             "arduino_mega" => "Mega",
@@ -179,7 +181,17 @@ fn every_shipped_component_names_its_new_parts() {
             "signal_generator" => "Gen",
             "led" => "LED",
             "potentiometer" => "POT",
-            "push_button" | "toggle_switch" => "SW",
+            "push_button" | "toggle_switch" | "slide_switch" => "SW",
+            "keypad_4x4" | "keypad_4x3" => "KEY",
+            "2n2222" => "Q",
+            "lm35" | "l298n" | "uln2003a" | "pcf8574" => "U",
+            "l298n_module" | "uln2003_module" => "DRV",
+            "hc_sr04" => "US",
+            "level_converter" => "LC",
+            "lcd_16x2" | "lcd_20x4" | "lcd_16x2_i2c" | "lcd_20x4_i2c" => "LCD",
+            "dc_motor" | "stepper_bipolar" | "stepper_unipolar" | "stepper_28byj48" => "M",
+            "servo" | "sg90" => "SV",
+            "seven_segment" | "seven_segment_4" => "DS",
             "relay" => "RL",
             "ntc" => "NTC",
             other => panic!("no prefix chosen for `{other}`: add it here"),

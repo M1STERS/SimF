@@ -1,0 +1,149 @@
+# Bipolar stepper motor: two coils, four wires. The defaults are a NEMA 17 of 1.8 degrees a
+# step, of 3D printers.
+#
+# Source: StepperOnline, drawing 17HS19-2004S1, 10.30.2020 (see datasheets.md): 2 A a coil,
+# 1.40 Ω, 3.00 mH, 1.80 degrees, holding torque 0.59 N·m, rotor 82 g·cm². `k` is the holding
+# torque over 2 A · √2: with both coils on, as the sheet's table of steps has them. With
+# that table (A+ B+, A− B+, A− B−, A+ B−) it turns clockwise, seen from the shaft.
+#
+# Not in the sheet, estimated: `friction` and `detent`.
+#
+# The rotor turns by its angle p within a cycle of four full steps (p is its angle times the
+# 90/step teeth), with x and y the currents of its two pairs of coils:
+#
+#   torque = k·(y·cos p − x·sin p) − detent·sin 4p − friction − load
+#   the voltage a pair gives back = −k·w·sin p and k·w·cos p, w the motor's speed in rad/s
+#
+# So it follows the coils, rings about each step, and misses steps when they go too fast or
+# are too weak, as a real one. `V(X1:speed)` is the shaft's speed in turns a minute and
+# `V(X1:angle)` its angle in degrees since the start. It starts at rest at p = 0, where the
+# first coil holds it.
+#
+# Not modeled: iron that saturates (torque goes on growing with the current), the coils'
+# inductance changing with the angle, and heating. Nor are the losses in the iron, which
+# calm a real rotor: driven by ideal current sources, with only its friction to calm it, this
+# one resonates at some step rates and misses steps there. Driven by voltages, as a bridge
+# does, its own coils calm it.
+#
+#   X1 a1 a2 b1 b2 stepper_bipolar load=0.2
+
+format = 1
+
+[component]
+name = "stepper_bipolar"
+description = "Bipolar stepper motor (4 wires): follows its coils, and misses steps"
+title = "Stepper, bipolar"
+category = "Motors"
+prefix = "M"
+pins = ["a1", "a2", "b1", "b2"]
+nodes = ["xa1", "xa2", "xb1", "xb2", "speed", "angle", "tooth"]
+
+[parameters]
+load = { default = 0, min = 0, max = 1, live = true, control = "knob", description = "How hard the shaft is braked, as a part of `tload`" }
+step = { default = 1.8, unit = "deg", min = 0.001, description = "Angle of a full step of the motor, before the gear" }
+gear = { default = 1, min = 0.001, description = "Turns of the motor for one of the shaft" }
+r = { default = 1.4, unit = "ohm", min = 0.001, description = "Resistance of a coil" }
+l = { default = "3m", unit = "H", min = 1e-09, description = "Inductance of a coil" }
+k = { default = 0.2086, unit = "N·m/A", min = 1e-09, description = "Torque of the motor for each ampere in one coil" }
+j = { default = "8.2u", unit = "kg·m2", min = 1e-15, description = "Inertia of the rotor, with that of the load divided by `gear` squared" }
+friction = { default = "10m", unit = "N·m", min = 0, description = "Friction at the motor" }
+detent = { default = "20m", unit = "N·m", min = 0, description = "Torque that holds the rotor with no current" }
+tload = { default = 0.6, unit = "N·m", min = 0, description = "The brake's torque on the shaft when `load` is 1" }
+
+[[resistor]]
+name = "r_xa"
+between = ["a1", "xa1"]
+value = "r"
+
+[[inductor]]
+name = "l_xa"
+between = ["xa1", "xa2"]
+value = "l"
+
+[[voltage_source]]
+name = "back_xa"
+between = ["xa2", "a2"]
+value = "-k*gear*pi/30*V(speed) * sin(gear*pi/2/step*V(angle))"
+
+[[resistor]]
+name = "r_xb"
+between = ["b1", "xb1"]
+value = "r"
+
+[[inductor]]
+name = "l_xb"
+between = ["xb1", "xb2"]
+value = "l"
+
+[[voltage_source]]
+name = "back_xb"
+between = ["xb2", "b2"]
+value = "k*gear*pi/30*V(speed) * cos(gear*pi/2/step*V(angle))"
+
+# The rotor, in turns a minute of the shaft. (An operating point has it at rest.)
+[[capacitor]]
+name = "rotor"
+between = ["speed", "0"]
+value = "j * (gear*pi/30)"
+
+[[current_source]]
+name = "torque"
+between = ["0", "speed"]
+value = "if(time > 0, k*(I(l_xb)*cos(gear*pi/2/step*V(angle)) - I(l_xa)*sin(gear*pi/2/step*V(angle))) - detent*sin(4*gear*pi/2/step*V(angle)) - (friction + load*tload/gear) * tanh(50*(gear*pi/30)*V(speed)), 0) - 1n*V(speed)"
+
+# The shaft's angle: 1 rpm is 6 degrees a second.
+[[capacitor]]
+name = "shaft"
+between = ["angle", "0"]
+value = 1
+
+[[current_source]]
+name = "turn"
+between = ["0", "angle"]
+value = "if(time > 0, 6*V(speed), -V(angle))"
+
+# It drives nothing: it follows the teeth going by, 0.1 ms behind, so that the simulation
+# takes steps short enough to see each of them, however the coils are driven.
+[[capacitor]]
+name = "watch"
+between = ["tooth", "0"]
+value = "0.1m"
+
+[[current_source]]
+name = "see"
+between = ["0", "tooth"]
+value = "sin(gear*pi/2/step*V(angle)) - V(tooth)"
+
+[shaft]
+angle = "angle"
+center = [6, 3]
+polygons = [[[5.72, 3.3], [6, 1.8], [6.28, 3.3]]]
+reading = [9, 4.4]
+
+[symbol]
+pins = [{ name = "a1", at = [0, 1] }, { name = "a2", at = [0, 5] }, { name = "b1", at = [4, 8] }, { name = "b2", at = [8, 8] }]
+lines = [
+  [[0, 1], [1.2, 1]],
+  [[0, 5], [1.2, 5]],
+  [[4, 8], [4, 6.8]],
+  [[8, 8], [8, 6.8]],
+]
+arcs = [
+  { center = [1.2, 1.5], radius = 0.5, from = 270, to = 90 },
+  { center = [1.2, 2.5], radius = 0.5, from = 270, to = 90 },
+  { center = [1.2, 3.5], radius = 0.5, from = 270, to = 90 },
+  { center = [1.2, 4.5], radius = 0.5, from = 270, to = 90 },
+  { center = [4.5, 6.8], radius = 0.5, from = 0, to = 180 },
+  { center = [5.5, 6.8], radius = 0.5, from = 0, to = 180 },
+  { center = [6.5, 6.8], radius = 0.5, from = 0, to = 180 },
+  { center = [7.5, 6.8], radius = 0.5, from = 0, to = 180 },
+]
+circles = [{ center = [6, 3], radius = 2.6 }, { center = [6, 3], radius = 1.6 }]
+texts = [
+  { at = [0.5, 0.6], text = "A+", size = 0.6 },
+  { at = [0.5, 5.7], text = "A−", size = 0.6 },
+  { at = [3.3, 7.6], text = "B+", size = 0.6 },
+  { at = [8.8, 7.6], text = "B−", size = 0.6 },
+]
+name = { at = [9, 2] }
+value = { at = [9, 3] }

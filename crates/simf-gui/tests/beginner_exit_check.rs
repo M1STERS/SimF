@@ -200,7 +200,7 @@ fn a_supply_a_resistor_an_led_a_meter_and_a_scope_built_from_the_start_page() {
     // The parts from the list, named as they are placed.
     place(&mut h, "Voltage source", 0, false, 0, 8);
     place(&mut h, "Resistor", 1, false, 8, 8);
-    place(&mut h, "Red LED", 0, false, 12, 8);
+    place(&mut h, "LED", 0, false, 12, 8);
     place(&mut h, "DC voltmeter", 0, false, 14, 4);
     // The scope mirrored: its channels' pins on its right, their labels clear of it.
     place(&mut h, "Oscilloscope", 0, true, 40, 4);

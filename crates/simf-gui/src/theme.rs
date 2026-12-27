@@ -26,7 +26,7 @@ mod palette;
 pub use color::{Hsv, hex, mark_on, parse_hex};
 pub use custom::{BUILT_IN, BuiltIn, Custom, Fault, MAIN, built_in, is_light, role};
 pub use file::{LARGEST as LARGEST_FILE, read as read_file, tidy_name, write as write_file};
-pub use palette::{Palette, ROLES, SIMF};
+pub use palette::{Palette, ROLES, SIMF, SIMF_LIGHT};
 
 /// The colours a window wears, kept in its egui context.
 #[derive(Debug, Clone, Copy)]
@@ -81,10 +81,27 @@ pub fn glow(colors: &Palette, light: Color32, brightness: f32, out: f32) -> Colo
     shade.gamma_multiply(FULL * brightness.clamp(0.0, 1.0) * (1.0 - out * out).powi(2))
 }
 
+/// The colour of a shape that shines `brightness` (0 to 1) of the light `light`: from an
+/// unlit one's to `light`. A screen's levels are not proportional to its light: half the
+/// light is about 0.73 of the level (its 1/2.2 power), as an eye sees a display's digit
+/// lit a quarter of the time well.
+pub fn lit_shape(colors: &Palette, light: Color32, brightness: f32) -> Color32 {
+    color::mix(
+        colors.line,
+        light,
+        brightness.clamp(0.0, 1.0).powf(1.0 / 2.2),
+    )
+}
+
 /// The edge of a light of the colour `light` on the sheet: on a light sheet a pale light
 /// would not be seen without one. On a dark sheet, none.
 pub fn light_edge(colors: &Palette, light: Color32) -> Option<Color32> {
     is_light(colors.sheet).then(|| color::readable(light, &[(colors.sheet, 3.0)]))
+}
+
+/// The dots of a character display: the component file's colour, as strong as the contrast.
+pub fn screen_dot([r, g, b]: [u8; 3], contrast: f32) -> Color32 {
+    Color32::from_rgb(r, g, b).gamma_multiply(contrast)
 }
 
 /// `color` as a text on a key lit in it: `color` itself, or as much darker or lighter as
@@ -287,6 +304,15 @@ pub fn main_button(colors: &Palette, name: &str) -> egui::Button<'static> {
             .color(colors.on_button),
     )
     .fill(colors.button)
+}
+
+/// `under` seen through a colour on it, both multiplied by their opacity already, as a graphics
+/// card mixes them.
+pub(crate) fn over(under: Color32, [r, g, b, a]: [f32; 4]) -> Color32 {
+    let rest = 1.0 - a / 255.0;
+    let [ur, ug, ub, ua] = under.to_array().map(|c| f32::from(c) * rest);
+    let c = |top: f32, below: f32| (top + below).round().clamp(0.0, 255.0) as u8;
+    Color32::from_rgba_premultiplied(c(r, ur), c(g, ug), c(b, ub), c(a, ua))
 }
 
 #[cfg(test)]
@@ -584,7 +610,7 @@ mod tests {
         /// What makes a colour. (Transparent and "the text's own" are not colours.)
         const MAKES: [&str; 5] = ["Color32::", "Rgba::", "Hsva::", "from_gray(", "hex_color!"];
         const NONE: [&str; 2] = ["Color32::TRANSPARENT", "Color32::PLACEHOLDER"];
-        /// A part's own light, by its component file: its glow, a lit lamp.
+        /// A part's own light, by its component file: its glow, a lit shape, a lit lamp.
         const LIGHT: [&str; 2] = [
             "let color = Color32::from_rgb(r, g, b);",
             "Some(&[r, g, b]) => Color32::from_rgb(r, g, b)",
@@ -622,7 +648,7 @@ mod tests {
                 );
             }
         }
-        assert_eq!(lights, 2);
+        assert_eq!(lights, 3);
     }
 
     #[test]

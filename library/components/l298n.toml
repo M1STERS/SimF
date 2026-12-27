@@ -1,0 +1,225 @@
+# L298N dual full bridge (the IC): two H bridges for motors, up to 46 V and 2 A each.
+# `l298n_module` is the board that is sold with it.
+#
+# Source: ST, "L298", DS0218 Rev 5, October 2023 (see datasheets.md), typical values
+# but for the currents marked "max", of which it gives only that:
+#
+#   inputs and enables: low up to 1.5 V, high from 2.3 V      Table 4, p. 5
+#   input current 30 µA at VSS − 0.6 V                        Table 4: the 150 kΩ `r...`
+#   upper transistor 1.35 V at 1 A, 2.0 V at 2 A              Table 4 and Fig. 3, p. 6
+#   lower transistor 1.2 V at 1 A, 1.7 V at 2 A               Table 4 and Fig. 3
+#   supply currents, by enables and inputs:                   Table 4 (at VS = 42 V)
+#     VS   4 mA (max) disabled, 13 mA enabled with inputs low, 50 mA high
+#     VSS  6 mA (max), 24 mA, 7 mA
+#
+# Each output has an upper transistor to `vs` and a lower one to its bridge's `sense` pin
+# (tie it to ground, through a small resistor to measure the current). They pass
+# through the two points of Table 4, within 0.21 V of the curves of Fig. 3 (0.8 to 2.4 A).
+# Below 1 A the line goes on to 0.7 V at 10 mA, an assumption, as is the 0.5 Ω of what is
+# above 2 A. The curve only ever gets steeper: with one that flattens in the middle, a motor's
+# small current sends the solver round three points without end. There is no
+# protection and no limit: the real one is destroyed above 3 A.
+#
+# An input between 1.5 V and 2.3 V keeps the state it had. Changes are at once: the real
+# ones take 0.3 to 4 µs (T1 to T8). An input left open reads low, an assumption: the
+# datasheet does not say. The outputs work when `vss` is above 4 V and not below 3 V, an
+# assumption: the datasheet's range begins at 4.5 V.
+#
+# It has no diodes inside: a motor needs them outside, from each output to `vs` and from
+# ground to each output, for its current to go on when the bridge opens.
+#
+#   X1 0 a b vs in1 en in2 0 v5 0 0 0 o3 o4 0 l298n
+
+format = 1
+
+[component]
+name = "l298n"
+description = "L298N dual full bridge: drives two motors (the IC alone)"
+title = "L298N driver IC"
+category = "Motors"
+prefix = "U"
+pins = ["sense_a", "out1", "out2", "vs", "in1", "en_a", "in2", "gnd", "vss", "in3", "en_b", "in4", "out3", "out4", "sense_b"]
+
+[state]
+on1 = false
+on2 = false
+on3 = false
+on4 = false
+on_a = false
+on_b = false
+
+[[resistor]]
+name = "r_in1"
+between = ["in1", "gnd"]
+value = "150k"
+
+[[when]]
+name = "in1_high"
+if = "V(in1, gnd) > 2.3"
+set = { on1 = true }
+
+[[when]]
+name = "in1_low"
+if = "V(in1, gnd) < 1.5"
+set = { on1 = false }
+
+[[resistor]]
+name = "r_in2"
+between = ["in2", "gnd"]
+value = "150k"
+
+[[when]]
+name = "in2_high"
+if = "V(in2, gnd) > 2.3"
+set = { on2 = true }
+
+[[when]]
+name = "in2_low"
+if = "V(in2, gnd) < 1.5"
+set = { on2 = false }
+
+[[resistor]]
+name = "r_in3"
+between = ["in3", "gnd"]
+value = "150k"
+
+[[when]]
+name = "in3_high"
+if = "V(in3, gnd) > 2.3"
+set = { on3 = true }
+
+[[when]]
+name = "in3_low"
+if = "V(in3, gnd) < 1.5"
+set = { on3 = false }
+
+[[resistor]]
+name = "r_in4"
+between = ["in4", "gnd"]
+value = "150k"
+
+[[when]]
+name = "in4_high"
+if = "V(in4, gnd) > 2.3"
+set = { on4 = true }
+
+[[when]]
+name = "in4_low"
+if = "V(in4, gnd) < 1.5"
+set = { on4 = false }
+
+[[resistor]]
+name = "r_en_a"
+between = ["en_a", "gnd"]
+value = "150k"
+
+[[when]]
+name = "en_a_high"
+if = "V(en_a, gnd) > 2.3"
+set = { on_a = true }
+
+[[when]]
+name = "en_a_low"
+if = "V(en_a, gnd) < 1.5"
+set = { on_a = false }
+
+[[resistor]]
+name = "r_en_b"
+between = ["en_b", "gnd"]
+value = "150k"
+
+[[when]]
+name = "en_b_high"
+if = "V(en_b, gnd) > 2.3"
+set = { on_b = true }
+
+[[when]]
+name = "en_b_low"
+if = "V(en_b, gnd) < 1.5"
+set = { on_b = false }
+
+[[current_source]]
+name = "upper1"
+between = ["vs", "out1"]
+value = "on_a * on1 * min(1, max(0, V(vss, gnd) - 3)) * table(V(vs, out1), 0, 0, 0.7, 10m, 1.35, 1, 2.0, 2, 13, 24)"
+
+[[current_source]]
+name = "lower1"
+between = ["out1", "sense_a"]
+value = "on_a * (1 - on1) * min(1, max(0, V(vss, gnd) - 3)) * table(V(out1, sense_a), 0, 0, 0.7, 10m, 1.2, 1, 1.7, 2, 12.7, 24)"
+
+# Nothing in the datasheet: it gives the output a voltage while its bridge is off.
+[[resistor]]
+name = "leak1"
+between = ["out1", "gnd"]
+value = "1Meg"
+
+[[current_source]]
+name = "upper2"
+between = ["vs", "out2"]
+value = "on_a * on2 * min(1, max(0, V(vss, gnd) - 3)) * table(V(vs, out2), 0, 0, 0.7, 10m, 1.35, 1, 2.0, 2, 13, 24)"
+
+[[current_source]]
+name = "lower2"
+between = ["out2", "sense_a"]
+value = "on_a * (1 - on2) * min(1, max(0, V(vss, gnd) - 3)) * table(V(out2, sense_a), 0, 0, 0.7, 10m, 1.2, 1, 1.7, 2, 12.7, 24)"
+
+# Nothing in the datasheet: it gives the output a voltage while its bridge is off.
+[[resistor]]
+name = "leak2"
+between = ["out2", "gnd"]
+value = "1Meg"
+
+[[current_source]]
+name = "upper3"
+between = ["vs", "out3"]
+value = "on_b * on3 * min(1, max(0, V(vss, gnd) - 3)) * table(V(vs, out3), 0, 0, 0.7, 10m, 1.35, 1, 2.0, 2, 13, 24)"
+
+[[current_source]]
+name = "lower3"
+between = ["out3", "sense_b"]
+value = "on_b * (1 - on3) * min(1, max(0, V(vss, gnd) - 3)) * table(V(out3, sense_b), 0, 0, 0.7, 10m, 1.2, 1, 1.7, 2, 12.7, 24)"
+
+# Nothing in the datasheet: it gives the output a voltage while its bridge is off.
+[[resistor]]
+name = "leak3"
+between = ["out3", "gnd"]
+value = "1Meg"
+
+[[current_source]]
+name = "upper4"
+between = ["vs", "out4"]
+value = "on_b * on4 * min(1, max(0, V(vss, gnd) - 3)) * table(V(vs, out4), 0, 0, 0.7, 10m, 1.35, 1, 2.0, 2, 13, 24)"
+
+[[current_source]]
+name = "lower4"
+between = ["out4", "sense_b"]
+value = "on_b * (1 - on4) * min(1, max(0, V(vss, gnd) - 3)) * table(V(out4, sense_b), 0, 0, 0.7, 10m, 1.2, 1, 1.7, 2, 12.7, 24)"
+
+# Nothing in the datasheet: it gives the output a voltage while its bridge is off.
+[[resistor]]
+name = "leak4"
+between = ["out4", "gnd"]
+value = "1Meg"
+
+[[current_source]]
+name = "supply"
+between = ["vs", "gnd"]
+value = "min(1, max(0, V(vs, gnd))) * (4m + on_a*(4.5m + 18.5m*(on1 + on2)/2) + on_b*(4.5m + 18.5m*(on3 + on4)/2))"
+
+[[current_source]]
+name = "logic_supply"
+between = ["vss", "gnd"]
+value = "min(1, max(0, V(vss, gnd))) * (6m + on_a*(9m - 8.5m*(on1 + on2)/2) + on_b*(9m - 8.5m*(on3 + on4)/2))"
+
+# Nothing in the datasheet: it gives the pin a voltage when it is not wired.
+[[resistor]]
+name = "leak_vs"
+between = ["vs", "gnd"]
+value = "1Meg"
+
+# Nothing in the datasheet: it gives the pin a voltage when it is not wired.
+[[resistor]]
+name = "leak_vss"
+between = ["vss", "gnd"]
+value = "1Meg"

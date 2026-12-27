@@ -1,0 +1,129 @@
+format = 1
+title = "Arduino Uno: a knob for a motor and a servo"
+
+[simulation]
+command = ".tran 0 1"
+
+[[part]]
+name = "XUNO"
+component = "arduino_uno"
+at = [0, 0]
+parameters = { firmware = "motor_servo/motor_servo.ino" }
+
+[[part]]
+name = "POT1"
+component = "potentiometer"
+at = [-14, 2]
+parameters = { position = "0.9" }
+
+[[part]]
+name = "DRV1"
+component = "l298n_module"
+at = [24, 0]
+
+[[part]]
+name = "M1"
+component = "dc_motor"
+at = [46, 0]
+
+[[part]]
+name = "SV1"
+component = "sg90"
+at = [24, 16]
+
+[[part]]
+name = "V1"
+element = "V"
+at = [-14, 14]
+value = "7.4"
+
+[[label]]
+name = "ena"
+at = [0, 5]
+
+[[label]]
+name = "ena"
+at = [24, 0]
+
+[[label]]
+name = "in1"
+at = [0, 7]
+
+[[label]]
+name = "in1"
+at = [24, 1]
+
+[[label]]
+name = "in2"
+at = [0, 8]
+
+[[label]]
+name = "in2"
+at = [24, 2]
+
+[[label]]
+name = "pulse"
+at = [0, 9]
+
+[[label]]
+name = "pulse"
+at = [24, 17]
+
+[[label]]
+name = "v5"
+at = [10, 11]
+
+[[label]]
+name = "v5"
+at = [24, 18]
+
+[[label]]
+name = "knob"
+at = [10, 0]
+
+[[label]]
+name = "battery"
+at = [-14, 14]
+
+[[label]]
+name = "battery"
+at = [24, 7]
+
+[[label]]
+name = "m1"
+at = [36, 0]
+
+[[label]]
+name = "m1"
+at = [46, 0]
+
+[[label]]
+name = "m2"
+at = [36, 2]
+
+[[label]]
+name = "m2"
+at = [46, 6]
+
+[[label]]
+name = "v5"
+at = [-14, 2]
+
+[[label]]
+name = "knob"
+at = [-12, 4]
+
+[[ground]]
+at = [-14, 6]
+
+[[ground]]
+at = [10, 13]
+
+[[ground]]
+at = [24, 8]
+
+[[ground]]
+at = [24, 19]
+
+[[ground]]
+at = [-14, 18]

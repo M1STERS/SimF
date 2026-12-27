@@ -17,9 +17,10 @@ use toml::Spanned;
 
 use crate::ComponentError;
 use crate::def::{
-    BoolExpr, ComponentDef, Control, DigitalKind, GENERATOR_SHAPES, Generator, Glow, Instrument,
-    InstrumentKind, Lamp, LampShows, LogicKeys, LogicTable, Meter, MeterMode, Origin, Parameter,
-    ParameterKind, Part, PartKind, Polarity, Rule, SerialLine, State, SubcomponentLines, Text,
+    BoolExpr, ComponentDef, Control, DigitalKind, GENERATOR_SHAPES, Generator, Glow, GlowColor,
+    Instrument, InstrumentKind, Lamp, LampShows, Light, LightShape, Lights, LogicKeys, LogicTable,
+    Meter, MeterMode, Origin, Parameter, ParameterKind, Part, PartKind, Polarity, Rule,
+    ScreenPlace, SerialLine, Shaft, State, Subcircuit, SubcomponentLines, Text, TurnedBy,
     check_generator_value,
 };
 use crate::symbol::RawSymbol;
@@ -137,7 +138,7 @@ impl<'de, V: Deserialize<'de>> Deserialize<'de> for Entries<V> {
 /// A parameter: its default alone, or a table.
 enum RawParameter {
     Short(Raw),
-    Full(RawParameterTable),
+    Full(Box<RawParameterTable>),
 }
 
 #[derive(Deserialize)]
@@ -149,6 +150,7 @@ struct RawParameterTable {
     unit: Option<String>,
     min: Option<f64>,
     max: Option<f64>,
+    choices: Option<Spanned<Vec<String>>>,
     description: Option<String>,
     live: Option<bool>,
     control: Option<Spanned<String>>,
@@ -164,7 +166,7 @@ impl<'de> Deserialize<'de> for RawParameter {
 
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 f.write_str(
-                    "a default value, or a table with `default`, `type`, `unit`, `min`, `max`, `description`, `live`, `control`, `file` and `folder`",
+                    "a default value, or a table with `default`, `type`, `unit`, `min`, `max`, `choices`, `description`, `live`, `control`, `file` and `folder`",
                 )
             }
 
@@ -190,7 +192,7 @@ impl<'de> Deserialize<'de> for RawParameter {
 
             fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<RawParameter, A::Error> {
                 RawParameterTable::deserialize(de::value::MapAccessDeserializer::new(map))
-                    .map(RawParameter::Full)
+                    .map(|table| RawParameter::Full(Box::new(table)))
             }
         }
         d.deserialize_any(ParameterVisitor)
@@ -273,6 +275,8 @@ struct RawFile {
     #[serde(default)]
     mcu: Vec<Spanned<RawMcu>>,
     #[serde(default)]
+    chip: Vec<Spanned<RawMcu>>,
+    #[serde(default)]
     when: Vec<Spanned<RawWhen>>,
     logic: Option<Spanned<RawLogic>>,
     #[serde(default)]
@@ -299,12 +303,25 @@ struct RawFile {
     tristate: Vec<Spanned<RawTristate>>,
     #[serde(default)]
     expression: Vec<Spanned<RawExpression>>,
+    subcircuit: Option<Spanned<RawSubcircuit>>,
     symbol: Option<Spanned<RawSymbol>>,
     glow: Option<Spanned<RawGlow>>,
+    lights: Option<Spanned<RawLights>>,
+    shaft: Option<Spanned<RawShaft>>,
+    screen: Option<Spanned<RawScreen>>,
     serial: Option<Spanned<RawSerial>>,
     instrument: Option<Spanned<RawInstrument>>,
     #[serde(default)]
     lamp: Vec<Spanned<RawLamp>>,
+}
+
+/// The `[subcircuit]` table.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSubcircuit {
+    file: Spanned<String>,
+    name: Spanned<String>,
+    pins: Names,
 }
 
 /// The `[instrument]` table.
@@ -356,7 +373,83 @@ struct RawSerial {
 struct RawGlow {
     pin: Spanned<String>,
     full: Spanned<String>,
-    color: Spanned<String>,
+    color: Spanned<RawColor>,
+}
+
+/// A light's colour: "#rrggbb", or a table with one for each choice of a parameter.
+enum RawColor {
+    Fixed(String),
+    By(Entries<String>),
+}
+
+impl<'de> Deserialize<'de> for RawColor {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct ColorVisitor;
+        impl<'de> Visitor<'de> for ColorVisitor {
+            type Value = RawColor;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(
+                    "a colour \"#rrggbb\", or a table with `by`, a parameter with `choices`, and the colour of each choice",
+                )
+            }
+
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<RawColor, E> {
+                Ok(RawColor::Fixed(v.to_string()))
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<RawColor, A::Error> {
+                Entries::deserialize(de::value::MapAccessDeserializer::new(map)).map(RawColor::By)
+            }
+        }
+        d.deserialize_any(ColorVisitor)
+    }
+}
+
+/// The `[lights]` table.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawLights {
+    full: Spanned<String>,
+    color: Spanned<RawColor>,
+    shapes: Vec<Spanned<RawLight>>,
+}
+
+/// An entry of `shapes` in the `[lights]` table.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawLight {
+    name: Spanned<String>,
+    diodes: Vec<String>,
+    points: Option<Vec<Spanned<[f64; 2]>>>,
+    center: Option<Spanned<[f64; 2]>>,
+    radius: Option<f64>,
+}
+
+/// The `[screen]` table.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawScreen {
+    chip: Spanned<String>,
+    area: Spanned<Vec<Spanned<[f64; 2]>>>,
+    color: Spanned<RawColor>,
+}
+
+/// The `[shaft]` table.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawShaft {
+    speed: Option<Spanned<String>>,
+    angle: Option<Spanned<String>>,
+    #[serde(default = "yes")]
+    clockwise: bool,
+    center: Spanned<[f64; 2]>,
+    polygons: Vec<Spanned<Vec<Spanned<[f64; 2]>>>>,
+    reading: Spanned<[f64; 2]>,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// The `[logic]` table.
@@ -754,15 +847,102 @@ impl Reader<'_> {
             .transpose()?;
         def.parts = self.parts(&raw, &def)?;
         self.check_logic(&def)?;
+        def.lights = raw
+            .lights
+            .as_ref()
+            .map(|lights| self.lights(lights, &def))
+            .transpose()?;
+        def.screen = raw
+            .screen
+            .as_ref()
+            .map(|screen| self.screen(screen, &def))
+            .transpose()?;
+        def.shaft = raw
+            .shaft
+            .as_ref()
+            .map(|shaft| self.shaft(shaft, &def))
+            .transpose()?;
         def.rules = self.rules(&raw.when, &def)?;
         self.check_formulas(&def)?;
         self.check_generators(&def)?;
+        def.subcircuit = raw
+            .subcircuit
+            .as_ref()
+            .map(|subcircuit| self.subcircuit(subcircuit, &def))
+            .transpose()?;
         def.instrument = raw
             .instrument
             .as_ref()
             .map(|instrument| self.instrument(instrument, &def))
             .transpose()?;
         Ok(def)
+    }
+
+    /// The `[subcircuit]` table. The component is then that circuit alone: with parts or
+    /// memory beside it, their names could clash with those of the vendor's file.
+    fn subcircuit(
+        &self,
+        raw: &Spanned<RawSubcircuit>,
+        def: &ComponentDef,
+    ) -> Result<Subcircuit, ComponentError> {
+        let table = raw.get_ref();
+        let own = [
+            ("node", def.nodes.first()),
+            ("part", def.parts.first().map(|p| &p.name)),
+            ("state", def.states.first().map(|s| &s.name)),
+        ];
+        if let Some((what, name)) = own.iter().find_map(|(w, n)| n.map(|n| (w, n))) {
+            return Err(self.at(
+                raw,
+                format!(
+                    "a component with [subcircuit] is the vendor's circuit alone; it cannot have the {what} `{name}` as well"
+                ),
+            ));
+        }
+        let file = table.file.get_ref().trim();
+        if file.is_empty() {
+            return Err(self.at(&table.file, "the `file` of [subcircuit] is empty"));
+        }
+        let name = table.name.get_ref().trim();
+        if name.is_empty() || name.contains(char::is_whitespace) {
+            return Err(self.at(
+                &table.name,
+                format!(
+                    "the `name` of [subcircuit] must be one word, the name after `.subckt`, not `{name}`"
+                ),
+            ));
+        }
+        if table.pins.get_ref().is_empty() {
+            return Err(self.at(
+                &table.pins,
+                "the `pins` of [subcircuit] is empty; list the component's pin for each node of the `.subckt` line, in its order",
+            ));
+        }
+        let pins = table
+            .pins
+            .get_ref()
+            .iter()
+            .map(|pin| match pin.get_ref().as_str() {
+                "0" => Ok("0".to_string()),
+                name => def.node(name).map(str::to_string).ok_or_else(|| {
+                    self.at(
+                        pin,
+                        format!(
+                            "the `pins` of [subcircuit]: `{name}` is not a pin of the component ({})",
+                            def.pins.join(", ")
+                        ),
+                    )
+                }),
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(Subcircuit {
+            file: file.to_string(),
+            name: name.to_string(),
+            pins,
+            file_line: self.line(table.file.span().start),
+            name_line: self.line(table.name.span().start),
+            pins_line: self.line(table.pins.span().start),
+        })
     }
 
     /// Checks that the text is TOML and starts with the format this crate reads. `what`
@@ -904,6 +1084,7 @@ impl Reader<'_> {
             nodes,
             parameters: Vec::new(),
             parts: Vec::new(),
+            subcircuit: None,
             states: Vec::new(),
             rules: Vec::new(),
             logic: None,
@@ -911,6 +1092,9 @@ impl Reader<'_> {
             glow: None,
             serial: None,
             lamps: Vec::new(),
+            lights: None,
+            shaft: None,
+            screen: None,
             instrument: None,
             file: self.file.to_string(),
             origin: Origin::Text,
@@ -1007,6 +1191,7 @@ impl Reader<'_> {
                     unit: None,
                     min: None,
                     max: None,
+                    choices: Vec::new(),
                     description: None,
                     live: false,
                     control: None,
@@ -1014,6 +1199,7 @@ impl Reader<'_> {
                     folder: false,
                 },
                 RawParameter::Full(table) => {
+                    let choices = self.choices(&n, name, table)?;
                     let kind = match &table.kind {
                         None => ParameterKind::Number,
                         Some(kind) => match kind.get_ref().as_str() {
@@ -1099,8 +1285,30 @@ impl Reader<'_> {
                             ));
                         }
                     };
+                    // In the list's spelling.
+                    let default = match default {
+                        Some(text) if !choices.is_empty() => Some(Text {
+                            text: choices
+                                .iter()
+                                .find(|c| c.eq_ignore_ascii_case(&text.text))
+                                .cloned()
+                                .ok_or_else(|| {
+                                    self.error(
+                                        text.line,
+                                        format!(
+                                            "the default of the parameter `{n}` is one of its choices, {}, not `{}`",
+                                            choices.join(", "),
+                                            text.text
+                                        ),
+                                    )
+                                })?,
+                            ..text
+                        }),
+                        default => default,
+                    };
                     Parameter {
                         default,
+                        choices,
                         kind,
                         name: n,
                         unit: table.unit.clone(),
@@ -1115,8 +1323,64 @@ impl Reader<'_> {
                 }
             };
             def.parameters.push(parameter);
+            // A choice's name in formulas is a name like any other.
+            let clash = def.choice_constants().find_map(|(constant, _)| {
+                def.parameter(&constant)
+                    .map(|_| format!("`{constant}`, the name of a choice in formulas, is also the name of a parameter"))
+                    .or_else(|| {
+                        let same = |(c, _): &(String, usize)| c.eq_ignore_ascii_case(&constant);
+                        (def.choice_constants().filter(same).count() > 1).then(|| {
+                            format!("`{constant}` would be the name in formulas of two choices")
+                        })
+                    })
+            });
+            if let Some(clash) = clash {
+                return Err(self.at(name, clash));
+            }
         }
         Ok(())
+    }
+
+    /// The names the parameter `n` is chosen from (its `choices`); none if it has no such
+    /// key.
+    fn choices(
+        &self,
+        n: &str,
+        name: &Spanned<String>,
+        table: &RawParameterTable,
+    ) -> Result<Vec<String>, ComponentError> {
+        let Some(choices) = &table.choices else {
+            return Ok(Vec::new());
+        };
+        let list = choices.get_ref();
+        let problem = if table.kind.is_some()
+            || table.min.is_some()
+            || table.max.is_some()
+            || table.unit.is_some()
+            || table.live.unwrap_or(false)
+        {
+            Some("a parameter with `choices` has no `type`, `min`, `max` or `unit`, and cannot be live".to_string())
+        } else if list.len() < 2 {
+            Some("`choices` lists two names or more".to_string())
+        } else {
+            list.iter().enumerate().find_map(|(k, choice)| {
+                let named = choice.starts_with(|c: char| c.is_ascii_alphabetic())
+                    && choice.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+                if !named {
+                    Some(format!(
+                        "`{choice}` cannot be a choice: a choice is a name of letters, digits and `_`, and starts with a letter"
+                    ))
+                } else if list[..k].iter().any(|c| c.eq_ignore_ascii_case(choice)) {
+                    Some(format!("`choices` has `{choice}` twice"))
+                } else {
+                    None
+                }
+            })
+        };
+        match problem {
+            Some(problem) => Err(self.at(name, format!("the parameter `{n}`: {problem}"))),
+            None => Ok(list.clone()),
+        }
     }
 
     /// A parameter's `control`: how a live parameter is worked (a knob unless it says
@@ -1192,26 +1456,39 @@ impl Reader<'_> {
                 )
             })?
             .clone();
-        let full_text = raw.full.get_ref().trim();
-        let full = match def.parameter(full_text) {
+        let full = self.full("[glow]", &raw.full, def)?;
+        let color = self.color("[glow]", &raw.color, def)?;
+        Ok(Glow { pin, full, color })
+    }
+
+    /// The current at which what the table `table` lights is fully lit: a number
+    /// parameter's name, or a value.
+    fn full(
+        &self,
+        table: &str,
+        raw: &Spanned<String>,
+        def: &ComponentDef,
+    ) -> Result<String, ComponentError> {
+        let full_text = raw.get_ref().trim();
+        Ok(match def.parameter(full_text) {
             Some(p) if p.kind == ParameterKind::Number => {
                 let default = p.default.as_ref().map(|d| d.text.as_str()).unwrap_or("");
                 match simf_expr::parse_value(default) {
                     Some(value) if value > 0.0 => p.name.clone(),
                     Some(_) => {
                         return Err(self.at(
-                            &raw.full,
+                            raw,
                             format!(
-                                "[glow]: `full` must be above 0, and the default of `{}` is {default}",
+                                "{table}: `full` must be above 0, and the default of `{}` is {default}",
                                 p.name
                             ),
                         ));
                     }
                     None => {
                         return Err(self.at(
-                            &raw.full,
+                            raw,
                             format!(
-                                "[glow]: `full` names `{}`, whose default is a formula; it must be a plain value, as a schematic editor reads it without the circuit",
+                                "{table}: `full` names `{}`, whose default is a formula; it must be a plain value, as a schematic editor reads it without the circuit",
                                 p.name
                             ),
                         ));
@@ -1221,29 +1498,81 @@ impl Reader<'_> {
             _ => match simf_expr::parse_value(full_text) {
                 Some(value) if value > 0.0 => full_text.to_string(),
                 Some(value) => {
-                    return Err(self.at(
-                        &raw.full,
-                        format!("[glow]: `full` must be above 0, not {value}"),
-                    ));
+                    return Err(
+                        self.at(raw, format!("{table}: `full` must be above 0, not {value}"))
+                    );
                 }
                 None => {
                     return Err(self.at(
-                        &raw.full,
+                        raw,
                         format!(
-                            "[glow]: `full` is the current at which it is fully lit: the name of a number parameter or a value, not `{full_text}`"
+                            "{table}: `full` is the current at which it is fully lit: the name of a number parameter or a value, not `{full_text}`"
                         ),
                     ));
                 }
             },
+        })
+    }
+
+    /// The colour of the light of the table `table`.
+    fn color(
+        &self,
+        table: &str,
+        raw: &Spanned<RawColor>,
+        def: &ComponentDef,
+    ) -> Result<GlowColor, ComponentError> {
+        let fail = |message: String| self.at(raw, format!("{table}: {message}"));
+        let hex = |text: &str| {
+            hex_color(text).ok_or_else(|| {
+                fail(format!(
+                    "`color` is written \"#rrggbb\" (hexadecimal), not \"{text}\""
+                ))
+            })
         };
-        let text = raw.color.get_ref();
-        let color = hex_color(text).ok_or_else(|| {
-            self.at(
-                &raw.color,
-                format!("[glow]: `color` is written \"#rrggbb\" (hexadecimal), not \"{text}\""),
-            )
-        })?;
-        Ok(Glow { pin, full, color })
+        let entries = match raw.get_ref() {
+            RawColor::Fixed(text) => return hex(text).map(GlowColor::Fixed),
+            RawColor::By(entries) => &entries.0,
+        };
+        let by = entries
+            .iter()
+            .find(|(key, _)| key.get_ref() == "by")
+            .map(|(_, value)| value.get_ref())
+            .ok_or_else(|| {
+                fail(
+                    "a table of colours needs `by`, the parameter whose choices they are for"
+                        .into(),
+                )
+            })?;
+        let parameter = def
+            .parameter(by)
+            .filter(|p| !p.choices.is_empty())
+            .ok_or_else(|| fail(format!("`{by}` is not a parameter with `choices`")))?;
+        if let Some((key, _)) = entries
+            .iter()
+            .find(|(key, _)| key.get_ref() != "by" && parameter.choice(key.get_ref()).is_none())
+        {
+            return Err(fail(format!(
+                "`{}` is not a choice of `{}`: they are {}",
+                key.get_ref(),
+                parameter.name,
+                parameter.choices.join(", ")
+            )));
+        }
+        let colors = parameter
+            .choices
+            .iter()
+            .map(|choice| {
+                entries
+                    .iter()
+                    .find(|(key, _)| key.get_ref().eq_ignore_ascii_case(choice))
+                    .ok_or_else(|| fail(format!("`color` has none for `{choice}`")))
+                    .and_then(|(_, value)| hex(value.get_ref()))
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(GlowColor::By {
+            parameter: parameter.name.clone(),
+            colors,
+        })
     }
 
     /// The `[instrument]` table, read once the pins, parameters, parts and symbol are.
@@ -1595,6 +1924,202 @@ impl Reader<'_> {
         Ok(Meter { mode, window })
     }
 
+    /// The `[lights]` table, read once the parts and the symbol are.
+    fn lights(
+        &self,
+        raw: &Spanned<RawLights>,
+        def: &ComponentDef,
+    ) -> Result<Lights, ComponentError> {
+        if def.symbol.is_none() {
+            return Err(self.at(
+                raw,
+                "[lights] are drawn on the component's [symbol], which it has not",
+            ));
+        }
+        let raw = raw.get_ref();
+        let full = self.full("[lights]", &raw.full, def)?;
+        let color = self.color("[lights]", &raw.color, def)?;
+        let mut shapes: Vec<Light> = Vec::new();
+        for item in &raw.shapes {
+            let light = item.get_ref();
+            let name = self.name(&light.name)?;
+            let fail = |message: String| self.at(item, format!("the light `{name}`: {message}"));
+            if shapes.iter().any(|l| l.name.eq_ignore_ascii_case(&name)) {
+                return Err(self.at(item, format!("the light `{name}` appears twice")));
+            }
+            if light.diodes.is_empty() {
+                return Err(fail("`diodes` names the diodes that light it".into()));
+            }
+            let diodes = light
+                .diodes
+                .iter()
+                .map(|given| {
+                    def.parts
+                        .iter()
+                        .find(|p| {
+                            p.name.eq_ignore_ascii_case(given)
+                                && matches!(p.kind, PartKind::Diode { .. })
+                        })
+                        .map(|p| p.name.clone())
+                        .ok_or_else(|| fail(format!("the component has no [[diode]] `{given}`")))
+                })
+                .collect::<Result<_, _>>()?;
+            let shape = match (&light.points, &light.center, light.radius) {
+                (Some(points), None, None) => {
+                    let points = points
+                        .iter()
+                        .map(|p| self.point(p))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    if points.len() < 3 || !crate::symbol::convex(&points) {
+                        return Err(fail(
+                            "`points` are the corners, in order, of a convex shape of three or more"
+                                .into(),
+                        ));
+                    }
+                    LightShape::Polygon(points)
+                }
+                (None, Some(center), Some(radius)) => {
+                    if !(radius > 0.0 && radius <= crate::MAX_SYMBOL_COORDINATE) {
+                        return Err(fail(format!("`radius` is above 0, not {radius}")));
+                    }
+                    LightShape::Circle {
+                        center: self.point(center)?,
+                        radius: radius as f32,
+                    }
+                }
+                _ => {
+                    return Err(fail(
+                        "give `points` (its corners), or `center` and `radius`".into(),
+                    ));
+                }
+            };
+            shapes.push(Light {
+                name,
+                diodes,
+                shape,
+            });
+        }
+        Ok(Lights {
+            full,
+            color,
+            shapes,
+        })
+    }
+
+    /// The `[screen]` table, read once the parts and the symbol are.
+    fn screen(
+        &self,
+        raw: &Spanned<RawScreen>,
+        def: &ComponentDef,
+    ) -> Result<ScreenPlace, ComponentError> {
+        if def.symbol.is_none() {
+            return Err(self.at(
+                raw,
+                "[screen] is drawn on the component's [symbol], which it has not",
+            ));
+        }
+        let table = raw.get_ref();
+        let chip = table.chip.get_ref();
+        let (first, inside) = match chip.split_once(':') {
+            Some((first, _)) => (first, true),
+            None => (chip.as_str(), false),
+        };
+        // (Whether the subcomponent has the chip is not known before a library finds it.)
+        let known = def.parts.iter().any(|p| {
+            p.name.eq_ignore_ascii_case(first)
+                && match p.kind {
+                    PartKind::Chip { .. } => !inside,
+                    PartKind::Subcomponent { .. } => inside,
+                    _ => false,
+                }
+        });
+        if !known {
+            return Err(self.at(
+                &table.chip,
+                format!("[screen]: the component has no [[chip]] `{chip}`; one of a subcomponent is `subcomponent:chip`"),
+            ));
+        }
+        let corners = table
+            .area
+            .get_ref()
+            .iter()
+            .map(|p| self.point(p))
+            .collect::<Result<Vec<_>, _>>()?;
+        let area = match corners[..] {
+            [a, b] if a[0] < b[0] && a[1] < b[1] => [a, b],
+            _ => {
+                return Err(self.at(
+                    &table.area,
+                    "[screen]: `area` is the left top and the right bottom corners",
+                ));
+            }
+        };
+        Ok(ScreenPlace {
+            chip: chip.clone(),
+            area,
+            color: self.color("[screen]", &table.color, def)?,
+        })
+    }
+
+    /// The `[shaft]` table, read once the nodes and the symbol are.
+    fn shaft(&self, raw: &Spanned<RawShaft>, def: &ComponentDef) -> Result<Shaft, ComponentError> {
+        if def.symbol.is_none() {
+            return Err(self.at(
+                raw,
+                "[shaft] is drawn on the component's [symbol], which it has not",
+            ));
+        }
+        let table = raw.get_ref();
+        let node = |given: &Spanned<String>| {
+            def.nodes
+                .iter()
+                .find(|n| n.eq_ignore_ascii_case(given.get_ref()))
+                .cloned()
+                .ok_or_else(|| {
+                    let what = format!(
+                        "[shaft]: the component has no internal node `{}` (`nodes`)",
+                        given.get_ref()
+                    );
+                    self.at(given, what)
+                })
+        };
+        let turned = match (&table.speed, &table.angle) {
+            (Some(speed), None) => TurnedBy::Speed(node(speed)?),
+            (None, Some(angle)) => TurnedBy::Angle(node(angle)?),
+            _ => {
+                return Err(self.at(
+                    raw,
+                    "[shaft]: give `speed`, the node whose voltage is its turns a minute, or `angle`, the one whose voltage is its degrees",
+                ));
+            }
+        };
+        let polygons = table
+            .polygons
+            .iter()
+            .map(|polygon| {
+                let points = polygon
+                    .get_ref()
+                    .iter()
+                    .map(|p| self.point(p))
+                    .collect::<Result<Vec<_>, _>>()?;
+                if points.len() < 3 || !crate::symbol::convex(&points) {
+                    return Err(self.at(
+                        polygon,
+                        "[shaft]: each of `polygons` is the corners, in order, of a convex shape of three or more",
+                    ));
+                }
+                Ok(points)
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(Shaft {
+            turned,
+            clockwise: table.clockwise,
+            center: self.point(&table.center)?,
+            polygons,
+            reading: self.point(&table.reading)?,
+        })
+    }
+
     /// The `[[lamp]]` tables, read once the pins and the symbol are.
     fn lamps(
         &self,
@@ -1766,6 +2291,14 @@ impl Reader<'_> {
                 return Err(self.at(
                     name,
                     format!("`{n}` is already a parameter; a state needs a name of its own"),
+                ));
+            }
+            if def.choice_constant(&n).is_some() {
+                return Err(self.at(
+                    name,
+                    format!(
+                        "`{n}` is the name of a choice in formulas; a state needs a name of its own"
+                    ),
                 ));
             }
             if def.states.iter().any(|s| s.name.eq_ignore_ascii_case(&n)) {
@@ -2074,9 +2607,10 @@ impl Reader<'_> {
                 lines,
             )?;
         }
-        for item in &raw.mcu {
+        let mcus = raw.mcu.iter().map(|item| (item, "mcu"));
+        for (item, table) in mcus.chain(raw.chip.iter().map(|item| (item, "chip"))) {
             let r = item.get_ref();
-            let part = label("mcu", &r.name);
+            let part = label(table, &r.name);
             let model = self.component_name(&r.model)?;
             let mut connect: Vec<(String, String)> = Vec::new();
             if let Some(raw_connect) = &r.connect {
@@ -2109,10 +2643,17 @@ impl Reader<'_> {
                     parameters.push((n, self.text(value, key, false)?));
                 }
             }
-            let kind = PartKind::Mcu {
-                model,
-                connect,
-                parameters,
+            let kind = match table {
+                "mcu" => PartKind::Mcu {
+                    model,
+                    connect,
+                    parameters,
+                },
+                _ => PartKind::Chip {
+                    model,
+                    connect,
+                    parameters,
+                },
             };
             add(
                 item.span().start,
@@ -2481,6 +3022,7 @@ impl Reader<'_> {
         use Reads::*;
         for parameter in &def.parameters {
             if parameter.kind == ParameterKind::Number
+                && parameter.choices.is_empty()
                 && let Some(default) = &parameter.default
             {
                 self.formula(def, default, Parameters)?;
@@ -2521,7 +3063,9 @@ impl Reader<'_> {
                 }
                 // A value that names a text parameter passes it on; the others are
                 // formulas.
-                PartKind::Subcomponent { parameters, .. } | PartKind::Mcu { parameters, .. } => {
+                PartKind::Subcomponent { parameters, .. }
+                | PartKind::Mcu { parameters, .. }
+                | PartKind::Chip { parameters, .. } => {
                     texts.extend(
                         parameters
                             .iter()
@@ -2681,7 +3225,7 @@ fn check_use(def: &ComponentDef, expr: &Expr, reads: Reads) -> Option<Problem> {
                     ))
                 });
             }
-            if lower == "pi" || lower == "e" {
+            if lower == "pi" || lower == "e" || def.choice_constant(name).is_some() {
                 return None;
             }
             if def.states.iter().any(|s| s.name.eq_ignore_ascii_case(name)) {

@@ -13,7 +13,9 @@
 //!    the body are local to the instance.
 //!
 //! An `X` line that names no `.subckt` in scope names a component file (see
-//! `simf_components`): its parts become elements, named and renamed the same way.
+//! `simf_components`): its parts become elements, named and renamed the same way. A
+//! component that is a vendor's subcircuit (`[subcircuit]`) walks that subcircuit's body,
+//! with the vendor's file as its outermost scope in place of the netlist.
 
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -43,6 +45,13 @@ use simf_expr::{BinaryOp, DEFAULT_SEED, Draws, Expr, Function, Input, Names};
 /// How deep subcircuit instances and included files may nest. Deeper than this is
 /// almost certainly a definition that instantiates itself.
 const MAX_DEPTH: usize = 50;
+
+/// How many bytes a downloaded file may include in all, a file as often as it is included.
+const MAX_INCLUDED: usize = 10 << 20;
+
+/// How much of a run's work ([`Draws::spend`]) a line takes each time it is expanded, besides
+/// one for each of its bytes: half a million lines or so.
+const LINE_WORK: u64 = 50;
 
 /// One logical line with where it came from.
 #[derive(Debug, Clone, PartialEq)]
@@ -114,6 +123,181 @@ struct Components {
     library: Library,
     /// By lowercased name.
     found: HashMap<String, Result<Arc<ComponentDef>, ComponentError>>,
+    /// The vendors' model files that those components, or components they use, name in
+    /// `[subcircuit]`, by the component's file. One that cannot be read is an error only of
+    /// a circuit that uses it (at line 0 if there is no such file).
+    models: HashMap<String, Result<ModelFile, ParseError>>,
+    /// The vendor's file whose lines these are the components of: it uses none, only its own
+    /// subcircuits.
+    vendor: Option<String>,
+}
+
+/// A vendor's model file, as a component's `[subcircuit]` reads it: a scope of its own.
+/// Nothing in it sees the netlist, nor the netlist it, so their names cannot clash.
+#[derive(Debug, PartialEq)]
+struct ModelFile {
+    /// Its name, as the component gives it.
+    name: String,
+    /// What its global models' names start with in the flat circuit: its path.
+    prefix: String,
+    top: Scope,
+    components: Components,
+}
+
+impl ModelFile {
+    /// Reads the file that the `[subcircuit]` of `def` names, if it has one: from the
+    /// component file's folder, then the netlist's (`dir`), then the `libraries`.
+    fn read(
+        def: &ComponentDef,
+        dir: &Path,
+        libraries: &[PathBuf],
+    ) -> Option<Result<Self, ParseError>> {
+        let subcircuit = def.subcircuit.as_ref()?;
+        let name = &subcircuit.file;
+        let mut folders = Vec::new();
+        if let Origin::File(path) = &def.origin {
+            folders.extend(path.parent().map(Path::to_path_buf));
+        }
+        folders.push(dir.to_path_buf());
+        folders.extend(libraries.iter().cloned());
+        let reader = Reader {
+            libraries: &folders[1..],
+            open: Vec::new(),
+            files: Vec::new(),
+            lines: Vec::new(),
+            downloaded: false,
+            included: 0,
+        };
+        let error = |message: String| ParseError {
+            line: subcircuit.file_line,
+            file: Some(def.file.clone()),
+            message,
+        };
+        let Some(path) = reader.find(name, &folders[0]) else {
+            let mut places: Vec<String> = Vec::new();
+            for folder in &folders {
+                let place = format!("`{}`", folder.join(name).display());
+                if !places.contains(&place) {
+                    places.push(place);
+                }
+            }
+            // Of the part that uses it, whose line is not known here.
+            return Some(Err(ParseError::new(
+                0,
+                format!(
+                    "cannot find the model file `{name}` (looked for {}). SimF does not ship the models of component vendors: download it from its vendor (`simf models` says where to get those of SimF's own components) and add it with `simf models add`, or put it in one of those folders",
+                    places.join(", ")
+                ),
+            )));
+        };
+        Some(
+            std::fs::read(&path)
+                .map_err(|e| error(format!("cannot read `{}`: {e}", path.display())))
+                .and_then(|bytes| Self::parse(name, &bytes, &path, reader.libraries, false)),
+        )
+    }
+
+    /// Reads the model file `name`, whose contents are `bytes` and which is (or will be) at
+    /// `path`: the files it includes are looked for beside it, then in the `libraries`; by
+    /// their names alone if it was `downloaded`.
+    fn parse(
+        name: &str,
+        bytes: &[u8],
+        path: &Path,
+        libraries: &[PathBuf],
+        downloaded: bool,
+    ) -> Result<Self, ParseError> {
+        let identity = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        let mut reader = Reader {
+            libraries,
+            open: vec![(identity, None)],
+            files: Vec::new(),
+            lines: Vec::new(),
+            downloaded,
+            included: 0,
+        };
+        let label = Arc::from(name);
+        let folder = path.parent().unwrap_or(Path::new("."));
+        reader.load(&decode(bytes), folder, Some(&label), None, Some(0))?;
+        let top = group(reader.lines)?;
+        // It would change what the subcircuits mean.
+        if let Some(line) = top.lines.iter().find(|l| l.command() == ".global") {
+            return Err(line.error("`.global` is not supported yet"));
+        }
+        Ok(Self {
+            name: name.to_string(),
+            prefix: format!("{}:", path.display()),
+            top,
+            components: Components {
+                library: Library::with_shipped(Vec::new(), &[]),
+                found: HashMap::new(),
+                models: HashMap::new(),
+                vendor: Some(name.to_string()),
+            },
+        })
+    }
+}
+
+/// A `.subckt` of a vendor's model file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelSubcircuit {
+    pub name: String,
+    /// Its nodes, in the order an `X` line gives them.
+    pub nodes: Vec<String>,
+}
+
+/// The subcircuits that a circuit can use of the model file whose contents are `bytes`, in
+/// the file's order, or the first line of it that SimF cannot read. `path` is where the file
+/// is or will be: errors have its name, and files it includes are looked for beside it, by
+/// their names alone, since the file may have been downloaded.
+pub fn model_subcircuits(bytes: &[u8], path: &Path) -> Result<Vec<ModelSubcircuit>, ParseError> {
+    let file = ModelFile::parse(&file_name(path), bytes, path, &[], true)?;
+    let mut found: Vec<&Subcircuit> = file.top.subcircuits.values().collect();
+    found.sort_by_key(|s| s.line);
+    Ok(found
+        .into_iter()
+        .map(|s| ModelSubcircuit {
+            name: s.name.clone(),
+            nodes: s.ports.clone(),
+        })
+        .collect())
+}
+
+/// Builds a circuit of the component `def` alone, whose `[subcircuit]` is of the model file
+/// at `path` with the contents `bytes`, written or not: what a circuit that uses it would be
+/// refused for is told now, at the line of the vendor's file where it is known. It is not
+/// simulated.
+pub fn check_model_component(
+    def: &ComponentDef,
+    bytes: &[u8],
+    path: &Path,
+) -> Result<(), ParseError> {
+    on_large_stack(|| check_model_here(def, bytes, path))
+}
+
+fn check_model_here(def: &ComponentDef, bytes: &[u8], path: &Path) -> Result<(), ParseError> {
+    let pins: Vec<String> = (1..=def.pins.len()).map(|k| format!("n{k}")).collect();
+    let line = format!("a component\nX1 {} {}\n", pins.join(" "), def.name);
+    let mut source = read(&line, Path::new("."), &ParseOptions::default())?;
+    let file = ModelFile::parse(&file_name(path), bytes, path, &[], true);
+    source.components = Components {
+        library: Library::with_shipped(Vec::new(), &[]),
+        found: HashMap::from([(def.name.to_ascii_lowercase(), Ok(Arc::new(def.clone())))]),
+        models: HashMap::from([(def.file.clone(), file)]),
+        vendor: None,
+    };
+    let netlist = evaluate_here(&source, &[], 0)?;
+    netlist.build().map_err(|e| ParseError {
+        line: 0,
+        file: None,
+        message: format!("`{}`: {}", file_name(path), e.error),
+    })?;
+    Ok(())
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
 }
 
 impl Components {
@@ -127,11 +311,43 @@ impl Components {
         let library = Library::new(folders);
         let mut names = BTreeSet::new();
         instance_targets(top, &mut names);
-        let found = names
+        let found: HashMap<_, _> = names
             .into_iter()
             .filter_map(|name| library.load(&name).map(|result| (name, result)))
             .collect();
-        Self { library, found }
+        let mut models = HashMap::new();
+        for def in found.values().flatten() {
+            Self::find_models(def, dir, libraries, &mut models);
+        }
+        Self {
+            library,
+            found,
+            models,
+            vendor: None,
+        }
+    }
+
+    /// Reads the model files of `def` and of the components it uses into `models`.
+    fn find_models(
+        def: &ComponentDef,
+        dir: &Path,
+        libraries: &[PathBuf],
+        models: &mut HashMap<String, Result<ModelFile, ParseError>>,
+    ) {
+        if !models.contains_key(&def.file)
+            && let Some(file) = ModelFile::read(def, dir, libraries)
+        {
+            models.insert(def.file.clone(), file);
+        }
+        for part in &def.parts {
+            if let PartKind::Subcomponent {
+                definition: Some(inner),
+                ..
+            } = &part.kind
+            {
+                Self::find_models(inner, dir, libraries, models);
+            }
+        }
     }
 }
 
@@ -371,6 +587,24 @@ impl Names for HideLive<'_> {
     }
 }
 
+/// The stack that a netlist is worked out on. Formulas, functions and parameters go into one
+/// another as deep as [`Draws::descend`] lets them, which takes some 13 MB without
+/// optimizations; the caller's own stack may be of 1 MB (the main thread on Windows).
+const STACK: usize = 32 << 20;
+
+/// Does `work` on a thread of its own with a stack of [`STACK`].
+pub(crate) fn on_large_stack<T: Send>(work: impl FnOnce() -> T + Send) -> T {
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .name("netlist".into())
+            .stack_size(STACK)
+            .spawn_scoped(scope, work)
+            .expect("the system starts a thread")
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
+}
+
 /// Parses the netlist `source`. Files it includes are looked up in `dir`, the folder
 /// of the netlist, and then in the `libraries` folders.
 ///
@@ -382,6 +616,10 @@ pub(crate) fn elaborate(
     dir: &Path,
     options: &ParseOptions,
 ) -> Result<Netlist, ParseError> {
+    on_large_stack(|| elaborate_here(source, dir, options))
+}
+
+fn elaborate_here(source: &str, dir: &Path, options: &ParseOptions) -> Result<Netlist, ParseError> {
     let source = Arc::new(read(source, dir, options)?);
     let draws = Draws::new(source.seed, 0);
     let steps = steps(&source.top, &Env::new(&draws, None, &source.top)?)?;
@@ -392,7 +630,7 @@ pub(crate) fn elaborate(
             _ => None,
         })
         .collect();
-    let mut netlist = evaluate(&source, &first, 0)?;
+    let mut netlist = evaluate_here(&source, &first, 0)?;
     netlist.steps = steps;
     netlist.source = Some(source);
     Ok(netlist)
@@ -464,6 +702,14 @@ pub(crate) fn evaluate(
     overrides: &[(String, f64)],
     run: u64,
 ) -> Result<Netlist, ParseError> {
+    on_large_stack(|| evaluate_here(source, overrides, run))
+}
+
+fn evaluate_here(
+    source: &Source,
+    overrides: &[(String, f64)],
+    run: u64,
+) -> Result<Netlist, ParseError> {
     let top = &source.top;
     let mut netlist = Netlist {
         title: source.title.clone(),
@@ -494,6 +740,7 @@ pub(crate) fn evaluate(
         prefix: String::new(),
         kinds: local_models(top),
         outer: None,
+        used: None,
     };
     let context = Context {
         env: &env,
@@ -513,6 +760,12 @@ pub(crate) fn evaluate(
         pins: &source.pins,
     };
     expand(top, &context, &mut netlist)?;
+    // What the last line made may have been too much.
+    draws.spend(0).map_err(|message| ParseError {
+        line: 0,
+        file: None,
+        message,
+    })?;
     // A live parameter of an instance that exists was checked where it is expanded.
     if let Some(request) = source.live.iter().find(|r| {
         !netlist
@@ -572,6 +825,8 @@ fn read_lines(
         open: Vec::new(),
         files: Vec::new(),
         lines: Vec::new(),
+        downloaded: false,
+        included: 0,
     };
     reader.load(source, dir, None, None, None)?;
     Ok((reader.lines, reader.files))
@@ -586,6 +841,11 @@ struct Reader<'a> {
     /// Every included file read so far.
     files: Vec<PathBuf>,
     lines: Vec<SourceLine>,
+    /// Whether what is read was downloaded: then a file is included by its name alone, for
+    /// one by its path would make SimF look anywhere on the computer or on the network.
+    downloaded: bool,
+    /// The bytes of the files included so far.
+    included: usize,
 }
 
 impl Reader<'_> {
@@ -733,6 +993,9 @@ impl Reader<'_> {
 
     /// The file `name`: next to the including file, in `dir`, or in a library folder.
     fn find(&self, name: &str, dir: &Path) -> Option<PathBuf> {
+        if self.downloaded && !is_name(name) {
+            return None;
+        }
         std::iter::once(dir)
             .chain(self.libraries.iter().map(PathBuf::as_path))
             .map(|folder| folder.join(name))
@@ -765,6 +1028,11 @@ impl Reader<'_> {
             return Err(line.error(format!("unexpected `{rest}` after `{command} {name}`")));
         }
 
+        if self.downloaded && !is_name(name) {
+            return Err(line.error(format!(
+                "it includes a file by its path, `{name}`, which SimF does not follow in a downloaded file"
+            )));
+        }
         let Some(path) = self.find(name, dir) else {
             let mut places = format!("`{}`", dir.join(name).display());
             for library in self.libraries {
@@ -776,6 +1044,11 @@ impl Reader<'_> {
         };
         let bytes = std::fs::read(&path)
             .map_err(|e| line.error(format!("cannot read `{}`: {e}", path.display())))?;
+        // (A file of a few bytes takes work, too.)
+        self.included += bytes.len() + 1000;
+        if self.downloaded && self.included > MAX_INCLUDED {
+            return Err(line.error("it includes too many files, or too large ones"));
+        }
         let identity = path.canonicalize().unwrap_or_else(|_| path.clone());
         // A section may read another one of its own file.
         let identity = (identity, section.map(str::to_ascii_lowercase));
@@ -812,6 +1085,17 @@ impl Reader<'_> {
             e => e,
         })
     }
+}
+
+/// Whether `name` is a file's name alone, with no folder, drive or stream.
+fn is_name(name: &str) -> bool {
+    !name.contains(['/', '\\', ':'])
+}
+
+/// The text of the model file whose contents are `bytes`, as SimF reads it, whatever its
+/// encoding.
+pub fn model_text(bytes: &[u8]) -> String {
+    decode(bytes)
 }
 
 /// The text of a netlist or model file. They are UTF-8 or a legacy 8-bit encoding (read
@@ -859,9 +1143,13 @@ struct Scope {
 #[derive(Debug, PartialEq)]
 struct Subcircuit {
     name: String,
+    /// The line of its `.subckt`.
+    line: usize,
     ports: Vec<String>,
     /// Default parameters from the `.subckt` line: name and expression.
     defaults: Vec<(String, String)>,
+    /// The work ([`Draws::spend`]) of giving them to an instance.
+    defaults_work: u64,
     body: Scope,
 }
 
@@ -893,10 +1181,18 @@ fn group(lines: Vec<SourceLine>) -> Result<Scope, ParseError> {
                 let name = names.remove(0);
                 let subcircuit = Subcircuit {
                     name,
+                    line: line.number,
                     ports: names,
+                    defaults_work: defaults
+                        .iter()
+                        .map(|(name, value)| LINE_WORK + (name.len() + value.len()) as u64)
+                        .sum(),
                     defaults,
                     body: Scope::default(),
                 };
+                if stack.len() > MAX_DEPTH {
+                    return Err(line.error("subcircuits are defined inside one another too deeply"));
+                }
                 stack.push((Scope::default(), Some((line, subcircuit))));
             }
             ".ends" => {
@@ -1085,11 +1381,18 @@ impl<'a> Env<'a> {
                 .iter()
                 .filter(|p| p.kind == ParameterKind::Number)
                 .filter_map(|p| {
-                    Some((
-                        p.name.to_ascii_lowercase(),
-                        p.default.as_ref()?.text.clone(),
-                    ))
+                    let default = &p.default.as_ref()?.text;
+                    // A choice's value is its place in the list.
+                    let default = match p.choice(default) {
+                        Some(k) => k.to_string(),
+                        None => default.clone(),
+                    };
+                    Some((p.name.to_ascii_lowercase(), default))
                 })
+                .chain(
+                    def.choice_constants()
+                        .map(|(name, k)| (name.to_ascii_lowercase(), k.to_string())),
+                )
                 .collect(),
             values: RefCell::new(HashMap::new()),
             evaluating: RefCell::new(Vec::new()),
@@ -1107,7 +1410,8 @@ impl<'a> Env<'a> {
             return self.outer.map_or(Ok(None), |outer| outer.get(name));
         }
         let value = self.define(name).map_err(|e| {
-            if e.contains("defined in terms of itself") {
+            // (The names of a long chain would hide what is wrong.)
+            if e.contains("defined in terms of itself") || e.contains("nested too deeply") {
                 e
             } else {
                 format!("in the parameter `{name}`: {e}")
@@ -1186,6 +1490,9 @@ struct ModelNames<'a> {
     /// Lowercased name to type (`d`, `npn`...).
     kinds: HashMap<String, String>,
     outer: Option<&'a ModelNames<'a>>,
+    /// For the global models of a vendor's file: the lowercased names of those used, since
+    /// the rest are left out of the circuit.
+    used: Option<&'a RefCell<BTreeSet<String>>>,
 }
 
 impl ModelNames<'_> {
@@ -1195,6 +1502,19 @@ impl ModelNames<'_> {
             Some(kind) => Some((format!("{}{name}", self.prefix), kind)),
             None => self.outer.and_then(|outer| outer.find(name)),
         }
+    }
+
+    /// The scoped name of the model `name`, which an element uses. One that a vendor's file
+    /// does not define is taken as one of its own that is missing, never as the netlist's.
+    fn use_model(&self, name: &str) -> String {
+        if self.kinds.contains_key(&name.to_ascii_lowercase()) || self.used.is_some() {
+            if let Some(used) = self.used {
+                used.borrow_mut().insert(name.to_ascii_lowercase());
+            }
+            return format!("{}{name}", self.prefix);
+        }
+        self.outer
+            .map_or_else(|| name.to_string(), |outer| outer.use_model(name))
     }
 
     fn is_bjt(&self, name: &str) -> bool {
@@ -1257,19 +1577,31 @@ impl Context<'_> {
             return name.to_string();
         }
         match self.ports.get(&name.to_ascii_lowercase()) {
-            Some(actual) => actual.clone(),
-            None => format!("{}{name}", self.prefix),
+            Some(actual) => self.counted(actual.len(), || actual.clone()),
+            None => self.device(name),
         }
     }
 
     fn device(&self, name: &str) -> String {
-        format!("{}{name}", self.prefix)
+        self.counted(self.prefix.len() + name.len(), || {
+            format!("{}{name}", self.prefix)
+        })
     }
 
     fn model(&self, name: &str) -> String {
-        self.models
-            .find(name)
-            .map_or_else(|| name.to_string(), |(scoped, _)| scoped)
+        self.counted(self.prefix.len() + name.len(), || {
+            self.models.use_model(name)
+        })
+    }
+
+    /// The name that `make` makes, about `length` long, counted as work: a long name is
+    /// copied to all that is inside its instance. It is empty once the netlist takes too much
+    /// work, which [`expand`] then says.
+    fn counted(&self, length: usize, make: impl FnOnce() -> String) -> String {
+        match self.env.draws.spend(length as u64) {
+            Ok(()) => make(),
+            Err(_) => String::new(),
+        }
     }
 }
 
@@ -1277,6 +1609,10 @@ impl Context<'_> {
 fn expand(scope: &Scope, ctx: &Context<'_>, netlist: &mut Netlist) -> Result<(), ParseError> {
     let inside = !ctx.prefix.is_empty();
     for source in &scope.lines {
+        ctx.env
+            .draws
+            .spend(LINE_WORK + source.text.len() as u64)
+            .map_err(|e| source.error(e))?;
         let command = source.command();
         // `.step` lines are read once, by `steps`.
         if command == ".param" || command == ".step" || command == ".func" {
@@ -1316,6 +1652,10 @@ fn expand(scope: &Scope, ctx: &Context<'_>, netlist: &mut Netlist) -> Result<(),
         };
         if command == ".model" {
             let mut model = parse_model(&line).map_err(located)?;
+            // A mistake in a vendor's file is reported there.
+            if ctx.components.vendor.is_some() {
+                check_model(&model, source)?;
+            }
             model.name = format!("{}{}", ctx.prefix, model.name);
             netlist.models.push(model);
         } else if command.starts_with('.') {
@@ -1336,6 +1676,12 @@ fn expand(scope: &Scope, ctx: &Context<'_>, netlist: &mut Netlist) -> Result<(),
         }
     }
     Ok(())
+}
+
+/// Checks the model `model` of the line `source`, so that a mistake is reported at it.
+fn check_model(model: &ModelDef, source: &SourceLine) -> Result<(), ParseError> {
+    crate::models::check(model)
+        .map_err(|(_, reason)| source.error(format!("the model `{}`: {reason}", model.name)))
 }
 
 /// The `.step` lines of the top level, with their `{expressions}` evaluated.
@@ -1411,6 +1757,11 @@ fn instance(
             .get(&subcircuit_name.to_ascii_lowercase())
             .map(|s| (k, s))
     }) else {
+        if let Some(file) = &ctx.components.vendor {
+            return Err(source.error(format!(
+                "there is no `.subckt {subcircuit_name}` in `{file}`"
+            )));
+        }
         return match ctx
             .components
             .found
@@ -1444,6 +1795,8 @@ fn instance(
     // the values given on the `X` line (evaluated by the caller) over both. Other names
     // are looked up where the subcircuit is defined.
     let home = ctx.levels[level];
+    let copied = subcircuit.defaults_work + ctx.prefix.len() as u64 + name.len() as u64;
+    home.env.draws.spend(copied).map_err(|e| source.error(e))?;
     let mut env = Env::new(home.env.draws, Some(home.env), &subcircuit.body)?;
     for (parameter, expression) in &subcircuit.defaults {
         env.definitions
@@ -1481,6 +1834,7 @@ fn instance(
         prefix: prefix.clone(),
         kinds: local_models(&subcircuit.body),
         outer: Some(home.models),
+        used: None,
     };
     let mut levels = ctx.levels[..=level].to_vec();
     levels.push(Level {
@@ -1598,6 +1952,10 @@ struct Instance<'a> {
     firmwares: &'a Firmwares,
     /// The parameters the caller made live for the run.
     live: &'a [LiveRequest],
+    /// The pins whose currents the caller asked for, for a vendor's inner subcircuits.
+    pins: &'a [PinRequest],
+    /// The component files, with the vendors' model files.
+    components: &'a Components,
 }
 
 /// Expands `Xname node1 node2 ... component [name=value ...]`, where `component` is a
@@ -1679,6 +2037,8 @@ fn component_instance(
         used_at: (source.file.as_deref().map(str::to_string), source.number),
         firmwares: ctx.firmwares,
         live: ctx.live,
+        pins: ctx.pins,
+        components: ctx.components,
     };
     expand_component(&instance, netlist)
 }
@@ -1724,6 +2084,34 @@ fn given_value(
             .unwrap_or(expression);
         return Ok((key, Given::Text(text.to_string())));
     }
+    if !declared.choices.is_empty() {
+        let name = expression
+            .strip_prefix('"')
+            .and_then(|t| t.strip_suffix('"'))
+            .unwrap_or(expression);
+        if let Some(k) = declared.choice(name) {
+            return Ok((key, Given::Number(k as f64)));
+        }
+        let wrong = not_a_choice(def, declared, name);
+        // Not one of the names: its place in the list, as a formula.
+        let value = caller.evaluate(expression).map_err(|e| {
+            let word = name.chars().all(|c| c.is_alphanumeric() || c == '_');
+            // (Of a word the list says enough.)
+            if word {
+                wrong.clone()
+            } else {
+                format!("{wrong}: {e}")
+            }
+        })?;
+        // A stepped value may be a rounding away from a whole one.
+        let place = value.round();
+        let near = (value - place).abs() < 1e-9;
+        return if near && out_of_range(def, declared, place).is_none() {
+            Ok((key, Given::Number(place)))
+        } else {
+            Err(wrong)
+        };
+    }
     if expression.starts_with('"') {
         return Err(format!(
             "`{parameter}` is a number: write it without quotes"
@@ -1751,9 +2139,25 @@ fn missing_text_message(name: &str, def: &ComponentDef, missing: &Parameter) -> 
     )
 }
 
+/// What an instance that gives the parameter `parameter` of `def` the value `given`, which
+/// is not one of its choices, is told.
+fn not_a_choice(def: &ComponentDef, parameter: &Parameter, given: &str) -> String {
+    format!(
+        "the parameter `{}` of `{}` must be one of {}, not `{given}`",
+        parameter.name,
+        def.name,
+        parameter.choices.join(", ")
+    )
+}
+
 /// Why `value` does not fit the range of the parameter `parameter` of `def`, if it does
 /// not.
 fn out_of_range(def: &ComponentDef, parameter: &Parameter, value: f64) -> Option<String> {
+    if !parameter.choices.is_empty() {
+        let whole = value >= 0.0 && value.fract() == 0.0;
+        return (!whole || value >= parameter.choices.len() as f64)
+            .then(|| not_a_choice(def, parameter, &value.to_string()));
+    }
     let bound = match (parameter.min, parameter.max) {
         (Some(min), _) if value < min => format!("at least {min}"),
         (_, Some(max)) if value > max => format!("at most {max}"),
@@ -1792,6 +2196,17 @@ pub struct ParameterProblem {
 /// Parsing the netlist stops at its first mistake; this goes on, one problem per
 /// parameter.
 pub fn check_parameters(
+    instance: &str,
+    def: &ComponentDef,
+    given: &[(String, String)],
+    directives: &[String],
+    dir: &Path,
+    libraries: &[PathBuf],
+) -> Vec<ParameterProblem> {
+    on_large_stack(|| check_parameters_here(instance, def, given, directives, dir, libraries))
+}
+
+fn check_parameters_here(
     instance: &str,
     def: &ComponentDef,
     given: &[(String, String)],
@@ -1944,6 +2359,10 @@ fn expand_component(inst: &Instance<'_>, netlist: &mut Netlist) -> Result<(), Pa
         }
     }
 
+    if let Some(subcircuit) = &def.subcircuit {
+        return expand_vendor(inst, subcircuit, netlist);
+    }
+
     let node = |name: &str| -> String {
         if name == "0" {
             return name.to_string();
@@ -2063,6 +2482,7 @@ fn expand_component(inst: &Instance<'_>, netlist: &mut Netlist) -> Result<(), Pa
         }
     };
 
+    crate::chip::check_screen(def)?;
     for part in &def.parts {
         // A part whose `when` is 0 is not built at all (it reads parameters only).
         if let Some(when) = &part.when
@@ -2356,6 +2776,8 @@ fn expand_component(inst: &Instance<'_>, netlist: &mut Netlist) -> Result<(), Pa
                     used_at: (Some(def.file.clone()), part.line),
                     firmwares: inst.firmwares,
                     live: inst.live,
+                    pins: inst.pins,
+                    components: inst.components,
                 };
                 expand_component(&inner, netlist)?;
                 continue;
@@ -2380,6 +2802,11 @@ fn expand_component(inst: &Instance<'_>, netlist: &mut Netlist) -> Result<(), Pa
                 netlist.notes.extend(note);
                 kind
             }
+            PartKind::Chip {
+                model,
+                connect,
+                parameters,
+            } => crate::chip::expand(def, part, (model, connect, parameters), node, number)?,
             PartKind::Digital {
                 kind,
                 inputs,
@@ -2566,6 +2993,193 @@ fn expand_component(inst: &Instance<'_>, netlist: &mut Netlist) -> Result<(), Pa
     Ok(())
 }
 
+/// Adds the elements and models of an instance of a component that is a vendor's
+/// `subcircuit`, read from the vendor's file. They are named as those of an `X` line of the
+/// subcircuit itself: `X1:R1` and `V(x1:node)`.
+fn expand_vendor(
+    inst: &Instance<'_>,
+    subcircuit: &simf_components::Subcircuit,
+    netlist: &mut Netlist,
+) -> Result<(), ParseError> {
+    let error = |line: usize, message: String| ParseError {
+        line,
+        file: Some(inst.def.file.clone()),
+        message,
+    };
+    let file = match inst.components.models.get(&inst.def.file) {
+        Some(Ok(file)) => file,
+        // The file is missing: said where the part is.
+        Some(Err(e)) if e.line == 0 => {
+            let (file, line) = inst.used_at.clone();
+            return Err(ParseError {
+                line,
+                file,
+                message: e.message.clone(),
+            });
+        }
+        Some(Err(e)) => return Err(e.clone()),
+        None => {
+            return Err(error(
+                subcircuit.file_line,
+                format!("the model file `{}` was not read", subcircuit.file),
+            ));
+        }
+    };
+    let Some(body) = file
+        .top
+        .subcircuits
+        .get(&subcircuit.name.to_ascii_lowercase())
+    else {
+        let mut names: Vec<&str> = file
+            .top
+            .subcircuits
+            .values()
+            .map(|s| s.name.as_str())
+            .collect();
+        names.sort_unstable();
+        let has = if names.is_empty() {
+            "none".to_string()
+        } else {
+            names.join(", ")
+        };
+        return Err(error(
+            subcircuit.name_line,
+            format!(
+                "`{}` has no `.subckt {}`; it has {has}",
+                file.name, subcircuit.name
+            ),
+        ));
+    };
+    if body.ports.len() != subcircuit.pins.len() {
+        return Err(error(
+            subcircuit.pins_line,
+            format!(
+                "`.subckt {}` has {} nodes ({}) but `pins` names {}",
+                body.name,
+                body.ports.len(),
+                body.ports.join(" "),
+                subcircuit.pins.len()
+            ),
+        ));
+    }
+    let ports: HashMap<String, String> = body
+        .ports
+        .iter()
+        .zip(&subcircuit.pins)
+        .map(|(port, pin)| {
+            let node = match inst.ports.get(&pin.to_ascii_lowercase()) {
+                Some(node) => node.clone(),
+                None => pin.clone(),
+            };
+            (port.to_ascii_lowercase(), node)
+        })
+        .collect();
+
+    // The file is the outermost scope: its own `.param`s, functions and models.
+    let used = RefCell::new(BTreeSet::new());
+    let outer = Env::new(inst.env.draws, None, &file.top)?;
+    let globals = ModelNames {
+        prefix: file.prefix.clone(),
+        kinds: local_models(&file.top),
+        outer: None,
+        used: Some(&used),
+    };
+    let mut env = Env::new(inst.env.draws, Some(&outer), &body.body)?;
+    for (parameter, expression) in &body.defaults {
+        env.definitions
+            .entry(parameter.to_ascii_lowercase())
+            .or_insert_with(|| expression.clone());
+    }
+    let models = ModelNames {
+        prefix: inst.prefix.clone(),
+        kinds: local_models(&body.body),
+        outer: Some(&globals),
+        used: None,
+    };
+    let context = Context {
+        env: &env,
+        levels: vec![
+            Level {
+                scope: &file.top,
+                env: &outer,
+                models: &globals,
+            },
+            Level {
+                scope: &body.body,
+                env: &env,
+                models: &models,
+            },
+        ],
+        prefix: &inst.prefix,
+        ports: &ports,
+        models: &models,
+        anchor: Some(inst.anchor),
+        depth: inst.depth + 1,
+        components: &file.components,
+        firmwares: inst.firmwares,
+        live: inst.live,
+        pins: inst.pins,
+    };
+    expand(&body.body, &context, netlist)?;
+
+    // Of the file's global models, those the subcircuit uses, once however many instances
+    // there are: a file of many parts may have others that SimF does not read.
+    let mut defined: HashMap<String, Vec<&SourceLine>> = HashMap::new();
+    for line in file.top.lines.iter().filter(|l| l.command() == ".model") {
+        if let Some(name) = line.tokens.get(1) {
+            defined
+                .entry(name.to_ascii_lowercase())
+                .or_default()
+                .push(line);
+        }
+    }
+    let there: HashSet<String> = netlist
+        .models
+        .iter()
+        .map(|m| m.name.to_ascii_lowercase())
+        .collect();
+    for name in used.take() {
+        let scoped = format!("{}{name}", file.prefix);
+        if there.contains(&scoped.to_ascii_lowercase()) {
+            continue;
+        }
+        let mut lines = defined.get(&name).into_iter().flatten().copied();
+        let mut model = match (lines.next(), lines.next()) {
+            (Some(source), None) => {
+                let line = Line {
+                    number: inst.anchor,
+                    tokens: substitute(source, &outer)?,
+                };
+                let model = parse_model(&line).map_err(|e| source.error(e.message))?;
+                check_model(&model, source)?;
+                model
+            }
+            (Some(_), Some(second)) => {
+                return Err(second.error(format!("the model `{name}` is defined more than once")));
+            }
+            // A `D` without a `.model` is SPICE's default diode, as in a netlist.
+            (None, _) if name == "d" => ModelDef {
+                line: inst.anchor,
+                name: name.clone(),
+                kind: "d".into(),
+                parameters: Vec::new(),
+            },
+            (None, _) => {
+                return Err(error(
+                    subcircuit.name_line,
+                    format!(
+                        "`.subckt {}` uses the model `{name}`, which `{}` does not have",
+                        body.name, file.name
+                    ),
+                ));
+            }
+        };
+        model.name = scoped;
+        netlist.models.push(model);
+    }
+    Ok(())
+}
+
 /// Renames the nodes, models and other devices an element of a subcircuit refers to.
 fn rename(kind: &mut ElementKind, ctx: &Context<'_>) {
     let node = |name: &mut String| *name = ctx.node(name);
@@ -2666,6 +3280,7 @@ fn rename(kind: &mut ElementKind, ctx: &Context<'_>) {
             node(p);
             node(n);
         }
+        ElementKind::Chip(spec) => spec.nodes.iter_mut().for_each(node),
         ElementKind::Mcu(spec) => match &mut **spec {
             McuSpec::Avr {
                 vcc,

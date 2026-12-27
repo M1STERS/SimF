@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use crate::expr::{BinaryOp, Expr, Input};
 use crate::functions::{Arity, Builtin};
 use crate::parse::parse;
-use crate::random::Draws;
+use crate::random::{Draws, MAX_DEPTH, TERM_WORK};
 
 /// The names an expression can use, in the scope it is written in.
 pub trait Names {
@@ -112,6 +112,8 @@ pub enum Kind<'a> {
 /// Evaluates the parameter expression `text`. Names are looked up in `names`, and
 /// random functions take their numbers from `draws`.
 pub fn evaluate(text: &str, names: &dyn Names, draws: &Draws) -> Result<f64, String> {
+    // A parameter read by another is evaluated inside it: its own calls take stack, too.
+    let _deeper = draws.descend(2)?;
     let folded = fold(&parse(text)?, names, draws, Kind::Parameter)?;
     match folded {
         Expr::Number(value) if value.is_finite() => Ok(value),
@@ -119,6 +121,10 @@ pub fn evaluate(text: &str, names: &dyn Names, draws: &Draws) -> Result<f64, Str
         _ => Err("the expression does not reduce to a number".into()),
     }
 }
+
+/// How many levels a formula that is kept may have: less than while it is worked out, since
+/// it is copied and dropped on any thread, whose stack may be of 1 MB.
+const MAX_HEIGHT: usize = 700;
 
 /// Folds the formula `text`, which may read the circuit (see [`Kind::Formula`]).
 /// Parameters, random functions and constant parts become numbers; what depends on the
@@ -129,6 +135,7 @@ pub fn formula(
     draws: &Draws,
     states: &[String],
 ) -> Result<Expr, String> {
+    let _deeper = draws.descend(MAX_DEPTH - MAX_HEIGHT)?;
     let folded = fold(&parse(text)?, names, draws, Kind::Formula { states })?;
     if let Some(value) = first_non_finite(&folded) {
         return Err(format!(
@@ -168,6 +175,18 @@ pub fn fold(expr: &Expr, names: &dyn Names, draws: &Draws, kind: Kind<'_>) -> Re
     .fold(expr, names)
 }
 
+/// The work of folding or copying the term `expr`, without those inside it: its names are
+/// copied.
+fn work(expr: &Expr) -> u64 {
+    let names = match expr {
+        Expr::Name(name) | Expr::Current(name) | Expr::Call(name, _) => name.len(),
+        Expr::Voltage(a, b) => a.len() + b.as_ref().map_or(0, String::len),
+        Expr::Input(Input::Voltage(name) | Input::Current(name) | Input::State(name)) => name.len(),
+        _ => 0,
+    };
+    TERM_WORK + names as u64
+}
+
 struct Folder<'a> {
     draws: &'a Draws,
     kind: Kind<'a>,
@@ -178,6 +197,8 @@ struct Folder<'a> {
 
 impl Folder<'_> {
     fn fold(&self, expr: &Expr, names: &dyn Names) -> Result<Expr, String> {
+        self.draws.spend(work(expr))?;
+        let _deeper = self.draws.descend(1)?;
         Ok(match expr {
             Expr::Number(v) => Expr::Number(*v),
             Expr::Input(i) => Expr::Input(i.clone()),
@@ -261,14 +282,39 @@ impl Folder<'_> {
         })
     }
 
+    /// Counts the terms of `expr` as work and its height as depth, as folding it would.
+    fn measure(&self, expr: &Expr) -> Result<(), String> {
+        self.draws.spend(work(expr))?;
+        let _deeper = self.draws.descend(1)?;
+        match expr {
+            Expr::Number(_)
+            | Expr::Name(_)
+            | Expr::Voltage(..)
+            | Expr::Current(_)
+            | Expr::Input(_) => Ok(()),
+            Expr::Neg(x) | Expr::Not(x) => self.measure(x),
+            Expr::Binary(_, a, b) | Expr::Compare(_, a, b) | Expr::Logic(_, a, b) => {
+                self.measure(a)?;
+                self.measure(b)
+            }
+            Expr::Conditional(c, a, b) => {
+                self.measure(c)?;
+                self.measure(a)?;
+                self.measure(b)
+            }
+            Expr::Call(_, arguments) | Expr::Builtin(_, arguments) => {
+                arguments.iter().try_for_each(|a| self.measure(a))
+            }
+        }
+    }
+
     fn name(&self, name: &str, names: &dyn Names) -> Result<Expr, String> {
-        let argument = self
-            .frames
-            .borrow()
-            .last()
-            .and_then(|(_, arguments)| arguments.get(&name.to_ascii_lowercase()).cloned());
-        if let Some(value) = argument {
-            return Ok(value);
+        if let Some((_, arguments)) = self.frames.borrow().last()
+            && let Some(value) = arguments.get(&name.to_ascii_lowercase())
+        {
+            // A body that writes its argument twice doubles it, and may deepen it.
+            self.measure(value)?;
+            return Ok(value.clone());
         }
         if let Some(value) = names.parameter(name)? {
             return Ok(Expr::Number(value));

@@ -35,11 +35,14 @@ mod crates_pane;
 mod drawer;
 mod generator;
 mod generator_panel;
+mod kicad_pane;
 mod lamps;
 mod libraries_pane;
+mod lights;
 mod live_mode;
 mod menus;
 mod meters;
+mod models_pane;
 mod network_pane;
 mod page_panel;
 mod parts_pane;
@@ -47,7 +50,9 @@ mod probes;
 mod rebuild;
 mod scope;
 mod scope_panel;
+mod screens;
 mod serial_pane;
+mod shafts;
 mod start_page;
 
 pub use assist::{FindRust, Servers};
@@ -102,6 +107,8 @@ enum Leave {
     Open,
     /// This schematic or netlist (a file dropped on the window).
     OpenPath(PathBuf),
+    /// A schematic of KiCad's, chosen in the file dialog.
+    ImportKicad,
     /// A copy of the example `EXAMPLES[k]` (saved where the user chooses).
     Example(usize),
     /// Close the window.
@@ -185,6 +192,8 @@ pub struct Message {
     in_code: bool,
     /// Whether it is about a header that was not found, which a library may have.
     no_header: bool,
+    /// The vendor's model it says is missing, if SimF knows where it is.
+    model: Option<&'static simf_models::KnownModel>,
 }
 
 /// A compiler's `line` with its file named without its folder (`blink.ino:5:3: error: …`);
@@ -287,6 +296,8 @@ pub struct SimfApp {
     drawer_open: Option<bool>,
     /// The parts list's search and open categories.
     parts: parts_pane::PartsPane,
+    /// The import of a schematic of KiCad's.
+    kicad: kicad_pane::KicadPane,
     /// Whether File › Circuit properties… is open.
     circuit_open: bool,
     /// The firmware files' modification times, for rebuild on save.
@@ -316,6 +327,8 @@ pub struct SimfApp {
     assist: assist::Assist,
     /// The Libraries tab under it.
     library_pane: libraries_pane::LibrariesPane,
+    /// The models of vendors.
+    models: models_pane::ModelsPane,
     /// How arduino-cli is found and run.
     arduino: simf_netlist::arduino::Settings,
     /// How cargo is.
@@ -378,6 +391,7 @@ impl SimfApp {
             drawer: Drawer::default(),
             drawer_open: None,
             parts: parts_pane::PartsPane::default(),
+            kicad: kicad_pane::KicadPane::default(),
             circuit_open: false,
             watch: rebuild::Watch::default(),
             results: None,
@@ -403,6 +417,7 @@ impl SimfApp {
             code: code_pane::CodePane::default(),
             assist: assist::Assist::default(),
             library_pane: libraries_pane::LibrariesPane::default(),
+            models: models_pane::ModelsPane::default(),
             arduino: simf_netlist::arduino::Settings::default(),
             cargo: simf_netlist::cargo::Settings::default(),
             look: crate::appearance::Appearance::default(),
@@ -596,6 +611,7 @@ impl SimfApp {
     }
 
     fn reload_library(&mut self) {
+        self.reload_models();
         self.catalog = Catalog::for_folder(&self.document.folder(), &self.libraries);
         self.editor.forget_way();
         let (components, errors) = self.catalog.library().list();
@@ -606,6 +622,7 @@ impl SimfApp {
 
     fn replace_document(&mut self, document: Document) {
         self.document = document;
+        self.kicad.from = None;
         self.text = None;
         self.waves_only = false;
         self.view = View::default();
@@ -753,6 +770,7 @@ impl SimfApp {
             }
             Leave::Open => self.open_dialog(),
             Leave::OpenPath(path) => self.open(&path),
+            Leave::ImportKicad => self.import_kicad_dialog(),
             Leave::Example(k) => self.example_dialog(k),
             Leave::Quit => {
                 self.may_close = true;
@@ -802,12 +820,20 @@ impl SimfApp {
         }
     }
 
-    /// Files dropped on the window: `.raw` and `.simr` files open in the viewer.
+    /// Files dropped on the window: `.raw` and `.simr` files open in the viewer, and models
+    /// (any file, while a dialog asks for one) are added.
     fn dropped_files(&mut self, ctx: &egui::Context) {
         let dropped = ctx.input(|i| i.raw.dropped_files.clone());
         for file in dropped {
             let path = file.path().to_path_buf();
-            if is_waves(&path) {
+            if self.model_dialog_open() || models_pane::is_model(&path) {
+                self.offer_model(&path);
+            } else if self.keep_import_dialog() {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                self.status = Some(format!(
+                    "{name} was not opened: finish or cancel the import first"
+                ));
+            } else if is_waves(&path) {
                 self.open_waves(&path);
             } else {
                 self.ask_or(Leave::OpenPath(path), ctx);
@@ -815,10 +841,14 @@ impl SimfApp {
         }
     }
 
-    /// Opens the schematic or netlist file `path` (a schematic is a `.simf` file; any
-    /// other file is a netlist, opened as text) in place of the current one (unsaved
+    /// Opens the schematic or netlist file `path` (a schematic is a `.simf` file, or one of
+    /// KiCad's; any other file is a netlist, opened as text) in place of the current one (unsaved
     /// changes are lost: the caller asks first).
     pub fn open(&mut self, path: &Path) {
+        if kicad_pane::is_kicad(path) {
+            self.import_kicad(path);
+            return;
+        }
         if !simf_schematic::is_schematic(path) {
             match TextNetlist::open(path) {
                 Ok(netlist) => {
@@ -880,7 +910,10 @@ impl SimfApp {
         let mut dialog = rfd::FileDialog::new()
             .add_filter("SimF schematic", &["simf"])
             .set_file_name("schematic.simf");
-        if let Some(path) = self.document.path() {
+        // An imported circuit goes beside KiCad's file, with its name.
+        let imported = self.kicad.from.as_ref();
+        let imported = imported.map(|p| p.with_extension(simf_schematic::EXTENSION));
+        if let Some(path) = self.document.path().or(imported.as_deref()) {
             if let Some(dir) = path.parent() {
                 dialog = dialog.set_directory(dir);
             }
@@ -970,6 +1003,49 @@ impl SimfApp {
             // What it says is in the status line either way.
             let _ = self.export_netlist_to(&path);
         }
+    }
+
+    fn export_image(&mut self, ctx: &egui::Context, white: bool) {
+        let stem = self
+            .document
+            .path()
+            .and_then(Path::file_stem)
+            .map_or_else(|| "schematic".into(), |s| s.to_string_lossy().into_owned());
+        let dialog = rfd::FileDialog::new()
+            .add_filter("PNG image", &["png"])
+            .add_filter("SVG image, sharp at any size", &["svg"])
+            .set_directory(self.document.folder())
+            .set_file_name(format!("{stem}.png"));
+        if let Some(path) = dialog.save_file() {
+            // What it says is in the status line either way.
+            let _ = self.export_image_to(ctx, &path, white);
+        }
+    }
+
+    /// Writes a picture of the whole schematic to `path`, an SVG file if it ends so and a PNG
+    /// file otherwise: on white, or in the colours of the window's theme (File → Export image
+    /// without its dialog). What it did is also the status line.
+    pub fn export_image_to(
+        &mut self,
+        ctx: &egui::Context,
+        path: &Path,
+        white: bool,
+    ) -> Result<String, String> {
+        let schematic = self.document.schematic();
+        let picture = if white {
+            crate::picture::on_white(schematic, &self.catalog)
+        } else {
+            crate::picture::picture(schematic, &self.catalog, theme::of(ctx))
+        };
+        let said = match picture.map(|p| p.save(path)) {
+            None => Err("There is nothing on the sheet to export".to_string()),
+            Some(Err(e)) => Err(format!("Cannot write {}: {e}", path.display())),
+            Some(Ok(())) => Ok(format!("Exported {}", path.display())),
+        };
+        self.status = Some(match &said {
+            Ok(s) | Err(s) => s.clone(),
+        });
+        said
     }
 
     /// Writes the schematic's netlist, as the Netlist tab shows it, to `path` (File →
@@ -1876,6 +1952,8 @@ impl SimfApp {
             || self.circuit_open
             || self.code_asks()
             || self.libraries_ask()
+            || self.model_dialog_open()
+            || self.import_dialog_open()
             || self.help.is_some()
         {
             return;
@@ -2182,6 +2260,7 @@ impl SimfApp {
             problem: None,
             in_code: false,
             no_header: false,
+            model: None,
         };
         let mut out: Vec<Message> = self
             .problems
@@ -2196,6 +2275,7 @@ impl SimfApp {
                     in_code: p.place.is_some(),
                     no_header: self.text.is_none()
                         && crate::runner::missing_header(&p.message).is_some(),
+                    model: models_pane::missing_model(&p.message),
                     ..line(p.warning, &text, p.items.clone())
                 }
             })
@@ -2271,6 +2351,7 @@ impl SimfApp {
         let messages = self.messages();
         let mut clicked = None;
         let mut find = None;
+        let mut get = None;
         for (k, m) in messages.iter().enumerate() {
             let color = if m.warning { colors.warn } else { colors.error };
             ui.horizontal_top(|ui| {
@@ -2302,6 +2383,14 @@ impl SimfApp {
                 {
                     find = m.problem;
                 }
+                if m.model.is_some()
+                    && ui
+                        .small_button("Get the model…")
+                        .on_hover_text("Where to download it, and adding it to SimF")
+                        .clicked()
+                {
+                    get = m.model;
+                }
                 // Its lines go beside the button, none under it.
                 let (kind, text) = m.text.split_once(": ").unwrap_or(("", &m.text));
                 let font = egui::TextStyle::Body.resolve(ui.style());
@@ -2318,6 +2407,9 @@ impl SimfApp {
         }
         if let Some(k) = find {
             self.find_library(k);
+        }
+        if let Some(known) = get {
+            self.get_model(known);
         }
         !messages.is_empty()
     }
@@ -2412,6 +2504,8 @@ impl SimfApp {
         ctx.request_repaint_after(rebuild::EVERY);
         egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
         self.help_page(&ctx);
+        self.kicad_dialogs(&ctx);
+        self.models_dialog(&ctx);
         if self.start && !self.waves_only {
             self.appearance_panel(ui);
             egui::CentralPanel::default().show(ui, |ui| self.start_page(ui));
@@ -2561,6 +2655,21 @@ impl SimfApp {
                     .as_ref()
                     .map(|l| lamps::lit(&l.lamps))
                     .unwrap_or_default();
+                let lights = self
+                    .live
+                    .as_ref()
+                    .map(|l| lights::lit(&l.lights))
+                    .unwrap_or_default();
+                let shafts = self
+                    .live
+                    .as_ref()
+                    .map(|l| shafts::faces(&l.shafts))
+                    .unwrap_or_default();
+                let screens = self
+                    .live
+                    .as_ref()
+                    .map(|l| screens::faces(&l.screens))
+                    .unwrap_or_default();
                 let connectivity = netlist.result.as_ref().ok().map(|g| &g.connectivity);
                 let values = match &self.results {
                     Some(r) if self.show_values => r.values.as_slice(),
@@ -2577,6 +2686,9 @@ impl SimfApp {
                     scopes: &scopes,
                     generators: &generators,
                     lamps: &lamps,
+                    lights: &lights,
+                    shafts: &shafts,
+                    screens: &screens,
                     grid: self.look.settings().grid,
                 };
                 let live_scene = self.live_scene();

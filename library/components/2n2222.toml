@@ -1,0 +1,81 @@
+# 2N2222 NPN transistor (P2N2222A, TO-92): switching and amplifying up to 600 mA.
+#
+# Source: onsemi, "P2N2222A - Amplifier Transistors, NPN Silicon", P2N2222A/D, Rev. 7,
+# January 2013 (see datasheets.md). Its tables give only limits, so the model is fitted to
+# its typical curves (25 °C; pp. 3 to 5), read from the plots. It is SimF's own Gummel-Poon
+# set, no maker's model; Vt is that of 27 °C, the temperature SimF's devices run at.
+#
+#   IC (mA)                       0.1    1      10     50     100    150    300    500
+#   hFE, VCE 10 V   Fig. 3 read   105    154    213    260    256    243    205    163
+#                   model         104    158    226    259    253    239    200    163
+#   VBE(on), 10 V   Fig. 11 read  0.543  0.593  0.660  0.714  0.742  0.762  0.799  0.827
+#                   model         0.551  0.611  0.671  0.720  0.745  0.764  0.803  0.844
+#   VCE(sat), 10:1  Fig. 11 read  0.032  0.017  0.026  0.050  0.072  0.094  0.150  0.215
+#                   model         0.025  0.024  0.028  0.045  0.066  0.087  0.146  0.223
+#
+# At VCE 1 V the gain follows Fig. 3 within 5 % up to 100 mA. Above that the real gain falls
+# much faster (quasi-saturation: 51 at 500 mA, where the model gives about twice as much),
+# which the Gummel-Poon model cannot do. VBE(sat) is within 45 mV of Fig. 11.
+#
+# CJE, CJC and their exponents follow Fig. 9 within 5 %, with fT Fig. 10 (VCE 20 V, 320 MHz
+# at 20 mA) within 5 %; TR is set by the storage
+# time of Fig. 6 at 150 mA (135 ns; the fall then takes 12.5 ns, read 11). No breakdown is
+# modeled (the limits: VCEO 40 V, VCBO 75 V, VEBO 6 V, IC 600 mA).
+#
+# The pins are in the netlist's order for a transistor, c b e; on the TO-92 case, seen from
+# its flat side, they are 1 collector, 2 base, 3 emitter. Other makers' 2N2222 in TO-92
+# may have them the other way round.
+#
+#   X1 collector base emitter 2n2222
+
+format = 1
+
+[component]
+name = "2n2222"
+description = "2N2222 NPN transistor (fitted to the onsemi P2N2222A's typical curves)"
+title = "2N2222"
+category = "Semiconductors"
+prefix = "Q"
+pins = ["c", "b", "e"]
+
+[[npn]]
+name = "q"
+collector = "c"
+base = "b"
+emitter = "e"
+
+[npn.model]
+is = 3.887e-14
+nf = 0.9919
+bf = 796
+ikf = 0.2372
+ise = 3.679e-14
+ne = 1.257
+vaf = 48.95
+br = 5.953
+rb = 2.745
+re = 0.07756
+rc = 0.2624
+cje = "25.13p"
+vje = 0.4636
+mje = 0.3076
+cjc = "12.66p"
+vjc = 0.1073
+mjc = 0.2559
+tf = "427.2p"
+xtf = 13.54
+itf = 0.591
+tr = "33.3n"
+
+[symbol]
+pins = [{ name = "c", at = [2, 0] }, { name = "b", at = [0, 2] }, { name = "e", at = [2, 4] }]
+lines = [
+  [[0, 2], [1, 2]],
+  [[1, 1.3], [1, 2.7]],
+  [[1, 1.6], [2, 1], [2, 0]],
+  [[1, 2.4], [2, 3], [2, 4]],
+]
+circles = [{ center = [1.4, 2], radius = 1.3 }]
+polygons = [{ points = [[1.85, 2.91], [1.47, 2.86], [1.63, 2.6]], fill = true }]
+name = { at = [3, 1.5] }
+value = { at = [3, 2.5] }

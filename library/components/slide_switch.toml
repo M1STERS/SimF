@@ -1,0 +1,62 @@
+# Slide switch: a changeover contact with two positions (single pole, double throw).
+#
+# Off, `com` is joined to `a`; on, to `b`; through `ron`, and `roff` to the other. `on` is
+# live: a program running the circuit (the GUI) moves it during a run. The change is at
+# once: neither the moment when a real slider touches neither side (or both) nor contact
+# bounce is modeled.
+#
+# Generic: the default `ron`, 100 mΩ, is the push button's (`push_button.toml`).
+#
+#   X1 a com b slide_switch on=1
+
+format = 1
+
+[component]
+name = "slide_switch"
+description = "Slide switch: a changeover contact, two positions"
+title = "Slide switch"
+category = "Lights and switches"
+prefix = "SW"
+pins = ["a", "com", "b"]
+
+[parameters]
+on = { default = 0, min = 0, max = 1, live = true, control = "toggle", description = "Its position: off (0) joins com to a, on (1) joins com to b" }
+ron = { default = "100m", unit = "ohm", min = 0, description = "Resistance of the closed contact" }
+roff = { default = "1T", unit = "ohm", min = 0, description = "Resistance of the open contact" }
+
+[[switch]]
+name = "to_a"
+between = ["com", "a"]
+closed = "on <= 0.5"
+ron = "ron"
+roff = "roff"
+
+[[switch]]
+name = "to_b"
+between = ["com", "b"]
+closed = "on"
+ron = "ron"
+roff = "roff"
+
+# Three contacts in a row and the slider's bar, drawn off (joining `a` and `com`).
+[symbol]
+pins = [{ name = "a", at = [0, 0] }, { name = "com", at = [0, 2] }, { name = "b", at = [0, 4] }]
+lines = [
+  [[0, 0], [0.88, 0]],
+  [[0, 2], [0.88, 2]],
+  [[0, 4], [0.88, 4]],
+  [[1.5, -0.2], [1.5, 2.2]],
+  [[1.5, 1], [2.2, 1]],
+]
+polygons = [{ points = [[0.5, -0.7], [2.6, -0.7], [2.6, 4.7], [0.5, 4.7]] }]
+circles = [
+  { center = [1, 0], radius = 0.12 },
+  { center = [1, 2], radius = 0.12 },
+  { center = [1, 4], radius = 0.12 },
+]
+texts = [
+  { at = [2.1, 0], text = "off", size = 0.6 },
+  { at = [2.1, 4], text = "on", size = 0.6 },
+]
+name = { at = [3.1, 1.5] }
+value = { at = [3.1, 2.5] }

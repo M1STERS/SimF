@@ -1,0 +1,19 @@
+[package]
+name = "simf-kicad"
+description = "Reads KiCad's schematics for SimF: their parts, their nets, and a SimF schematic of them"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+simf-components.workspace = true
+simf-netlist.workspace = true
+simf-schematic.workspace = true
+
+[dev-dependencies]
+simf-core.workspace = true
+
+[lints]
+workspace = true

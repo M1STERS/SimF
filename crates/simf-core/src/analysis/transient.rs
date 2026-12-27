@@ -10,7 +10,7 @@ use super::{Driven, MAX_SETTLING_ROUNDS, Point, Simulator, WatchCrossing, load_c
 use crate::waveform::FunctionSettings;
 use crate::{
     AnalysisKind, Dataset, Event, Integration, IntegrationMethod, Iteration, Mode, NetworkInput,
-    NetworkOutput, Signal, SignalKind, SimError, Solution,
+    NetworkOutput, Screen, Signal, SignalKind, SimError, Solution,
 };
 
 /// A step whose truncation error asks for less than this fraction of it is rejected
@@ -223,7 +223,20 @@ pub struct TransientRun {
     events: Vec<Event>,
     /// What the parts did on their networks, not yet taken.
     network: Vec<NetworkEvent>,
+    /// What the parts' screens showed, not yet taken.
+    screens: Vec<ScreenEvent>,
     finished: bool,
+}
+
+/// What a part's screen shows from a time on.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScreenEvent {
+    /// When, in seconds.
+    pub time: f64,
+    /// The part, named as the circuit names it.
+    pub part: String,
+    /// What it shows.
+    pub screen: Screen,
 }
 
 /// What a part of the circuit did on the network outside it.
@@ -348,6 +361,12 @@ impl TransientRun {
     pub fn take_network(&mut self) -> Vec<NetworkEvent> {
         std::mem::take(&mut self.network)
     }
+
+    /// What the parts' screens showed since the last call, each part's in time order. A run
+    /// made in one call ([`Simulator::transient`]) keeps none of it.
+    pub fn take_screens(&mut self) -> Vec<ScreenEvent> {
+        std::mem::take(&mut self.screens)
+    }
 }
 
 impl Simulator {
@@ -409,6 +428,7 @@ impl Simulator {
             run.events.append(fresh);
         }
         run.network.append(&mut self.fresh_network);
+        run.screens.append(&mut self.fresh_screens);
         match result {
             Ok(()) if run.finished => Ok(Progress::Finished),
             Ok(()) => Ok(Progress::Running { time: run.t }),
@@ -809,6 +829,7 @@ impl Simulator {
             points,
             events,
             network: Vec::new(),
+            screens: Vec::new(),
             finished: false,
         })
     }
@@ -1248,6 +1269,7 @@ impl Simulator {
         let mut given = Vec::new();
         let mut events = Vec::new();
         let mut network = Vec::new();
+        let mut screens = Vec::new();
         for k in 0..self.watch_values.len() {
             let subsystem = &mut self.circuit.subsystems_mut()[k];
             let jumped = subsystem.advance(time)?;
@@ -1264,6 +1286,17 @@ impl Simulator {
                 self.fresh_network.extend(network.drain(..).map(named));
             }
             network.clear();
+            subsystem.take_screens(&mut screens);
+            if self.fresh_events.is_some() && !screens.is_empty() {
+                let part = subsystem.name();
+                let named = |(time, screen)| ScreenEvent {
+                    time,
+                    part: part.to_string(),
+                    screen,
+                };
+                self.fresh_screens.extend(screens.drain(..).map(named));
+            }
+            screens.clear();
             if jumped {
                 driven = Driven::Jumped;
             }

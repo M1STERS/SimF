@@ -86,6 +86,9 @@ fn main() -> ExitCode {
             }
         },
     };
+    if let Some(folder) = simf_models::models_folder() {
+        app.set_models_folder(folder);
+    }
     app.set_servers(Servers::system());
     app.use_recent_list(RecentFiles::for_user());
     let viewport = look.viewport();

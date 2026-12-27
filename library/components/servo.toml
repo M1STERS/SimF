@@ -1,0 +1,115 @@
+# A hobby servo: three wires, and an arm that goes to the angle that the length of the
+# pulses on `sig` says. Its values are yours to set; `sg90` is one of a known kind.
+#
+# A pulse of `shortest` takes the arm to 0, one of `longest` to `range` degrees, and what
+# is between in proportion; a pulse out of those goes to the nearer end. The arm turns
+# at `slew` seconds for 60 degrees, and slows over its last degrees. A pulse that differs
+# from the last one obeyed by less than `deadband` is not obeyed. The voltage of the
+# internal node `angle` is the arm's angle in degrees: `V(X1:angle)`.
+#
+# `load` is a brake on the arm, as a part of the torque that stops it: it slows the arm in
+# proportion, as it does a DC motor. A servo that gets no pulses stays where it is, as its
+# gears hold it. It starts in the middle of its range: a real one, where it was left.
+#
+# Assumptions, for no one servo: a high is above 1.5 V and a low below 1 V, on 100 kΩ; it
+# has its whole speed from 4 V of supply up, and none below 3 V; it takes `idle` at rest,
+# `moving` while it turns free and `stall` when the load stops it. The torque of the arm
+# itself is not computed, so the angle does not give way under a load.
+#
+#   X1 sig vcc 0 servo range=270 shortest=500u longest=2500u
+
+format = 1
+
+[component]
+name = "servo"
+description = "Hobby servo, any: turns its arm by the length of a pulse"
+title = "Servo"
+category = "Motors"
+prefix = "SV"
+pins = ["sig", "vcc", "gnd"]
+nodes = ["angle"]
+
+[parameters]
+load = { default = 0, min = 0, max = 1, live = true, control = "knob", description = "How hard the arm is braked: 1 stops it" }
+range = { default = 180, unit = "deg", min = 1, max = 3600, description = "Angle from one end to the other" }
+shortest = { default = "1m", unit = "s", min = 1e-5, max = 0.1, description = "Pulse for 0 degrees" }
+longest = { default = "2m", unit = "s", min = 1e-5, max = 0.1, description = "Pulse for `range` degrees" }
+slew = { default = 0.15, unit = "s", min = 1e-3, description = "Time to turn 60 degrees, with no load" }
+deadband = { default = "5u", unit = "s", min = 0, description = "Change of the pulse that is not obeyed" }
+idle = { default = "10m", unit = "A", min = 0, description = "Supply current at rest" }
+moving = { default = "150m", unit = "A", min = 0, description = "Supply current turning, with no load" }
+stall = { default = 1, unit = "A", min = 0, description = "Supply current stopped by the load" }
+
+[state]
+high = false
+rise = 0            # when the pulse began
+pulse = "(shortest + longest) / 2"
+
+[[resistor]]
+name = "input"
+between = ["sig", "gnd"]
+value = "100k"
+
+[[when]]
+name = "pulse_begins"
+if = "V(sig, gnd) > 1.5"
+while = ["V(vcc, gnd) > 3"]
+set = { high = true, rise = "time" }
+
+[[when]]
+name = "pulse_obeyed"
+if = "V(sig, gnd) < 1"
+while = ["high > 0.5", "abs(time - rise - pulse) > deadband"]
+set = { pulse = "time - rise" }
+
+[[when]]
+name = "pulse_ends"
+if = "V(sig, gnd) < 1"
+set = { high = false }
+
+# The arm, in degrees: it is pushed towards its place at its whole speed, and slows when
+# what is left is less than it turns in 10 ms. (An operating point has it there.)
+[[capacitor]]
+name = "arm"
+between = ["angle", "0"]
+value = 1
+
+[[current_source]]
+name = "turn"
+between = ["0", "angle"]
+value = "if(time > 0, 60/slew * (1 - load) * min(1, max(0, V(vcc, gnd) - 3)) * min(1, max(-1, (range * min(1, max(0, (pulse - shortest) / if(longest == shortest, 1n, longest - shortest))) - V(angle)) * slew / 60 / 10m)), range * min(1, max(0, (pulse - shortest) / if(longest == shortest, 1n, longest - shortest))) - V(angle))"
+
+[[current_source]]
+name = "supply"
+between = ["vcc", "gnd"]
+value = "min(1, max(0, V(vcc, gnd))) * (idle + min(1, max(0, V(vcc, gnd) - 3)) * abs(min(1, max(-1, (range * min(1, max(0, (pulse - shortest) / if(longest == shortest, 1n, longest - shortest))) - V(angle)) * slew / 60 / 10m))) * (moving + load*(stall - moving)))"
+
+# Nothing in the sheets: it gives the pin a voltage when it is not wired.
+[[resistor]]
+name = "leak_vcc"
+between = ["vcc", "gnd"]
+value = "1Meg"
+
+[shaft]
+angle = "angle"
+clockwise = false
+center = [6, 2]
+polygons = [[[5.6, 1.5], [5.6, 2.5], [8.8, 2.25], [8.8, 1.75]]]
+reading = [1, 5]
+
+[symbol]
+pin_labels = true
+pins = [
+  { name = "sig", at = [0, 1], label = "SIG" },
+  { name = "vcc", at = [0, 2], label = "V+" },
+  { name = "gnd", at = [0, 3], label = "GND" },
+]
+lines = [
+  [[1, 0], [8, 0], [8, 4], [1, 4], [1, 0]],
+  [[0, 1], [1, 1]],
+  [[0, 2], [1, 2]],
+  [[0, 3], [1, 3]],
+]
+circles = [{ center = [6, 2], radius = 1 }]
+name = { at = [1, -1.6] }
+value = { at = [1, -0.6] }

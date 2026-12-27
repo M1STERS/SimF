@@ -1,0 +1,107 @@
+# SG90 micro servo: its arm goes to the angle that the length of the pulses on `sig` says,
+# half a turn in all. It works as the component `servo`, with the values of its sheet.
+#
+# Source: "SG90 9 g Micro Servo" (see datasheets.md), a file of several sellers' sheets for
+# this servo and its copies, which differ. From its first sheets (TowerPro SG90):
+#
+#   0° to 180° for pulses of 500 to 2400 µs; about 20 ms between pulses
+#   0.1 s for 60° at 4.8 V, with no load (another sheet: 0.12 s)
+#   dead band 10 µs; stall torque 1.8 kgf·cm (others: 1.2)
+#   supply about 5 V; another sheet: 4.0 V to 7.2 V
+#
+# Another of its sheets says that 1 to 2 ms is the whole travel. The 500 to 2400 µs taken
+# here are close to what Arduino's Servo library sends (544 to 2400 µs).
+#
+# Not in the sheets, estimated: the currents (10 mA at rest, 100 mA turning free, 650 mA
+# stalled), which way it turns (counter-clockwise for a longer pulse, seen from the arm's
+# side), and the assumptions told in `servo`.
+#
+#   X1 sig vcc 0 sg90
+
+format = 1
+
+[component]
+name = "sg90"
+description = "SG90 micro servo: turns its arm half a turn, by the length of a pulse"
+title = "SG90 servo"
+category = "Motors"
+prefix = "SV"
+pins = ["sig", "vcc", "gnd"]
+nodes = ["angle"]
+
+[parameters]
+load = { default = 0, min = 0, max = 1, live = true, control = "knob", description = "How hard the arm is braked: 1 stops it" }
+
+[state]
+high = false
+rise = 0            # when the pulse began
+pulse = "(500u + 2400u) / 2"
+
+[[resistor]]
+name = "input"
+between = ["sig", "gnd"]
+value = "100k"
+
+[[when]]
+name = "pulse_begins"
+if = "V(sig, gnd) > 1.5"
+while = ["V(vcc, gnd) > 3"]
+set = { high = true, rise = "time" }
+
+[[when]]
+name = "pulse_obeyed"
+if = "V(sig, gnd) < 1"
+while = ["high > 0.5", "abs(time - rise - pulse) > 10u"]
+set = { pulse = "time - rise" }
+
+[[when]]
+name = "pulse_ends"
+if = "V(sig, gnd) < 1"
+set = { high = false }
+
+# The arm, in degrees: it is pushed towards its place at its whole speed, and slows when
+# what is left is less than it turns in 10 ms. (An operating point has it there.)
+[[capacitor]]
+name = "arm"
+between = ["angle", "0"]
+value = 1
+
+[[current_source]]
+name = "turn"
+between = ["0", "angle"]
+value = "if(time > 0, 60/0.1 * (1 - load) * min(1, max(0, V(vcc, gnd) - 3)) * min(1, max(-1, (180 * min(1, max(0, (pulse - 500u) / (2400u - 500u))) - V(angle)) * 0.1 / 60 / 10m)), 180 * min(1, max(0, (pulse - 500u) / (2400u - 500u))) - V(angle))"
+
+[[current_source]]
+name = "supply"
+between = ["vcc", "gnd"]
+value = "min(1, max(0, V(vcc, gnd))) * (10m + min(1, max(0, V(vcc, gnd) - 3)) * abs(min(1, max(-1, (180 * min(1, max(0, (pulse - 500u) / (2400u - 500u))) - V(angle)) * 0.1 / 60 / 10m))) * (100m + load*(650m - 100m)))"
+
+# Nothing in the sheets: it gives the pin a voltage when it is not wired.
+[[resistor]]
+name = "leak_vcc"
+between = ["vcc", "gnd"]
+value = "1Meg"
+
+[shaft]
+angle = "angle"
+clockwise = false
+center = [6, 2]
+polygons = [[[5.6, 1.5], [5.6, 2.5], [8.8, 2.25], [8.8, 1.75]]]
+reading = [1, 5]
+
+[symbol]
+pin_labels = true
+pins = [
+  { name = "sig", at = [0, 1], label = "SIG" },
+  { name = "vcc", at = [0, 2], label = "V+" },
+  { name = "gnd", at = [0, 3], label = "GND" },
+]
+lines = [
+  [[1, 0], [8, 0], [8, 4], [1, 4], [1, 0]],
+  [[0, 1], [1, 1]],
+  [[0, 2], [1, 2]],
+  [[0, 3], [1, 3]],
+]
+circles = [{ center = [6, 2], radius = 1 }]
+name = { at = [1, -1.6] }
+value = { at = [1, -0.6] }

@@ -19,7 +19,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use simf_core::waveform::FunctionSettings;
-use simf_core::{Dataset, Event, Progress, SimError, Simulator, TransientRun};
+use simf_core::{Dataset, Event, Progress, ScreenEvent, SimError, Simulator, TransientRun};
 use simf_net::{Network, Settings};
 use simf_netlist::arduino::Used;
 use simf_netlist::{
@@ -232,6 +232,8 @@ pub struct Output {
     pub points: Option<Dataset>,
     /// Its new events, in the order they were logged.
     pub events: Vec<Event>,
+    /// What its parts' screens showed, each part's in time order.
+    pub screens: Vec<ScreenEvent>,
     /// What the run said about the window's commands (a value refused, a source not
     /// found).
     pub notices: Vec<String>,
@@ -255,7 +257,10 @@ impl Output {
 
     /// Whether it has nothing at all.
     pub fn is_empty(&self) -> bool {
-        self.len() == 0 && self.events.is_empty() && self.notices.is_empty()
+        self.len() == 0
+            && self.events.is_empty()
+            && self.screens.is_empty()
+            && self.notices.is_empty()
     }
 
     fn append(&mut self, points: Dataset) {
@@ -986,6 +991,7 @@ impl Worker<'_> {
     fn publish(&self, run: &mut TransientRun, speed: Option<f64>, notices: Vec<String>) {
         let points = run.take_points();
         let events = run.take_events();
+        let screens = run.take_screens();
         let mut shared = lock(self.shared);
         shared.time = run.time();
         if speed.is_some() {
@@ -995,6 +1001,7 @@ impl Worker<'_> {
             shared.pending.append(points);
         }
         shared.pending.events.extend(events);
+        shared.pending.screens.extend(screens);
         shared.pending.notices.extend(notices);
     }
 }

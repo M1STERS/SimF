@@ -1,57 +1,81 @@
-# Red LED, 5 mm: a diode whose forward curve is fitted to a datasheet's.
+# LED, 5 mm, in five colours: a diode whose forward curve is fitted to a datasheet's.
 #
-# Source: Vishay Semiconductors, "TLHR540., TLHY540. - High Efficiency LED, 5 mm Tinted
-# Diffused Package", document 83012, rev. 2.7, 25-Jan-2024 (TLHR5400, red, GaAsP on
-# GaP; see datasheets.md). The model is SimF's own: IS, N and RS are a least-squares fit
-# of V = N·Vt·ln(I/IS) + I·RS to Fig. 5 ("Forward Current vs. Forward Voltage", p. 4),
-# read by eye from the plot (±40 mV up to 10 mA, ±100 mV above), with Vt at 27 °C, the
-# temperature SimF's devices run at, so that a simulation gives the plotted curve:
+# `color` picks the light and the diode with it, for a green or a blue LED needs another
+# voltage than a red one. IS, N and RS are SimF's own least-squares fits of
+# V = N·Vt·ln(I/IS) + I·RS to each datasheet's "Forward Current vs. Forward Voltage" curve
+# at 25 °C, with Vt at 27 °C, the temperature SimF's devices run at, so that a simulation
+# gives the plotted curve (see datasheets.md for every document):
 #
-#   IF (mA)          0.1    1      2      5      10     20     30     50
-#   VF read (V)      1.49   1.58   1.60   1.69   1.79   1.92   2.00   2.2
-#   VF model (V)     1.476  1.588  1.629  1.697  1.774  1.896  2.005  2.209
+#   red      Vishay TLHR5400 (GaAsP on GaP), document 83012, rev. 2.7, 25-Jan-2024, Fig. 5
+#            (p. 4), read by eye (±40 mV up to 10 mA, ±100 mV above)
+#   green    Kingbright WP7113GD (GaP), DSAE9335, V.12B, 04/02/2019, p. 3
+#   yellow   Kingbright WP7113YD (GaAsP/GaP), DSAF2448, V.11B, 01/08/2026, p. 3
+#   blue     Kingbright WP7113QBC/D (InGaN), DSAG3481, V.18B, 03/26/2025, p. 3
+#   white    Kingbright WP7113QWC/D (InGaN), DSAI6407, V.6B, 10/09/2023, p. 3: the same
+#            curve as the blue one's
 #
-# Every point is within 2 % (at least 20 mV) of the reading. The plot is pulsed (10 µs,
-# duty 0.001), so it has no self-heating; the table's typical VF at 20 mA is 2.0 V
-# (3.0 V maximum), 0.08 V above the plot. Above the 30 mA rating the curve bends more
-# than one series resistance gives: it rises about 1 V from 30 to 100 mA, to about 3 V,
-# where the model gives 2.69 V.
+#   IF (mA)              0.5    1      2      5      10     20     30     50
+#   red     read (V)            1.58   1.60   1.69   1.79   1.92   2.00   2.2
+#           model (V)           1.588  1.629  1.697  1.774  1.896  2.005  2.209
+#   green   read (V)     1.831  1.858  1.884  1.943  2.032  2.200
+#           model (V)    1.828  1.852  1.884  1.950  2.037  2.194
+#   yellow  read (V)     1.798  1.821  1.835  1.874  1.950  2.100
+#           model (V)    1.786  1.809  1.837  1.893  1.963  2.086
+#   blue,   read (V)     2.499  2.573  2.659  2.805  3.001  3.297  3.503
+#   white   model (V)    2.489  2.573  2.667  2.826  3.001  3.277  3.523
 #
-# CJO is the table's typical junction capacitance (50 pF at 0 V, 1 MHz); VJ and M keep
-# SPICE's defaults. No breakdown is modeled: the datasheet gives only VR ≥ 6 V at
-# 10 µA, not a curve, so a reverse voltage gives only the saturation current.
+# Every point is within 2 % (at least 20 mV) of the reading. The green and yellow curves
+# are flatter at low current than any diode with N of 1 or more, so their N is 1; below
+# 0.5 mA those curves (and the blue one) cannot be read, and the model there is only the
+# diode law going on. The red plot is pulsed (10 µs, duty 0.001), and the table's typical
+# VF at 20 mA, 2.0 V, is 0.08 V above it. Above the red's 30 mA rating the curve bends more
+# than one series resistance gives: about 3 V at 100 mA, where the model gives 2.69 V.
 #
-# `irated` is the current at which the LED counts as fully lit (the datasheet's test
-# current, 20 mA; its rating is 30 mA). The simulation does not read it: it is for the
-# schematic editor's glowing LED, which `[glow]` sets up: the current into the anode,
-# averaged, lights it in red, fully at `irated`.
+# CJO is each table's typical capacitance: 50 pF (at 0 V, 1 MHz) red; 15 pF green and
+# 100 pF white, with no condition given. The yellow and blue tables have none: yellow
+# takes the green's and blue the white's, the LEDs of their own families; an assumption.
+# VJ and M keep SPICE's defaults. No breakdown is modeled: the datasheets give only a
+# maximum reverse current at 5 or 6 V, not a curve.
 #
-#   X1 anode cathode led
+# `irated` is the current at which the LED counts as fully lit: 20 mA for every colour (the
+# test current of the red, blue and white datasheets; the green's and yellow's is 10 mA).
+# The simulation does not read it: it is for the schematic editor's glowing LED, which
+# `[glow]` sets up: the current into the anode, averaged, lights it in its colour, fully
+# at `irated`.
+#
+#   X1 anode cathode led color=green
 
 format = 1
 
 [component]
 name = "led"
-description = "Red LED, 5 mm (fitted to the Vishay TLHR5400's forward curve)"
-title = "Red LED"
+description = "LED, 5 mm: red, green, yellow, blue or white (each fitted to a datasheet's forward curve)"
+title = "LED"
 category = "Lights and switches"
 prefix = "LED"
 pins = ["a", "k"]
 
 [parameters]
+color = { default = "red", choices = ["red", "green", "yellow", "blue", "white"], description = "The colour of its light, and the forward voltage that goes with it" }
 irated = { default = "20m", unit = "A", min = 0, description = "Current at which it is fully lit (for the schematic editor; the simulation does not read it)" }
 
 [[diode]]
 name = "d"
 anode = "a"
 cathode = "k"
-model = { is = 6.66e-19, n = 1.747, rs = 9.06, cjo = "50p" }
+[diode.model]
+is = "table(color, color_red, 6.66e-19, color_green, 1.345e-34, color_yellow, 6.38e-34, color_blue, 3.894e-14, color_white, 3.894e-14)"
+n = "table(color, color_red, 1.747, color_green, 1, color_yellow, 1, color_blue, 4.118, color_white, 4.118)"
+rs = "table(color, color_red, 9.06, color_green, 13.912, color_yellow, 10.526, color_blue, 20.247, color_white, 20.247)"
+cjo = "table(color, color_red, 50p, color_green, 15p, color_yellow, 15p, color_blue, 100p, color_white, 100p)"
 
-# Lit by the current into `a`, fully at `irated`, in the red of its light.
+# Lit by the current into `a`, fully at `irated`, in the colour of its light: about
+# the hue of each datasheet's dominant wavelength (568, 588 and 465 nm; the red one's
+# from its own), as a screen can show it.
 [glow]
 pin = "a"
 full = "irated"
-color = "#e8231e"
+color = { by = "color", red = "#e8231e", green = "#5cd62b", yellow = "#ffc814", blue = "#2f6bff", white = "#f4f7ff" }
 
 # A diode with two arrows of light, anode `a` above.
 [symbol]

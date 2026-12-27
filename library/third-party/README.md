@@ -5,6 +5,9 @@ most do not say whether the files may be redistributed. You download the files y
 from the vendor, under the vendor's terms, and put them in this folder. Git ignores
 everything here except this file.
 
+This folder is for SimF's own tests. To use a model in your circuits, add it to your models
+folder: see [Vendors' models](../../docs/src/vendor-models.md).
+
 ## How SimF finds them
 
 A netlist names a model file with `.include` or `.lib`. SimF looks for it next to the

@@ -114,7 +114,27 @@ pub enum Shape {
         size: f32,
         /// How it sits on its point.
         align: Align,
+        /// The text parameter it is a word of (`from` and `word`), for a component whose
+        /// parts may each say something else: a keypad's key. `text` is then the word of
+        /// the parameter's default.
+        from: Option<WordOf>,
     },
+}
+
+/// One word of a component's text parameter.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WordOf {
+    /// The parameter, as declared.
+    pub parameter: String,
+    /// Which word, from 1.
+    pub word: usize,
+}
+
+impl WordOf {
+    /// The word in `text`, the parameter's; empty if `text` has not so many.
+    pub fn of<'a>(&self, text: &'a str) -> &'a str {
+        text.split_whitespace().nth(self.word - 1).unwrap_or("")
+    }
 }
 
 /// A symbol: its pins, its drawing, and where the part's name and value go.
@@ -243,7 +263,9 @@ struct RawArc {
 #[serde(deny_unknown_fields)]
 struct RawText {
     at: RawPoint,
-    text: String,
+    text: Option<String>,
+    from: Option<String>,
+    word: Option<usize>,
     size: Option<f64>,
     align: Option<String>,
 }
@@ -458,8 +480,31 @@ impl Reader<'_> {
         }
         for text in &table.texts {
             let raw = text.get_ref();
-            if raw.text.trim().is_empty() {
-                return Err(self.at(text, "a text's `text` is empty"));
+            let (says, from) = match (&raw.text, &raw.from, raw.word) {
+                (Some(says), None, None) if says.trim().is_empty() => {
+                    return Err(self.at(text, "a text's `text` is empty"));
+                }
+                (Some(says), None, None) => (says.clone(), None),
+                (None, Some(_), Some(0)) => {
+                    return Err(self.at(text, "a text's `word` counts from 1"));
+                }
+                // The word itself, once the parameters are read.
+                (None, Some(parameter), Some(word)) => {
+                    let parameter = parameter.clone();
+                    (String::new(), Some(WordOf { parameter, word }))
+                }
+                _ => {
+                    return Err(self.at(
+                        text,
+                        "a text has `text`, or both `from` (a text parameter) and `word` (which of its words, from 1)",
+                    ));
+                }
+            };
+            if from.is_some() && pins.is_none() {
+                return Err(self.at(
+                    text,
+                    "only a component's text has `from`: an element has no text parameters",
+                ));
             }
             let size = match raw.size {
                 Some(size) => self.length(size, "a text's `size`", &text.span())?,
@@ -467,7 +512,8 @@ impl Reader<'_> {
             };
             symbol.shapes.push(Shape::Text {
                 at: self.point(&raw.at)?,
-                text: raw.text.clone(),
+                text: says,
+                from,
                 size,
                 align: self.align(raw.align.as_deref(), Align::Center, &text.span())?,
             });
@@ -520,6 +566,28 @@ impl Reader<'_> {
         let Some(symbol) = def.symbol.as_mut() else {
             return Ok(());
         };
+        let texts = symbol.shapes.iter_mut().filter_map(|s| match s {
+            Shape::Text { text, from, .. } => Some((text, from)),
+            _ => None,
+        });
+        for (written, (text, from)) in raw.get_ref().texts.iter().zip(texts) {
+            let Some(from) = from else { continue };
+            let parameter = def.parameters.iter().find(|p| {
+                p.kind == crate::ParameterKind::Text && p.name.eq_ignore_ascii_case(&from.parameter)
+            });
+            let Some((parameter, default)) = parameter.and_then(|p| Some((p, p.default.as_ref()?)))
+            else {
+                return Err(self.at(
+                    written,
+                    format!(
+                        "`{}` is not a text parameter with a default, which a text's `from` names",
+                        from.parameter
+                    ),
+                ));
+            };
+            from.parameter = parameter.name.clone();
+            *text = from.of(&default.text).to_string();
+        }
         for (control, area) in raw.get_ref().controls.iter().zip(&mut symbol.controls) {
             let Some(parameter) = def
                 .parameters
@@ -568,7 +636,7 @@ impl Reader<'_> {
 
 /// Whether the polygon through `points` (closed) is convex: it turns the same way at
 /// every corner and goes round once. Points on a straight line count as either.
-fn convex(points: &[SymbolPoint]) -> bool {
+pub(crate) fn convex(points: &[SymbolPoint]) -> bool {
     let n = points.len();
     let edge = |k: usize| {
         let (a, b) = (points[k % n], points[(k + 1) % n]);

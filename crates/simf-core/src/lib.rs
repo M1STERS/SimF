@@ -64,6 +64,7 @@ mod matrix;
 pub mod network;
 mod noise;
 mod options;
+mod screen;
 pub mod solver;
 mod stats;
 pub mod subsystem;
@@ -72,7 +73,7 @@ pub mod waveform;
 
 pub use analysis::{
     AcScale, AcSweep, DcStrategy, DcSweep, FrequencySweep, NetworkEvent, Noise, Output, Progress,
-    Simulator, TransferFunction, Transient, TransientRun,
+    ScreenEvent, Simulator, TransferFunction, Transient, TransientRun,
 };
 pub use circuit::{Circuit, NodeId};
 pub use control::RunControl;
@@ -89,6 +90,7 @@ pub use network::{NetworkInput, NetworkOutput, Side};
 pub use noise::{NoiseSources, total_noise};
 pub use num_complex::Complex64;
 pub use options::SimOptions;
+pub use screen::Screen;
 pub use solver::SolverKind;
 pub use stats::Statistics;
 pub use subsystem::{DriverOutput, Segment, Settling, Subsystem, Watch};

@@ -161,7 +161,7 @@ Runs use LTspice's idiom, `.step param run 1 N 1`.
 | Situation | LTspice | SimF |
 | --- | --- | --- |
 | Saved signals of a subcircuit instance | Only `Ix(x1:pin)`, the current into each pin. Nodes and devices inside are not saved by default. | Every node and device inside, as `V(x1:node)` and `I(X1:R1)`. Pin currents on request: `.save Ix(X1:out)` reports the current into the pin, named `I(X1:out)`. |
-| Where `.include` and `.lib` files are found | Next to the netlist, and in its own installation's library folders | Next to the file that names them, then in the folders given with `--lib`. SimF never looks in another simulator's folders. |
+| Where `.include` and `.lib` files are found | Next to the netlist, and in its own installation's library folders | Next to the file that names them, then in the folders given with `--lib`, then in your [models folder](vendor-models.md). SimF never looks in another simulator's folders. |
 | `.lib file section` and `.endl` | Supported | Supported. A file divided into sections and included whole is an error that says how to choose one. |
 | Newer vendor models, with behavioral sources, `VSWITCH` switches and resistor models (TI's LMx58B/LM2904B) | Read | Read |
 | Resistor models: `.model name RES(R= TC1= TC2= TCE= T_ABS= T_MEASURED= T_REL_GLOBAL=)` and `Rname a b name value` | Read: `R` scales the value, and `TC1` applies from `T_ABS` to the nominal 27 °C | The value times `R` times PSpice's temperature factor, `1 + TC1·ΔT + TC2·ΔT²` or `1.01^(TCE·ΔT)`, at SimF's fixed 27 °C. `T_REL_LOCAL` (relative to an AKO model) is rejected. |

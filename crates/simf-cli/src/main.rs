@@ -12,6 +12,8 @@ use simf_core::{AnalysisKind, Dataset, FourierTable, SignalKind, SolverKind};
 use simf_netlist::{ElementKind, McuSpec, arduino, cargo};
 
 mod format;
+mod import;
+mod models;
 
 /// Largest sweep that is printed as a table; longer results should be saved to a file.
 const MAX_PRINTED_POINTS: usize = 60;
@@ -34,6 +36,11 @@ enum Command {
     Components(ComponentsArgs),
     /// Print the netlist a schematic (`.simf`) is simulated from, or write it to a file.
     Netlist(NetlistArgs),
+    /// Make a schematic (`.simf`) from one drawn in KiCad (`.kicad_sch`).
+    Import(import::ImportArgs),
+    /// Models published by component vendors, which SimF does not ship: where to get those
+    /// SimF's own components need, and adding a file you downloaded.
+    Models(models::ModelsArgs),
 }
 
 #[derive(Debug, Args)]
@@ -148,12 +155,26 @@ struct RunArgs {
 }
 
 fn main() -> ExitCode {
-    let cli = Cli::parse();
+    let mut cli = Cli::parse();
+    // The models the user added are found from any folder, after those the command names.
+    let libraries = match &mut cli.command {
+        Command::Run(args) => Some(&mut args.libraries),
+        Command::Build(args) => Some(&mut args.libraries),
+        Command::Components(args) => Some(&mut args.libraries),
+        Command::Netlist(args) => Some(&mut args.libraries),
+        Command::Import(args) => Some(&mut args.libraries),
+        Command::Models(_) => None,
+    };
+    if let Some(libraries) = libraries {
+        libraries.extend(simf_models::models_folder());
+    }
     let result = match cli.command {
         Command::Run(args) => run(&args),
         Command::Build(args) => build(&args),
         Command::Components(args) => components(&args),
         Command::Netlist(args) => netlist(&args),
+        Command::Import(args) => import::run(&args),
+        Command::Models(args) => models::run(&args),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -634,6 +655,7 @@ fn print_component(component: &simf_components::ComponentDef) {
         .iter()
         .map(|p| {
             let range = match (p.min, p.max) {
+                _ if !p.choices.is_empty() => p.choices.join(", "),
                 (Some(min), Some(max)) => format!("{min} to {max}"),
                 (Some(min), None) => format!(">= {min}"),
                 (None, Some(max)) => format!("<= {max}"),

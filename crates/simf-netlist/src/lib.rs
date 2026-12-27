@@ -15,6 +15,7 @@
 mod ast;
 mod behavioral;
 mod build;
+mod chip;
 mod digital;
 mod elaborate;
 mod mcu;
@@ -35,7 +36,10 @@ pub use ast::{
 pub use build::{
     BuildError, Run, RunError, RunSettings, Simulation, prepare, simulate, simulate_with,
 };
-pub use elaborate::{ParameterProblem, check_parameters};
+pub use elaborate::{
+    ModelSubcircuit, ParameterProblem, check_model_component, check_parameters, model_subcircuits,
+    model_text,
+};
 pub use mcu::{DEFAULT_BOARD, DEFAULT_ESP32_BOARD};
 pub use outputs::{FourierCommand, SaveEntry};
 pub use parser::{

@@ -84,6 +84,8 @@ fn every_example_opens_as_a_copy_whose_netlist_is_the_command_line_s() {
             "rc_filter.simf",
             "divider_pot.simf",
             "uno_pot_led.simf",
+            "keypad_display.simf",
+            "motor_servo.simf",
             "pot_led.simf",
             "nano_knob.simf",
             "mega_uno.simf",

@@ -1,0 +1,158 @@
+# 28BYJ-48 stepper motor, 5 V: the small geared one that is sold with a ULN2003 board. It
+# works as the component `stepper_unipolar`, with the values below.
+#
+# Source: Kiatronics, "28BYJ-48 - 5V Stepper Motor" (see datasheets.md): 50 Ω a coil, gear
+# 1/64, 5.625°/64 for each half step (so 11.25° for a full step of the motor and 4096 half
+# steps for a turn of the shaft), 34.3 mN·m or more at 120 half steps a second, more than
+# 600 a second to start and 1000 to run with no load. Wires: 1 blue, 2 pink, 3 yellow,
+# 4 orange, 5 red (common to all).
+#
+# With no current it holds 34.3 mN·m or more, as the sheet's "self-positioning torque": its
+# friction (42 mN·m on the shaft) less its teeth (up to 6 mN·m). The sheet also has a
+# "friction torque" of 600 to 1200 gf·cm (59 to 118 mN·m), with no word on how it is
+# measured: SimF's friction is below it.
+#
+# Not in the sheet, estimated so that it does what the sheet says: the inductance (30 mH), the
+# torque (24 mN·m/A at the motor: 154 mN·m on the shaft with one coil at 0.1 A), the inertia (5e-8
+# kg·m²), and how the hold divides between friction and teeth. The sheet's gear is 1/64; the wheels
+# inside many of these motors make 1/63.68, which it does not say. Blue, pink, yellow,
+# orange turns it counter-clockwise seen from the shaft: an assumption, for the sheet does
+# not say either.
+#
+#   X1 blue pink yellow orange red stepper_28byj48
+
+format = 1
+
+[component]
+name = "stepper_28byj48"
+description = "28BYJ-48 stepper motor, 5 V, with its gear: 4096 half steps a turn"
+title = "28BYJ-48 stepper"
+category = "Motors"
+prefix = "M"
+pins = ["blue", "pink", "yellow", "orange", "red"]
+nodes = ["xa1", "xa2", "xb1", "xb2", "xc1", "xc2", "xd1", "xd2", "speed", "angle", "tooth"]
+
+[parameters]
+load = { default = 0, min = 0, max = 1, live = true, control = "knob", description = "How hard the shaft is braked, as a part of 0.1 N·m" }
+
+[[resistor]]
+name = "r_xa"
+between = ["red", "xa1"]
+value = "50"
+
+[[inductor]]
+name = "l_xa"
+between = ["xa1", "xa2"]
+value = "30m"
+
+[[voltage_source]]
+name = "back_xa"
+between = ["xa2", "blue"]
+value = "-24m*64*pi/30*V(speed) * sin(64*pi/2/11.25*V(angle))"
+
+[[resistor]]
+name = "r_xb"
+between = ["red", "xb1"]
+value = "50"
+
+[[inductor]]
+name = "l_xb"
+between = ["xb1", "xb2"]
+value = "30m"
+
+[[voltage_source]]
+name = "back_xb"
+between = ["xb2", "pink"]
+value = "24m*64*pi/30*V(speed) * cos(64*pi/2/11.25*V(angle))"
+
+[[resistor]]
+name = "r_xc"
+between = ["red", "xc1"]
+value = "50"
+
+[[inductor]]
+name = "l_xc"
+between = ["xc1", "xc2"]
+value = "30m"
+
+[[voltage_source]]
+name = "back_xc"
+between = ["xc2", "yellow"]
+value = "24m*64*pi/30*V(speed) * sin(64*pi/2/11.25*V(angle))"
+
+[[resistor]]
+name = "r_xd"
+between = ["red", "xd1"]
+value = "50"
+
+[[inductor]]
+name = "l_xd"
+between = ["xd1", "xd2"]
+value = "30m"
+
+[[voltage_source]]
+name = "back_xd"
+between = ["xd2", "orange"]
+value = "-24m*64*pi/30*V(speed) * cos(64*pi/2/11.25*V(angle))"
+
+# The rotor, in turns a minute of the shaft. (An operating point has it at rest.)
+[[capacitor]]
+name = "rotor"
+between = ["speed", "0"]
+value = "50n * (64*pi/30)"
+
+[[current_source]]
+name = "torque"
+between = ["0", "speed"]
+value = "if(time > 0, 24m*((I(l_xb) - I(l_xd))*cos(64*pi/2/11.25*V(angle)) - (I(l_xa) - I(l_xc))*sin(64*pi/2/11.25*V(angle))) - 0.1m*sin(4*64*pi/2/11.25*V(angle)) - (0.65m + load*0.1/64) * tanh(50*(64*pi/30)*V(speed)), 0) - 1n*V(speed)"
+
+# The shaft's angle: 1 rpm is 6 degrees a second.
+[[capacitor]]
+name = "shaft"
+between = ["angle", "0"]
+value = 1
+
+[[current_source]]
+name = "turn"
+between = ["0", "angle"]
+value = "if(time > 0, 6*V(speed), -V(angle))"
+
+# It drives nothing: it follows the teeth going by, 0.1 ms behind, so that the simulation
+# takes steps short enough to see each of them, however the coils are driven.
+[[capacitor]]
+name = "watch"
+between = ["tooth", "0"]
+value = "0.1m"
+
+[[current_source]]
+name = "see"
+between = ["0", "tooth"]
+value = "sin(64*pi/2/11.25*V(angle)) - V(tooth)"
+
+[shaft]
+angle = "angle"
+clockwise = false
+center = [8, 2.5]
+polygons = [[[7.72, 2.8], [8, 1.3], [8.28, 2.8]]]
+reading = [1, 6.2]
+
+[symbol]
+pin_labels = true
+pins = [
+  { name = "blue", at = [0, 0], label = "Blue" },
+  { name = "pink", at = [0, 1], label = "Pink" },
+  { name = "yellow", at = [0, 2], label = "Yellow" },
+  { name = "orange", at = [0, 3], label = "Orange" },
+  { name = "red", at = [0, 4], label = "Red" },
+]
+lines = [
+  [[1, -1], [10.5, -1], [10.5, 5], [1, 5], [1, -1]],
+  [[0, 0], [1, 0]],
+  [[0, 1], [1, 1]],
+  [[0, 2], [1, 2]],
+  [[0, 3], [1, 3]],
+  [[0, 4], [1, 4]],
+]
+circles = [{ center = [8, 2.5], radius = 1.8 }]
+name = { at = [1, -2.6] }
+value = { at = [1, -1.6] }

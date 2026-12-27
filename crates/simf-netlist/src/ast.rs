@@ -416,6 +416,8 @@ pub enum ElementKind {
     Digital(DigitalSpec),
     /// A microcontroller of a component file (`[[mcu]]`), with its program.
     Mcu(Box<McuSpec>),
+    /// A chip with logic of its own: only component files (`[[chip]]`) make these.
+    Chip(Box<ChipSpec>),
     /// A switch of a component, closed while a formula of state variables is true
     /// (above 0.5).
     StateSwitch {
@@ -441,6 +443,32 @@ pub enum AvrPart {
     Atmega328pTqfp,
     /// An ATmega2560 in the 100-pin TQFP, as on an Arduino Mega 2560.
     Atmega2560,
+}
+
+/// A chip with logic of its own (`simf-parts`), checked when the netlist is read.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChipSpec {
+    /// Which.
+    pub model: ChipModel,
+    /// Its nodes, in the order of the model's pins.
+    pub nodes: Vec<String>,
+}
+
+/// The chips with logic of their own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChipModel {
+    /// Eight pins on an I2C bus.
+    Pcf8574 {
+        /// Its address with A2 to A0 low.
+        base: u8,
+    },
+    /// The controller of a display of characters.
+    Hd44780 {
+        /// The characters of a row.
+        columns: usize,
+        /// The rows.
+        rows: usize,
+    },
 }
 
 /// A microcontroller: its model and what the model needs, checked when the netlist is

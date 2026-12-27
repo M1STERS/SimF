@@ -91,7 +91,8 @@ fn a_symbol_is_read_whole() {
                 at: [1.0, 2.0],
                 text: "+".into(),
                 size: 0.6,
-                align: Align::Right
+                align: Align::Right,
+                from: None,
             },
         ]
     );
@@ -147,7 +148,8 @@ texts = [{ at = [1, 2], text = "x" }]
             at: [1.0, 2.0],
             text: "x".into(),
             size: 0.8,
-            align: Align::Center
+            align: Align::Center,
+            from: None,
         }]
     );
 }

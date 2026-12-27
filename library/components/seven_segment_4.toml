@@ -1,0 +1,826 @@
+# 7-segment display, four digits: seven segments and a decimal point in each, each an LED of its own.
+#
+# Generic, in the pinout, the brightness and (in red) the forward curve of Kingbright's
+# 0.56" displays: CC56-12EWA (common cathode, DSAP8261, V.1A,
+# 02/26/2020) and CA56-12EWA (common anode, DSAP8253, V.1A, 02/26/2020)
+# (see datasheets.md). `common` says what the LEDs of a digit share: their cathodes
+# (`com` to ground, a segment lit by a high level) or their anodes (`com` to the supply,
+# a segment lit by a low level).
+# The digits share the segments' pins, so a program lights them one after the other, fast
+# enough for the eye.
+#
+# The red curve ("Forward Current vs. Forward Voltage", 25 °C, p. 3) is SimF's own
+# least-squares fit of V = N·Vt·ln(I/IS) + I·RS, Vt at 27 °C:
+#
+#   IF (mA)       1      2      5      10     12     15     20
+#   read (V)      1.65   1.70   1.80   1.905  1.93   1.95   2.00
+#   model (V)     1.642  1.710  1.808  1.895  1.921  1.955  2.004
+#
+# The other colours take the curves of the `led` component's: an assumption, the same
+# families of LED in another case. So does the capacitance (red: 15 pF, the datasheet's).
+# The decimal point is taken to be like a segment (the datasheets do not say). No
+# breakdown is modeled.
+#
+# `irated` is the average current at which a segment counts as fully lit: 10 mA, where the
+# datasheets give the brightness. The simulation does not read it: it is for the schematic
+# editor, whose `[lights]` shine by the average current of each segment's own LED.
+#
+# On the real case (seen from the front, 1 to 6 along the bottom from the left, 7 to 12
+# along the top from the right): 1 e, 2 d, 3 dp, 4 c, 5 g, 6 com4, 7 b, 8 com3, 9 com2,
+# 10 f, 11 a, 12 com1; digit 1 is the left one. The two dots the drawing shows between
+# digits 2 and 3 have no pin in the datasheet, so they are left out.
+#
+#   X1 a b c d e f g dp com1 com2 com3 com4 seven_segment_4 common=anode color=blue
+
+format = 1
+
+[component]
+name = "seven_segment_4"
+description = "7-segment display, four digits that share their segments, common cathode or anode, in five colours"
+title = "4-digit display"
+category = "Displays"
+prefix = "DS"
+pins = ["a", "b", "c", "d", "e", "f", "g", "dp", "com1", "com2", "com3", "com4"]
+
+[parameters]
+common = { default = "cathode", choices = ["cathode", "anode"], description = "What the LEDs of a digit share" }
+color = { default = "red", choices = ["red", "green", "yellow", "blue", "white"], description = "The colour of its light, and the forward voltage that goes with it" }
+irated = { default = "10m", unit = "A", min = 0, description = "Average current at which a segment is fully lit (for the schematic editor; the simulation does not read it)" }
+
+[[diode]]
+name = "a1_cathode"
+anode = "a"
+cathode = "com1"
+when = "common == common_cathode"
+[diode.model]
+is = "table(color, color_red, 1.867e-11, color_green, 1.345e-34, color_yellow, 6.38e-34, color_blue, 3.894e-14, color_white, 3.894e-14)"
+n = "table(color, color_red, 3.557, color_green, 1, color_yellow, 1, color_blue, 4.118, color_white, 4.118)"
+rs = "table(color, color_red, 4.57, color_green, 13.912, color_yellow, 10.526, color_blue, 20.247, color_white, 20.247)"
+cjo = "table(color, color_red, 15p, color_green, 15p, color_yellow, 15p, color_blue, 100p, color_white, 100p)"
+
+[[diode]]
+name = "a1_anode"
+anode = "com1"
+cathode = "a"
+when = "common == common_anode"
+[diode.model]
+is = "table(color, color_red, 1.867e-11, color_green, 1.345e-34, color_yellow, 6.38e-34, color_blue, 3.894e-14, color_white, 3.894e-14)"
+n = "table(color, color_red, 3.557, color_green, 1, color_yellow, 1, color_blue, 4.118, color_white, 4.118)"
+rs = "table(color, color_red, 4.57, color_green, 13.912, color_yellow, 10.526, color_blue, 20.247, color_white, 20.247)"
+cjo = "table(color, color_red, 15p, color_green, 15p, color_yellow, 15p, color_blue, 100p, color_white, 100p)"
+
+[[diode]]
+name = "b1_cathode"
+anode = "b"
+cathode = "com1"
+when = "common == common_cathode"
+[diode.model]
+is = "table(color, color_red, 1.867e-11, color_green, 1.345e-34, color_yellow, 6.38e-34, color_blue, 3.894e-14, color_white, 3.894e-14)"
+n = "table(color, color_red, 3.557, color_green, 1, color_yellow, 1, color_blue, 4.118, color_white, 4.118)"
+rs = "table(color, color_red, 4.57, color_green, 13.912, color_yellow, 10.526, color_blue, 20.247, color_white, 20.247)"
+cjo = "table(color, color_red, 15p, color_green, 15p, color_yellow, 15p, color_blue, 100p, color_white, 100p)"
+
+[[diode]]
+name = "b1_anode"
+anode = "com1"
+cathode = "b"
+when = "common == common_anode"
+[diode.model]
+is = "table(color, color_red, 1.867e-11, color_green, 1.345e-34, color_yellow, 6.38e-34, color_blue, 3.894e-14, color_white, 3.894e-14)"
+n = "table(color, color_red, 3.557, color_green, 1, color_yellow, 1, color_blue, 4.118, color_white, 4.118)"
+rs = "table(color, color_red, 4.57, color_green, 13.912, color_yellow, 10.526, color_blue, 20.247, color_white, 20.247)"
+cjo = "table(color, color_red, 15p, color_green, 15p, color_yellow, 15p, color_blue, 100p, color_white, 100p)"
+
+[[diode]]
+name = "c1_cathode"
+anode = "c"
+cathode = "com1"
+when = "common == common_cathode"
+[diode.model]
+is = "table(color, color_red, 1.867e-11, color_green, 1.345e-34, color_yellow, 6.38e-34, color_blue, 3.894e-14, color_white, 3.894e-14)"
+n = "table(color, color_red, 3.557, color_green, 1, color_yellow, 1, color_blue, 4.118, color_white, 4.118)"
+rs = "table(color, color_red, 4.57, color_green, 13.912, color_yellow, 10.526, color_blue, 20.247, color_white, 20.247)"
+cjo = "table(color, color_red, 15p, color_green, 15p, color_yellow, 15p, color_blue, 100p, color_white, 100p)"
+
+[[diode]]
+name = "c1_anode"
+anode = "com1"
+cathode = "c"
+when = "common == common_anode"
+[diode.model]
+is = "table(color, color_red, 1.867e-11, color_green, 1.345e-34, color_yellow, 6.38e-34, color_blue, 3.894e-14, color_white, 3.894e-14)"
+n = "table(color, color_red, 3.557, color_green, 1, color_yellow, 1, color_blue, 4.118, color_white, 4.118)"
+rs = "table(color, color_red, 4.57, color_green, 13.912, color_yellow, 10.526, color_blue, 20.247, color_white, 20.247)"
+cjo = "table(color, color_red, 15p, color_green, 15p, color_yellow, 15p, color_blue, 100p, color_white, 100p)"
+
+[[diode]]
+name = "d1_cathode"
+anode = "d"
+cathode = "com1"
+when = "common == common_cathode"
+[diode.model]
+is = "table(color, color_red, 1.867e-11, color_green, 1.345e-34, color_yellow, 6.38e-34, color_blue, 3.894e-14, color_white, 3.894e-14)"
+n = "table(color, color_red, 3.557, color_green, 1, color_yellow, 1, color_blue, 4.118, color_white, 4.118)"
+rs = "table(color, color_red, 4.57, color_green, 13.912, color_yellow, 10.526, color_blue, 20.247, color_white, 20.247)"
+cjo = "table(color, color_red, 15p, color_green, 15p, color_yellow, 15p, color_blue, 100p, color_white, 100p)"
+
+[[diode]]
+name = "d1_anode"
+anode = "com1"
+cathode = "d"
+when = "common == common_anode"
+[diode.model]
+is = "table(color, color_red, 1.867e-11, color_green, 1.345e-34, color_yellow, 6.38e-34, color_blue, 3.894e-14, color_white, 3.894e-14)"
+n = "table(color, color_red, 3.557, color_green, 1, color_yellow, 1, color_blue, 4.118, color_white, 4.118)"
+rs = "table(color, color_red, 4.57, color_green, 13.912, color_yellow, 10.526, color_blue, 20.247, color_white, 20.247)"
+cjo = "table(color, color_red, 15p, color_green, 15p, color_yellow, 15p, color_blue, 100p, color_white, 100p)"
+
+[[diode]]
+name = "e1_cathode"
+anode = "e"
+cathode = "com1"
+when = "common == common_cathode"
+[diode.model]
+is = "table(color, color_red, 1.867e-11, color_green, 1.345e-34, color_yellow, 6.38e-34, color_blue, 3.894e-14, color_white, 3.894e-14)"
+n = "table(color, color_red, 3.557, color_green, 1, color_yellow, 1, color_blue, 4.118, color_white, 4.118)"
+rs = "table(color, color_red, 4.57, color_green, 13.912, color_yellow, 10.526, color_blue, 20.247, color_white, 20.247)"
+cjo = "table(color, color_red, 15p, color_green, 15p, color_yellow, 15p, color_blue, 100p, color_white, 100p)"
+
+[[diode]]
+name = "e1_anode"
+anode = "com1"
+cathode = "e"
+when = "common == common_anode"
+[diode.model]
+is = "table(color, color_red, 1.867e-11, color_green, 1.345e-34, color_yellow, 6.38e-34, color_blue, 3.894e-14, color_white, 3.894e-14)"
+n = "table(color, color_red, 3.557, color_green, 1, color_yellow, 1, color_blue, 4.118, color_white, 4.118)"
+rs = "table(color, color_red, 4.57, color_green, 13.912, color_yellow, 10.526, color_blue, 20.247, color_white, 20.247)"
+cjo = "table(color, color_red, 15p, color_green, 15p, color_yellow, 15p, color_blue, 100p, color_white, 100p)"
+
+[[diode]]
+name = "f1_cathode"
+anode = "f"
+cathode = "com1"
+when = "common == common_cathode"
+[diode.model]
+is = "table(color, color_red, 1.867e-11, color_green, 1.345e-34, color_yellow, 6.38e-34, color_blue, 3.894e-14, color_white, 3.894e-14)"
+n = "table(color, color_red, 3.557, color_green, 1, color_yellow, 1, color_blue, 4.118, color_white, 4.118)"
+rs = "table(color, color_red, 4.57, color_green, 13.912, color_yellow, 10.526, color_blue, 20.247, color_white, 20.247)"
+cjo = "table(color, color_red, 15p, color_green, 15p, color_yellow, 15p, color_blue, 100p, color_white, 100p)"
+
+[[diode]]
+name = "f1_anode"
+anode = "com1"
+cathode = "f"
+when = "common == common_anode"
+[diode.model]
+is = "table(color, color_red, 1.867e-11, color_green, 1.345e-34, color_yellow, 6.38e-34, color_blue, 3.894e-14, color_white, 3.894e-14)"
+n = "table(color, color_red, 3.557, color_green, 1, color_yellow, 1, color_blue, 4.118, color_white, 4.118)"
+rs = "table(color, color_red, 4.57, color_green, 13.912, color_yellow, 10.526, color_blue, 20.247, color_white, 20.247)"
+cjo = "table(color, color_red, 15p, color_green, 15p, color_yellow, 15p, color_blue, 100p, color_white, 100p)"
+
+[[diode]]
+name = "g1_cathode"
+anode = "g"
+cathode = "com1"
+when = "common == common_cathode"
+[diode.model]
+is = "table(color, color_red, 1.867e-11, color_green, 1.345e-34, color_yellow, 6.38e-34, color_blue, 3.894e-14, color_white, 3.894e-14)"
+n = "table(color, color_red, 3.557, color_green, 1, color_yellow, 1, color_blue, 4.118, color_white, 4.118)"
+rs = "table(color, color_red, 4.57, color_green, 13.912, color_yellow, 10.526, color_blue, 20.247, color_white, 20.247)"
+cjo = "table(color, color_red, 15p, color_green, 15p, color_yellow, 15p, color_blue, 100p, color_white, 100p)"
+
+[[diode]]
+name = "g1_anode"
+anode = "com1"
+cathode = "g"
+when = "common == common_anode"
+[diode.model]
+is = "table(color, color_red, 1.867e-11, color_green, 1.345e-34, color_yellow, 6.38e-34, color_blue, 3.894e-14, color_white, 3.894e-14)"
+n = "table(color, color_red, 3.557, color_green, 1, color_yellow, 1, color_blue, 4.118, color_white, 4.118)"
+rs = "table(color, color_red, 4.57, color_green, 13.912, color_yellow, 10.526, color_blue, 20.247, color_white, 20.247)"
+cjo = "table(color, color_red, 15p, color_green, 15p, color_yellow, 15p, color_blue, 100p, color_white, 100p)"
+
+[[diode]]
+name = "dp1_cathode"
+anode = "dp"
+cathode = "com1"
+when = "common == common_cathode"
+[diode.model]
+is = "table(color, color_red, 1.867e-11, color_green, 1.345e-34, color_yellow, 6.38e-34, color_blue, 3.894e-14, color_white, 3.894e-14)"
+n = "table(color, color_red, 3.557, color_green, 1, color_yellow, 1, color_blue, 4.118, color_white, 4.118)"
+rs = "table(color, color_red, 4.57, color_green, 13.912, color_yellow, 10.526, color_blue, 20.247, color_white, 20.247)"
+cjo = "table(color, color_red, 15p, color_green, 15p, color_yellow, 15p, color_blue, 100p, color_white, 100p)"
+
+[[diode]]
+name = "dp1_anode"
+anode = "com1"
+cathode = "dp"
+when = "common == common_anode"
+[diode.model]
+is = "table(color, color_red, 1.867e-11, color_green, 1.345e-34, color_yellow, 6.38e-34, color_blue, 3.894e-14, color_white, 3.894e-14)"
+n = "table(color, color_red, 3.557, color_green, 1, color_yellow, 1, color_blue, 4.118, color_white, 4.118)"
+rs = "table(color, color_red, 4.57, color_green, 13.912, color_yellow, 10.526, color_blue, 20.247, color_white, 20.247)"
+cjo = "table(color, color_red, 15p, color_green, 15p, color_yellow, 15p, color_blue, 100p, color_white, 100p)"
+
+[[diode]]
+name = "a2_cathode"
+anode = "a"
+cathode = "com2"
+when = "common == common_cathode"
+[diode.model]
+is = "table(color, color_red, 1.867e-11, color_green, 1.345e-34, color_yellow, 6.38e-34, color_blue, 3.894e-14, color_white, 3.894e-14)"
+n = "table(color, color_red, 3.557, color_green, 1, color_yellow, 1, color_blue, 4.118, color_white, 4.118)"
+rs = "table(color, color_red, 4.57, color_green, 13.912, color_yellow, 10.526, color_blue, 20.247, color_white, 20.247)"
+cjo = "table(color, color_red, 15p, color_green, 15p, color_yellow, 15p, color_blue, 100p, color_white, 100p)"
+
+[[diode]]
+name = "a2_anode"
+anode = "com2"
+cathode = "a"
+when = "common == common_anode"
+[diode.model]
+is = "table(color, color_red, 1.867e-11, color_green, 1.345e-34, color_yellow, 6.38e-34, color_blue, 3.894e-14, color_white, 3.894e-14)"
+n = "table(color, color_red, 3.557, color_green, 1, color_yellow, 1, color_blue, 4.118, color_white, 4.118)"
+rs = "table(color, color_red, 4.57, color_green, 13.912, color_yellow, 10.526, color_blue, 20.247, color_white, 20.247)"
+cjo = "table(color, color_red, 15p, color_green, 15p, color_yellow, 15p, color_blue, 100p, color_white, 100p)"
+
+[[diode]]
+name = "b2_cathode"
+anode = "b"
+cathode = "com2"
+when = "common == common_cathode"
+[diode.model]
+is = "table(color, color_red, 1.867e-11, color_green, 1.345e-34, color_yellow, 6.38e-34, color_blue, 3.894e-14, color_white, 3.894e-14)"
+n = "table(color, color_red, 3.557, color_green, 1, color_yellow, 1, color_blue, 4.118, color_white, 4.118)"
+rs = "table(color, color_red, 4.57, color_green, 13.912, color_yellow, 10.526, color_blue, 20.247, color_white, 20.247)"
+cjo = "table(color, color_red, 15p, color_green, 15p, color_yellow, 15p, color_blue, 100p, color_white, 100p)"
+
+[[diode]]
+name = "b2_anode"
+anode = "com2"
+cathode = "b"
+when = "common == common_anode"
+[diode.model]
+is = "table(color, color_red, 1.867e-11, color_green, 1.345e-34, color_yellow, 6.38e-34, color_blue, 3.894e-14, color_white, 3.894e-14)"
+n = "table(color, color_red, 3.557, color_green, 1, color_yellow, 1, color_blue, 4.118, color_white, 4.118)"
+rs = "table(color, color_red, 4.57, color_green, 13.912, color_yellow, 10.526, color_blue, 20.247, color_white, 20.247)"
+cjo = "table(color, color_red, 15p, color_green, 15p, color_yellow, 15p, color_blue, 100p, color_white, 100p)"
+
+[[diode]]
+name = "c2_cathode"
+anode = "c"
+cathode = "com2"
+when = "common == common_cathode"
+[diode.model]
+is = "table(color, color_red, 1.867e-11, color_green, 1.345e-34, color_yellow, 6.38e-34, color_blue, 3.894e-14, color_white, 3.894e-14)"
+n = "table(color, color_red, 3.557, color_green, 1, color_yellow, 1, color_blue, 4.118, color_white, 4.118)"
+rs = "table(color, color_red, 4.57, color_green, 13.912, color_yellow, 10.526, color_blue, 20.247, color_white, 20.247)"
+cjo = "table(color, color_red, 15p, color_green, 15p, color_yellow, 15p, color_blue, 100p, color_white, 100p)"
+
+[[diode]]
+name = "c2_anode"
+anode = "com2"
+cathode = "c"
+when = "common == common_anode"
+[diode.model]
+is = "table(color, color_red, 1.867e-11, color_green, 1.345e-34, color_yellow, 6.38e-34, color_blue, 3.894e-14, color_white, 3.894e-14)"
+n = "table(color, color_red, 3.557, color_green, 1, color_yellow, 1, color_blue, 4.118, color_white, 4.118)"
+rs = "table(color, color_red, 4.57, color_green, 13.912, color_yellow, 10.526, color_blue, 20.247, color_white, 20.247)"
+cjo = "table(color, color_red, 15p, color_green, 15p, color_yellow, 15p, color_blue, 100p, color_white, 100p)"
+
+[[diode]]
+name = "d2_cathode"
+anode = "d"
+cathode = "com2"
+when = "common == common_cathode"
+[diode.model]
+is = "table(color, color_red, 1.867e-11, color_green, 1.345e-34, color_yellow, 6.38e-34, color_blue, 3.894e-14, color_white, 3.894e-14)"
+n = "table(color, color_red, 3.557, color_green, 1, color_yellow, 1, color_blue, 4.118, color_white, 4.118)"
+rs = "table(color, color_red, 4.57, color_green, 13.912, color_yellow, 10.526, color_blue, 20.247, color_white, 20.247)"
+cjo = "table(color, color_red, 15p, color_green, 15p, color_yellow, 15p, color_blue, 100p, color_white, 100p)"
+
+[[diode]]
+name = "d2_anode"
+anode = "com2"
+cathode = "d"
+when = "common == common_anode"
+[diode.model]
+is = "table(color, color_red, 1.867e-11, color_green, 1.345e-34, color_yellow, 6.38e-34, color_blue, 3.894e-14, color_white, 3.894e-14)"
+n = "table(color, color_red, 3.557, color_green, 1, color_yellow, 1, color_blue, 4.118, color_white, 4.118)"
+rs = "table(color, color_red, 4.57, color_green, 13.912, color_yellow, 10.526, color_blue, 20.247, color_white, 20.247)"
+cjo = "table(color, color_red, 15p, color_green, 15p, color_yellow, 15p, color_blue, 100p, color_white, 100p)"
+
+[[diode]]
+name = "e2_cathode"
+anode = "e"
+cathode = "com2"
+when = "common == common_cathode"
+[diode.model]
+is = "table(color, color_red, 1.867e-11, color_green, 1.345e-34, color_yellow, 6.38e-34, color_blue, 3.894e-14, color_white, 3.894e-14)"
+n = "table(color, color_red, 3.557, color_green, 1, color_yellow, 1, color_blue, 4.118, color_white, 4.118)"
+rs = "table(color, color_red, 4.57, color_green, 13.912, color_yellow, 10.526, color_blue, 20.247, color_white, 20.247)"
+cjo = "table(color, color_red, 15p, color_green, 15p, color_yellow, 15p, color_blue, 100p, color_white, 100p)"
+
+[[diode]]
+name = "e2_anode"
+anode = "com2"
+cathode = "e"
+when = "common == common_anode"
+[diode.model]
+is = "table(color, color_red, 1.867e-11, color_green, 1.345e-34, color_yellow, 6.38e-34, color_blue, 3.894e-14, color_white, 3.894e-14)"
+n = "table(color, color_red, 3.557, color_green, 1, color_yellow, 1, color_blue, 4.118, color_white, 4.118)"
+rs = "table(color, color_red, 4.57, color_green, 13.912, color_yellow, 10.526, color_blue, 20.247, color_white, 20.247)"
+cjo = "table(color, color_red, 15p, color_green, 15p, color_yellow, 15p, color_blue, 100p, color_white, 100p)"
+
+[[diode]]
+name = "f2_cathode"
+anode = "f"
+cathode = "com2"
+when = "common == common_cathode"
+[diode.model]
+is = "table(color, color_red, 1.867e-11, color_green, 1.345e-34, color_yellow, 6.38e-34, color_blue, 3.894e-14, color_white, 3.894e-14)"
+n = "table(color, color_red, 3.557, color_green, 1, color_yellow, 1, color_blue, 4.118, color_white, 4.118)"
+rs = "table(color, color_red, 4.57, color_green, 13.912, color_yellow, 10.526, color_blue, 20.247, color_white, 20.247)"
+cjo = "table(color, color_red, 15p, color_green, 15p, color_yellow, 15p, color_blue, 100p, color_white, 100p)"
+
+[[diode]]
+name = "f2_anode"
+anode = "com2"
+cathode = "f"
+when = "common == common_anode"
+[diode.model]
+is = "table(color, color_red, 1.867e-11, color_green, 1.345e-34, color_yellow, 6.38e-34, color_blue, 3.894e-14, color_white, 3.894e-14)"
+n = "table(color, color_red, 3.557, color_green, 1, color_yellow, 1, color_blue, 4.118, color_white, 4.118)"
+rs = "table(color, color_red, 4.57, color_green, 13.912, color_yellow, 10.526, color_blue, 20.247, color_white, 20.247)"
+cjo = "table(color, color_red, 15p, color_green, 15p, color_yellow, 15p, color_blue, 100p, color_white, 100p)"
+
+[[diode]]
+name = "g2_cathode"
+anode = "g"
+cathode = "com2"
+when = "common == common_cathode"
+[diode.model]
+is = "table(color, color_red, 1.867e-11, color_green, 1.345e-34, color_yellow, 6.38e-34, color_blue, 3.894e-14, color_white, 3.894e-14)"
+n = "table(color, color_red, 3.557, color_green, 1, color_yellow, 1, color_blue, 4.118, color_white, 4.118)"
+rs = "table(color, color_red, 4.57, color_green, 13.912, color_yellow, 10.526, color_blue, 20.247, color_white, 20.247)"
+cjo = "table(color, color_red, 15p, color_green, 15p, color_yellow, 15p, color_blue, 100p, color_white, 100p)"
+
+[[diode]]
+name = "g2_anode"
+anode = "com2"
+cathode = "g"
+when = "common == common_anode"
+[diode.model]
+is = "table(color, color_red, 1.867e-11, color_green, 1.345e-34, color_yellow, 6.38e-34, color_blue, 3.894e-14, color_white, 3.894e-14)"
+n = "table(color, color_red, 3.557, color_green, 1, color_yellow, 1, color_blue, 4.118, color_white, 4.118)"
+rs = "table(color, color_red, 4.57, color_green, 13.912, color_yellow, 10.526, color_blue, 20.247, color_white, 20.247)"
+cjo = "table(color, color_red, 15p, color_green, 15p, color_yellow, 15p, color_blue, 100p, color_white, 100p)"
+
+[[diode]]
+name = "dp2_cathode"
+anode = "dp"
+cathode = "com2"
+when = "common == common_cathode"
+[diode.model]
+is = "table(color, color_red, 1.867e-11, color_green, 1.345e-34, color_yellow, 6.38e-34, color_blue, 3.894e-14, color_white, 3.894e-14)"
+n = "table(color, color_red, 3.557, color_green, 1, color_yellow, 1, color_blue, 4.118, color_white, 4.118)"
+rs = "table(color, color_red, 4.57, color_green, 13.912, color_yellow, 10.526, color_blue, 20.247, color_white, 20.247)"
+cjo = "table(color, color_red, 15p, color_green, 15p, color_yellow, 15p, color_blue, 100p, color_white, 100p)"
+
+[[diode]]
+name = "dp2_anode"
+anode = "com2"
+cathode = "dp"
+when = "common == common_anode"
+[diode.model]
+is = "table(color, color_red, 1.867e-11, color_green, 1.345e-34, color_yellow, 6.38e-34, color_blue, 3.894e-14, color_white, 3.894e-14)"
+n = "table(color, color_red, 3.557, color_green, 1, color_yellow, 1, color_blue, 4.118, color_white, 4.118)"
+rs = "table(color, color_red, 4.57, color_green, 13.912, color_yellow, 10.526, color_blue, 20.247, color_white, 20.247)"
+cjo = "table(color, color_red, 15p, color_green, 15p, color_yellow, 15p, color_blue, 100p, color_white, 100p)"
+
+[[diode]]
+name = "a3_cathode"
+anode = "a"
+cathode = "com3"
+when = "common == common_cathode"
+[diode.model]
+is = "table(color, color_red, 1.867e-11, color_green, 1.345e-34, color_yellow, 6.38e-34, color_blue, 3.894e-14, color_white, 3.894e-14)"
+n = "table(color, color_red, 3.557, color_green, 1, color_yellow, 1, color_blue, 4.118, color_white, 4.118)"
+rs = "table(color, color_red, 4.57, color_green, 13.912, color_yellow, 10.526, color_blue, 20.247, color_white, 20.247)"
+cjo = "table(color, color_red, 15p, color_green, 15p, color_yellow, 15p, color_blue, 100p, color_white, 100p)"
+
+[[diode]]
+name = "a3_anode"
+anode = "com3"
+cathode = "a"
+when = "common == common_anode"
+[diode.model]
+is = "table(color, color_red, 1.867e-11, color_green, 1.345e-34, color_yellow, 6.38e-34, color_blue, 3.894e-14, color_white, 3.894e-14)"
+n = "table(color, color_red, 3.557, color_green, 1, color_yellow, 1, color_blue, 4.118, color_white, 4.118)"
+rs = "table(color, color_red, 4.57, color_green, 13.912, color_yellow, 10.526, color_blue, 20.247, color_white, 20.247)"
+cjo = "table(color, color_red, 15p, color_green, 15p, color_yellow, 15p, color_blue, 100p, color_white, 100p)"
+
+[[diode]]
+name = "b3_cathode"
+anode = "b"
+cathode = "com3"
+when = "common == common_cathode"
+[diode.model]
+is = "table(color, color_red, 1.867e-11, color_green, 1.345e-34, color_yellow, 6.38e-34, color_blue, 3.894e-14, color_white, 3.894e-14)"
+n = "table(color, color_red, 3.557, color_green, 1, color_yellow, 1, color_blue, 4.118, color_white, 4.118)"
+rs = "table(color, color_red, 4.57, color_green, 13.912, color_yellow, 10.526, color_blue, 20.247, color_white, 20.247)"
+cjo = "table(color, color_red, 15p, color_green, 15p, color_yellow, 15p, color_blue, 100p, color_white, 100p)"
+
+[[diode]]
+name = "b3_anode"
+anode = "com3"
+cathode = "b"
+when = "common == common_anode"
+[diode.model]
+is = "table(color, color_red, 1.867e-11, color_green, 1.345e-34, color_yellow, 6.38e-34, color_blue, 3.894e-14, color_white, 3.894e-14)"
+n = "table(color, color_red, 3.557, color_green, 1, color_yellow, 1, color_blue, 4.118, color_white, 4.118)"
+rs = "table(color, color_red, 4.57, color_green, 13.912, color_yellow, 10.526, color_blue, 20.247, color_white, 20.247)"
+cjo = "table(color, color_red, 15p, color_green, 15p, color_yellow, 15p, color_blue, 100p, color_white, 100p)"
+
+[[diode]]
+name = "c3_cathode"
+anode = "c"
+cathode = "com3"
+when = "common == common_cathode"
+[diode.model]
+is = "table(color, color_red, 1.867e-11, color_green, 1.345e-34, color_yellow, 6.38e-34, color_blue, 3.894e-14, color_white, 3.894e-14)"
+n = "table(color, color_red, 3.557, color_green, 1, color_yellow, 1, color_blue, 4.118, color_white, 4.118)"
+rs = "table(color, color_red, 4.57, color_green, 13.912, color_yellow, 10.526, color_blue, 20.247, color_white, 20.247)"
+cjo = "table(color, color_red, 15p, color_green, 15p, color_yellow, 15p, color_blue, 100p, color_white, 100p)"
+
+[[diode]]
+name = "c3_anode"
+anode = "com3"
+cathode = "c"
+when = "common == common_anode"
+[diode.model]
+is = "table(color, color_red, 1.867e-11, color_green, 1.345e-34, color_yellow, 6.38e-34, color_blue, 3.894e-14, color_white, 3.894e-14)"
+n = "table(color, color_red, 3.557, color_green, 1, color_yellow, 1, color_blue, 4.118, color_white, 4.118)"
+rs = "table(color, color_red, 4.57, color_green, 13.912, color_yellow, 10.526, color_blue, 20.247, color_white, 20.247)"
+cjo = "table(color, color_red, 15p, color_green, 15p, color_yellow, 15p, color_blue, 100p, color_white, 100p)"
+
+[[diode]]
+name = "d3_cathode"
+anode = "d"
+cathode = "com3"
+when = "common == common_cathode"
+[diode.model]
+is = "table(color, color_red, 1.867e-11, color_green, 1.345e-34, color_yellow, 6.38e-34, color_blue, 3.894e-14, color_white, 3.894e-14)"
+n = "table(color, color_red, 3.557, color_green, 1, color_yellow, 1, color_blue, 4.118, color_white, 4.118)"
+rs = "table(color, color_red, 4.57, color_green, 13.912, color_yellow, 10.526, color_blue, 20.247, color_white, 20.247)"
+cjo = "table(color, color_red, 15p, color_green, 15p, color_yellow, 15p, color_blue, 100p, color_white, 100p)"
+
+[[diode]]
+name = "d3_anode"
+anode = "com3"
+cathode = "d"
+when = "common == common_anode"
+[diode.model]
+is = "table(color, color_red, 1.867e-11, color_green, 1.345e-34, color_yellow, 6.38e-34, color_blue, 3.894e-14, color_white, 3.894e-14)"
+n = "table(color, color_red, 3.557, color_green, 1, color_yellow, 1, color_blue, 4.118, color_white, 4.118)"
+rs = "table(color, color_red, 4.57, color_green, 13.912, color_yellow, 10.526, color_blue, 20.247, color_white, 20.247)"
+cjo = "table(color, color_red, 15p, color_green, 15p, color_yellow, 15p, color_blue, 100p, color_white, 100p)"
+
+[[diode]]
+name = "e3_cathode"
+anode = "e"
+cathode = "com3"
+when = "common == common_cathode"
+[diode.model]
+is = "table(color, color_red, 1.867e-11, color_green, 1.345e-34, color_yellow, 6.38e-34, color_blue, 3.894e-14, color_white, 3.894e-14)"
+n = "table(color, color_red, 3.557, color_green, 1, color_yellow, 1, color_blue, 4.118, color_white, 4.118)"
+rs = "table(color, color_red, 4.57, color_green, 13.912, color_yellow, 10.526, color_blue, 20.247, color_white, 20.247)"
+cjo = "table(color, color_red, 15p, color_green, 15p, color_yellow, 15p, color_blue, 100p, color_white, 100p)"
+
+[[diode]]
+name = "e3_anode"
+anode = "com3"
+cathode = "e"
+when = "common == common_anode"
+[diode.model]
+is = "table(color, color_red, 1.867e-11, color_green, 1.345e-34, color_yellow, 6.38e-34, color_blue, 3.894e-14, color_white, 3.894e-14)"
+n = "table(color, color_red, 3.557, color_green, 1, color_yellow, 1, color_blue, 4.118, color_white, 4.118)"
+rs = "table(color, color_red, 4.57, color_green, 13.912, color_yellow, 10.526, color_blue, 20.247, color_white, 20.247)"
+cjo = "table(color, color_red, 15p, color_green, 15p, color_yellow, 15p, color_blue, 100p, color_white, 100p)"
+
+[[diode]]
+name = "f3_cathode"
+anode = "f"
+cathode = "com3"
+when = "common == common_cathode"
+[diode.model]
+is = "table(color, color_red, 1.867e-11, color_green, 1.345e-34, color_yellow, 6.38e-34, color_blue, 3.894e-14, color_white, 3.894e-14)"
+n = "table(color, color_red, 3.557, color_green, 1, color_yellow, 1, color_blue, 4.118, color_white, 4.118)"
+rs = "table(color, color_red, 4.57, color_green, 13.912, color_yellow, 10.526, color_blue, 20.247, color_white, 20.247)"
+cjo = "table(color, color_red, 15p, color_green, 15p, color_yellow, 15p, color_blue, 100p, color_white, 100p)"
+
+[[diode]]
+name = "f3_anode"
+anode = "com3"
+cathode = "f"
+when = "common == common_anode"
+[diode.model]
+is = "table(color, color_red, 1.867e-11, color_green, 1.345e-34, color_yellow, 6.38e-34, color_blue, 3.894e-14, color_white, 3.894e-14)"
+n = "table(color, color_red, 3.557, color_green, 1, color_yellow, 1, color_blue, 4.118, color_white, 4.118)"
+rs = "table(color, color_red, 4.57, color_green, 13.912, color_yellow, 10.526, color_blue, 20.247, color_white, 20.247)"
+cjo = "table(color, color_red, 15p, color_green, 15p, color_yellow, 15p, color_blue, 100p, color_white, 100p)"
+
+[[diode]]
+name = "g3_cathode"
+anode = "g"
+cathode = "com3"
+when = "common == common_cathode"
+[diode.model]
+is = "table(color, color_red, 1.867e-11, color_green, 1.345e-34, color_yellow, 6.38e-34, color_blue, 3.894e-14, color_white, 3.894e-14)"
+n = "table(color, color_red, 3.557, color_green, 1, color_yellow, 1, color_blue, 4.118, color_white, 4.118)"
+rs = "table(color, color_red, 4.57, color_green, 13.912, color_yellow, 10.526, color_blue, 20.247, color_white, 20.247)"
+cjo = "table(color, color_red, 15p, color_green, 15p, color_yellow, 15p, color_blue, 100p, color_white, 100p)"
+
+[[diode]]
+name = "g3_anode"
+anode = "com3"
+cathode = "g"
+when = "common == common_anode"
+[diode.model]
+is = "table(color, color_red, 1.867e-11, color_green, 1.345e-34, color_yellow, 6.38e-34, color_blue, 3.894e-14, color_white, 3.894e-14)"
+n = "table(color, color_red, 3.557, color_green, 1, color_yellow, 1, color_blue, 4.118, color_white, 4.118)"
+rs = "table(color, color_red, 4.57, color_green, 13.912, color_yellow, 10.526, color_blue, 20.247, color_white, 20.247)"
+cjo = "table(color, color_red, 15p, color_green, 15p, color_yellow, 15p, color_blue, 100p, color_white, 100p)"
+
+[[diode]]
+name = "dp3_cathode"
+anode = "dp"
+cathode = "com3"
+when = "common == common_cathode"
+[diode.model]
+is = "table(color, color_red, 1.867e-11, color_green, 1.345e-34, color_yellow, 6.38e-34, color_blue, 3.894e-14, color_white, 3.894e-14)"
+n = "table(color, color_red, 3.557, color_green, 1, color_yellow, 1, color_blue, 4.118, color_white, 4.118)"
+rs = "table(color, color_red, 4.57, color_green, 13.912, color_yellow, 10.526, color_blue, 20.247, color_white, 20.247)"
+cjo = "table(color, color_red, 15p, color_green, 15p, color_yellow, 15p, color_blue, 100p, color_white, 100p)"
+
+[[diode]]
+name = "dp3_anode"
+anode = "com3"
+cathode = "dp"
+when = "common == common_anode"
+[diode.model]
+is = "table(color, color_red, 1.867e-11, color_green, 1.345e-34, color_yellow, 6.38e-34, color_blue, 3.894e-14, color_white, 3.894e-14)"
+n = "table(color, color_red, 3.557, color_green, 1, color_yellow, 1, color_blue, 4.118, color_white, 4.118)"
+rs = "table(color, color_red, 4.57, color_green, 13.912, color_yellow, 10.526, color_blue, 20.247, color_white, 20.247)"
+cjo = "table(color, color_red, 15p, color_green, 15p, color_yellow, 15p, color_blue, 100p, color_white, 100p)"
+
+[[diode]]
+name = "a4_cathode"
+anode = "a"
+cathode = "com4"
+when = "common == common_cathode"
+[diode.model]
+is = "table(color, color_red, 1.867e-11, color_green, 1.345e-34, color_yellow, 6.38e-34, color_blue, 3.894e-14, color_white, 3.894e-14)"
+n = "table(color, color_red, 3.557, color_green, 1, color_yellow, 1, color_blue, 4.118, color_white, 4.118)"
+rs = "table(color, color_red, 4.57, color_green, 13.912, color_yellow, 10.526, color_blue, 20.247, color_white, 20.247)"
+cjo = "table(color, color_red, 15p, color_green, 15p, color_yellow, 15p, color_blue, 100p, color_white, 100p)"
+
+[[diode]]
+name = "a4_anode"
+anode = "com4"
+cathode = "a"
+when = "common == common_anode"
+[diode.model]
+is = "table(color, color_red, 1.867e-11, color_green, 1.345e-34, color_yellow, 6.38e-34, color_blue, 3.894e-14, color_white, 3.894e-14)"
+n = "table(color, color_red, 3.557, color_green, 1, color_yellow, 1, color_blue, 4.118, color_white, 4.118)"
+rs = "table(color, color_red, 4.57, color_green, 13.912, color_yellow, 10.526, color_blue, 20.247, color_white, 20.247)"
+cjo = "table(color, color_red, 15p, color_green, 15p, color_yellow, 15p, color_blue, 100p, color_white, 100p)"
+
+[[diode]]
+name = "b4_cathode"
+anode = "b"
+cathode = "com4"
+when = "common == common_cathode"
+[diode.model]
+is = "table(color, color_red, 1.867e-11, color_green, 1.345e-34, color_yellow, 6.38e-34, color_blue, 3.894e-14, color_white, 3.894e-14)"
+n = "table(color, color_red, 3.557, color_green, 1, color_yellow, 1, color_blue, 4.118, color_white, 4.118)"
+rs = "table(color, color_red, 4.57, color_green, 13.912, color_yellow, 10.526, color_blue, 20.247, color_white, 20.247)"
+cjo = "table(color, color_red, 15p, color_green, 15p, color_yellow, 15p, color_blue, 100p, color_white, 100p)"
+
+[[diode]]
+name = "b4_anode"
+anode = "com4"
+cathode = "b"
+when = "common == common_anode"
+[diode.model]
+is = "table(color, color_red, 1.867e-11, color_green, 1.345e-34, color_yellow, 6.38e-34, color_blue, 3.894e-14, color_white, 3.894e-14)"
+n = "table(color, color_red, 3.557, color_green, 1, color_yellow, 1, color_blue, 4.118, color_white, 4.118)"
+rs = "table(color, color_red, 4.57, color_green, 13.912, color_yellow, 10.526, color_blue, 20.247, color_white, 20.247)"
+cjo = "table(color, color_red, 15p, color_green, 15p, color_yellow, 15p, color_blue, 100p, color_white, 100p)"
+
+[[diode]]
+name = "c4_cathode"
+anode = "c"
+cathode = "com4"
+when = "common == common_cathode"
+[diode.model]
+is = "table(color, color_red, 1.867e-11, color_green, 1.345e-34, color_yellow, 6.38e-34, color_blue, 3.894e-14, color_white, 3.894e-14)"
+n = "table(color, color_red, 3.557, color_green, 1, color_yellow, 1, color_blue, 4.118, color_white, 4.118)"
+rs = "table(color, color_red, 4.57, color_green, 13.912, color_yellow, 10.526, color_blue, 20.247, color_white, 20.247)"
+cjo = "table(color, color_red, 15p, color_green, 15p, color_yellow, 15p, color_blue, 100p, color_white, 100p)"
+
+[[diode]]
+name = "c4_anode"
+anode = "com4"
+cathode = "c"
+when = "common == common_anode"
+[diode.model]
+is = "table(color, color_red, 1.867e-11, color_green, 1.345e-34, color_yellow, 6.38e-34, color_blue, 3.894e-14, color_white, 3.894e-14)"
+n = "table(color, color_red, 3.557, color_green, 1, color_yellow, 1, color_blue, 4.118, color_white, 4.118)"
+rs = "table(color, color_red, 4.57, color_green, 13.912, color_yellow, 10.526, color_blue, 20.247, color_white, 20.247)"
+cjo = "table(color, color_red, 15p, color_green, 15p, color_yellow, 15p, color_blue, 100p, color_white, 100p)"
+
+[[diode]]
+name = "d4_cathode"
+anode = "d"
+cathode = "com4"
+when = "common == common_cathode"
+[diode.model]
+is = "table(color, color_red, 1.867e-11, color_green, 1.345e-34, color_yellow, 6.38e-34, color_blue, 3.894e-14, color_white, 3.894e-14)"
+n = "table(color, color_red, 3.557, color_green, 1, color_yellow, 1, color_blue, 4.118, color_white, 4.118)"
+rs = "table(color, color_red, 4.57, color_green, 13.912, color_yellow, 10.526, color_blue, 20.247, color_white, 20.247)"
+cjo = "table(color, color_red, 15p, color_green, 15p, color_yellow, 15p, color_blue, 100p, color_white, 100p)"
+
+[[diode]]
+name = "d4_anode"
+anode = "com4"
+cathode = "d"
+when = "common == common_anode"
+[diode.model]
+is = "table(color, color_red, 1.867e-11, color_green, 1.345e-34, color_yellow, 6.38e-34, color_blue, 3.894e-14, color_white, 3.894e-14)"
+n = "table(color, color_red, 3.557, color_green, 1, color_yellow, 1, color_blue, 4.118, color_white, 4.118)"
+rs = "table(color, color_red, 4.57, color_green, 13.912, color_yellow, 10.526, color_blue, 20.247, color_white, 20.247)"
+cjo = "table(color, color_red, 15p, color_green, 15p, color_yellow, 15p, color_blue, 100p, color_white, 100p)"
+
+[[diode]]
+name = "e4_cathode"
+anode = "e"
+cathode = "com4"
+when = "common == common_cathode"
+[diode.model]
+is = "table(color, color_red, 1.867e-11, color_green, 1.345e-34, color_yellow, 6.38e-34, color_blue, 3.894e-14, color_white, 3.894e-14)"
+n = "table(color, color_red, 3.557, color_green, 1, color_yellow, 1, color_blue, 4.118, color_white, 4.118)"
+rs = "table(color, color_red, 4.57, color_green, 13.912, color_yellow, 10.526, color_blue, 20.247, color_white, 20.247)"
+cjo = "table(color, color_red, 15p, color_green, 15p, color_yellow, 15p, color_blue, 100p, color_white, 100p)"
+
+[[diode]]
+name = "e4_anode"
+anode = "com4"
+cathode = "e"
+when = "common == common_anode"
+[diode.model]
+is = "table(color, color_red, 1.867e-11, color_green, 1.345e-34, color_yellow, 6.38e-34, color_blue, 3.894e-14, color_white, 3.894e-14)"
+n = "table(color, color_red, 3.557, color_green, 1, color_yellow, 1, color_blue, 4.118, color_white, 4.118)"
+rs = "table(color, color_red, 4.57, color_green, 13.912, color_yellow, 10.526, color_blue, 20.247, color_white, 20.247)"
+cjo = "table(color, color_red, 15p, color_green, 15p, color_yellow, 15p, color_blue, 100p, color_white, 100p)"
+
+[[diode]]
+name = "f4_cathode"
+anode = "f"
+cathode = "com4"
+when = "common == common_cathode"
+[diode.model]
+is = "table(color, color_red, 1.867e-11, color_green, 1.345e-34, color_yellow, 6.38e-34, color_blue, 3.894e-14, color_white, 3.894e-14)"
+n = "table(color, color_red, 3.557, color_green, 1, color_yellow, 1, color_blue, 4.118, color_white, 4.118)"
+rs = "table(color, color_red, 4.57, color_green, 13.912, color_yellow, 10.526, color_blue, 20.247, color_white, 20.247)"
+cjo = "table(color, color_red, 15p, color_green, 15p, color_yellow, 15p, color_blue, 100p, color_white, 100p)"
+
+[[diode]]
+name = "f4_anode"
+anode = "com4"
+cathode = "f"
+when = "common == common_anode"
+[diode.model]
+is = "table(color, color_red, 1.867e-11, color_green, 1.345e-34, color_yellow, 6.38e-34, color_blue, 3.894e-14, color_white, 3.894e-14)"
+n = "table(color, color_red, 3.557, color_green, 1, color_yellow, 1, color_blue, 4.118, color_white, 4.118)"
+rs = "table(color, color_red, 4.57, color_green, 13.912, color_yellow, 10.526, color_blue, 20.247, color_white, 20.247)"
+cjo = "table(color, color_red, 15p, color_green, 15p, color_yellow, 15p, color_blue, 100p, color_white, 100p)"
+
+[[diode]]
+name = "g4_cathode"
+anode = "g"
+cathode = "com4"
+when = "common == common_cathode"
+[diode.model]
+is = "table(color, color_red, 1.867e-11, color_green, 1.345e-34, color_yellow, 6.38e-34, color_blue, 3.894e-14, color_white, 3.894e-14)"
+n = "table(color, color_red, 3.557, color_green, 1, color_yellow, 1, color_blue, 4.118, color_white, 4.118)"
+rs = "table(color, color_red, 4.57, color_green, 13.912, color_yellow, 10.526, color_blue, 20.247, color_white, 20.247)"
+cjo = "table(color, color_red, 15p, color_green, 15p, color_yellow, 15p, color_blue, 100p, color_white, 100p)"
+
+[[diode]]
+name = "g4_anode"
+anode = "com4"
+cathode = "g"
+when = "common == common_anode"
+[diode.model]
+is = "table(color, color_red, 1.867e-11, color_green, 1.345e-34, color_yellow, 6.38e-34, color_blue, 3.894e-14, color_white, 3.894e-14)"
+n = "table(color, color_red, 3.557, color_green, 1, color_yellow, 1, color_blue, 4.118, color_white, 4.118)"
+rs = "table(color, color_red, 4.57, color_green, 13.912, color_yellow, 10.526, color_blue, 20.247, color_white, 20.247)"
+cjo = "table(color, color_red, 15p, color_green, 15p, color_yellow, 15p, color_blue, 100p, color_white, 100p)"
+
+[[diode]]
+name = "dp4_cathode"
+anode = "dp"
+cathode = "com4"
+when = "common == common_cathode"
+[diode.model]
+is = "table(color, color_red, 1.867e-11, color_green, 1.345e-34, color_yellow, 6.38e-34, color_blue, 3.894e-14, color_white, 3.894e-14)"
+n = "table(color, color_red, 3.557, color_green, 1, color_yellow, 1, color_blue, 4.118, color_white, 4.118)"
+rs = "table(color, color_red, 4.57, color_green, 13.912, color_yellow, 10.526, color_blue, 20.247, color_white, 20.247)"
+cjo = "table(color, color_red, 15p, color_green, 15p, color_yellow, 15p, color_blue, 100p, color_white, 100p)"
+
+[[diode]]
+name = "dp4_anode"
+anode = "com4"
+cathode = "dp"
+when = "common == common_anode"
+[diode.model]
+is = "table(color, color_red, 1.867e-11, color_green, 1.345e-34, color_yellow, 6.38e-34, color_blue, 3.894e-14, color_white, 3.894e-14)"
+n = "table(color, color_red, 3.557, color_green, 1, color_yellow, 1, color_blue, 4.118, color_white, 4.118)"
+rs = "table(color, color_red, 4.57, color_green, 13.912, color_yellow, 10.526, color_blue, 20.247, color_white, 20.247)"
+cjo = "table(color, color_red, 15p, color_green, 15p, color_yellow, 15p, color_blue, 100p, color_white, 100p)"
+
+# Each segment shines by the current of its own LED.
+[lights]
+full = "irated"
+color = { by = "color", red = "#ff3b1f", green = "#5cd62b", yellow = "#ffc814", blue = "#2f6bff", white = "#f4f7ff" }
+shapes = [
+  { name = "a1", diodes = ["a1_cathode", "a1_anode"], points = [[3.76, 0.81], [4.113, 0.5], [5.773, 0.5], [6.04, 0.81], [5.686, 1.12], [4.026, 1.12]] },
+  { name = "b1", diodes = ["b1_cathode", "b1_anode"], points = [[6.083, 0.86], [6.349, 1.17], [6.072, 3.14], [5.719, 3.45], [5.452, 3.14], [5.729, 1.17]] },
+  { name = "c1", diodes = ["c1_cathode", "c1_anode"], points = [[5.705, 3.55], [5.971, 3.86], [5.694, 5.83], [5.341, 6.14], [5.074, 5.83], [5.351, 3.86]] },
+  { name = "d1", diodes = ["d1_cathode", "d1_anode"], points = [[3.004, 6.19], [3.357, 5.88], [5.017, 5.88], [5.284, 6.19], [4.93, 6.5], [3.27, 6.5]] },
+  { name = "e1", diodes = ["e1_cathode", "e1_anode"], points = [[3.325, 3.55], [3.591, 3.86], [3.314, 5.83], [2.961, 6.14], [2.694, 5.83], [2.971, 3.86]] },
+  { name = "f1", diodes = ["f1_cathode", "f1_anode"], points = [[3.703, 0.86], [3.969, 1.17], [3.692, 3.14], [3.339, 3.45], [3.072, 3.14], [3.349, 1.17]] },
+  { name = "g1", diodes = ["g1_cathode", "g1_anode"], points = [[3.382, 3.5], [3.735, 3.19], [5.395, 3.19], [5.662, 3.5], [5.308, 3.81], [3.648, 3.81]] },
+  { name = "dp1", diodes = ["dp1_cathode", "dp1_anode"], center = [6.05, 6.2], radius = 0.32 },
+  { name = "a2", diodes = ["a2_cathode", "a2_anode"], points = [[8.76, 0.81], [9.113, 0.5], [10.773, 0.5], [11.04, 0.81], [10.686, 1.12], [9.026, 1.12]] },
+  { name = "b2", diodes = ["b2_cathode", "b2_anode"], points = [[11.083, 0.86], [11.349, 1.17], [11.072, 3.14], [10.719, 3.45], [10.452, 3.14], [10.729, 1.17]] },
+  { name = "c2", diodes = ["c2_cathode", "c2_anode"], points = [[10.705, 3.55], [10.971, 3.86], [10.694, 5.83], [10.341, 6.14], [10.074, 5.83], [10.351, 3.86]] },
+  { name = "d2", diodes = ["d2_cathode", "d2_anode"], points = [[8.004, 6.19], [8.357, 5.88], [10.017, 5.88], [10.284, 6.19], [9.93, 6.5], [8.27, 6.5]] },
+  { name = "e2", diodes = ["e2_cathode", "e2_anode"], points = [[8.325, 3.55], [8.591, 3.86], [8.314, 5.83], [7.961, 6.14], [7.694, 5.83], [7.971, 3.86]] },
+  { name = "f2", diodes = ["f2_cathode", "f2_anode"], points = [[8.703, 0.86], [8.969, 1.17], [8.692, 3.14], [8.339, 3.45], [8.072, 3.14], [8.349, 1.17]] },
+  { name = "g2", diodes = ["g2_cathode", "g2_anode"], points = [[8.382, 3.5], [8.735, 3.19], [10.395, 3.19], [10.662, 3.5], [10.308, 3.81], [8.648, 3.81]] },
+  { name = "dp2", diodes = ["dp2_cathode", "dp2_anode"], center = [11.05, 6.2], radius = 0.32 },
+  { name = "a3", diodes = ["a3_cathode", "a3_anode"], points = [[13.76, 0.81], [14.113, 0.5], [15.773, 0.5], [16.04, 0.81], [15.686, 1.12], [14.026, 1.12]] },
+  { name = "b3", diodes = ["b3_cathode", "b3_anode"], points = [[16.083, 0.86], [16.349, 1.17], [16.072, 3.14], [15.719, 3.45], [15.452, 3.14], [15.729, 1.17]] },
+  { name = "c3", diodes = ["c3_cathode", "c3_anode"], points = [[15.705, 3.55], [15.971, 3.86], [15.694, 5.83], [15.341, 6.14], [15.074, 5.83], [15.351, 3.86]] },
+  { name = "d3", diodes = ["d3_cathode", "d3_anode"], points = [[13.004, 6.19], [13.357, 5.88], [15.017, 5.88], [15.284, 6.19], [14.93, 6.5], [13.27, 6.5]] },
+  { name = "e3", diodes = ["e3_cathode", "e3_anode"], points = [[13.325, 3.55], [13.591, 3.86], [13.314, 5.83], [12.961, 6.14], [12.694, 5.83], [12.971, 3.86]] },
+  { name = "f3", diodes = ["f3_cathode", "f3_anode"], points = [[13.703, 0.86], [13.969, 1.17], [13.692, 3.14], [13.339, 3.45], [13.072, 3.14], [13.349, 1.17]] },
+  { name = "g3", diodes = ["g3_cathode", "g3_anode"], points = [[13.382, 3.5], [13.735, 3.19], [15.395, 3.19], [15.662, 3.5], [15.308, 3.81], [13.648, 3.81]] },
+  { name = "dp3", diodes = ["dp3_cathode", "dp3_anode"], center = [16.05, 6.2], radius = 0.32 },
+  { name = "a4", diodes = ["a4_cathode", "a4_anode"], points = [[18.76, 0.81], [19.113, 0.5], [20.773, 0.5], [21.04, 0.81], [20.686, 1.12], [19.026, 1.12]] },
+  { name = "b4", diodes = ["b4_cathode", "b4_anode"], points = [[21.083, 0.86], [21.349, 1.17], [21.072, 3.14], [20.719, 3.45], [20.452, 3.14], [20.729, 1.17]] },
+  { name = "c4", diodes = ["c4_cathode", "c4_anode"], points = [[20.705, 3.55], [20.971, 3.86], [20.694, 5.83], [20.341, 6.14], [20.074, 5.83], [20.351, 3.86]] },
+  { name = "d4", diodes = ["d4_cathode", "d4_anode"], points = [[18.004, 6.19], [18.357, 5.88], [20.017, 5.88], [20.284, 6.19], [19.93, 6.5], [18.27, 6.5]] },
+  { name = "e4", diodes = ["e4_cathode", "e4_anode"], points = [[18.325, 3.55], [18.591, 3.86], [18.314, 5.83], [17.961, 6.14], [17.694, 5.83], [17.971, 3.86]] },
+  { name = "f4", diodes = ["f4_cathode", "f4_anode"], points = [[18.703, 0.86], [18.969, 1.17], [18.692, 3.14], [18.339, 3.45], [18.072, 3.14], [18.349, 1.17]] },
+  { name = "g4", diodes = ["g4_cathode", "g4_anode"], points = [[18.382, 3.5], [18.735, 3.19], [20.395, 3.19], [20.662, 3.5], [20.308, 3.81], [18.648, 3.81]] },
+  { name = "dp4", diodes = ["dp4_cathode", "dp4_anode"], center = [21.05, 6.2], radius = 0.32 },
+]
+
+# The segments' pins down the left, each digit's common one under it.
+[symbol]
+pin_labels = true
+pins = [
+  { name = "a", at = [0, 0] },
+  { name = "b", at = [0, 1] },
+  { name = "c", at = [0, 2] },
+  { name = "d", at = [0, 3] },
+  { name = "e", at = [0, 4] },
+  { name = "f", at = [0, 5] },
+  { name = "g", at = [0, 6] },
+  { name = "dp", at = [0, 7] },
+  { name = "com1", at = [4, 9], label = "COM1" },
+  { name = "com2", at = [9, 9], label = "COM2" },
+  { name = "com3", at = [14, 9], label = "COM3" },
+  { name = "com4", at = [19, 9], label = "COM4" },
+]
+lines = [
+  [[0, 0], [1, 0]],
+  [[0, 1], [1, 1]],
+  [[0, 2], [1, 2]],
+  [[0, 3], [1, 3]],
+  [[0, 4], [1, 4]],
+  [[0, 5], [1, 5]],
+  [[0, 6], [1, 6]],
+  [[0, 7], [1, 7]],
+  [[4, 9], [4, 8]],
+  [[9, 9], [9, 8]],
+  [[14, 9], [14, 8]],
+  [[19, 9], [19, 8]],
+]
+polygons = [{ points = [[1, -0.5], [22, -0.5], [22, 8], [1, 8]] }]
+name = { at = [1, -2.1] }
+value = { at = [1, -1.1] }

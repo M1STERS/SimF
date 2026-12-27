@@ -35,6 +35,11 @@ fn folder(test: &str) -> PathBuf {
 
 fn simf(dir: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_simf"))
+        // Never the models of whoever runs the tests.
+        .env(
+            "SIMF_MODELS_DIR",
+            concat!(env!("CARGO_TARGET_TMPDIR"), "/no-models"),
+        )
         .args(args)
         .current_dir(dir)
         .output()

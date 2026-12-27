@@ -1,0 +1,169 @@
+# Unipolar stepper motor: two coils with a tap in the middle, six wires. For a motor of five
+# wires, whose taps are joined inside, join `com1` and `com2`. The defaults are a 28BYJ-48's
+# (`stepper_28byj48`, which says where they come from).
+#
+# `a` and `c` are the ends of one coil, whose tap is `com1`; `b` and `d` of the other, with
+# `com2`. Each half has the resistance `r` and the inductance `l`. Turned on one after the
+# other, a, b, c, d turn it clockwise.
+#
+# The rotor turns by its angle p within a cycle of four full steps (p is its angle times the
+# 90/step teeth), with x and y the currents of its two pairs of coils:
+#
+#   torque = k·(y·cos p − x·sin p) − detent·sin 4p − friction − load
+#   the voltage a pair gives back = −k·w·sin p and k·w·cos p, w the motor's speed in rad/s
+#
+# So it follows the coils, rings about each step, and misses steps when they go too fast or
+# are too weak, as a real one. `V(X1:speed)` is the shaft's speed in turns a minute and
+# `V(X1:angle)` its angle in degrees since the start. It starts at rest at p = 0, where the
+# first coil holds it.
+#
+# Not modeled: that the two halves of a coil share their iron (each has its inductance by
+# itself), iron that saturates, and heating.
+#
+#   X1 a b c d com com stepper_unipolar step=1.8 gear=1
+
+format = 1
+
+[component]
+name = "stepper_unipolar"
+description = "Unipolar stepper motor (6 wires, or 5): follows its coils, and misses steps"
+title = "Stepper, unipolar"
+category = "Motors"
+prefix = "M"
+pins = ["a", "b", "c", "d", "com1", "com2"]
+nodes = ["xa1", "xa2", "xb1", "xb2", "xc1", "xc2", "xd1", "xd2", "speed", "angle", "tooth"]
+
+[parameters]
+load = { default = 0, min = 0, max = 1, live = true, control = "knob", description = "How hard the shaft is braked, as a part of `tload`" }
+step = { default = 11.25, unit = "deg", min = 0.001, description = "Angle of a full step of the motor, before the gear" }
+gear = { default = 64, min = 0.001, description = "Turns of the motor for one of the shaft" }
+r = { default = 50, unit = "ohm", min = 0.001, description = "Resistance of a coil" }
+l = { default = "30m", unit = "H", min = 1e-09, description = "Inductance of a coil" }
+k = { default = "24m", unit = "N·m/A", min = 1e-09, description = "Torque of the motor for each ampere in one coil" }
+j = { default = "50n", unit = "kg·m2", min = 1e-15, description = "Inertia of the rotor, with that of the load divided by `gear` squared" }
+friction = { default = "0.65m", unit = "N·m", min = 0, description = "Friction at the motor" }
+detent = { default = "0.1m", unit = "N·m", min = 0, description = "Torque that holds the rotor with no current" }
+tload = { default = 0.1, unit = "N·m", min = 0, description = "The brake's torque on the shaft when `load` is 1" }
+
+[[resistor]]
+name = "r_xa"
+between = ["com1", "xa1"]
+value = "r"
+
+[[inductor]]
+name = "l_xa"
+between = ["xa1", "xa2"]
+value = "l"
+
+[[voltage_source]]
+name = "back_xa"
+between = ["xa2", "a"]
+value = "-k*gear*pi/30*V(speed) * sin(gear*pi/2/step*V(angle))"
+
+[[resistor]]
+name = "r_xb"
+between = ["com2", "xb1"]
+value = "r"
+
+[[inductor]]
+name = "l_xb"
+between = ["xb1", "xb2"]
+value = "l"
+
+[[voltage_source]]
+name = "back_xb"
+between = ["xb2", "b"]
+value = "k*gear*pi/30*V(speed) * cos(gear*pi/2/step*V(angle))"
+
+[[resistor]]
+name = "r_xc"
+between = ["com1", "xc1"]
+value = "r"
+
+[[inductor]]
+name = "l_xc"
+between = ["xc1", "xc2"]
+value = "l"
+
+[[voltage_source]]
+name = "back_xc"
+between = ["xc2", "c"]
+value = "k*gear*pi/30*V(speed) * sin(gear*pi/2/step*V(angle))"
+
+[[resistor]]
+name = "r_xd"
+between = ["com2", "xd1"]
+value = "r"
+
+[[inductor]]
+name = "l_xd"
+between = ["xd1", "xd2"]
+value = "l"
+
+[[voltage_source]]
+name = "back_xd"
+between = ["xd2", "d"]
+value = "-k*gear*pi/30*V(speed) * cos(gear*pi/2/step*V(angle))"
+
+# The rotor, in turns a minute of the shaft. (An operating point has it at rest.)
+[[capacitor]]
+name = "rotor"
+between = ["speed", "0"]
+value = "j * (gear*pi/30)"
+
+[[current_source]]
+name = "torque"
+between = ["0", "speed"]
+value = "if(time > 0, k*((I(l_xb) - I(l_xd))*cos(gear*pi/2/step*V(angle)) - (I(l_xa) - I(l_xc))*sin(gear*pi/2/step*V(angle))) - detent*sin(4*gear*pi/2/step*V(angle)) - (friction + load*tload/gear) * tanh(50*(gear*pi/30)*V(speed)), 0) - 1n*V(speed)"
+
+# The shaft's angle: 1 rpm is 6 degrees a second.
+[[capacitor]]
+name = "shaft"
+between = ["angle", "0"]
+value = 1
+
+[[current_source]]
+name = "turn"
+between = ["0", "angle"]
+value = "if(time > 0, 6*V(speed), -V(angle))"
+
+# It drives nothing: it follows the teeth going by, 0.1 ms behind, so that the simulation
+# takes steps short enough to see each of them, however the coils are driven.
+[[capacitor]]
+name = "watch"
+between = ["tooth", "0"]
+value = "0.1m"
+
+[[current_source]]
+name = "see"
+between = ["0", "tooth"]
+value = "sin(gear*pi/2/step*V(angle)) - V(tooth)"
+
+[shaft]
+angle = "angle"
+center = [8, 2.5]
+polygons = [[[7.72, 2.8], [8, 1.3], [8.28, 2.8]]]
+reading = [1, 7.2]
+
+[symbol]
+pin_labels = true
+pins = [
+  { name = "a", at = [0, 0], label = "A" },
+  { name = "b", at = [0, 1], label = "B" },
+  { name = "c", at = [0, 2], label = "C" },
+  { name = "d", at = [0, 3], label = "D" },
+  { name = "com1", at = [0, 4], label = "COM1" },
+  { name = "com2", at = [0, 5], label = "COM2" },
+]
+lines = [
+  [[1, -1], [10.5, -1], [10.5, 6], [1, 6], [1, -1]],
+  [[0, 0], [1, 0]],
+  [[0, 1], [1, 1]],
+  [[0, 2], [1, 2]],
+  [[0, 3], [1, 3]],
+  [[0, 4], [1, 4]],
+  [[0, 5], [1, 5]],
+]
+circles = [{ center = [8, 2.5], radius = 1.8 }]
+name = { at = [1, -2.6] }
+value = { at = [1, -1.6] }

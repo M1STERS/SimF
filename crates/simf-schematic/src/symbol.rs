@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use simf_components::{
-    Align, ComponentDef, ControlArea, Library, Shape, SymbolDef, SymbolPoint, TextPlace,
+    Align, ComponentDef, ControlArea, Library, Shape, SymbolDef, SymbolPoint, TextPlace, WordOf,
     shipped_symbol,
 };
 
@@ -416,7 +416,8 @@ impl Catalog {
 
     /// The symbol `part` is drawn with in `schematic`: [`Catalog::symbol`], except that
     /// a transistor whose model the schematic's directives define as `PNP` or `PMOS` is
-    /// drawn as one. Its pins are the same either way.
+    /// drawn as one, and that the texts a component's symbol takes from a text parameter
+    /// are the part's own. Its pins are the same either way.
     pub fn drawing(&self, part: &Part, schematic: &Schematic) -> Result<Arc<Symbol>, String> {
         if let PartKind::Element(e @ (Element::Bjt | Element::Mosfet)) = part.kind {
             let p_type = part
@@ -427,7 +428,33 @@ impl Catalog {
                 .is_some_and(|kind| kind == "pnp" || kind == "pmos");
             return self.element_symbol(e, p_type);
         }
-        self.symbol(&part.kind)
+        let symbol = self.symbol(&part.kind)?;
+        let given = |from: &WordOf| {
+            part.parameters
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case(&from.parameter))
+                .map(|(_, text)| from.of(text).to_string())
+        };
+        let own = symbol
+            .shapes
+            .iter()
+            .any(|s| matches!(s, Shape::Text { from: Some(from), .. } if given(from).is_some()));
+        if !own {
+            return Ok(symbol);
+        }
+        let mut symbol = Symbol::clone(&symbol);
+        for shape in &mut symbol.shapes {
+            if let Shape::Text {
+                text,
+                from: Some(from),
+                ..
+            } = shape
+                && let Some(word) = given(from)
+            {
+                *text = word;
+            }
+        }
+        Ok(Arc::new(symbol))
     }
 
     /// What is written with the name of `part` on the sheet: an element's value, or a

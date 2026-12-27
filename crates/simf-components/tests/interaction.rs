@@ -1,7 +1,7 @@
 //! The keys a program running the circuit reads to let it be worked: a live parameter's
 //! `control`, a text parameter's `file`, and the `[glow]` and `[serial]` tables.
 
-use simf_components::{ComponentDef, Control, Glow, Library, SerialLine};
+use simf_components::{ComponentDef, Control, Glow, GlowColor, Library, SerialLine};
 
 /// A component with pins `a` and `b`; `parameters` is the body of its `[parameters]`
 /// table (from line 7 on), `rest` follows the resistor.
@@ -172,7 +172,7 @@ fn a_component_may_glow() {
         Some(Glow {
             pin: "a".into(),
             full: "irated".into(),
-            color: [0xe8, 0x23, 0x1e],
+            color: GlowColor::Fixed([0xe8, 0x23, 0x1e]),
         })
     );
     // `full` may be a value; the pin is found in any case.

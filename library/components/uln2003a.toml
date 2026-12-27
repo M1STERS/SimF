@@ -1,0 +1,179 @@
+# ULN2003A: seven transistors that pull their output to ground, up to 500 mA, for relays and
+# motors, each with a diode to `com` for the current of a coil that is turned off.
+#
+# Source: TI, "ULN200x, ULQ200x High-Voltage, High-Current Darlington Transistor Arrays",
+# SLRS027T, revised March 2025 (see datasheets.md), typical values at 25 °C:
+#
+#   VCE(sat) 0.9 V at 100 mA, 1 V at 200 mA, 1.2 V at 350 mA    §5, ULN2003A table
+#   input current 0.93 mA at 3.85 V, through 2.7 kΩ             §5; §7.2 and Fig. 7-2
+#   clamp diode 1.7 V at 350 mA                                 §5
+#
+# Assumptions: an output begins to conduct at 1.4 V of input (two junctions) and is fully on
+# at 2.4 V (the table's maximum for 200 mA); below 100 mA its voltage goes down to 0.7 V at
+# 5 mA. No limit of current and no heating; its delays, 0.25 µs, are left out.
+#
+#   X1 in1 in2 in3 in4 0 0 0 0 com 0 0 0 o4 o3 o2 o1 uln2003a
+
+format = 1
+
+[component]
+name = "uln2003a"
+description = "ULN2003A: seven Darlington drivers to ground, with clamp diodes (the IC alone)"
+title = "ULN2003A driver IC"
+category = "Motors"
+prefix = "U"
+pins = ["in1", "in2", "in3", "in4", "in5", "in6", "in7", "gnd", "com", "out7", "out6", "out5", "out4", "out3", "out2", "out1"]
+
+[[current_source]]
+name = "base1"
+between = ["in1", "gnd"]
+value = "max(V(in1, gnd) / 12.9k, (V(in1, gnd) - 1.34) / 2.7k)"
+
+[[current_source]]
+name = "sink1"
+between = ["out1", "gnd"]
+value = "min(1, max(0, V(in1, gnd) - 1.4)) * table(V(out1, gnd), 0, 0, 0.7, 5m, 0.9, 0.1, 1, 0.2, 1.2, 0.35, 11.2, 7.85)"
+
+[[diode]]
+name = "clamp1"
+anode = "out1"
+cathode = "com"
+model = { is = 1e-12, n = 1.7, rs = 1.5 }
+
+# Nothing in the datasheet: it gives the output a voltage while it is off.
+[[resistor]]
+name = "leak1"
+between = ["out1", "gnd"]
+value = "10Meg"
+
+[[current_source]]
+name = "base2"
+between = ["in2", "gnd"]
+value = "max(V(in2, gnd) / 12.9k, (V(in2, gnd) - 1.34) / 2.7k)"
+
+[[current_source]]
+name = "sink2"
+between = ["out2", "gnd"]
+value = "min(1, max(0, V(in2, gnd) - 1.4)) * table(V(out2, gnd), 0, 0, 0.7, 5m, 0.9, 0.1, 1, 0.2, 1.2, 0.35, 11.2, 7.85)"
+
+[[diode]]
+name = "clamp2"
+anode = "out2"
+cathode = "com"
+model = { is = 1e-12, n = 1.7, rs = 1.5 }
+
+# Nothing in the datasheet: it gives the output a voltage while it is off.
+[[resistor]]
+name = "leak2"
+between = ["out2", "gnd"]
+value = "10Meg"
+
+[[current_source]]
+name = "base3"
+between = ["in3", "gnd"]
+value = "max(V(in3, gnd) / 12.9k, (V(in3, gnd) - 1.34) / 2.7k)"
+
+[[current_source]]
+name = "sink3"
+between = ["out3", "gnd"]
+value = "min(1, max(0, V(in3, gnd) - 1.4)) * table(V(out3, gnd), 0, 0, 0.7, 5m, 0.9, 0.1, 1, 0.2, 1.2, 0.35, 11.2, 7.85)"
+
+[[diode]]
+name = "clamp3"
+anode = "out3"
+cathode = "com"
+model = { is = 1e-12, n = 1.7, rs = 1.5 }
+
+# Nothing in the datasheet: it gives the output a voltage while it is off.
+[[resistor]]
+name = "leak3"
+between = ["out3", "gnd"]
+value = "10Meg"
+
+[[current_source]]
+name = "base4"
+between = ["in4", "gnd"]
+value = "max(V(in4, gnd) / 12.9k, (V(in4, gnd) - 1.34) / 2.7k)"
+
+[[current_source]]
+name = "sink4"
+between = ["out4", "gnd"]
+value = "min(1, max(0, V(in4, gnd) - 1.4)) * table(V(out4, gnd), 0, 0, 0.7, 5m, 0.9, 0.1, 1, 0.2, 1.2, 0.35, 11.2, 7.85)"
+
+[[diode]]
+name = "clamp4"
+anode = "out4"
+cathode = "com"
+model = { is = 1e-12, n = 1.7, rs = 1.5 }
+
+# Nothing in the datasheet: it gives the output a voltage while it is off.
+[[resistor]]
+name = "leak4"
+between = ["out4", "gnd"]
+value = "10Meg"
+
+[[current_source]]
+name = "base5"
+between = ["in5", "gnd"]
+value = "max(V(in5, gnd) / 12.9k, (V(in5, gnd) - 1.34) / 2.7k)"
+
+[[current_source]]
+name = "sink5"
+between = ["out5", "gnd"]
+value = "min(1, max(0, V(in5, gnd) - 1.4)) * table(V(out5, gnd), 0, 0, 0.7, 5m, 0.9, 0.1, 1, 0.2, 1.2, 0.35, 11.2, 7.85)"
+
+[[diode]]
+name = "clamp5"
+anode = "out5"
+cathode = "com"
+model = { is = 1e-12, n = 1.7, rs = 1.5 }
+
+# Nothing in the datasheet: it gives the output a voltage while it is off.
+[[resistor]]
+name = "leak5"
+between = ["out5", "gnd"]
+value = "10Meg"
+
+[[current_source]]
+name = "base6"
+between = ["in6", "gnd"]
+value = "max(V(in6, gnd) / 12.9k, (V(in6, gnd) - 1.34) / 2.7k)"
+
+[[current_source]]
+name = "sink6"
+between = ["out6", "gnd"]
+value = "min(1, max(0, V(in6, gnd) - 1.4)) * table(V(out6, gnd), 0, 0, 0.7, 5m, 0.9, 0.1, 1, 0.2, 1.2, 0.35, 11.2, 7.85)"
+
+[[diode]]
+name = "clamp6"
+anode = "out6"
+cathode = "com"
+model = { is = 1e-12, n = 1.7, rs = 1.5 }
+
+# Nothing in the datasheet: it gives the output a voltage while it is off.
+[[resistor]]
+name = "leak6"
+between = ["out6", "gnd"]
+value = "10Meg"
+
+[[current_source]]
+name = "base7"
+between = ["in7", "gnd"]
+value = "max(V(in7, gnd) / 12.9k, (V(in7, gnd) - 1.34) / 2.7k)"
+
+[[current_source]]
+name = "sink7"
+between = ["out7", "gnd"]
+value = "min(1, max(0, V(in7, gnd) - 1.4)) * table(V(out7, gnd), 0, 0, 0.7, 5m, 0.9, 0.1, 1, 0.2, 1.2, 0.35, 11.2, 7.85)"
+
+[[diode]]
+name = "clamp7"
+anode = "out7"
+cathode = "com"
+model = { is = 1e-12, n = 1.7, rs = 1.5 }
+
+# Nothing in the datasheet: it gives the output a voltage while it is off.
+[[resistor]]
+name = "leak7"
+between = ["out7", "gnd"]
+value = "10Meg"

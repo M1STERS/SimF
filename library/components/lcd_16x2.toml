@@ -1,0 +1,172 @@
+# Character display, 16 characters by 2 rows, with its 16 pins: an HD44780 or a chip that works
+# as one. With an I2C board on its back it is `lcd_16x2_i2c`.
+#
+# Source: Hitachi, "HD44780U (LCD-II)", ADE-207-272(Z), '99.9 (see datasheets.md): its
+# instructions (without the font of 5 by 10 dots), both widths of its bus, its busy times,
+# its memories; pull-ups of 125 µA at 5 V on RS, RW and D0 to D7 (40 kΩ here), 350 µA at 5 V
+# for itself (14 kΩ here).
+#
+# Assumptions, for the sheet is the chip's and not a display's:
+# - `vo` sets the contrast: nothing is seen with less than 2.5 V between `vdd` and it, and the
+#   dots are full from 4 V, so at 5 V it goes near ground. 11 kΩ inside go to `vdd`: left
+#   alone, it shows nothing.
+# - the backlight is an LED of 3 V with 100 Ω inside: 20 mA at 5 V, from `a` to `k`.
+# - clearing takes 1.52 ms, as returning home: its time is missing from the sheet's table.
+# - its letters are SimF's own: a real one differs in some dots, and has Japanese characters
+#   where this one shows a hollow box.
+#
+#   X1 0 vdd vo rs 0 e d0 d1 d2 d3 d4 d5 d6 d7 a 0 lcd_16x2 color=blue
+
+format = 1
+
+[component]
+name = "lcd_16x2"
+description = "Character display, 16 by 2, HD44780, in green, blue or white"
+title = "LCD 16x2"
+category = "Displays"
+prefix = "LCD"
+pins = ["vss", "vdd", "vo", "rs", "rw", "e", "d0", "d1", "d2", "d3", "d4", "d5", "d6", "d7", "a", "k"]
+nodes = ["led"]
+
+[parameters]
+color = { default = "green", choices = ["green", "blue", "white"], description = "The colour of its backlight" }
+
+[[chip]]
+name = "lcd"
+model = "hd44780"
+connect = { gnd = "vss", db0 = "d0", db1 = "d1", db2 = "d2", db3 = "d3", db4 = "d4", db5 = "d5", db6 = "d6", db7 = "d7" }
+parameters = { columns = 16, rows = 2 }
+
+[[resistor]]
+name = "itself"
+between = ["vdd", "vss"]
+value = "14k"
+
+[[resistor]]
+name = "ladder"
+between = ["vdd", "vo"]
+value = "11k"
+
+[[resistor]]
+name = "pull_rs"
+between = ["vdd", "rs"]
+value = "40k"
+
+[[resistor]]
+name = "pull_rw"
+between = ["vdd", "rw"]
+value = "40k"
+
+[[resistor]]
+name = "pull_d0"
+between = ["vdd", "d0"]
+value = "40k"
+
+[[resistor]]
+name = "pull_d1"
+between = ["vdd", "d1"]
+value = "40k"
+
+[[resistor]]
+name = "pull_d2"
+between = ["vdd", "d2"]
+value = "40k"
+
+[[resistor]]
+name = "pull_d3"
+between = ["vdd", "d3"]
+value = "40k"
+
+[[resistor]]
+name = "pull_d4"
+between = ["vdd", "d4"]
+value = "40k"
+
+[[resistor]]
+name = "pull_d5"
+between = ["vdd", "d5"]
+value = "40k"
+
+[[resistor]]
+name = "pull_d6"
+between = ["vdd", "d6"]
+value = "40k"
+
+[[resistor]]
+name = "pull_d7"
+between = ["vdd", "d7"]
+value = "40k"
+
+# Nothing in the sheet: E has no pull-up, and this gives it a level when it is not wired.
+[[resistor]]
+name = "leak_e"
+between = ["e", "vss"]
+value = "10Meg"
+
+[[resistor]]
+name = "leak_k"
+between = ["k", "vss"]
+value = "100Meg"
+
+[[resistor]]
+name = "inside"
+between = ["a", "led"]
+value = "100"
+
+[[diode]]
+name = "backlight"
+anode = "led"
+cathode = "k"
+model = { is = 3.894e-14, n = 4.118 }
+
+[lights]
+full = "20m"
+color = { by = "color", green = "#9fd33a", blue = "#4a4aff", white = "#e8edf0" }
+shapes = [{ name = "glass", diodes = ["backlight"], points = [[-2.1, 3.2], [17.1, 3.2], [17.1, 7.6], [-2.1, 7.6]] }]
+
+[screen]
+chip = "lcd"
+area = [[-1.5, 3.75], [16.5, 7.05]]
+color = { by = "color", green = "#16240a", blue = "#ffffff", white = "#101418" }
+
+[symbol]
+pin_labels = true
+pins = [
+  { name = "vss", at = [0, 0], label = "VSS" },
+  { name = "vdd", at = [1, 0], label = "VDD" },
+  { name = "vo", at = [2, 0], label = "VO" },
+  { name = "rs", at = [3, 0], label = "RS" },
+  { name = "rw", at = [4, 0], label = "RW" },
+  { name = "e", at = [5, 0], label = "E" },
+  { name = "d0", at = [6, 0], label = "D0" },
+  { name = "d1", at = [7, 0], label = "D1" },
+  { name = "d2", at = [8, 0], label = "D2" },
+  { name = "d3", at = [9, 0], label = "D3" },
+  { name = "d4", at = [10, 0], label = "D4" },
+  { name = "d5", at = [11, 0], label = "D5" },
+  { name = "d6", at = [12, 0], label = "D6" },
+  { name = "d7", at = [13, 0], label = "D7" },
+  { name = "a", at = [14, 0], label = "A" },
+  { name = "k", at = [15, 0], label = "K" },
+]
+lines = [
+  [[-2.5, 1], [17.5, 1], [17.5, 8.0], [-2.5, 8.0], [-2.5, 1]],
+  [[0, 0], [0, 1]],
+  [[1, 0], [1, 1]],
+  [[2, 0], [2, 1]],
+  [[3, 0], [3, 1]],
+  [[4, 0], [4, 1]],
+  [[5, 0], [5, 1]],
+  [[6, 0], [6, 1]],
+  [[7, 0], [7, 1]],
+  [[8, 0], [8, 1]],
+  [[9, 0], [9, 1]],
+  [[10, 0], [10, 1]],
+  [[11, 0], [11, 1]],
+  [[12, 0], [12, 1]],
+  [[13, 0], [13, 1]],
+  [[14, 0], [14, 1]],
+  [[15, 0], [15, 1]],
+]
+name = { at = [-2.5, 9.0] }
+value = { at = [-2.5, 10.0] }

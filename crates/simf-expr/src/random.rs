@@ -24,14 +24,46 @@ fn mix(mut z: u64) -> u64 {
     z ^ (z >> 31)
 }
 
+/// How much one run's netlist may take to work out ([`Draws::spend`]). A circuit of 10,000
+/// elements takes about a million.
+const MAX_WORK: u64 = 50_000_000;
+
+/// The work of a term of a formula each time it is folded or copied, besides one for each
+/// byte of the names in it: five million terms at most, so that no formula grows to fill the memory.
+pub(crate) const TERM_WORK: u64 = 10;
+
+/// How deep formulas, functions and parameters may go into one another
+/// ([`Draws::descend`]), counted together: each level takes some of the stack.
+pub(crate) const MAX_DEPTH: usize = 1500;
+
 /// The numbers of one run. Each evaluation of a netlist has its own, so no two
 /// threads ever share one.
+///
+/// It also counts the work of that evaluation: a small netlist can ask for more than any
+/// computer can do (a subcircuit that uses another twice, which uses another twice...), and
+/// one may come from a file someone downloaded.
 #[derive(Debug)]
 pub struct Draws {
     /// Where the run's numbers start: a hash of the seed and the run's index.
     start: u64,
     /// How many numbers have been drawn.
     next: Cell<u64>,
+    work: Cell<u64>,
+    depth: Cell<usize>,
+}
+
+/// A level deeper, until it is dropped ([`Draws::descend`]).
+#[derive(Debug)]
+pub struct Descent<'a> {
+    draws: &'a Draws,
+    levels: usize,
+}
+
+impl Drop for Descent<'_> {
+    fn drop(&mut self) {
+        let depth = &self.draws.depth;
+        depth.set(depth.get() - self.levels);
+    }
 }
 
 impl Draws {
@@ -41,7 +73,34 @@ impl Draws {
         Self {
             start: mix(seeded ^ run.wrapping_add(1).wrapping_mul(GAMMA)),
             next: Cell::new(0),
+            work: Cell::new(0),
+            depth: Cell::new(0),
         }
+    }
+
+    /// Counts `steps` more of work: an error once the run's netlist takes too much. A term of
+    /// a formula is `TERM_WORK` steps.
+    pub fn spend(&self, steps: u64) -> Result<(), String> {
+        let work = self.work.get().saturating_add(steps);
+        self.work.set(work);
+        if work > MAX_WORK {
+            return Err("the netlist is too large to work out: its subcircuits, functions or parameters multiply".into());
+        }
+        Ok(())
+    }
+
+    /// Goes `levels` deeper into formulas until the result is dropped, or an error if that is
+    /// too deep.
+    pub fn descend(&self, levels: usize) -> Result<Descent<'_>, String> {
+        let depth = self.depth.get() + levels;
+        if depth > MAX_DEPTH {
+            return Err("the formula is too long or nested too deeply: split it, or write its functions or parameters with fewer steps between them".into());
+        }
+        self.depth.set(depth);
+        Ok(Descent {
+            draws: self,
+            levels,
+        })
     }
 
     /// How many numbers have been drawn (a normal number takes two).
