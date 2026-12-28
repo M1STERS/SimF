@@ -169,6 +169,15 @@ struct OperatingPoint {
     c: f64,
 }
 
+/// An operating point at no voltage: none is equal to it.
+const NOWHERE: OperatingPoint = OperatingPoint {
+    vd: f64::NAN,
+    cd: 0.0,
+    gd: 0.0,
+    q: 0.0,
+    c: 0.0,
+};
+
 /// A junction diode (`D`), with the SPICE3 equations:
 ///
 /// - DC: `I = IS·(e^(V/(N·Vt)) - 1)` in forward and weak reverse bias, SPICE3's cubic
@@ -207,6 +216,9 @@ pub struct Diode {
     series_slots: [Slot; 4],
     junction_slots: [Slot; 4],
     op: OperatingPoint,
+    /// The last two operating points computed with their charge, and `gmin` there: at the
+    /// voltage looked at last, and at the last accepted time point.
+    known: [(OperatingPoint, f64); 2],
     charge: StateHistory,
 }
 
@@ -251,6 +263,7 @@ impl Diode {
             series_slots: [Slot::NONE; 4],
             junction_slots: [Slot::NONE; 4],
             op: OperatingPoint::default(),
+            known: [(NOWHERE, 0.0); 2],
             charge: StateHistory::default(),
         })
     }
@@ -302,6 +315,30 @@ impl Diode {
             (0.0, 0.0)
         };
         OperatingPoint { vd, cd, gd, q, c }
+    }
+
+    /// The operating point at `vd` with its charge, if it is known: computed at the very same
+    /// numbers, so what is found is what [`evaluate`](Self::evaluate) would give, bit for bit.
+    /// A time step needs most of them again: its first iteration starts where the last step
+    /// ended, and its truncation error, its charge and its recorded current are all taken at
+    /// its solution.
+    fn known(&self, vd: f64, gmin: f64) -> Option<OperatingPoint> {
+        self.known
+            .iter()
+            .find(|(op, at)| {
+                // (0 and −0 are not the same number, and nothing is the same as a NaN.)
+                op.vd == vd && op.vd.to_bits() == vd.to_bits() && at.to_bits() == gmin.to_bits()
+            })
+            .map(|(op, _)| *op)
+    }
+
+    /// [`evaluate`](Self::evaluate) with the charge, kept for the next time.
+    fn evaluate_and_keep(&mut self, vd: f64, gmin: f64) -> OperatingPoint {
+        self.known(vd, gmin).unwrap_or_else(|| {
+            let op = self.evaluate(vd, gmin, true);
+            self.known[0] = (op, gmin);
+            op
+        })
     }
 
     /// SPICE3's limiting of the junction voltage: `pnjlim` around the forward knee, and
@@ -378,8 +415,20 @@ impl Device for Diode {
             Iteration::FromSolution => (self.junction_voltage(ctx.x), false),
             Iteration::Next => self.limit(self.junction_voltage(ctx.x), self.op.vd),
         };
-        self.op = self.evaluate(vd, ctx.gmin, ctx.integration.is_some());
+        self.op = if ctx.integration.is_some() {
+            self.evaluate_and_keep(vd, ctx.gmin)
+        } else {
+            self.evaluate(vd, ctx.gmin, false)
+        };
         limited
+    }
+
+    fn is_repeatable(&self) -> bool {
+        true
+    }
+
+    fn steady_until(&self, _time: f64) -> f64 {
+        f64::INFINITY
     }
 
     fn load(&self, ctx: &LoadContext<'_>, s: &mut Stamper<'_>) {
@@ -414,7 +463,11 @@ impl Device for Diode {
     }
 
     fn currents(&self, ctx: &LoadContext<'_>, out: &mut Vec<f64>) {
-        let (current, _) = self.current(self.junction_voltage(ctx.x), ctx.gmin);
+        let vd = self.junction_voltage(ctx.x);
+        let current = match self.known(vd, ctx.gmin) {
+            Some(op) => op.cd,
+            None => self.current(vd, ctx.gmin).0,
+        };
         out.push(match ctx.mode {
             Mode::Transient => current + self.charge.rate(),
             Mode::Dc | Mode::TransientOp { .. } => current,
@@ -454,9 +507,9 @@ impl Device for Diode {
         if !self.has_charge() {
             return;
         }
-        let q = self
-            .evaluate(self.junction_voltage(ctx.x), ctx.gmin, true)
-            .q;
+        let op = self.evaluate_and_keep(self.junction_voltage(ctx.x), ctx.gmin);
+        self.known[1] = (op, ctx.gmin);
+        let q = op.q;
         match (ctx.mode, ctx.integration) {
             (Mode::TransientOp { .. }, _) => self.charge.reset(q),
             (Mode::Transient, Some(integration)) => self.charge.accept(integration, q),
@@ -464,11 +517,11 @@ impl Device for Diode {
         }
     }
 
-    fn truncation_step(&self, ctx: &LoadContext<'_>) -> f64 {
+    fn truncation_step(&mut self, ctx: &LoadContext<'_>) -> f64 {
         match ctx.integration {
             Some(integration) if self.has_charge() => {
                 let q = self
-                    .evaluate(self.junction_voltage(ctx.x), ctx.gmin, true)
+                    .evaluate_and_keep(self.junction_voltage(ctx.x), ctx.gmin)
                     .q;
                 self.charge.truncation_step(integration, q)
             }
@@ -512,6 +565,36 @@ mod tests {
         let d = diode(model);
         let (i, _) = d.current(-5.1, 0.0);
         assert!((i + 1e-3).abs() < 1e-9, "{i}");
+    }
+
+    #[test]
+    fn an_operating_point_kept_is_the_one_computed() {
+        let model = DiodeModel {
+            cjo: 2e-12,
+            tt: 5e-9,
+            ..DiodeModel::default()
+        };
+        let mut d = diode(model);
+        let next = 0.6f64.next_up();
+        // At the last voltage and the one before, at the numbers next to them, and at others.
+        for (vd, gmin) in [
+            (0.6, 1e-12),
+            (0.6, 1e-12),
+            (0.6, 1e-3),
+            (next, 1e-3),
+            (0.6, 1e-3),
+            (-0.0, 0.0),
+            (0.0, 0.0),
+            (-2.0, 0.0),
+        ] {
+            let bits = |op: OperatingPoint| [op.vd, op.cd, op.gd, op.q, op.c].map(f64::to_bits);
+            let wanted = bits(d.evaluate(vd, gmin, true));
+            assert_eq!(bits(d.evaluate_and_keep(vd, gmin)), wanted, "{vd} {gmin}");
+            assert_eq!(d.known(vd, gmin).map(bits), Some(wanted), "{vd} {gmin}");
+        }
+        d.known[1] = d.known[0];
+        assert!(d.known(-2.0, 1e-12).is_none());
+        assert!(d.known(f64::NAN, 0.0).is_none());
     }
 
     #[test]

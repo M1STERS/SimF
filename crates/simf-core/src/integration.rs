@@ -119,6 +119,13 @@ impl Integration {
         self.a[0]
     }
 
+    /// The coefficients of the last two values in the derivative, of a method that does not
+    /// use the last derivative.
+    pub(crate) fn past(&self) -> (f64, f64) {
+        debug_assert_eq!(self.b, 0.0);
+        (self.a[1], self.a[2])
+    }
+
     /// The error constant of the method at this order, used by the LTE estimate.
     fn error_constant(&self) -> f64 {
         match (self.method, self.order) {

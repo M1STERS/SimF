@@ -19,7 +19,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use simf_core::waveform::FunctionSettings;
-use simf_core::{Dataset, Event, Progress, ScreenEvent, SimError, Simulator, TransientRun};
+use simf_core::{Event, Progress, ScreenEvent, SimError, Simulator, Tape, TransientRun};
 use simf_net::{Network, Settings};
 use simf_netlist::arduino::Used;
 use simf_netlist::{
@@ -29,13 +29,15 @@ use simf_netlist::{
 use super::gateway::{Gateway, Page};
 use super::worker::Request;
 
-/// The most a live run may be ahead of real time after it has been behind: when it is
-/// slower than real time and then faster (a quiet stretch), it does not race to catch
-/// up, so over any stretch of time it runs at most this much more than real time (and
-/// its last step).
-pub const MAX_LEAD: f64 = 0.05;
+/// The most a live run catches up after it has been behind. A program that is busy and then
+/// waits, as one that writes to a display and calls `delay()`, may be slower than real time in
+/// the first part and much faster in the second: over both it keeps to real time. Behind by
+/// more than this, the run does not race to catch up, so over any stretch of time it runs at
+/// most this much more than real time (and its last step).
+pub const MAX_LEAD: f64 = 0.25;
 
-/// The wall time one piece of the run aims at: commands wait at most about this long.
+/// The longest a piece of the run may take to compute, but for its last step: commands wait
+/// about this long at most, whatever the circuit does.
 const PIECE: Duration = Duration::from_millis(5);
 
 /// The longest the thread waits for a command when it has nothing to do.
@@ -47,7 +49,8 @@ const PAGE_PIECE: f64 = 1e-3;
 
 /// The values (times and signal values of the points) waiting for the window at
 /// which the run waits instead of going on (a window that is not drawn, minimized,
-/// takes none): 2^24, 128 MiB, as many as the viewer keeps.
+/// takes none): 2^24. Every signal counts at every point, though a list only holds those
+/// that change, as the parts on the sheet that read a signal read it at every point.
 const PENDING_LIMIT: usize = 1 << 24;
 
 /// Real time, as a run is paced by.
@@ -228,8 +231,9 @@ pub struct ChipNetwork {
 /// What a live run gave since the window last took.
 #[derive(Debug, Default)]
 pub struct Output {
-    /// Its new points, in time order (the first take has the initial point).
-    pub points: Option<Dataset>,
+    /// Its new points, in time order, in one or more lists (the first take has the initial
+    /// point).
+    pub points: Vec<Tape>,
     /// Its new events, in the order they were logged.
     pub events: Vec<Event>,
     /// What its parts' screens showed, each part's in time order.
@@ -240,19 +244,18 @@ pub struct Output {
 }
 
 impl Output {
-    /// The number of points.
+    /// The number of points the engine stopped at. (Those of the stored waveforms it played
+    /// in between are not counted: they are not written out.)
     pub fn len(&self) -> usize {
-        self.points
-            .as_ref()
-            .and_then(|p| p.axis.as_ref())
-            .map_or(0, |a| a.values.len())
+        let points = |tape: &Tape| tape.solved().len() + tape.stops();
+        self.points.iter().map(points).sum()
     }
 
-    /// The number of values: each point's time and its signals' values.
+    /// The number of values: each point's time and its signals' values, also those that repeat
+    /// the one before and are not stored.
     pub fn values(&self) -> usize {
-        self.points
-            .as_ref()
-            .map_or(0, |p| self.len() * (p.signals.len() + 1))
+        let each = |tape: &Tape| tape.solved().tracks().len() + 1;
+        self.len() * self.points.first().map_or(0, each)
     }
 
     /// Whether it has nothing at all.
@@ -263,19 +266,18 @@ impl Output {
             && self.notices.is_empty()
     }
 
-    fn append(&mut self, points: Dataset) {
-        let Some(have) = &mut self.points else {
-            self.points = Some(points);
-            return;
-        };
-        if let (Some(axis), Some(more)) = (&mut have.axis, points.axis) {
-            axis.values.extend(more.values);
-        }
-        for (signal, more) in have.signals.iter_mut().zip(points.signals) {
-            signal.values.extend(more.values);
+    /// Adds points to the last list, or in a new one when that is long: joining many points
+    /// to many costs more than computing them.
+    fn append(&mut self, points: Tape) {
+        match self.points.last_mut() {
+            Some(last) if last.stored() < JOINED_UP_TO => last.join(points),
+            _ => self.points.push(points),
         }
     }
 }
+
+/// The values of a list of points from which on it is not joined to: 512 KiB.
+const JOINED_UP_TO: usize = 1 << 16;
 
 /// What the thread and the window share.
 #[derive(Debug)]
@@ -468,6 +470,16 @@ impl LiveJob {
     /// The points, events and notices since the last call.
     pub fn take(&self) -> Output {
         std::mem::take(&mut lock(&self.shared).pending)
+    }
+
+    /// The events, screens and notices since the last call, leaving the points for a later
+    /// [`take`](LiveJob::take): for a window that cannot use more points yet.
+    pub fn take_all_but_points(&self) -> Output {
+        let mut shared = lock(&self.shared);
+        let points = std::mem::take(&mut shared.pending.points);
+        let rest = std::mem::take(&mut shared.pending);
+        shared.pending.points = points;
+        rest
     }
 
     /// Why it ended, once it has (once: later calls give `None`).
@@ -744,7 +756,6 @@ impl Worker<'_> {
         lock(self.shared).state = State::Running;
         // The end of the last frame typed into each serial line.
         let mut typed: HashMap<String, f64> = HashMap::new();
-        let mut piece = spec.max_step();
         loop {
             let mut notices = Vec::new();
             let next = self.commands(
@@ -782,10 +793,9 @@ impl Worker<'_> {
             }
             let busy = self.nets.iter().any(Net::is_busy);
             let longest = if busy { PAGE_PIECE } else { f64::INFINITY };
-            let until = allowed.min(run.time() + piece.min(longest));
+            let until = allowed.min(run.time() + longest);
             let began = Instant::now();
-            let result = sim.advance(&mut run, until);
-            let took = began.elapsed();
+            let result = sim.advance_while(&mut run, until, &mut || began.elapsed() < PIECE);
             self.share_warnings(&sim);
             let speed = pacer.speed(self.clock.seconds(), run.time());
             self.publish(&mut run, speed, Vec::new());
@@ -796,15 +806,6 @@ impl Worker<'_> {
                 }
                 Err(error) => return End::Failed(failed(error)),
             }
-            // Pieces of about PIECE of real time, so that commands wait little.
-            if took < PIECE / 2 {
-                if piece < longest {
-                    piece *= 2.0;
-                }
-            } else if took > PIECE * 2 {
-                piece /= 2.0;
-            }
-            piece = piece.clamp(1e-12, spec.tstop.max(1e-12));
         }
     }
 
@@ -989,7 +990,7 @@ impl Worker<'_> {
 
     /// Hands the run's new points and events, and `notices`, to the window.
     fn publish(&self, run: &mut TransientRun, speed: Option<f64>, notices: Vec<String>) {
-        let points = run.take_points();
+        let points = run.take_tape();
         let events = run.take_events();
         let screens = run.take_screens();
         let mut shared = lock(self.shared);
@@ -997,7 +998,7 @@ impl Worker<'_> {
         if speed.is_some() {
             shared.speed = speed;
         }
-        if points.axis.as_ref().is_some_and(|a| !a.values.is_empty()) {
+        if !points.is_empty() {
             shared.pending.append(points);
         }
         shared.pending.events.extend(events);
@@ -1008,6 +1009,7 @@ impl Worker<'_> {
 
 #[cfg(test)]
 mod tests {
+    use std::borrow::Cow;
     use std::path::PathBuf;
 
     use simf_netlist::{ParseOptions, RunSettings};
@@ -1059,26 +1061,56 @@ mod tests {
 
     fn collect(job: &LiveJob, into: &mut Output) {
         let more = job.take();
-        if let Some(points) = more.points {
-            into.append(points);
+        for points in more.points {
+            match into.points.first_mut() {
+                Some(first) => first.join(points),
+                None => into.points.push(points),
+            }
         }
         into.events.extend(more.events);
         into.notices.extend(more.notices);
     }
 
-    fn signal<'a>(output: &'a Output, name: &str) -> &'a [f64] {
-        &output.points.as_ref().unwrap().signal(name).unwrap().values
+    fn signal<'a>(output: &'a Output, name: &str) -> Cow<'a, [f64]> {
+        assert_eq!(output.points.len(), 1, "collected");
+        let points = output.points[0].clone().into_recording();
+        Cow::Owned(points.track(name).unwrap().values().into_owned())
     }
 
-    fn times(output: &Output) -> &[f64] {
-        &output
-            .points
-            .as_ref()
-            .unwrap()
-            .axis
-            .as_ref()
-            .unwrap()
-            .values
+    fn times(output: &Output) -> Vec<f64> {
+        assert_eq!(output.points.len(), 1, "collected");
+        output.points[0].clone().into_recording().times().to_vec()
+    }
+
+    #[test]
+    fn many_points_wait_in_several_lists_and_none_is_lost() {
+        use simf_core::{AnalysisKind, Dataset, Recording, Signal, SignalKind};
+        let piece = |from: usize| {
+            let signal = |name: &str, kind| Signal {
+                values: (from..from + 1000).map(|k| k as f64).collect(),
+                ..Signal::new(name, kind)
+            };
+            let points = Dataset {
+                analysis: AnalysisKind::Transient,
+                axis: Some(signal("time", SignalKind::Time)),
+                signals: vec![signal("V(a)", SignalKind::Voltage)],
+                events: Vec::new(),
+            };
+            Recording::from_dataset(&points).unwrap().into()
+        };
+        let mut output = Output::default();
+        for k in 0..100 {
+            output.append(piece(1000 * k));
+        }
+        assert_eq!((output.len(), output.values()), (100_000, 200_000));
+        assert!(output.points.len() > 2, "{}", output.points.len());
+        let all = |of: &dyn Fn(&Recording) -> Vec<f64>| -> Vec<f64> {
+            let pieces = output.points.iter().map(Tape::solved);
+            pieces.flat_map(of).collect()
+        };
+        let expected: Vec<f64> = (0..100_000).map(f64::from).collect();
+        assert_eq!(all(&|r| r.times().to_vec()), expected);
+        assert_eq!(all(&|r| r.tracks()[0].values().to_vec()), expected);
     }
 
     #[test]
@@ -1119,6 +1151,32 @@ mod tests {
         settle();
         assert!(job.status().time < time + 2e-3 + 1e-3);
         job.finish();
+    }
+
+    /// The run may have been quiet, and its pieces long in its own time, when the circuit
+    /// begins something that takes long to compute.
+    #[test]
+    fn a_command_does_not_wait_for_a_busy_stretch_to_end() {
+        // Nothing for 100 ms, then 12 ns pulses: millions of them in the next 40 ms.
+        let busy = "busy\nV1 a 0 PULSE(0 1 100m 1n 1n 5n 12n)\nR1 a b 1k\nC1 b 0 1p\n.tran 0 1\n";
+        let clock = manual();
+        let job = LiveJob::start(request(busy, &[]), clock.clone());
+        until(&job, |s| s.state == State::Running);
+        for ms in [30, 60, 99] {
+            clock.set(f64::from(ms) * 1e-3);
+            until(&job, |s| s.time >= f64::from(ms) * 1e-3 - 1e-9);
+        }
+        clock.set(140e-3);
+        settle();
+        let asked = Instant::now();
+        job.stop();
+        until(&job, |s| s.state == State::Ended);
+        assert!(
+            asked.elapsed() < Duration::from_secs(1),
+            "{:?}",
+            asked.elapsed()
+        );
+        assert!(job.status().time < 139e-3, "the stretch was too short");
     }
 
     #[test]
@@ -1162,7 +1220,7 @@ mod tests {
         let mut all = Output::default();
         collect(&job, &mut all);
         let (t, out) = (times(&all), signal(&all, "V(w)"));
-        for (&t, &v) in t.iter().zip(out) {
+        for (&t, &v) in t.iter().zip(&*out) {
             let want = if t <= at { 0.25 } else { 0.75 };
             assert!((v - want).abs() < 1e-6, "{v} at {t}");
         }
@@ -1220,7 +1278,7 @@ mod tests {
         let (t, out) = (times(&all), signal(&all, "V(a)"));
         // The output relay's 1 µΩ against the 1 kΩ load.
         let tau = std::f64::consts::TAU;
-        for (&t, &v) in t.iter().zip(out) {
+        for (&t, &v) in t.iter().zip(&*out) {
             let cycle = if t <= at {
                 1e3 * t
             } else {
@@ -1291,9 +1349,12 @@ mod tests {
         until(&job, |s| s.state == State::Ended);
         let output = job.take();
         assert_eq!(output.notices, Vec::<String>::new());
-        let points = output.points.unwrap();
-        let times = &points.axis.as_ref().unwrap().values;
-        let v = &points.signal("V(rx)").unwrap().values;
+        let [points] = &output.points[..] else {
+            panic!("one short list");
+        };
+        let points = points.clone().into_recording();
+        let times = points.times();
+        let v = points.track("V(rx)").unwrap().values();
         let falls: Vec<f64> = (1..v.len())
             .filter(|&k| v[k - 1] > 2.5 && v[k] <= 2.5)
             .map(|k| times[k])
@@ -1367,17 +1428,39 @@ mod tests {
     }
 
     #[test]
+    fn a_window_that_can_use_no_points_yet_still_gets_the_rest() {
+        let clock = manual();
+        let job = LiveJob::start(request(DIVIDER, &["x1.position"]), clock.clone());
+        until(&job, |s| s.state == State::Running);
+        clock.set(1e-3);
+        until(&job, |s| s.time >= 1e-3);
+        job.set("nothing", 1.0).unwrap();
+        settle();
+        let rest = job.take_all_but_points();
+        assert_eq!(rest.len(), 0);
+        assert_eq!(rest.notices.len(), 1, "{:?}", rest.notices);
+        // The points wait, from the first; the rest does not come twice.
+        let later = job.take();
+        assert_eq!(times(&later)[0], 0.0);
+        assert!(*times(&later).last().unwrap() >= 1e-3);
+        assert!(later.notices.is_empty());
+        job.finish();
+    }
+
+    #[test]
     fn the_thread_keeps_no_points_and_waits_when_the_window_takes_none() {
         let clock = manual();
         // Values, not points: each point holds its time and every signal's value.
         let limit = 400;
         let job = LiveJob::start_with(request(DIVIDER, &[]), clock.clone(), limit);
         until(&job, |s| s.state == State::Running);
-        clock.set(1.0);
+        clock.set(50e-3);
         // Nobody takes: the run waits with about the limit waiting.
         until(&job, |s| s.time > 0.0);
         settle();
         let time = job.status().time;
+        // Not for the clock: it goes on, and the run does not.
+        clock.advance(20e-3);
         settle();
         assert_eq!(job.status().time, time);
         let first = job.take();
@@ -1385,7 +1468,7 @@ mod tests {
         assert!(first.len() < limit, "{}", first.len());
         assert_eq!(
             first.values(),
-            first.len() * (first.points.as_ref().unwrap().signals.len() + 1)
+            first.len() * (first.points[0].solved().tracks().len() + 1)
         );
         // Taken: it goes on, and what comes next starts after what was taken.
         until(&job, |s| s.time > time);
@@ -1407,6 +1490,20 @@ mod tests {
         assert!((speed - 1.0).abs() < 1e-12, "{speed}");
         pacer.pause(3.0);
         assert_eq!(pacer.speed(3.5, 2.3), None);
+    }
+
+    /// A program that is busy for 100 ms and takes 250 ms for that, and then waits for 200 ms:
+    /// 300 ms in 300 ms, over and over.
+    #[test]
+    fn a_quiet_stretch_makes_up_for_a_busy_one() {
+        let mut pacer = Pacer::new(0.0, 0.0);
+        for k in 0..20 {
+            let (wall, at) = (0.3 * f64::from(k), 0.3 * f64::from(k) + 0.1);
+            assert!(pacer.allowed(wall + 0.1, at - 0.05) >= at - 1e-9);
+            // (It takes no time to wait: the run is where the clock lets it be.)
+            assert!((pacer.allowed(wall + 0.25, at) - (wall + 0.25)).abs() < 1e-9);
+            assert!((pacer.allowed(wall + 0.3, at + 0.15) - (wall + 0.3)).abs() < 1e-9);
+        }
     }
 
     #[test]

@@ -249,8 +249,8 @@ fn the_start_pages_c3_example_runs_from_a_copy_as_a_user_runs_it() {
     h.state_mut().probe_at([14.0, 7.0]);
     let plot = h.state().waves().unwrap().plot();
     let s = plot.signal("V(io4)").expect("the Alt+click's V(io4)");
-    let table = &plot.runs[0].table;
-    let (t, v) = (table.x(), table.y(plot.columns(s).0));
+    let (table, column) = plot.runs[0].table_of(plot.columns(s).0);
+    let (t, v) = (table.x(), table.y(column));
     let rises = crossings(t, v, 1.65, true);
     let falls = crossings(t, v, 1.65, false);
     eprintln!("live: rises {rises:?}, falls {falls:?}");

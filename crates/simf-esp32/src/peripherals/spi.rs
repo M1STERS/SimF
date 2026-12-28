@@ -285,6 +285,12 @@ impl Spi {
     }
 }
 
+impl super::unit::Timed for Spi {
+    fn due(&self, now: Ticks) -> Option<Ticks> {
+        self.next_event(now)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

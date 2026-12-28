@@ -489,6 +489,19 @@ fn the_later_points_of_a_dc_sweep_settle_from_the_last_one() {
 }
 
 #[test]
+fn an_input_exactly_at_its_threshold_reads_high_and_stays_so() {
+    // 0.25 V against 0.25 V, and 2.5 V against half of 5 V: high at every time point.
+    let at_supply = supplied(SourceValue::dc(5.0), SourceValue::dc(2.5), false, None);
+    let plain = circuit(SourceValue::dc(0.25), "in", 1e-9, false);
+    for (mut sim, log) in [plain, at_supply] {
+        let tran = sim.transient(&Transient::new(0.0, 1e-6)).unwrap();
+        let log = log.lock().unwrap();
+        assert!(log.crossings.is_empty(), "{:?}", log.crossings);
+        assert!(values(&tran, "V(state)").iter().all(|&v| v == 1.0));
+    }
+}
+
+#[test]
 fn a_watch_with_a_supply_reads_a_fraction_of_it() {
     // V(in) is 2.5 V, read against half of V(vcc), which ramps from 0 to 10 V over 1 µs.
     // Unpowered at t = 0, the input reads low; it reads high as soon as the supply rises,

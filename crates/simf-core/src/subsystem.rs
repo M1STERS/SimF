@@ -60,11 +60,8 @@ impl Watch {
         if self.supply.is_some() && scale <= 0.0 {
             return false;
         }
-        if previous {
-            v > self.falling * scale
-        } else {
-            v >= self.rising * scale
-        }
+        // (With both thresholds equal, a voltage exactly there reads high whatever it read.)
+        v >= self.rising * scale || previous && v > self.falling * scale
     }
 
     /// How far `x` is from making it read something other than `previous`: it rises
@@ -312,6 +309,15 @@ pub trait Subsystem: fmt::Debug + Send + Sync {
     /// and output resistances depend on (see [`sample`](Self::sample)). None by default.
     fn supplies(&self) -> &[(NodeId, NodeId)] {
         &[]
+    }
+
+    /// Whether the voltage `supply` of its [`supplies`](Self::supplies) counts only at the
+    /// moments it asks for with [`next_look`](Self::next_look), as at a microcontroller's
+    /// analog input. One that it follows, such as a supply whose changes move its thresholds,
+    /// is given at the time steps of the circuit while it moves. No by default.
+    fn is_momentary(&self, supply: usize) -> bool {
+        let _ = supply;
+        false
     }
 
     /// The voltages of its [`supplies`](Self::supplies) now. They are given at every DC

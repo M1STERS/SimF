@@ -252,6 +252,11 @@ impl Rmt {
         }
     }
 
+    /// Whether channel `n`'s input at `level` is a change.
+    pub(crate) fn hears(&self, n: usize, level: bool) -> bool {
+        self.channels[n].level != level
+    }
+
     /// Channel `n`'s input is at `level` from now on.
     pub(crate) fn line(&mut self, n: usize, level: bool, now: Ticks) {
         let c = &mut self.channels[n];
@@ -310,6 +315,12 @@ impl Rmt {
 
     pub(crate) fn requests(&self) -> bool {
         self.raw & self.enabled != 0
+    }
+}
+
+impl super::unit::Timed for Rmt {
+    fn due(&self, now: Ticks) -> Option<Ticks> {
+        self.next_event(now)
     }
 }
 

@@ -92,6 +92,11 @@ pub trait Device: fmt::Debug + Send + Sync {
     }
 
     /// Reserves matrix slots. Called once before any analysis.
+    ///
+    /// A transient solves the parts of a circuit that do not affect each other
+    /// separately, and finds them from what each device reserves here. A device that reads
+    /// an unknown, or adds to the right-hand side of a row, without reserving an entry
+    /// that involves it, must say so with [`SetupContext::uses`].
     fn setup(&mut self, ctx: &mut SetupContext<'_>) -> Result<(), SimError>;
 
     /// Adds this device's contribution for the current Newton iterate.
@@ -157,8 +162,9 @@ pub trait Device: fmt::Debug + Send + Sync {
 
     /// The largest next time step, in seconds, that keeps this device's local truncation
     /// error within tolerance, given the step just solved in `ctx`. Only called in
-    /// [`Mode::Transient`].
-    fn truncation_step(&self, _ctx: &LoadContext<'_>) -> f64 {
+    /// [`Mode::Transient`]. The result may depend on nothing but `ctx` and the history; the
+    /// device may keep what it computes, for [`accept`](Device::accept) at the same point.
+    fn truncation_step(&mut self, _ctx: &LoadContext<'_>) -> f64 {
         f64::INFINITY
     }
 
@@ -166,6 +172,32 @@ pub trait Device: fmt::Debug + Send + Sync {
     /// so a time step can end exactly there.
     fn next_breakpoint(&self, _time: f64) -> Option<f64> {
         None
+    }
+
+    /// Until when, from `time` on, the device's equations change only with the unknowns,
+    /// the circuit's states and its own history: a source that is constant until its next
+    /// corner gives that corner, one that never changes infinity. Until then, a part of the
+    /// circuit at rest stays there and need not be solved. `time` itself, the default,
+    /// says that they may change at once.
+    ///
+    /// A device that says infinity at time 0, before any analysis, is taken to have no
+    /// [`next_breakpoint`](Device::next_breakpoint) either, and is not asked again.
+    ///
+    /// It must hold for [`linearize`](Device::linearize), [`load`](Device::load) and
+    /// [`accept`](Device::accept) alike.
+    fn steady_until(&self, time: f64) -> f64 {
+        time
+    }
+
+    /// Whether the device does exactly the same again from the same start: its equations
+    /// depend on nothing but the unknowns, the circuit's states, the waveform it follows (see
+    /// [`steady_until`](Device::steady_until)) and the charges and fluxes it integrates,
+    /// whose history [`accept`](Device::accept) starts anew at a [`Mode::TransientOp`]
+    /// point. The waveform of a part of the circuit made of such devices can be kept and
+    /// used again. A device with a memory of its own, such as a switch with hysteresis,
+    /// says `false`, the default.
+    fn is_repeatable(&self) -> bool {
+        false
     }
 
     /// The largest step, in seconds, a transient may take while this device is in the
@@ -278,13 +310,22 @@ impl SetupContext<'_> {
     /// Index of the state variable `name` (case-insensitive) in
     /// [`LoadContext::states`]. `None` if the circuit has no such state.
     pub fn state(&self, name: &str) -> Option<usize> {
-        self.state_lookup.get(&name.to_ascii_lowercase()).copied()
+        let state = self.state_lookup.get(&name.to_ascii_lowercase()).copied();
+        self.pattern.reads_state(state);
+        state
     }
 
     /// Reserves the matrix entry at (`row`, `col`). Returns [`Slot::NONE`] if either is
     /// ground (`None`). Reserving the same entry twice returns the same slot.
     pub fn slot(&mut self, row: Option<usize>, col: Option<usize>) -> Slot {
         self.pattern.slot(row, col)
+    }
+
+    /// Says that the device uses the unknown in `row`, or its equation, without reserving
+    /// an entry for it: it reads the unknown (the control of a switch with a state), or adds
+    /// only to the right-hand side (a current source). Ground (`None`) is ignored.
+    pub fn uses(&mut self, row: Option<usize>) {
+        self.pattern.uses(row);
     }
 
     /// Reserves the four entries a conductance between `p` and `n` needs, in the order

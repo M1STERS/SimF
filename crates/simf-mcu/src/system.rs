@@ -34,6 +34,12 @@ const RANGE_SLACK: f64 = 1e-3;
 /// the rounding of the time points, which is about 1e-16 of the time.
 const TICK_ROUNDING: f64 = 1e-12;
 
+/// How far apart, in seconds, the processor's copies are at least (or as far as its snapshots
+/// on the way are, if that is less). The solver's steps after an
+/// edge are far shorter, and a copy costs about as much as running it for this long. A
+/// snapshot in between is the copy before it and what was asked of the processor since.
+const COPY_GAP: f64 = 4e-6;
+
 /// A time for a message: `seconds` to 12 significant digits, so that a tick's time reads
 /// as it is (2e-5, not 1.9999999999999998e-5) and a tick at 20 MHz over a minute still
 /// shows.
@@ -49,9 +55,9 @@ pub enum Speculation {
     /// the inputs given foretell). Much slower; for checking the other mode.
     Off,
     /// Ahead to the end of the solver's next step, to the first change of a pin, or to
-    /// `horizon` ticks past the solver's time, whichever is first, with a snapshot
-    /// every `snapshot` ticks; an input that changes at a tick it has passed sends it
-    /// back to the last snapshot before that tick. While it waits (asleep, or held in
+    /// `horizon` ticks past the solver's time, whichever is first, with a snapshot where
+    /// it starts and every `snapshot` ticks; an input that changes at a tick it has passed
+    /// sends it back to the last snapshot before that tick. While it waits (asleep, or held in
     /// reset), it goes to its wake or the step's end, with neither: the horizon then
     /// counts from where it waited.
     Ahead {
@@ -91,6 +97,11 @@ pub struct Activity {
     pub rollbacks_to_snapshot: usize,
     /// Snapshots taken.
     pub snapshots: usize,
+    /// Copies of the processor taken for them: snapshots less than 4 µs apart share one.
+    pub copies: usize,
+    /// The most copies held at once, and the most calls kept to repeat on them.
+    pub most_copies: usize,
+    pub most_calls: usize,
     /// Runs ahead that stopped at the horizon.
     pub horizon_stops: usize,
     /// Errors found ahead that a rollback cleared (running again may find them again).
@@ -133,6 +144,29 @@ impl Given {
             Given::Network(input) => mcu.send_network(input, at),
         }
     }
+}
+
+/// A call to the processor, kept to repeat it on a copy taken before it.
+#[derive(Debug)]
+enum Call {
+    Run(Ticks),
+    Give(Ticks, Given),
+    Sample(Ticks, Vec<f64>),
+}
+
+/// A state of the processor that a rollback can go back to: the last copy taken by then, once
+/// the calls since are repeated on it. They are the same calls, cut at the same ticks, so the
+/// state is the same whatever the processor's work depends on.
+#[derive(Debug)]
+struct Snapshot {
+    /// How many of the kept calls came before it.
+    calls: usize,
+    /// Its [`Mcu::now`], [`Mcu::earliest_input`] and [`Mcu::sample_needed`].
+    now: Ticks,
+    earliest_input: Ticks,
+    sample_needed: Option<Ticks>,
+    /// How many events and network outputs the processor had found.
+    found: [u64; 2],
 }
 
 /// What the processor tells of as it finds it (its events, or what it did on the network),
@@ -232,6 +266,8 @@ pub struct McuSystem<M: Mcu> {
     mcu: M,
     speculation: Speculation,
     tick: f64,
+    /// [`COPY_GAP`] in ticks.
+    copy_gap: Ticks,
     resolution: f64,
     ground: NodeId,
     watches: Vec<Watch>,
@@ -258,18 +294,24 @@ pub struct McuSystem<M: Mcu> {
     supplies: Vec<(NodeId, NodeId)>,
     changes: Vec<(usize, Segment)>,
     activity: Arc<Mutex<Activity>>,
-    /// Snapshots of the processor, oldest first, each with how many of `given` it had
-    /// and how many events and network outputs it had found: the first is at or before
-    /// the solver's time.
-    snapshots: Vec<(M, usize, [u64; 2])>,
-    /// What it was given since the first snapshot, and from which tick.
-    given: Vec<(Ticks, Given)>,
+    /// The snapshots, oldest first: the first is at or before the solver's time.
+    snapshots: Vec<Snapshot>,
+    /// Copies of the processor, oldest first, each with how many of `calls` came before it:
+    /// the first is at or before the first snapshot.
+    copies: Vec<(M, usize)>,
+    /// What was asked of it since the first copy (not in lockstep: nothing goes back).
+    calls: Vec<Call>,
+    /// The most there were, as [`Activity::most_calls`].
+    most_calls: usize,
     /// The changes found ahead and not made yet, in time order.
     pending: VecDeque<Change>,
     /// The solver's time, in ticks: the changes up to it are made.
     committed: Ticks,
     /// Where running ahead stopped at the horizon: the limit it reached.
     horizon_stop: Option<Ticks>,
+    /// Whether an input was given inside the last instruction the processor ran, which reads
+    /// it as it runs on (see [`McuSystem::read_by`]).
+    unread: bool,
     /// Where the processor last waited (asleep, or held in reset): the horizon counts
     /// from there or from the solver's time, whichever is later.
     woke: Ticks,
@@ -479,6 +521,7 @@ impl<M: Mcu> McuSystem<M> {
             mcu: mcu.clone(),
             pristine: mcu,
             tick,
+            copy_gap: (COPY_GAP / tick).ceil() as Ticks,
             resolution,
             ground: wiring.ground,
             watches,
@@ -500,10 +543,13 @@ impl<M: Mcu> McuSystem<M> {
             changes: Vec::new(),
             activity: Arc::new(Mutex::new(Activity::default())),
             snapshots: Vec::new(),
-            given: Vec::new(),
+            copies: Vec::new(),
+            calls: Vec::new(),
+            most_calls: 0,
             pending: VecDeque::new(),
             committed: 0,
             horizon_stop: None,
+            unread: false,
             woke: 0,
             failed: None,
             found: Vec::new(),
@@ -637,10 +683,13 @@ impl<M: Mcu> McuSystem<M> {
     fn rewind(&mut self) {
         self.mcu = self.pristine.clone();
         self.snapshots.clear();
-        self.given.clear();
+        self.copies.clear();
+        self.calls.clear();
+        self.most_calls = 0;
         self.pending.clear();
         self.committed = 0;
         self.horizon_stop = None;
+        self.unread = false;
         self.woke = 0;
         self.failed = None;
         self.pending_warnings.clear();
@@ -667,7 +716,7 @@ impl<M: Mcu> McuSystem<M> {
         for (&(input, _), &high) in self.watch_inputs.iter().zip(inputs) {
             self.mcu.set_initial_input(input, high);
         }
-        self.snapshots.push((self.mcu.clone(), 0, [0, 0]));
+        self.keep_snapshot();
         for pin in 0..self.pins.len() {
             let segment = self.segment(pin, self.mcu.drive(pin), 0.0);
             self.changes.push((pin, segment));
@@ -697,7 +746,8 @@ impl<M: Mcu> McuSystem<M> {
     /// before it), its next change, or an error, whichever comes first, with a snapshot
     /// every so many ticks; ahead of the solver (`ahead`), also no further than the
     /// horizon past the solver's time, and with a snapshot where it starts, so that a
-    /// rollback replays about one step of the solver.
+    /// rollback replays about one step of the solver (and first repeats what came between
+    /// the last copy and the snapshot, [`COPY_GAP`] at most in a processor that runs).
     ///
     /// While the processor waits (asleep, or held in reset: its next step is not now),
     /// running is cheap and so is running again: it goes to its known wake or to
@@ -724,7 +774,7 @@ impl<M: Mcu> McuSystem<M> {
             }
             if first {
                 first = false;
-                if ahead && self.snapshots.last().is_none_or(|(m, ..)| m.now() < now) {
+                if ahead && self.snapshots.last().is_none_or(|s| s.now < now) {
                     self.take_snapshot();
                 }
             }
@@ -738,11 +788,11 @@ impl<M: Mcu> McuSystem<M> {
                 self.woke = self.mcu.now();
                 continue;
             }
-            let last = self.snapshots.last().map_or(0, |(m, ..)| m.now());
+            let last = self.snapshots.last().map_or(0, |s| s.now);
             if now >= last.saturating_add(snapshot) {
                 self.take_snapshot();
             }
-            let last = self.snapshots.last().map_or(0, |(m, ..)| m.now());
+            let last = self.snapshots.last().map_or(0, |s| s.now);
             let stop = end.min(last.saturating_add(snapshot));
             self.step(stop);
             if self.mcu.now() == now && self.pending.is_empty() && self.failed.is_none() {
@@ -763,14 +813,57 @@ impl<M: Mcu> McuSystem<M> {
         }
     }
 
-    /// Keeps a snapshot of the processor as it is now.
+    /// How far the processor has to run at least, whatever the solver's time: past the start of
+    /// its next instruction if an input was given inside the last one. It reads the input only
+    /// then, and what the input does may be dated inside the last instruction too: found after
+    /// the solver has passed that tick, it would be taken for made already.
+    fn read_by(&self) -> Ticks {
+        if self.unread && self.speculation != Speculation::Off {
+            self.mcu.now() + 1
+        } else {
+            0
+        }
+    }
+
+    /// Keeps a snapshot of the processor as it is now, on the way.
     fn take_snapshot(&mut self) {
-        let found = [self.told_events.found, self.told_network.found];
-        self.snapshots
-            .push((self.mcu.clone(), self.given.len(), found));
+        let copied = self.keep_snapshot();
         let mut activity = self.activity.lock().unwrap();
         activity.snapshots += 1;
+        activity.copies += usize::from(copied);
+        activity.most_copies = activity.most_copies.max(self.copies.len());
         activity.most_held = activity.most_held.max(self.snapshots.len());
+    }
+
+    /// Keeps a snapshot of the processor as it is now, with a copy of it unless the last one
+    /// is from shortly before ([`COPY_GAP`], or as many ticks as snapshots are apart).
+    /// Returns whether it was copied.
+    fn keep_snapshot(&mut self) -> bool {
+        let now = self.mcu.now();
+        self.snapshots.push(Snapshot {
+            calls: self.calls.len(),
+            now,
+            earliest_input: self.mcu.earliest_input(),
+            sample_needed: self.mcu.sample_needed(),
+            found: [self.told_events.found, self.told_network.found],
+        });
+        let gap = match self.speculation {
+            Speculation::Off => self.copy_gap,
+            Speculation::Ahead { snapshot, .. } => self.copy_gap.min(snapshot),
+        };
+        let shared = self.copies.last();
+        if shared.is_some_and(|(copy, _)| now < copy.now().saturating_add(gap)) {
+            return false;
+        }
+        self.copies.push((self.mcu.clone(), self.calls.len()));
+        true
+    }
+
+    /// Keeps `call`, just made to the processor, for the rollbacks.
+    fn keep(&mut self, call: Call) {
+        if let Speculation::Ahead { .. } = self.speculation {
+            self.calls.push(call);
+        }
     }
 
     /// Runs, without speculation, every instruction that starts at or before `until`:
@@ -798,9 +891,11 @@ impl<M: Mcu> McuSystem<M> {
     /// and it is made late.
     fn step(&mut self, until: Ticks) {
         self.feed();
+        self.unread = false;
         if let Err(e) = self.mcu.run(until) {
             self.failed = Some((self.mcu.now(), e.to_string()));
         }
+        self.keep(Call::Run(until));
         self.mcu.take_changes(&mut self.found);
         let made = match self.speculation {
             Speculation::Off => None,
@@ -858,6 +953,7 @@ impl<M: Mcu> McuSystem<M> {
             v0.iter().zip(v1).map(|(a, b)| a + (b - a) * x).collect()
         };
         self.mcu.set_sample(at, &volts);
+        self.keep(Call::Sample(at, volts));
         let mut activity = self.activity.lock().unwrap();
         activity.samples += 1;
         if !exact {
@@ -955,19 +1051,65 @@ impl<M: Mcu> McuSystem<M> {
         let k = self
             .snapshots
             .iter()
-            .rposition(|(m, ..)| m.earliest_input() <= at)
+            .rposition(|s| s.earliest_input <= at)
             .unwrap_or(0);
         self.snapshots.truncate(k + 1);
-        let (snapshot, seen, found) = &self.snapshots[k];
+        let snapshot = &self.snapshots[k];
         // The events it had not found when it was taken, it finds again.
-        self.told_events.roll_back(found[0]);
-        self.told_network.roll_back(found[1]);
-        let replayed = self.mcu.now().saturating_sub(snapshot.now());
+        self.told_events.roll_back(snapshot.found[0]);
+        self.told_network.roll_back(snapshot.found[1]);
+        let replayed = self.mcu.now().saturating_sub(snapshot.now);
         // Where it waited, as far as the snapshot knows.
-        self.woke = self.woke.min(snapshot.now());
-        self.mcu = snapshot.clone();
-        for (tick, given) in &self.given[*seen..] {
-            given.give(&mut self.mcu, *tick);
+        self.woke = self.woke.min(snapshot.now);
+        let after = self.calls.split_off(snapshot.calls);
+        let c = self
+            .copies
+            .iter()
+            .rposition(|&(_, calls)| calls <= snapshot.calls)
+            .unwrap_or(0);
+        self.copies.truncate(c + 1);
+        let (copy, before) = &self.copies[c];
+        self.mcu = copy.clone();
+        for call in &self.calls[*before..] {
+            match call {
+                Call::Run(until) => {
+                    // What it finds is found already. (An error stops running ahead: no
+                    // snapshot comes after one.)
+                    let _ = self.mcu.run(*until);
+                    self.mcu.take_changes(&mut self.found);
+                    self.mcu.take_warnings(&mut self.found_warnings);
+                    self.mcu.take_events(&mut self.found_events);
+                    self.mcu.take_network(&mut self.found_network);
+                    self.found.clear();
+                    self.found_warnings.clear();
+                    self.found_events.clear();
+                    self.found_network.clear();
+                }
+                Call::Give(tick, given) => given.give(&mut self.mcu, *tick),
+                Call::Sample(tick, volts) => self.mcu.set_sample(*tick, volts),
+            }
+        }
+        debug_assert_eq!(
+            (
+                self.mcu.now(),
+                self.mcu.earliest_input(),
+                self.mcu.sample_needed()
+            ),
+            (
+                snapshot.now,
+                snapshot.earliest_input,
+                snapshot.sample_needed
+            ),
+            "{}: repeated, it ran otherwise",
+            self.name
+        );
+        // From there it runs anew, with the inputs given since.
+        for call in after {
+            if let Call::Give(tick, given) = &call {
+                given.give(&mut self.mcu, *tick);
+                self.unread |= *tick < self.mcu.now();
+                self.calls.push(call);
+            }
         }
         // Every change and error found ahead came after the snapshot: they stop running
         // ahead, so no snapshot is taken past one. A warning does not: one found before
@@ -1016,9 +1158,8 @@ impl<M: Mcu> McuSystem<M> {
             }
         }
         given.give(&mut self.mcu, at);
-        if let Speculation::Ahead { .. } = self.speculation {
-            self.given.push((at, given));
-        }
+        self.keep(Call::Give(at, given));
+        self.unread |= at < self.mcu.now();
         at
     }
 
@@ -1089,13 +1230,14 @@ impl<M: Mcu> Subsystem for McuSystem<M> {
     fn reset(&mut self) {
         self.rewind();
         self.latest = None;
-        self.snapshots.push((self.mcu.clone(), 0, [0, 0]));
         self.changes.clear();
         let mut activity = self.activity.lock().unwrap();
         *activity = Activity {
             record: activity.record,
             ..Activity::default()
         };
+        drop(activity);
+        self.keep_snapshot();
     }
 
     fn settle(&mut self, inputs: &[bool], _settling: Settling) -> Result<Vec<String>, SimError> {
@@ -1152,7 +1294,10 @@ impl<M: Mcu> Subsystem for McuSystem<M> {
             // Only what starts by the solver's time: at the start of a transient, the
             // instruction at tick 0, whose end is then the first time point.
             Speculation::Off => self.run_in_step(self.committed),
-            Speculation::Ahead { .. } => self.run_ahead(self.ticks(until, true), true),
+            Speculation::Ahead { .. } => {
+                let until = self.ticks(until, true);
+                self.run_ahead(until.max(self.read_by()), true);
+            }
         }
         Ok(())
     }
@@ -1206,11 +1351,16 @@ impl<M: Mcu> Subsystem for McuSystem<M> {
         // Every instruction that starts by now runs (after a rollback it is behind: it
         // runs again, whatever the horizon, which only bounds how far it runs past the
         // solver).
-        while self.failed.is_none() && self.pending.is_empty() && self.mcu.now() <= until {
+        while self.failed.is_none()
+            && self.pending.is_empty()
+            && (self.mcu.now() <= until || self.read_by() > 0)
+        {
             let before = self.mcu.now();
             match self.speculation {
                 Speculation::Off => self.run_in_step(until),
-                Speculation::Ahead { .. } => self.run_ahead(until + 1, false),
+                Speculation::Ahead { .. } => {
+                    self.run_ahead((until + 1).max(self.read_by()), false);
+                }
             }
             made |= self.commit(until, time);
             if self.mcu.now() == before && self.pending.is_empty() {
@@ -1225,23 +1375,39 @@ impl<M: Mcu> Subsystem for McuSystem<M> {
             // The solver has reached where it stopped.
             self.horizon_stop = None;
         }
+        if self.calls.len() > self.most_calls {
+            self.most_calls = self.calls.len();
+            self.activity.lock().unwrap().most_calls = self.most_calls;
+        }
         // The snapshots the solver has passed are dropped, but the last of them.
         let k = self
             .snapshots
             .iter()
-            .rposition(|(m, ..)| m.now() <= until)
+            .rposition(|s| s.now <= until)
             .unwrap_or(0);
         if k > 0 {
             self.snapshots.drain(..k);
-            let seen = self.snapshots[0].1;
-            self.given.drain(..seen);
-            for (_, count, _) in &mut self.snapshots {
-                *count -= seen;
-            }
             // No rollback finds the events before the first snapshot's again.
-            let found = self.snapshots[0].2;
-            self.told_events.settle(found[0]);
-            self.told_network.settle(found[1]);
+            let first = &self.snapshots[0];
+            self.told_events.settle(first.found[0]);
+            self.told_network.settle(first.found[1]);
+            // Nor needs the copies before the one it shares, or the calls before that.
+            let c = self
+                .copies
+                .iter()
+                .rposition(|&(_, calls)| calls <= first.calls)
+                .unwrap_or(0);
+            if c > 0 {
+                self.copies.drain(..c);
+                let before = self.copies[0].1;
+                self.calls.drain(..before);
+                for snapshot in &mut self.snapshots {
+                    snapshot.calls -= before;
+                }
+                for (_, calls) in &mut self.copies {
+                    *calls -= before;
+                }
+            }
         }
         // The time points nothing can need: the processor needs samples from the instant
         // it waits for on, and running ahead a snapshot from its own time on, or from the
@@ -1253,7 +1419,7 @@ impl<M: Mcu> Subsystem for McuSystem<M> {
         };
         let needed = snapshots
             .iter()
-            .map(|(m, ..)| m.sample_needed().map_or(m.now(), |s| s.min(m.now())))
+            .map(|s| s.sample_needed.map_or(s.now, |at| at.min(s.now)))
             .chain(self.mcu.sample_needed())
             .min()
             .map_or(until, |t| t.min(until));
@@ -1284,6 +1450,11 @@ impl<M: Mcu> Subsystem for McuSystem<M> {
 
     fn supplies(&self) -> &[(NodeId, NodeId)] {
         &self.supplies
+    }
+
+    /// An analog node counts at the instants of its conversions. (Its comparisons are watches.)
+    fn is_momentary(&self, supply: usize) -> bool {
+        self.analog.contains(&supply)
     }
 
     fn sample(&mut self, values: &[f64]) -> Vec<String> {

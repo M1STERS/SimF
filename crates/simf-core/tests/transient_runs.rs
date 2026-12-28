@@ -213,6 +213,34 @@ fn a_run_cut_into_pieces_gives_the_batch_results() {
     // The run gave its events; the simulator kept none of them.
     assert!(sim.events().is_empty(), "{:?}", sim.events());
 
+    // Cut by the caller after each number of steps, whatever the time.
+    for steps in [1, 7] {
+        let mut sim = Simulator::new(circuit(f64::INFINITY)).unwrap();
+        let mut run = sim.begin_transient(&spec).unwrap();
+        let mut points = run.take_points();
+        let mut events = run.take_events();
+        let mut pieces = 0;
+        loop {
+            pieces += 1;
+            let mut left = steps;
+            let progress = sim
+                .advance_while(&mut run, f64::INFINITY, &mut || {
+                    left -= 1;
+                    left >= 0
+                })
+                .unwrap();
+            append(&mut points, run.take_points());
+            events.extend(run.take_events());
+            if progress == Progress::Finished {
+                break;
+            }
+            assert_eq!(left, -1, "a piece asks before each step, and ends at a no");
+        }
+        assert!(pieces > 100 / steps, "{pieces} pieces of {steps}");
+        assert_eq!(bits(&points), bits(&batch), "{steps} steps at a time");
+        assert_eq!(in_time_order(events), batch.events, "{steps} at a time");
+    }
+
     // The batch transient ends at tstop, open-ended or not.
     let mut open = spec.clone();
     open.open_ended = true;

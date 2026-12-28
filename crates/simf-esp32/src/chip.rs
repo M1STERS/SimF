@@ -2,15 +2,14 @@
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use simf_mcu::{Change, Drive, Mcu, SerialEvent};
-use simf_xtensa::{Config, Cpu, DecodeCache, Exit, FETCH_PROHIBITED};
+use simf_xtensa::{Config, Cpu, DecodeCache, Exit, FETCH_PROHIBITED, Look, WaitingLoop};
 
 use crate::error::Esp32Error;
 use crate::firmware::{self, Firmware, LoadError, Part};
 use crate::map;
-use crate::memory::Paged;
 use crate::peripherals::gpio::Gpio;
 use crate::peripherals::{ANALOG, Peripherals};
 use crate::rom;
@@ -23,7 +22,8 @@ pub use simf_mcu::Ticks;
 pub const TICK_HZ: u64 = 480_000_000;
 
 /// How far one busy core may run ahead of the other: what they do to each other through
-/// memory is that late at most. (Their accesses to peripherals are in order.)
+/// memory is that late at most, and so is an interrupt that comes from outside. (Their
+/// accesses to peripherals are in order.)
 const AHEAD: Ticks = 2000;
 
 /// The chip's pads, by their GPIO numbers: pin and input `k` of [`Mcu`] is `PADS[k]`.
@@ -81,6 +81,60 @@ impl fmt::Debug for Voltages {
     }
 }
 
+/// When to look whether a core is in a loop that only waits ([`WaitingLoop`]). Nothing the
+/// chip does depends on it, only how long it takes.
+#[derive(Debug, Clone, Copy, Default)]
+struct Loops {
+    /// The cycle to look again at, and for how long it was put off the last time.
+    next: u64,
+    rest: u64,
+    /// The cycles of the last loop found, or 0.
+    round: u64,
+}
+
+/// What [`Esp32::skip_waiting`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Skipped {
+    /// It ran some instructions at most.
+    Nothing,
+    /// It went round a loop that only waits.
+    Rounds,
+    /// A function of the ROM took the core to the end of its run, or past it.
+    Over,
+}
+
+impl Loops {
+    /// How long to look, in cycles.
+    const LONGEST: u64 = 1 << 15;
+    /// How long it is put off after a program that did not wait, at least and at most: a
+    /// small part of the time goes into looking.
+    const REST: (u64, u64) = (1 << 14, 1 << 21);
+
+    /// Whether to look from the cycle `from`, in a run up to `until`.
+    fn is_worth_it(&self, from: u64, until: u64) -> bool {
+        from >= self.next && until >= from + 4 * self.round.max(500)
+    }
+
+    /// Where a run from the cycle `from` up to `until` stops to look again.
+    fn look_again(&self, from: u64, until: u64) -> u64 {
+        if from < self.next && self.is_worth_it(self.next, until) {
+            self.next
+        } else {
+            until
+        }
+    }
+
+    fn found(&mut self, round: u64) {
+        (self.round, self.rest) = (round, 0);
+    }
+
+    fn found_none(&mut self, now: u64) {
+        self.round = 0;
+        self.rest = (2 * self.rest).clamp(Self::REST.0, Self::REST.1);
+        self.next = now + self.rest;
+    }
+}
+
 /// Whether the chip runs its program.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum State {
@@ -103,6 +157,12 @@ pub struct Esp32 {
     /// peripheral.
     runs: [bool; 2],
     blocked: [bool; 2],
+    /// Where each may be in a loop that only waits.
+    loops: [Loops; 2],
+    /// See [`Esp32::waited`].
+    waited: u64,
+    /// The core whose turn the end of the last run interrupted.
+    turn: Option<usize>,
     pub(crate) soc: Soc,
     /// The second core has reset the first: from when that starts the chip again.
     pro_reset: Option<Ticks>,
@@ -112,7 +172,8 @@ pub struct Esp32 {
     pub(crate) analog: HashMap<(u8, u8, u8), u8>,
     pub(crate) putc1: u32,
     pub(crate) console: usize,
-    cache: DecodeCache,
+    /// The code read so far, shared by the chip's copies: what it holds is right for all.
+    cache: Arc<Mutex<DecodeCache>>,
     state: State,
     /// The circuit's inputs still to come, in time order.
     coming: VecDeque<(Ticks, usize, bool)>,
@@ -144,6 +205,9 @@ impl Esp32 {
             times: [0; 2],
             runs: [true, false],
             blocked: [false; 2],
+            loops: Default::default(),
+            waited: 0,
+            turn: None,
             soc,
             pro_reset: None,
             cycle,
@@ -151,7 +215,7 @@ impl Esp32 {
             analog: HashMap::new(),
             putc1: rom::UART_PUTC,
             console: 0,
-            cache: DecodeCache::default(),
+            cache: Arc::default(),
             state: State::Running,
             coming: VecDeque::new(),
             en: true,
@@ -186,12 +250,25 @@ impl Esp32 {
         self.volts = Voltages::Source(Arc::new(source));
     }
 
+    /// Whether it keeps the code it has read, ready to run many instructions at a time, and
+    /// goes through loops that only wait at once (the default); or reads and runs each
+    /// instruction alone: slower, and the same in all it does.
+    pub fn set_fast(&mut self, fast: bool) {
+        self.soc.keeps_code = fast;
+    }
+
+    /// How many cycles of its cores were gone through at once, as they were in loops that only
+    /// wait: 0 without [`set_fast`](Self::set_fast).
+    pub fn waited(&self) -> u64 {
+        self.waited
+    }
+
     /// The program it runs.
     pub fn firmware(&self) -> &Firmware {
         &self.firmware
     }
 
-    /// The time it has run to: every core and peripheral is there or later.
+    /// The time the cores have run to: each is there or later.
     fn time(&self) -> Ticks {
         if self.runs[1] {
             self.times[0].min(self.times[1])
@@ -231,7 +308,8 @@ impl Esp32 {
         if !std::mem::take(&mut self.soc.peripherals.dirty) {
             return;
         }
-        let app = self.soc.peripherals.app_cpu();
+        let (seen, pads) = self.soc.peripherals.look();
+        let app = seen.app;
         // The ROM waits for an address; a program that runs may clear it.
         let start = app.runs && (self.runs[1] || app.boot != 0);
         if start && !self.runs[1] {
@@ -240,23 +318,29 @@ impl Esp32 {
             cpu.set_a(1, 0x3ffe_7e00);
             caller(&mut self.soc, 0x3ffe_7e00);
             self.cpus[1] = cpu;
+            self.loops[1] = Loops::default();
             self.times[1] = now;
             self.blocked[1] = false;
         }
         self.runs[1] = start;
-        let lines = self.soc.peripherals.lines();
-        for (cpu, lines) in self.cpus.iter_mut().zip(lines) {
+        for (cpu, lines) in self.cpus.iter_mut().zip(seen.lines) {
             cpu.set_lines(lines);
         }
-        self.cycle = self.soc.peripherals.cpu_cycle();
+        self.cycle = seen.cycle;
         self.report();
-        self.show(now);
+        self.soc.set_now(now);
+        if pads {
+            self.drive(now);
+        }
     }
 
     /// The bytes the UARTs sent and received, as events.
     fn report(&mut self) {
         let p = &mut self.soc.peripherals;
         for (k, name) in SERIAL_LINES.into_iter().enumerate() {
+            if p.uart[k].sent.is_empty() && p.uart[k].received.is_empty() {
+                continue;
+            }
             let first = p.uart[k].sent.first().map(|s| s.0);
             if let Some(at) = first
                 && let Some(framing) = p.uart[k].new_framing()
@@ -277,13 +361,18 @@ impl Esp32 {
     /// The pins drive what they should from `now` on.
     fn show(&mut self, now: Ticks) {
         self.soc.set_now(now);
-        let signals = self.soc.peripherals.signals();
+        self.soc.peripherals.look();
+        self.drive(now);
+    }
+
+    /// The same, by what was last seen of the peripherals.
+    fn drive(&mut self, now: Ticks) {
         let held = matches!(self.state, State::Held(_));
         for (pin, &n) in PADS.iter().enumerate() {
             let drive = if held {
                 Gpio::in_reset(n)
             } else {
-                self.soc.peripherals.gpio.drive(n, &signals)
+                self.soc.peripherals.drive(n)
             };
             if drive != self.drives[pin] {
                 self.drives[pin] = drive;
@@ -301,6 +390,7 @@ impl Esp32 {
         self.state = State::Held(reason);
         self.times = [now; 2];
         self.runs = [true, false];
+        self.turn = None;
         self.soc
             .peripherals
             .events
@@ -355,6 +445,7 @@ impl Esp32 {
                 return;
             }
         };
+        soc.keeps_code = self.soc.keeps_code;
         soc.peripherals.now = now;
         soc.peripherals.warnings = warnings;
         soc.peripherals.events = events;
@@ -362,8 +453,10 @@ impl Esp32 {
         self.soc = soc;
         self.cpus = cpus;
         self.times = [now; 2];
+        self.loops = Default::default();
         self.runs = [true, false];
         self.blocked = [false; 2];
+        self.turn = None;
         self.pro_reset = None;
         self.cycle = self.soc.peripherals.cpu_cycle();
         self.console = 0;
@@ -390,6 +483,7 @@ impl Esp32 {
         let mut stopped = Cpu::new(Config::esp32(cpu == 1), 0x4000_0400);
         stopped.wait();
         self.cpus[cpu] = stopped;
+        self.loops[cpu] = Loops::default();
         self.blocked[cpu] = false;
         if cpu == 0 {
             self.pro_reset = Some(now + ROM_START);
@@ -406,13 +500,17 @@ impl Esp32 {
     /// When something other than the cores is next due.
     fn next_due(&self) -> Option<Ticks> {
         let input = self.coming.front().map(|c| c.0);
-        let reset = self.en_low.map(|t| t + T_RST);
         let own = if self.state == State::Running {
             self.own_due()
         } else {
             None
         };
-        [input, reset, own].into_iter().flatten().min()
+        [input, self.reset_due(), own].into_iter().flatten().min()
+    }
+
+    /// When EN has been low for long enough to reset the chip.
+    fn reset_due(&self) -> Option<Ticks> {
+        self.en_low.map(|t| t + T_RST)
     }
 
     fn own_due(&self) -> Option<Ticks> {
@@ -432,6 +530,7 @@ impl Esp32 {
     /// Does what is due at `at`, all but the cores.
     fn fire(&mut self, at: Ticks) {
         // (Asked before the time moves: a UART's next edge is the first one later than it.)
+        self.soc.peripherals.plan();
         let own = self.soc.peripherals.next_event().is_some_and(|t| t <= at);
         // (What a register's write made already due is due now: the time only goes on.)
         let at = at.max(self.soc.peripherals.now);
@@ -506,32 +605,35 @@ impl Esp32 {
     }
 
     /// Runs up to the time `until`, or to a change of a pin or a sample it lacks.
+    ///
+    /// Which core runs, and up to when, is decided at the start of each **turn**, from the
+    /// chip's own state and never from `until`: what the cores do to each other through
+    /// memory depends on it. A turn that `until` stops half-way is taken up again where it
+    /// was, by the same core.
     fn advance(&mut self, until: Ticks) -> Result<(), Box<Esp32Error>> {
         if std::mem::take(&mut self.fresh) && self.state == State::Running {
             self.boot_mode();
         }
         loop {
-            let running = self.state == State::Running;
-            // The core that is behind.
-            let core = usize::from(self.runs[1] && self.times[1] < self.times[0]);
-            let now = self.times[core];
-            // (Side by side, one that sleeps lets the other go first.)
-            let core =
-                if self.runs[1] && self.times[0] == self.times[1] && self.cpus[core].is_waiting() {
-                    1 - core
-                } else {
-                    core
-                };
-            // What else happens by then.
-            while let Some(t) = self.next_due().filter(|&t| t <= now) {
+            if !self.changes.is_empty() {
+                return Ok(());
+            }
+            self.soc.peripherals.plan();
+            let now = self.time();
+            // What else happens by then. (From `until` on it is left for the next call: an
+            // input may still be given at that same tick.)
+            if let Some(t) = self.next_due().filter(|&t| t <= now) {
                 let sample = self.soc.peripherals.adc.next_event();
-                if self.state == State::Running && sample == Some(t) && self.lacks_sample(t) {
+                let running = self.state == State::Running;
+                if t >= until || running && sample == Some(t) && self.lacks_sample(t) {
                     return Ok(());
                 }
+                self.turn = None;
                 self.fire(t);
-                if self.state == State::Running && !running {
-                    break;
-                }
+                continue;
+            }
+            if now >= until {
+                return Ok(());
             }
             self.settle(now);
             if let Some(reason) = self.soc.peripherals.reset.take()
@@ -543,41 +645,72 @@ impl Esp32 {
                 self.settle(now);
                 continue;
             }
-            if !self.changes.is_empty() || self.time() >= until {
+            if !self.changes.is_empty() {
                 return Ok(());
             }
-            let due = self.next_due().unwrap_or(Ticks::MAX);
             if self.state != State::Running {
-                self.times = [until.min(due).max(now); 2];
+                let due = self.next_due().unwrap_or(Ticks::MAX);
+                self.times = [until.min(due); 2];
                 continue;
             }
-            if self.state == State::Running && !running {
-                continue;
-            }
-            let other = 1 - core;
-            let mut end = until.min(due);
-            if self.runs[other] {
-                if self.cpus[core].is_waiting() && !self.cpus[other].is_waiting() {
-                    // Asleep, it never passes the one that runs, which may wake it.
-                    end = end.min(self.times[other]);
-                } else if !self.cpus[other].is_waiting() {
-                    let ahead = if self.blocked[other] { 0 } else { AHEAD };
-                    end = end.min(self.times[other] + ahead);
-                } else if let Some(wakes) = self.timer(other) {
-                    end = end.min(wakes);
-                }
-            }
-            // Before `free`, nothing but this core reaches the peripherals.
-            let free = if !self.runs[other] {
-                due
-            } else if self.cpus[other].is_waiting() {
-                due.min(self.timer(other).unwrap_or(Ticks::MAX))
-            } else {
-                due.min(self.times[other])
-            };
-            self.slice(core, end.max(now + 1), free)?;
-            self.wait(other, self.times[core].min(due));
+            self.take_turn(until)?;
         }
+    }
+
+    /// The core whose turn it is: the one that is behind. Side by side, one that sleeps lets
+    /// the other go first.
+    fn next_core(&self) -> usize {
+        let core = usize::from(self.runs[1] && self.times[1] < self.times[0]);
+        if self.runs[1] && self.times[0] == self.times[1] && self.cpus[core].is_waiting() {
+            1 - core
+        } else {
+            core
+        }
+    }
+
+    /// Runs the core whose turn it is to the end of its turn, or to `until` if the chip's
+    /// time gets there before.
+    fn take_turn(&mut self, until: Ticks) -> Result<(), Box<Esp32Error>> {
+        let resumed = self.turn.is_some();
+        let core = self.turn.take().unwrap_or_else(|| self.next_core());
+        let other = 1 - core;
+        let now = self.times[core];
+        let due = self.reset_due().into_iter().chain(self.own_due()).min();
+        let due = due.unwrap_or(Ticks::MAX);
+        // Up to `turns`, nothing but this core reaches the peripherals.
+        let (mut end, mut turns) = (due, due);
+        // The chip's time is this core's up to where the other one is, if that runs.
+        let mut alone = Ticks::MAX;
+        if self.runs[other] {
+            let there = self.times[other];
+            if !self.cpus[other].is_waiting() {
+                alone = there;
+                turns = turns.min(there);
+                // Asleep, it never passes the one that runs, which may wake it.
+                let ahead = if self.blocked[other] || self.cpus[core].is_waiting() {
+                    0
+                } else {
+                    AHEAD
+                };
+                end = end.min(there + ahead);
+            } else if let Some(wakes) = self.timer(other) {
+                end = end.min(wakes);
+                turns = turns.min(wakes);
+            }
+        }
+        let end = end.max(now + 1);
+        // An input ends the turn, and `until` interrupts it, where the chip's time is this
+        // core's. Further ahead neither does: an input there may not be known yet, and must
+        // act the same as if it were.
+        let input = self.coming.front().map_or(Ticks::MAX, |c| c.0);
+        let end = if input <= alone { end.min(input) } else { end };
+        let stop = if until <= alone { end.min(until) } else { end };
+        let ended = self.slice(core, stop, turns, alone == Ticks::MAX, resumed)?;
+        self.wait(other, self.times[core].min(due));
+        if !ended && self.times[core] < end {
+            self.turn = Some(core);
+        }
+        Ok(())
     }
 
     /// Core `core`, if it sleeps, sleeps on up to `until` or its own timer: what the other
@@ -605,28 +738,38 @@ impl Esp32 {
     }
 
     /// Runs one core from its time to `end`, or to where it must stop. Before `free` it need
-    /// not wait for its turn at the peripherals.
-    fn slice(&mut self, core: usize, end: Ticks, free: Ticks) -> Result<(), Box<Esp32Error>> {
+    /// not wait for its turn at the peripherals. `alone`, the other core does nothing by
+    /// then; `resumed`, it was interrupted in its turn before. Whether its turn ends there,
+    /// whatever the time is.
+    fn slice(
+        &mut self,
+        core: usize,
+        end: Ticks,
+        free: Ticks,
+        alone: bool,
+        resumed: bool,
+    ) -> Result<bool, Box<Esp32Error>> {
         let now = self.times[core];
         let cycle = self.cycle;
         let cpu = &mut self.cpus[core];
         self.soc.core = core;
-        self.soc.set_now(now);
         let start = cpu.cycle();
         let mut cycles = (end - now).div_ceil(cycle);
         if cpu.is_waiting() {
             // Asleep up to its own timer.
-            if let Some(timer) = cpu.next_timer() {
+            let timer = cpu.next_timer();
+            if let Some(timer) = timer {
                 cycles = cycles.min(timer.saturating_sub(start).max(1));
             }
             cpu.pass(cycles);
             self.times[core] = now + cycles * cycle;
-            return Ok(());
+            return Ok(timer.is_some_and(|timer| start + cycles >= timer));
         }
         // A core blocked at a peripheral does one instruction there, now in its turn.
         let armed = std::mem::take(&mut self.blocked[core]);
         self.soc.armed = armed;
         if armed {
+            self.soc.set_now(now);
             cycles = 1;
         }
         self.soc.turns = Turns {
@@ -635,20 +778,73 @@ impl Esp32 {
             ticks: cycle,
             end: free,
         };
-        let exit = cpu.run(&mut self.soc, &mut self.cache, start + cycles);
+        if self.cache.try_lock().is_err() {
+            // A copy runs at this moment, in another thread: this one goes on with its own.
+            self.cache = Arc::default();
+        }
+        let cache = Arc::clone(&self.cache);
+        let mut cache = cache.lock().unwrap_or_else(PoisonError::into_inner);
+        let end = start + cycles;
+        // (The plain way does neither: it is what the others are compared with.)
+        let alone = alone && self.soc.keeps_code;
+        let mut skip = alone && !armed;
+        let mut stop = end;
+        let exit = loop {
+            let skipped = if std::mem::take(&mut skip) {
+                self.skip_waiting(core, &mut cache, end)?
+            } else {
+                Skipped::Nothing
+            };
+            if skipped == Skipped::Rounds {
+                stop = end.min(self.cpus[core].next_match());
+            } else if alone && !armed && stop == end {
+                // The wait may begin only after this.
+                stop = self.loops[core].look_again(self.cpus[core].cycle(), end);
+            }
+            let mut over = skipped == Skipped::Over;
+            if !over {
+                let exit = self.cpus[core].run(&mut self.soc, &mut cache, stop);
+                let at = self.cpus[core].cycle();
+                match exit {
+                    Exit::Hook | Exit::NoCode if alone && self.plain_call(core)? => {
+                        let at = self.cpus[core].cycle();
+                        over = at >= end;
+                        if at >= stop {
+                            (skip, stop) = (true, end);
+                        }
+                    }
+                    // Only its timer has ended its rounds, or it is time to look again.
+                    Exit::Limit if stop <= at && at < end && !self.soc.wants_a_look() => {
+                        (skip, stop) = (true, end);
+                    }
+                    _ => break exit,
+                }
+            }
+            if over {
+                // (What is due by now comes before an interrupt that the call let in.)
+                self.times[core] = now + (self.cpus[core].cycle() - start) * cycle;
+                return Ok(true);
+            }
+        };
+        drop(cache);
         self.soc.armed = false;
+        let cpu = &mut self.cpus[core];
         self.times[core] = now + (cpu.cycle() - start) * cycle;
         match exit {
-            Exit::Limit | Exit::Waiting => {}
+            // An instruction that waited for its turn, or that changed what the chip must look
+            // at, is its turn's last.
+            Exit::Limit => return Ok(armed || self.soc.wants_a_look()),
+            Exit::Waiting => {}
             Exit::Later => self.blocked[core] = true,
             Exit::Stop(e) => return Err(e),
             Exit::Hook | Exit::NoCode => {
                 let pc = cpu.pc();
                 if map::ROM.contains(pc) {
                     // It reaches peripherals too: in its turn.
-                    if self.times[core] > now {
-                        return Ok(());
+                    if self.times[core] > now || resumed {
+                        return Ok(true);
                     }
+                    self.soc.set_now(now);
                     let cycles = rom::call(self, core)?;
                     // What it did is at the call's start, whatever it then waits for.
                     self.settle(now);
@@ -664,7 +860,54 @@ impl Esp32 {
                 }
             }
         }
-        Ok(())
+        Ok(true)
+    }
+}
+
+impl Esp32 {
+    /// Does the ROM function core `core` is at, if it is one that only changes the core's
+    /// registers and takes its cycles. (While the other core does nothing, it need not end the
+    /// turn, as the others do.)
+    #[inline]
+    fn plain_call(&mut self, core: usize) -> Result<bool, Box<Esp32Error>> {
+        if !rom::is_plain(self.cpus[core].pc()) {
+            return Ok(false);
+        }
+        let cycles = rom::call(self, core)?;
+        self.cpus[core].pass(cycles);
+        Ok(true)
+    }
+
+    /// Runs core `core` on, not past the cycle `end`, if it may be in a loop that only waits,
+    /// and through that at once. The run goes on from there as it would without this.
+    fn skip_waiting(
+        &mut self,
+        core: usize,
+        cache: &mut DecodeCache,
+        end: u64,
+    ) -> Result<Skipped, Box<Esp32Error>> {
+        if !self.loops[core].is_worth_it(self.cpus[core].cycle(), end) {
+            return Ok(Skipped::Nothing);
+        }
+        let from = self.cpus[core].cycle();
+        let mut search = WaitingLoop::new(&self.cpus[core], Loops::LONGEST);
+        loop {
+            match search.look(&mut self.cpus[core], &mut self.soc, cache, end) {
+                Look::Round(round) => {
+                    self.loops[core].found(round);
+                    self.waited += self.cpus[core].cycle() - from;
+                    return Ok(Skipped::Rounds);
+                }
+                Look::Hook if self.plain_call(core)? => {
+                    if self.cpus[core].cycle() >= end {
+                        return Ok(Skipped::Over);
+                    }
+                }
+                _ => break,
+            }
+        }
+        self.loops[core].found_none(self.cpus[core].cycle());
+        Ok(Skipped::Nothing)
     }
 }
 
@@ -676,24 +919,9 @@ fn start(
     level: u64,
     kept: Option<&Soc>,
 ) -> Result<(Soc, [Cpu; 2]), LoadError> {
-    let mut soc = Soc {
-        dram: Paged::new(map::DRAM.end as usize - map::DRAM.start as usize),
-        sram0: Paged::new(0x3_0000),
-        rtc_fast: Paged::new(0x2000),
-        rtc_slow: Paged::new(0x2000),
-        flash,
-        mmu: FlashMap::new(),
-        peripherals: Peripherals::new(reason, level),
-        core: 0,
-        armed: false,
-        turns: Turns::default(),
-    };
+    let mut soc = Soc::new(flash, Peripherals::new(reason, level));
     if let Some(old) = kept {
-        soc.dram = old.dram.clone();
-        soc.sram0 = old.sram0.clone();
-        soc.rtc_fast = old.rtc_fast.clone();
-        soc.rtc_slow = old.rtc_slow.clone();
-        soc.peripherals.outlive(&old.peripherals);
+        soc.outlive(old);
     }
     rom::prepare(&mut soc);
     let entry = load(&mut soc)?;
@@ -727,11 +955,13 @@ impl Mcu for Esp32 {
     }
 
     fn now(&self) -> Ticks {
-        self.time()
+        // (What is due and not done yet is before the instructions to come.)
+        let now = self.time();
+        self.next_due().map_or(now, |t| t.min(now))
     }
 
     fn earliest_input(&self) -> Ticks {
-        self.time()
+        self.now()
     }
 
     fn in_reset(&self) -> bool {
@@ -739,7 +969,7 @@ impl Mcu for Esp32 {
     }
 
     fn next_step(&self) -> Option<Ticks> {
-        let now = self.time();
+        let now = self.now();
         let due = self.next_due();
         let core = |c: usize| {
             let cpu = &self.cpus[c];
@@ -844,9 +1074,9 @@ fn load(soc: &mut Soc) -> Result<u32, LoadError> {
         if map::DROM.contains(address) || map::IROM.contains(address) {
             let first = FlashMap::index(address);
             let pages = (address as usize % 0x1_0000 + size).div_ceil(0x1_0000);
-            for core in &mut soc.mmu.entries {
-                for (k, entry) in core.iter_mut().skip(first).take(pages).enumerate() {
-                    *entry = (at / 0x1_0000 + k) as u32;
+            for core in 0..2 {
+                for k in 0..pages {
+                    soc.map_page(core, first + k, (at / 0x1_0000 + k) as u32);
                 }
             }
         } else {
@@ -858,6 +1088,7 @@ fn load(soc: &mut Soc) -> Result<u32, LoadError> {
                     )));
                 }
             }
+            soc.keep_code(address, size);
         }
     }
     Ok(entry)

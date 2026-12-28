@@ -36,6 +36,37 @@ fn line(x0: f64, y0: f64, x1: f64, y1: f64, t: f64) -> f64 {
     }
 }
 
+#[test]
+fn many_points_at_once_equal_points_one_by_one() {
+    let mut random = Random(7);
+    let x: Vec<f64> = (0..3000).map(|k| f64::from(k / 2)).collect();
+    let a: Vec<f64> = x.iter().map(|_| random.unit()).collect();
+    let b: Vec<f64> = x.iter().map(|x| (x / 50.0).sin()).collect();
+    let empty = || Table::empty(2).with_budget(Some(256));
+    let mut one_by_one = empty();
+    for ((&x, &a), &b) in x.iter().zip(&a).zip(&b) {
+        one_by_one.push(x, &[a, b]).unwrap();
+    }
+    let mut at_once = empty();
+    let mut from = 0;
+    while from < x.len() {
+        let to = (from + random.below(700)).min(x.len());
+        at_once
+            .extend(&x[from..to], &[&a[from..to], &b[from..to]])
+            .unwrap();
+        from = to;
+    }
+    assert_eq!(at_once, one_by_one);
+    // Refused whole: nothing is added.
+    assert!(
+        at_once
+            .extend(&[2e3, 1e3], &[&[0.0; 2], &[0.0; 2]])
+            .is_err()
+    );
+    assert!(at_once.extend(&[2e3, 3e3], &[&[0.0; 2], &[0.0]]).is_err());
+    assert_eq!(at_once, one_by_one);
+}
+
 /// What the column `[a, b]` should hold, by scanning every point.
 fn brute(x: &[f64], y: &[f64], a: f64, b: f64) -> Option<Extremes> {
     let (lo, hi) = (*x.first()?, *x.last()?);
@@ -388,6 +419,24 @@ fn the_protected_stretch_keeps_every_point() {
         assert!(table.len() <= budget);
     }
     assert!(table.has_merged(1000.0, 1500.0));
+}
+
+#[test]
+fn a_table_far_over_its_budget_keeps_its_newest_points() {
+    // Noise: no point can be left out, so all that goes is merged.
+    let mut random = Random(11);
+    let x: Vec<f64> = (0..10_000).map(f64::from).collect();
+    let y: Vec<f64> = x.iter().map(|_| random.unit()).collect();
+    for budget in [1024, 2048, 4096] {
+        let table = Table::new(x.clone(), vec![y.clone()])
+            .unwrap()
+            .with_budget(Some(budget));
+        assert!(table.len() <= budget, "{} of {budget}", table.len());
+        assert!(table.has_merged(0.0, 1000.0));
+        let half = budget / 2;
+        assert_eq!(table.x()[table.len() - half..], x[x.len() - half..]);
+        assert_eq!(table.y(0)[table.len() - half..], y[y.len() - half..]);
+    }
 }
 
 #[test]

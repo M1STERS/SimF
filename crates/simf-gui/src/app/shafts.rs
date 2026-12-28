@@ -4,10 +4,10 @@
 use std::collections::HashMap;
 
 use simf_components::TurnedBy;
-use simf_core::Dataset;
 use simf_schematic::{ItemId, PartKind, Schematic};
 
 use super::live_mode::series;
+use super::values::Points;
 use crate::canvas::ShaftFace;
 
 /// The fastest a shaft is drawn turning, in turns a minute: faster, a screen's pictures
@@ -28,12 +28,17 @@ pub(super) struct LiveShaft {
 }
 
 impl LiveShaft {
+    /// The signals it reads.
+    pub(super) fn signals(&self) -> Vec<String> {
+        vec![self.signal.clone()]
+    }
+
     /// Takes a live run's new points.
-    pub(super) fn push(&mut self, points: &Dataset) {
+    pub(super) fn push(&mut self, points: &impl Points) {
         let Some((t, values)) = series(points, &self.signal) else {
             return;
         };
-        for (&t, &value) in t.iter().zip(values) {
+        for (&t, &value) in t.iter().zip(&*values) {
             if self.by_speed {
                 let drawn = |rpm: f64| rpm.clamp(-DRAWN_RPM, DRAWN_RPM);
                 if let Some((t0, v0)) = self.last {
@@ -118,7 +123,7 @@ pub(super) fn faces(shafts: &[LiveShaft]) -> HashMap<ItemId, ShaftFace> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use simf_core::{AnalysisKind, Signal, SignalKind};
+    use simf_core::{AnalysisKind, Dataset, Signal, SignalKind};
 
     fn shaft(by_speed: bool) -> LiveShaft {
         LiveShaft {

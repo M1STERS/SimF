@@ -61,6 +61,14 @@ impl Device for Resistor {
         Ok(())
     }
 
+    fn is_repeatable(&self) -> bool {
+        true
+    }
+
+    fn steady_until(&self, _time: f64) -> f64 {
+        f64::INFINITY
+    }
+
     fn load(&self, _ctx: &LoadContext<'_>, s: &mut Stamper<'_>) {
         s.conductance(&self.slots, 1.0 / self.resistance);
     }

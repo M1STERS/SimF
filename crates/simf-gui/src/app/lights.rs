@@ -4,10 +4,10 @@
 
 use std::collections::HashMap;
 
-use simf_core::Dataset;
 use simf_schematic::{ItemId, PartKind, Schematic};
 
 use super::live_mode::{full_current, glow_color, series};
+use super::values::Points;
 use crate::run::Glow;
 
 /// A lit shape during a live run.
@@ -23,11 +23,16 @@ pub(super) struct LiveLight {
 }
 
 impl LiveLight {
+    /// The signals it reads.
+    pub(super) fn signals(&self) -> Vec<String> {
+        self.diodes.iter().map(|d| d.0.clone()).collect()
+    }
+
     /// Takes a live run's new points.
-    pub(super) fn push(&mut self, points: &Dataset) {
+    pub(super) fn push(&mut self, points: &impl Points) {
         for (signal, glow) in &mut self.diodes {
             if let Some((t, i)) = series(points, signal) {
-                for (&t, &i) in t.iter().zip(i) {
+                for (&t, &i) in t.iter().zip(&*i) {
                     glow.push(t, i);
                 }
             }

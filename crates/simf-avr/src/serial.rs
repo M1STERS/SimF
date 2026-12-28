@@ -32,6 +32,15 @@ pub(crate) trait Inputs {
     fn first_edge_reading(&self, t: Ticks) -> u64;
 }
 
+/// The sooner of two events.
+#[inline(always)]
+pub(crate) fn sooner(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
+}
+
 /// A pin a peripheral follows through the synchronizer and reacts to (an SPI slave's SS
 /// and SCK, say): the level it last saw, read up to latch tick `seen`. An edge is seen
 /// at the first CPU clock edge whose latch reads the new level; a change undone before
@@ -100,7 +109,7 @@ pub(crate) enum Fault {
 /// pins' overrides from their CPU clock edges on, in time order per pin; what they did
 /// for the simulation's events (a byte sent, say), each at its edge; and the warnings of
 /// a store.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct SerialReport {
     pub(crate) pins: Vec<(u64, Pin, Override)>,
     pub(crate) events: Vec<(u64, String)>,
@@ -114,6 +123,19 @@ pub(crate) struct SerialReport {
     /// Registers read or written while PRR stopped their interface: (register,
     /// interface, the interface's place in [`Serial::busy_units`]).
     pub(crate) frozen: Vec<(&'static str, &'static str, usize)>,
+}
+
+impl SerialReport {
+    /// Whether it says nothing.
+    #[inline]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.pins.is_empty()
+            && self.events.is_empty()
+            && self.framing.is_empty()
+            && self.warnings.is_empty()
+            && self.forbidden.is_none()
+            && self.frozen.is_empty()
+    }
 }
 
 /// PRR's bits for SPI and TWI (§10.11.3); a USART's is in its [`Unit`](usart::Unit).
@@ -130,11 +152,20 @@ pub(crate) struct Serial<M: Model> {
     /// SPI, TWI.
     frozen: u16,
     frozen_at: [u64; MAX_USARTS + 2],
+    /// The CPU clock edge of the next event of each: the USARTs, SPI, TWI (`u64::MAX` if
+    /// none is coming, or it is stopped). Kept as they change, so that those with nothing
+    /// to do cost nothing.
+    due: [u64; MAX_USARTS + 2],
 }
 
 /// The places of SPI and TWI after the USARTs.
 const SPI: usize = MAX_USARTS;
 const TWI: usize = MAX_USARTS + 1;
+
+/// Some of them: bit k for the one at place k.
+pub(crate) type Units = u8;
+/// Every one of them.
+pub(crate) const ALL_UNITS: Units = !0;
 
 impl<M: Model> Serial<M> {
     /// As a reset leaves them.
@@ -145,6 +176,31 @@ impl<M: Model> Serial<M> {
             twi: Twi::new(M::CHIP.twi, M::CHIP.vectors.twi),
             frozen: 0,
             frozen_at: [0; MAX_USARTS + 2],
+            due: [u64::MAX; MAX_USARTS + 2],
+        }
+    }
+
+    /// When the one at place `k` next acts, from its state.
+    fn due_of(&self, k: usize) -> u64 {
+        let next = match k {
+            SPI if !self.spi_stopped() => self.spi.next_event(),
+            TWI if !self.twi_stopped() => self.twi.next_event(),
+            SPI | TWI => None,
+            _ if self.usart_stopped(k) => None,
+            _ => self.usarts[k].next_event(),
+        };
+        next.unwrap_or(u64::MAX)
+    }
+
+    /// The places of the ones the chip has.
+    fn places() -> impl Iterator<Item = usize> {
+        (0..M::CHIP.usarts.len()).chain([SPI, TWI])
+    }
+
+    /// Finds each one's next event again, after a store or another change of theirs.
+    fn refresh_dues(&mut self) {
+        for k in Self::places() {
+            self.due[k] = self.due_of(k);
         }
     }
 
@@ -195,16 +251,9 @@ impl<M: Model> Serial<M> {
     /// The CPU clock edge of their next event, if one is coming (a stopped one has
     /// none).
     pub(crate) fn next_event(&self) -> Option<u64> {
-        let usarts = self.usarts.all().iter().enumerate();
-        let usarts =
-            usarts.filter_map(|(k, u)| (!self.usart_stopped(k)).then(|| u.next_event()).flatten());
-        let spi = (!self.spi_stopped())
-            .then(|| self.spi.next_event())
-            .flatten();
-        let twi = (!self.twi_stopped())
-            .then(|| self.twi.next_event())
-            .flatten();
-        usarts.chain(spi).chain(twi).min()
+        debug_assert!(Self::places().all(|k| self.due[k] == self.due_of(k)));
+        let next = self.due.iter().fold(u64::MAX, |a, &b| a.min(b));
+        (next != u64::MAX).then_some(next)
     }
 
     /// Whether one of them reads back pins it drives itself: the TWI (SDA and SCL are
@@ -247,6 +296,7 @@ impl<M: Model> Serial<M> {
         out: &mut SerialReport,
     ) {
         self.spi.set_ss_output(output, edge, inputs, out);
+        self.refresh_dues();
     }
 
     /// The direction of USART `k`'s XCK as they last heard of it.
@@ -265,28 +315,62 @@ impl<M: Model> Serial<M> {
         out: &mut SerialReport,
     ) {
         self.usarts[k].set_xck_output(output, edge, inputs, out);
+        self.refresh_dues();
+    }
+
+    /// The ones that read a pin of `pins` on port `port` (its index) now.
+    pub(crate) fn readers(&self, port: usize, pins: u8) -> Units {
+        let mut units = 0;
+        let mut add = |k: usize, id, mask: u8| {
+            if M::CHIP.port(id) == port && mask & pins != 0 {
+                units |= 1 << k;
+            }
+        };
+        if !self.spi_stopped() {
+            add(SPI, M::CHIP.spi.ss.port, self.spi.input_pins());
+        }
+        if !self.twi_stopped() {
+            add(TWI, M::CHIP.twi.sda.port, self.twi.input_pins());
+        }
+        for (k, usart) in self.usarts.all().iter().enumerate() {
+            if !self.usart_stopped(k) {
+                add(k, M::CHIP.usarts[k].rxd.port, usart.input_pins());
+            }
+        }
+        units
     }
 
     /// Brings them up to CPU clock edge `edge` (its tick included), reading every sample
-    /// of their input pins up to it.
-    pub(crate) fn catch_up(&mut self, edge: u64, inputs: &impl Inputs, out: &mut SerialReport) {
+    /// of their input pins up to it: those of `units`, and those with an event by then. The
+    /// others need it only once a pin they read changes, or for a store.
+    pub(crate) fn catch_up(
+        &mut self,
+        edge: u64,
+        units: Units,
+        inputs: &impl Inputs,
+        out: &mut SerialReport,
+    ) {
         for k in 0..M::CHIP.usarts.len() {
-            if !self.usart_stopped(k) {
-                let framed = out.framing.len();
-                self.usarts[k].catch_up(edge, inputs, out);
-                if out.framing.len() > framed {
-                    // The frames of one report are alike: the last says how.
-                    let last = out.framing.pop().map(|(_, framing)| (k, framing));
-                    out.framing.truncate(framed);
-                    out.framing.extend(last);
-                }
+            if !(units & 1 << k != 0 || self.due[k] <= edge) || self.usart_stopped(k) {
+                continue;
+            }
+            let framed = out.framing.len();
+            self.usarts[k].catch_up(edge, inputs, out);
+            self.due[k] = self.due_of(k);
+            if out.framing.len() > framed {
+                // The frames of one report are alike: the last says how.
+                let last = out.framing.pop().map(|(_, framing)| (k, framing));
+                out.framing.truncate(framed);
+                out.framing.extend(last);
             }
         }
-        if !self.spi_stopped() {
+        if (units & 1 << SPI != 0 || self.due[SPI] <= edge) && !self.spi_stopped() {
             self.spi.catch_up(edge, inputs, out);
+            self.due[SPI] = self.due_of(SPI);
         }
-        if !self.twi_stopped() {
+        if (units & 1 << TWI != 0 || self.due[TWI] <= edge) && !self.twi_stopped() {
             self.twi.catch_up(edge, inputs, out);
+            self.due[TWI] = self.due_of(TWI);
         }
     }
 
@@ -313,6 +397,7 @@ impl<M: Model> Serial<M> {
         } else if let Some(k) = Self::usart_of(address) {
             self.usarts[k].write(address, value, mask, edge, inputs, out)?;
         }
+        self.refresh_dues();
         Ok(())
     }
 
@@ -332,7 +417,19 @@ impl<M: Model> Serial<M> {
         if twi::owns(address) {
             return self.twi.peek(address);
         }
-        Self::usart_of(address).map_or(0, |k| self.usarts[k].read(address, edge, out))
+        let Some(k) = Self::usart_of(address) else {
+            return 0;
+        };
+        let value = self.usarts[k].read(address, edge, out);
+        self.due[k] = self.due_of(k);
+        value
+    }
+
+    /// Whether a read of their register at `address` only gives its value: it wakes
+    /// nothing, nor changes when they next act (reading SPSR arms the clearing of SPIF,
+    /// which the program does by an access to SPDR). Not so UDRn and SPDR.
+    pub(crate) fn only_reads(address: u16) -> bool {
+        address != spi::SPDR && !M::CHIP.usarts.iter().any(|u| u.is_data(address))
     }
 
     /// Their register at `address` at CPU clock edge `edge`, without side effects.
@@ -401,5 +498,6 @@ impl<M: Model> Serial<M> {
             }
         }
         self.frozen = stop & all;
+        self.refresh_dues();
     }
 }

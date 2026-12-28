@@ -71,7 +71,13 @@ fn main() {
     while begun.elapsed().as_secs_f64() < seconds {
         let t = Instant::now();
         frames.push(frame(&mut app));
-        lengths.push(app.waves().map_or(0, |v| v.plot().runs[0].table.len()));
+        lengths.push(app.waves().map_or(0, |v| {
+            v.plot().runs[0]
+                .tables()
+                .iter()
+                .map(simf_gui::waves::Table::len)
+                .sum::<usize>()
+        }));
         // Three traces once there are points: the first three voltages.
         if traces.is_empty()
             && let Some(viewer) = app.waves_mut()
@@ -114,12 +120,9 @@ fn main() {
         .max_by_key(|(_, d)| **d)
         .map_or((0, Duration::ZERO), |(k, d)| (k, *d));
     println!(
-        "table points before, at and after the slowest frame: {:?}; budget {}",
+        "points held before, at and after the slowest frame: {:?}; budget {}",
         &lengths[slowest.saturating_sub(1)..(slowest + 2).min(lengths.len())],
-        app.waves()
-            .map_or(0, |v| simf_gui::waves::load::live_budget(
-                v.plot().signals.len()
-            ))
+        simf_gui::waves::load::LIVE_POINTS
     );
     frames.sort();
     let median = frames[frames.len() / 2];

@@ -596,6 +596,31 @@ impl Waveform {
         }
     }
 
+    /// Until when, from `time` on, the waveform keeps the value it has at `time`: until its
+    /// next corner, infinity if it has none, and `time` itself where it moves or jumps.
+    pub fn constant_until(&self, time: f64) -> f64 {
+        let piecewise_linear = match self {
+            Waveform::Pulse(_) | Waveform::PiecewiseLinear(_) => true,
+            Waveform::Sine(_) | Waveform::Exponential(_) => false,
+            Waveform::Function(f) => matches!(f.at(time).shaped, Shaped::Pulse(_)),
+        };
+        if !piecewise_linear {
+            return time;
+        }
+        // Between two corners it is a line: flat if its points are at one level.
+        let corner = self.next_breakpoint(time);
+        let ahead = corner.map_or(1.0, |corner| corner - time);
+        let now = self.value(time);
+        if [0.25, 0.75]
+            .iter()
+            .all(|part| self.value(time + part * ahead) == now)
+        {
+            corner.unwrap_or(f64::INFINITY)
+        } else {
+            time
+        }
+    }
+
     /// Checks the parameters, returning a message that names the bad one.
     pub fn validate(&self) -> Result<(), String> {
         fn finite(what: &str, v: f64) -> Result<(), String> {
@@ -1515,5 +1540,51 @@ mod tests {
             points: vec![(2.0, 0.0), (1.0, 1.0)],
         });
         assert!(pwl.validate().unwrap_err().contains("must not decrease"));
+    }
+
+    #[test]
+    fn a_waveform_is_constant_between_its_corners_or_not() {
+        let check = |w: &Waveform, cases: &[(f64, f64)]| {
+            for &(time, until) in cases {
+                assert_eq!(w.constant_until(time), until, "at {time}: {w:?}");
+            }
+        };
+        // Flat to 1, up to 2, flat to 3, a jump there, then flat for ever.
+        let pwl = Waveform::PiecewiseLinear(PiecewiseLinear {
+            points: vec![(1.0, 0.0), (2.0, 5.0), (3.0, 5.0), (3.0, 2.0)],
+        });
+        let forever = f64::INFINITY;
+        check(
+            &pwl,
+            &[
+                (0.0, 1.0),
+                (1.0, 1.0),
+                (1.5, 1.5),
+                (2.0, 3.0),
+                (4.0, forever),
+            ],
+        );
+        // Without a rise time it still has its old value at the edge, and the new one after.
+        let square = Waveform::Pulse(Pulse {
+            delay: 1.0,
+            rise: 0.0,
+            fall: 0.0,
+            width: 1.0,
+            period: 4.0,
+            ..pulse()
+        });
+        assert_eq!((square.value(1.0), square.value(1.5)), (0.0, 1.0));
+        check(&square, &[(0.0, 1.0), (1.0, 1.0), (1.5, 2.0), (3.0, 5.0)]);
+        // Never where it only happens to turn.
+        let sine = Waveform::Sine(Sine {
+            offset: 0.0,
+            amplitude: 1.0,
+            frequency: 1.0,
+            delay: 0.0,
+            damping: 0.0,
+            phase: 0.0,
+            cycles: None,
+        });
+        check(&sine, &[(0.0, 0.0), (0.25, 0.25)]);
     }
 }

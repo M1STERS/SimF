@@ -103,6 +103,14 @@ impl Device for StateSwitch {
         Ok(())
     }
 
+    fn is_repeatable(&self) -> bool {
+        true
+    }
+
+    fn steady_until(&self, _time: f64) -> f64 {
+        f64::INFINITY
+    }
+
     fn load(&self, ctx: &LoadContext<'_>, s: &mut Stamper<'_>) {
         s.conductance(&self.slots, 1.0 / self.resistance(ctx.states));
     }

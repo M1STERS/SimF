@@ -9,9 +9,12 @@ mod rmt;
 mod spi;
 mod timg;
 mod uart;
+mod unit;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+
+use simf_mcu::Drive;
 
 use crate::chip::{TICK_HZ, Ticks};
 use crate::memory::Paged;
@@ -25,6 +28,7 @@ use rmt::Rmt;
 use spi::Spi;
 pub(crate) use timg::Timg;
 pub(crate) use uart::Uart;
+use unit::Unit;
 
 const BASE: u32 = 0x3ff0_0000;
 
@@ -94,27 +98,44 @@ pub(crate) struct AppCpu {
 pub(crate) struct Peripherals {
     pub(crate) now: Ticks,
     /// Every register as last written.
-    kept: Paged,
-    pub(crate) timg: [Timg; 2],
-    pub(crate) uart: [Uart; 3],
-    pub(crate) i2c: [I2c; 2],
-    spi: [Spi; 2],
-    rmt: Rmt,
+    kept: Arc<Paged>,
+    pub(crate) timg: [Unit<Timg>; 2],
+    pub(crate) uart: [Unit<Uart>; 3],
+    pub(crate) i2c: [Unit<I2c>; 2],
+    spi: [Unit<Spi>; 2],
+    rmt: Unit<Rmt>,
     pub(crate) flash: Flash,
     random: u64,
-    pub(crate) gpio: Gpio,
-    pub(crate) ledc: Ledc,
+    pub(crate) gpio: Unit<Gpio>,
+    pub(crate) ledc: Unit<Ledc>,
     pub(crate) adc: Adc,
     /// What to warn of, each once a run, and what happened.
     pub(crate) warnings: Vec<(Ticks, String)>,
-    pub(crate) told: BTreeSet<String>,
+    pub(crate) told: Arc<BTreeSet<String>>,
     pub(crate) events: Vec<(Ticks, String)>,
     /// Something changed that the chip must look at: interrupts, clocks, the other core.
     pub(crate) dirty: bool,
     /// A reset the program asked for.
     pub(crate) reset: Option<u8>,
     /// Registers read or written that nothing models, with how often: for development.
-    pub(crate) unknown: BTreeMap<(u32, bool), u32>,
+    pub(crate) unknown: Arc<BTreeMap<(u32, bool), u32>>,
+    /// Whether a register of `kept` was written since [`look`](Self::look), and what it saw.
+    written: bool,
+    seen: Seen,
+}
+
+/// What the peripherals show the rest of the chip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Seen {
+    /// Their outputs, for the pads.
+    signals: Signals,
+    /// The sources that ask each core for an interrupt.
+    status: [u128; 2],
+    /// Each core's interrupt lines.
+    pub(crate) lines: [u32; 2],
+    /// Ticks a CPU cycle.
+    pub(crate) cycle: Ticks,
+    pub(crate) app: AppCpu,
 }
 
 /// The cores' internal interrupts: 6, 7, 11, 15, 16 and 29.
@@ -125,23 +146,34 @@ impl Peripherals {
     pub(crate) fn new(reason: u8, level: u64) -> Self {
         let mut p = Peripherals {
             now: 0,
-            kept: Paged::new(0x8_0000),
-            timg: [Timg::default(), Timg::default()],
-            uart: [Uart::default(), Uart::default(), Uart::default()],
-            i2c: [I2c::default(), I2c::default()],
-            spi: [Spi::default(), Spi::default()],
-            rmt: Rmt::default(),
+            kept: Arc::new(Paged::new(0x8_0000)),
+            timg: Default::default(),
+            uart: Default::default(),
+            i2c: Default::default(),
+            spi: Default::default(),
+            rmt: Unit::default(),
             flash: Flash::default(),
-            gpio: Gpio::new(level),
-            ledc: Ledc::new(),
+            gpio: Unit::new(Gpio::new(level)),
+            ledc: Unit::new(Ledc::new()),
             adc: Adc::default(),
             warnings: Vec::new(),
-            told: BTreeSet::new(),
+            told: Arc::default(),
             events: Vec::new(),
             random: 0x9e37_79b9_7f4a_7c15,
             dirty: true,
             reset: None,
-            unknown: BTreeMap::new(),
+            unknown: Arc::default(),
+            written: true,
+            seen: Seen {
+                signals: Signals::default(),
+                status: [0; 2],
+                lines: [0; 2],
+                cycle: 1,
+                app: AppCpu {
+                    runs: false,
+                    boot: 0,
+                },
+            },
         };
         // Reset values that the start-up reads (TRM's register tables).
         for (address, value) in [
@@ -204,12 +236,15 @@ impl Peripherals {
     }
 
     pub(crate) fn set(&mut self, address: u32, value: u32) {
-        self.kept
-            .store(address - BASE, simf_xtensa::Width::Word, value);
+        self.written = true;
+        let kept = Arc::make_mut(&mut self.kept);
+        kept.store(address - BASE, simf_xtensa::Width::Word, value);
     }
 
     fn note(&mut self, address: u32, write: bool) {
-        *self.unknown.entry((address, write)).or_default() += 1;
+        *Arc::make_mut(&mut self.unknown)
+            .entry((address, write))
+            .or_default() += 1;
     }
 
     /// Ticks a CPU cycle.
@@ -342,14 +377,14 @@ impl Peripherals {
                 // PERIP_RST_EN: the bits of SPI2, I2C0, SPI3, I2C1 and the RMT.
                 for (n, bits) in [1 << 6 | 1 << 7, 1 << 16 | 1 << 18].into_iter().enumerate() {
                     if value & bits & (1 << 6 | 1 << 16) != 0 {
-                        self.spi[n] = Spi::default();
+                        *self.spi[n] = Spi::default();
                     }
                     if value & bits & (1 << 7 | 1 << 18) != 0 {
-                        self.i2c[n] = I2c::default();
+                        *self.i2c[n] = I2c::default();
                     }
                 }
                 if value & 1 << 9 != 0 {
-                    self.rmt = Rmt::default();
+                    *self.rmt = Rmt::default();
                 }
                 self.follow_lines();
             }
@@ -429,6 +464,9 @@ impl Peripherals {
     }
 
     fn i2c_said(&mut self, n: usize) {
+        if self.i2c[n].warnings.is_empty() && self.i2c[n].events.is_empty() {
+            return;
+        }
         for warning in std::mem::take(&mut self.i2c[n].warnings) {
             self.tell(warning);
         }
@@ -446,7 +484,8 @@ impl Peripherals {
 
     /// Gives a warning, once.
     pub(crate) fn tell(&mut self, warning: String) {
-        if self.told.insert(warning.clone()) {
+        if !self.told.contains(&warning) {
+            Arc::make_mut(&mut self.told).insert(warning.clone());
             self.warnings.push((self.now, warning));
         }
     }
@@ -459,20 +498,29 @@ impl Peripherals {
             .enumerate()
         {
             let level = self.gpio.input(signal, direct);
-            self.uart[k].rxd(level, self.now);
+            if self.uart[k].hears(level) {
+                self.uart[k].rxd(level, self.now);
+            }
         }
         for (k, scl) in [29, 95].into_iter().enumerate() {
             // (No pad has them by the IO MUX.)
             let [scl, sda] = [scl, scl + 1].map(|s| self.gpio.input(s, (0, 8)));
-            self.i2c[k].lines(scl, sda, self.now);
+            if self.i2c[k].hears(scl, sda) {
+                self.i2c[k].lines(scl, sda, self.now);
+            }
         }
         for n in 0..rmt::CHANNELS {
             let level = self.gpio.input(rmt::IN + n, (0, 8));
-            self.rmt.line(n, level, self.now);
+            if self.rmt.hears(n, level) {
+                self.rmt.line(n, level, self.now);
+            }
         }
         // HSPIQ and VSPIQ.
         for (k, (signal, direct)) in [(9, (12, 1)), (64, (19, 1))].into_iter().enumerate() {
-            self.spi[k].miso = self.gpio.input(signal, direct);
+            let level = self.gpio.input(signal, direct);
+            if self.spi[k].miso != level {
+                self.spi[k].miso = level;
+            }
         }
     }
 
@@ -484,7 +532,7 @@ impl Peripherals {
     }
 
     /// The peripherals' outputs, for the pads.
-    pub(crate) fn signals(&self) -> Signals {
+    fn signals(&self) -> Signals {
         let mut signals = Signals::default();
         // U0TXD, U1TXD, U2TXD.
         for (k, s) in [14, 17, 198].into_iter().enumerate() {
@@ -557,33 +605,131 @@ impl Peripherals {
         })
     }
 
+    /// Sees what the peripherals show now, only what may have changed; and whether the pads
+    /// may drive something else.
+    pub(crate) fn look(&mut self) -> (Seen, bool) {
+        let now = self.now;
+        // (Each is asked, or it would stay news.)
+        let pads = self.gpio.was_touched();
+        let mut units = false;
+        for t in &mut self.timg {
+            units |= t.news(now);
+        }
+        for u in &mut self.uart {
+            units |= u.news(now);
+        }
+        for i in &mut self.i2c {
+            units |= i.news(now);
+        }
+        for s in &mut self.spi {
+            units |= s.news(now);
+        }
+        units |= self.rmt.news(now);
+        units |= self.ledc.news(now);
+        let written = std::mem::take(&mut self.written);
+        let old = self.seen.signals;
+        if units {
+            self.seen.signals = self.signals();
+        }
+        if written {
+            self.seen.cycle = self.cpu_cycle();
+            self.seen.app = self.app_cpu();
+        }
+        if units || pads || written {
+            let status = [0, 1].map(|core| self.status(core));
+            if written || status != self.seen.status {
+                self.seen.status = status;
+                self.seen.lines = self.lines();
+            }
+        }
+        debug_assert_eq!(self.seen, self.look_at_all());
+        (self.seen, pads || self.seen.signals != old)
+    }
+
+    /// The same, each asked again: what [`look`](Self::look) must agree with.
+    fn look_at_all(&self) -> Seen {
+        Seen {
+            signals: self.signals(),
+            status: [0, 1].map(|core| self.status(core)),
+            lines: self.lines(),
+            cycle: self.cpu_cycle(),
+            app: self.app_cpu(),
+        }
+    }
+
+    /// What pad `n` drives, by the outputs as last seen.
+    pub(crate) fn drive(&self, n: usize) -> Drive {
+        self.gpio.drive(n, &self.seen.signals)
+    }
+
     /// When a peripheral next does something by itself.
     pub(crate) fn next_event(&self) -> Option<Ticks> {
-        let timers = self.timg.iter().filter_map(Timg::next_event);
-        let uarts = self.uart.iter().filter_map(|u| u.next_event(self.now));
-        let i2c = self.i2c.iter().filter_map(I2c::next_event);
-        let spi = self.spi.iter().filter_map(|s| s.next_event(self.now));
-        let own = [self.ledc.next_event(), self.rmt.next_event(self.now)];
-        let own = own.into_iter().flatten();
-        timers.chain(uarts).chain(i2c).chain(spi).chain(own).min()
+        let now = self.now;
+        let mut first = self.ledc.next(now).min(self.rmt.next(now));
+        for t in &self.timg {
+            first = first.min(t.next(now));
+        }
+        for u in &self.uart {
+            first = first.min(u.next(now));
+        }
+        for i in &self.i2c {
+            first = first.min(i.next(now));
+        }
+        for s in &self.spi {
+            first = first.min(s.next(now));
+        }
+        (first < Ticks::MAX).then_some(first)
+    }
+
+    /// Keeps each peripheral's next event, so that [`next_event`](Self::next_event) need not
+    /// ask again.
+    pub(crate) fn plan(&mut self) {
+        let now = self.now;
+        for t in &mut self.timg {
+            t.plan(now);
+        }
+        for u in &mut self.uart {
+            u.plan(now);
+        }
+        for i in &mut self.i2c {
+            i.plan(now);
+        }
+        for s in &mut self.spi {
+            s.plan(now);
+        }
+        self.rmt.plan(now);
+        self.ledc.plan(now);
     }
 
     /// Everything due by now.
     pub(crate) fn advance(&mut self) {
+        let now = self.now;
         for t in &mut self.timg {
-            t.advance(self.now);
+            if t.acts(now) {
+                t.advance(now);
+            }
         }
-        self.ledc.advance(self.now);
+        if self.ledc.acts(now) {
+            self.ledc.advance(now);
+        }
         for u in &mut self.uart {
-            u.advance(self.now);
+            if u.acts(now) {
+                u.advance(now);
+            }
         }
-        self.rmt.advance(self.now);
+        if self.rmt.acts(now) {
+            self.rmt.advance(now);
+        }
         for s in &mut self.spi {
-            s.advance(self.now);
+            if s.acts(now) {
+                s.advance(now);
+            }
         }
         for n in 0..2 {
-            self.i2c[n].advance(self.now);
-            self.i2c_said(n);
+            if self.i2c[n].acts(now) {
+                self.i2c[n].advance(now);
+                self.i2c_said(n);
+            }
         }
         self.dirty = true;
     }

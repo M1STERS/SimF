@@ -21,16 +21,17 @@ is read and the firmware built, then "Live run started" once it runs.
 
 The run keeps to real time. Its simulated time does not pass the time since it
 started (less the time it was paused) by more than one time step. A circuit too heavy
-to keep up runs slower. When it can keep up again, it goes on at real time from where
-it is, at most 50 ms ahead, and does not race to make up the time it lost. The toolbar
-shows how it goes:
+to keep up runs slower. When it can keep up again, it makes up at most the last quarter of
+a second it lost, and goes on at real time from there. So a program that is busy for a moment
+and then waits, as one that writes to a display and calls `delay()`, keeps to real time over
+both, though its busy part may take longer. The toolbar shows how it goes:
 `live: 1.23 s, 0.31× real time` (measured over the last second), `1.00× real time`
 when it keeps up.
 
-On a laptop on its adaptor, the start page's Nano, ESP32 and Mega examples keep up with real time
-when there is no window to draw. In the window, the Mega's, with an Uno beside it and a PWM each,
-plays at about 0.8×: every edge of a PWM is some 34 steps, here of a circuit three to four times as large, and there are two chips to
-run. On a slower computer it plays slower; what the parts do is the same.
+On a laptop on its adaptor, a Mega with an Uno, a Mega or an ESP32 with an LCD on I2C, and a keypad or a
+sensor with a four-digit display all keep to real time, measured without a window to draw (see
+[Performance](performance.md#real-time-phase-21)). On a slower or a busy computer a circuit may play slower;
+what the parts do is the same.
 
 **Pause** (F6) takes Play's place and holds the run; **Resume** (F6, or F5) goes on from
 there. **Stop** (Esc), to its left, ends it; its points stay in the viewer. A run that fails (a circuit that stops

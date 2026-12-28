@@ -357,6 +357,11 @@ impl I2c {
         }
     }
 
+    /// Whether the lines at these levels are a change.
+    pub(crate) fn hears(&self, scl: bool, sda: bool) -> bool {
+        (scl, sda) != (self.scl_in, self.sda_in)
+    }
+
     /// The lines are at these levels from now on.
     pub(crate) fn lines(&mut self, scl: bool, sda: bool, now: Ticks) {
         self.sda_in = sda;
@@ -545,6 +550,12 @@ impl I2c {
             self.done();
             self.next_command(at);
         }
+    }
+}
+
+impl super::unit::Timed for I2c {
+    fn due(&self, _now: Ticks) -> Option<Ticks> {
+        self.next_event()
     }
 }
 

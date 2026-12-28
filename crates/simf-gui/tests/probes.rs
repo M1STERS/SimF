@@ -414,10 +414,8 @@ fn after_a_run_tags_show_the_end_or_cursor_1_while_the_circuit_is_the_same() {
     let at = |h: &Harness<'_, SimfApp>, name: &str| {
         let plot = h.state().waves().unwrap().plot();
         let s = plot.signal(name).unwrap();
-        plot.runs[0]
-            .table
-            .value_entering(plot.columns(s).0, 0.4e-3)
-            .unwrap()
+        let (table, column) = plot.runs[0].table_of(plot.columns(s).0);
+        table.value_entering(column, 0.4e-3).unwrap()
     };
     let out = at(&h, "V(out)");
     assert!(out > 0.2 && out < 0.5, "{out}");
@@ -653,14 +651,17 @@ fn during_a_live_run_tags_show_the_newest_values_and_a_click_plots() {
             .live_status()
             .is_some_and(|s| s.state == State::Running && s.time >= t)
     };
-    clock.set(1e-3);
-    while !reached(&h, 1e-3) {
-        assert!(
-            start.elapsed() < Duration::from_secs(60),
-            "never reached 1 ms"
-        );
-        std::thread::sleep(Duration::from_millis(2));
-        h.step();
+    // (The run's time starts at the clock's when it begins: only then does the clock go on.)
+    for t in [0.0, 1e-3] {
+        clock.set(t);
+        while !reached(&h, t) {
+            assert!(
+                start.elapsed() < Duration::from_secs(60),
+                "never reached {t} s"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+            h.step();
+        }
     }
     for _ in 0..3 {
         std::thread::sleep(Duration::from_millis(5));

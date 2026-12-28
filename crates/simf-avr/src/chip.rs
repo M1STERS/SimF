@@ -11,7 +11,7 @@ use crate::analog;
 use crate::cpu::{CoreSetup, PORF, WDRF};
 use crate::error::without_references;
 use crate::fuses::{ClockSource, Config, ConfigError, Setup};
-use crate::model::{M328p, M2560, Model};
+use crate::model::{M328p, M2560, MAX_PORTS, Model};
 use crate::reset::{ResetLogic, Source};
 use crate::tosc::TimerOscillator;
 use crate::{AvrError, Core, Pin, PinChange, PortId, Program, Step, electrical};
@@ -337,6 +337,9 @@ fn ticks_of(seconds: f64, tick: f64) -> Ticks {
     }
 }
 
+/// In [`AvrChip::indices`]: the package does not have the pin.
+const NO_PIN: u8 = u8::MAX;
+
 /// An ATmega328P: an [`AvrChip`] with that chip's core.
 pub type Atmega328p = AvrChip<M328p>;
 
@@ -356,6 +359,8 @@ pub type Atmega2560 = AvrChip<M2560>;
 pub struct AvrChip<M: Model> {
     core: Core<M>,
     package: &'static Package,
+    /// [`Package::index`] of each port's pins ([`NO_PIN`] for one that does not come out).
+    indices: [[u8; 8]; MAX_PORTS],
     setup: Setup,
     tick: f64,
     reset: ResetLogic,
@@ -369,10 +374,8 @@ pub struct AvrChip<M: Model> {
     /// The time-out in ticks, and the clock cycles after it.
     time_out: Ticks,
     start_cycles: Ticks,
-    /// Whether it runs plain instructions back to back ([`AvrChip::set_fast`]), and
-    /// the CPU cycles it ran so.
+    /// Whether it runs plain instructions back to back ([`AvrChip::set_fast`]).
     fast: bool,
-    fast_cycles: u64,
 }
 
 impl Atmega328p {
@@ -471,9 +474,14 @@ impl<M: Model> AvrChip<M> {
             setup.bod.map(|_| ticks_of(electrical::T_BOD, tick)),
             setup.reset_pin.then(|| ticks_of(electrical::T_RST, tick)),
         );
+        let mut indices = [[NO_PIN; 8]; MAX_PORTS];
+        for (k, &(_, pin)) in package.pins.iter().enumerate() {
+            indices[M::CHIP.port(pin.port)][pin.bit as usize] = k as u8;
+        }
         Ok(Self {
             core,
             package,
+            indices,
             setup,
             tick,
             reset,
@@ -483,21 +491,21 @@ impl<M: Model> AvrChip<M> {
             time_out: ticks_of(setup.start_up.time_out, tick),
             start_cycles: Ticks::from(setup.start_up.clock_cycles),
             fast: true,
-            fast_cycles: 0,
         })
     }
 
     /// Whether it runs plain instructions back to back while nothing but the CPU can act
-    /// (as it does unless told not to). It changes only the time a run takes: off, a run
-    /// can be compared with one that has it on.
+    /// (as it does unless told not to), and skips at each step what nothing has touched. It
+    /// changes only the time a run takes: off, a run can be compared with one that has it on.
     pub fn set_fast(&mut self, on: bool) {
         self.fast = on;
+        self.core.set_thorough(!on);
     }
 
     /// The CPU cycles run back to back ([`AvrChip::set_fast`]) since it was made: next
     /// to [`Core::cycle`], how much of a program goes the fast way.
     pub fn fast_cycles(&self) -> u64 {
-        self.fast_cycles
+        self.core.fast_cycles()
     }
 
     /// Its core: registers, memories, ports.
@@ -735,7 +743,21 @@ impl<M: Model> AvrChip<M> {
     /// power-on reset among them clears the memories (`core_reset` resets the core
     /// anyway, as when it runs), then each sets its flag. Returns whether there were any,
     /// or the error of a power-on reset during an EEPROM write.
+    #[inline]
     fn activate(&mut self, to: Ticks, at: Ticks, core_reset: bool) -> Result<bool, AvrError> {
+        if self.reset.is_still() {
+            return Ok(false);
+        }
+        self.activate_moving(to, at, core_reset)
+    }
+
+    /// [`AvrChip::activate`] with an input of the reset logic that changes.
+    fn activate_moving(
+        &mut self,
+        to: Ticks,
+        at: Ticks,
+        core_reset: bool,
+    ) -> Result<bool, AvrError> {
         let found = self
             .reset
             .activations(self.checked, to, self.core.bod_off());
@@ -911,12 +933,14 @@ impl<M: Model> AvrChip<M> {
                     .reset
                     .next_activation(self.checked, self.core.bod_off())
                     .map_or(Ticks::MAX, |(t, _)| t);
-                let before = self.core.cycle();
-                let last = self.core.run_fast(until, reset)?;
-                if let Some(last) = last {
-                    // As after a step: no reset is due by now.
-                    self.fast_cycles += self.core.cycle() - before;
+                let ran = self.core.run_fast(until, reset)?;
+                if let Some(last) = ran.last {
+                    // As after a step.
                     self.checked = last + 1;
+                }
+                if !ran.step {
+                    let end = self.core.ticks();
+                    self.activate(end, end, true)?;
                     if self.core.has_changes() {
                         return Ok(());
                     }
@@ -1021,21 +1045,19 @@ impl<M: Model> Mcu for AvrChip<M> {
     }
 
     fn take_changes(&mut self, out: &mut Vec<Change>) {
-        let package = self.package;
-        let mut changes: Vec<Change> = self
-            .core
-            .take_changes()
-            .into_iter()
-            .filter_map(|c: PinChange| {
-                Some(Change {
+        let first = out.len();
+        let indices = &self.indices;
+        self.core.drain_changes(|c: PinChange| {
+            let index = indices[M::CHIP.port(c.pin.port)][c.pin.bit as usize];
+            if index != NO_PIN {
+                out.push(Change {
                     ticks: c.ticks,
-                    pin: package.index(c.pin)?,
+                    pin: usize::from(index),
                     drive: c.drive,
-                })
-            })
-            .collect();
-        changes.sort_by_key(|c| (c.ticks, c.pin));
-        out.append(&mut changes);
+                });
+            }
+        });
+        out[first..].sort_by_key(|c| (c.ticks, c.pin));
     }
 
     fn take_warnings(&mut self, out: &mut Vec<(Ticks, String)>) {

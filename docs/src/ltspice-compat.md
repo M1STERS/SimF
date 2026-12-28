@@ -237,6 +237,8 @@ own results file (`simf run --simr out.simr`) carries them.
 
 | Situation | LTspice | SimF |
 | --- | --- | --- |
+| `.options parts=off` | Not an option of LTspice's | Solves every time point of a transient for the whole circuit at once, instead of for its [independent parts](architecture.md#independent-parts). Slower; for comparing (a SimF extension) |
+| `.options waveforms=off` | Not an option of LTspice's | Takes common time steps for the whole circuit throughout, instead of using the waveforms of its parts again ([stored waveforms](architecture.md#stored-waveforms)). Slower where chips move the same wires again and again; for comparing (a SimF extension) |
 | `.options method=modtrap` | LTspice's own "modified trapezoidal" rule | The trapezoidal rule, with a warning |
 | `.options method=gear` | Gear | Gear-2 (second-order BDF) |
 | `.options method=euler` | "Unknown integration method" | Backward Euler (a SimF extension) |

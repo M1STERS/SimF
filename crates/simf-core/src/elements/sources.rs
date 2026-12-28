@@ -81,6 +81,15 @@ impl Device for VoltageSource {
         Ok(())
     }
 
+    fn is_repeatable(&self) -> bool {
+        true
+    }
+
+    fn steady_until(&self, time: f64) -> f64 {
+        let waveform = self.value.waveform.as_ref();
+        waveform.map_or(f64::INFINITY, |w| w.constant_until(time))
+    }
+
     fn load(&self, ctx: &LoadContext<'_>, s: &mut Stamper<'_>) {
         self.branch.stamp(s);
         s.add_rhs(Some(self.branch.k), present_value(&self.value, ctx));
@@ -208,8 +217,20 @@ impl Device for CurrentSource {
         // An ideal current source has infinite impedance: no DC path.
     }
 
-    fn setup(&mut self, _ctx: &mut SetupContext<'_>) -> Result<(), SimError> {
+    fn setup(&mut self, ctx: &mut SetupContext<'_>) -> Result<(), SimError> {
+        // It only adds to the right-hand side.
+        ctx.uses(self.p.row());
+        ctx.uses(self.n.row());
         Ok(())
+    }
+
+    fn is_repeatable(&self) -> bool {
+        true
+    }
+
+    fn steady_until(&self, time: f64) -> f64 {
+        let waveform = self.value.waveform.as_ref();
+        waveform.map_or(f64::INFINITY, |w| w.constant_until(time))
     }
 
     fn load(&self, ctx: &LoadContext<'_>, s: &mut Stamper<'_>) {

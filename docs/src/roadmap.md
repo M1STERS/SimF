@@ -27,7 +27,7 @@ microcontrollers depend on it.
 | 18 | The window polished: themes, and a cleaner interface | In the smallest window and in each theme, a test goes from the start page to a played circuit whose meter reads what hand arithmetic gives, with no text cut off, overlapping or hard to read | **Done** (five themes, and your own; the test passes in each; see [Phase 18](#phase-18-the-window-polished)) |
 | 19 | More microcontrollers: the Arduino Nano and Mega 2560, then the classic ESP32 (Xtensa) | Each against its datasheet, and a board where there is one | **Done** (the Nano, the Mega and the ESP32 DevKit run, the last two compared with real boards; see [Phase 19](#phase-19-more-microcontrollers)) |
 | 20 | The ecosystem: vendors' models as parts, more components (displays, motors, a servo, a keypad), KiCad import, pictures of a schematic | The parts against their datasheets; KiCad's nets the same before and after the import, pin by pin | **Done** (see [Phase 20](#phase-20-the-ecosystem)) |
-| 21 | Speed: faster runs of circuits with microcontrollers and with many parts that move or light | Measured against Phase 20, with the same results | |
+| 21 | Real time: circuits with microcontrollers and with displays play as fast as real ones | Measured against Phase 20 and against strict runs: as fast as real time, as accurate as before | **Done** (see [Phase 21](#phase-21-real-time)) |
 | 22 | Bluetooth LE for the ESP32-C3 | A phone's app, or a program in its place, talks to a simulated chip | |
 
 ## After the MVP
@@ -203,9 +203,8 @@ Done:
 - **Pictures of a schematic**, PNG or SVG (see [Exporting a
   picture](schematics.md#exporting-a-picture)).
 
-Circuits with a microcontroller run slower than real time with some of these parts, the character
-displays above all. Phase 21 is about that.
-
+Circuits with a microcontroller ran slower than real time with some of these parts, the character
+displays above all. [Phase 21](#phase-21-real-time) was about that.
 
 Left out of this phase, and maybe later: Verilog-A models through OSDI, component plugins in
 WASM, and evaluating devices in parallel:
@@ -224,6 +223,22 @@ WASM, and evaluating devices in parallel:
 
   When this was measured, factoring was about 40 % to 50 % of the nonlinear transients; Phase
   19's fixed pivots have made it cheaper since.
+
+### Phase 21: real time
+
+Circuits with a microcontroller play at real time, with no accuracy lost for it. Done: the five circuits
+measured, among them an ESP32 with an LCD, which went at 0.02 of real time, keep to it on a laptop (see
+[Performance](performance.md#real-time-phase-21)).
+
+- **The circuit in independent parts**, each solved only while it moves, and **stored waveforms** played
+  again after an edge like one before.
+- **Chips stopped less often**, and faster by themselves: decoded blocks and waiting loops for the ESP32,
+  longer stretches for the AVR.
+- **Large parts** such as a multiplexed display start from what they did after the same edge.
+- **A window that stays smooth** however slow the run is.
+
+Not at real time yet: an ESP32-C3 whose program never sleeps, somewhat slower than real, and
+larger circuits whose voltages all move.
 
 ## Decisions so far
 

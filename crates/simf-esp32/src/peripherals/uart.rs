@@ -149,6 +149,11 @@ impl Uart {
         level != (self.conf0 & 1 << 22 != 0)
     }
 
+    /// Whether RXD at `level` is a change.
+    pub(crate) fn hears(&self, level: bool) -> bool {
+        self.line != (level != (self.conf0 & 1 << 19 != 0))
+    }
+
     /// RXD is at `level` from now on.
     pub(crate) fn rxd(&mut self, level: bool, now: Ticks) {
         let level = level != (self.conf0 & 1 << 19 != 0);
@@ -362,6 +367,12 @@ impl Uart {
                 self.raw |= RXFIFO_TOUT;
             }
         }
+    }
+}
+
+impl super::unit::Timed for Uart {
+    fn due(&self, now: Ticks) -> Option<Ticks> {
+        self.next_event(now)
     }
 }
 

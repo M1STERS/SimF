@@ -428,14 +428,18 @@ The viewer (`simf-gui/src/waves/`) keeps egui out of everything but its drawing:
   and leaving, and its lowest and highest values, in O(log n), equal to a scan of every
   point. `Table::edges` finds where a frame's pixel columns fall among the points once
   per run (galloping from one column to the next), and `Table::column` reads a column
-  for any signal from it, so ten signals of a run cost one search. `Table::push` adds
-  points (amortized O(1), the pyramid kept up to date), and a point budget thins the
+  for any signal from it, so ten signals of a run cost one search. `Table::push` and
+  `Table::extend` add points (amortized O(1), the pyramid kept up to date), and a point
+  budget thins the
   old ones when exceeded (see [Waveforms](waveforms.md#live-runs)): `leave_out` drops
   the points every signal's line passes within `THIN_TOLERANCE` of without them, in one
   pass that keeps, per signal, the slopes still allowed from the last kept point; then
   `merge` makes blocks of the oldest half into pairs of extremes, marked by each point's
   `Kind`, so that `extremes` gives a touched block's whole height and the view draws
   such a stretch by columns. `protect` spares the stretch in view.
+  A run read from a file or a finished analysis is one table. A live run has a table for each
+  signal (`Run::table_of` finds a signal's in either): one that rests costs next to nothing, and
+  is not thinned because another one moves.
 - `scale.rs`: linear and logarithmic axes, 1-2-5 and decade ticks, labels with SI
   prefixes (the CLI's rule), dB and phase.
 - `view.rs` (egui): panes, legends, axes, cursors, the picker. A run with more than two
@@ -504,8 +508,8 @@ The user's side is in [Running simulations](gui-running.md).
 ### Live runs from the window
 
 A live run is a [transient run in pieces](#transient-runs-in-pieces) with the window
-working its [live inputs](#live-inputs); nothing of the engine is written for it, and
-simf-core is unchanged by it.
+working its [live inputs](#live-inputs); the engine knows nothing of
+windows or real time.
 
 - **The worker** (`simf-gui/src/run/live.rs`): a `LiveJob`'s thread parses the netlist
   (with every live parameter of the schematic's parts asked for, `ParseOptions::live`,
@@ -513,22 +517,48 @@ simf-core is unchanged by it.
   without `.step`, and owns the `Simulator` and the open-ended `TransientRun`. Commands
   come over an `mpsc` channel (set a live parameter, type bytes into a `uart()` source,
   pause, resume, stop) and are applied between pieces, at the run's time. Each piece
-  goes to `min(allowed, t + piece)`, the piece adapting so that it takes about 5 ms of
-  real time, so a command waits at most about that long. The points, events and
-  notices of each piece go into a buffer behind a `Mutex` that the window empties each
-  frame; the worker keeps none, and stops advancing while the buffer holds more than
-  2^24 values, times and signal values counted (a window that is not drawn, minimized,
+  goes to `allowed` (below), or ends sooner, once it has taken 5 ms of real time
+  (`Simulator::advance_while`). A command waits about that long at most, also when a quiet
+  circuit begins something that takes long to compute; only a single step is never cut. The
+  points, events and notices of each piece go into a buffer behind a `Mutex` that the
+  window empties each frame: a list of blocks of points, since joining many points to many
+  costs more than computing them. Each block is a `Tape`: the points solved, and which stored
+  waveforms were played between them. The worker keeps none, and stops advancing while the buffer holds more than
+  2^24 values, every signal counted at every point solved and at every stop (a window that is not drawn, minimized,
   takes none). The Serial monitor keeps the newest 64 KiB each part sent.
 - **Pacing** (`Pacer`): the run may go to `run₀ + (now − wall₀)`, the time since it
-  started less the time paused; when it is behind by more than `MAX_LEAD` (50 ms),
+  started less the time paused; when it is behind by more than `MAX_LEAD` (250 ms),
   `run₀` and `wall₀` are moved up so that it never races to catch up. The speed shown
   is the run's time over real time across about the last second. Real time comes from
   a `Clock`: `WallClock` in the window, `ManualClock` in the tests, which set it by
   hand so that a run goes exactly as far as they say.
-- **The viewer** (`waves/load.rs`, `waves/view.rs`): `Waves::live` makes tables whose
-  budget of points depends on the number of signals (2^24 values in all, at most
-  `LIVE_BUDGET` points a table), and `Waves::push` appends each piece by signal name,
-  thinning as `Table::push` does. The view follows the newest `.tran`-stop-time of x
+- **The viewer** (`waves/load.rs`, `waves/view.rs`): `Waves::live` makes a run with a table for
+  each signal, and points are added by signal name. Only what changes is added (`Adder`):
+  while a signal keeps its value, the last of its points moves on in time instead,
+  so that every table ends where the run does, and its line is the same at every time as with
+  all the points. Of what was played from stored waveforms, a table gets three points for each stop:
+  the lowest and the highest value on the way, marked as merged, and the value at the
+  stop. The run also keeps the newest tapes, up to 2^24 numbers (128 MB). From them
+  `Run::lines` makes every point again where somebody reads them one by one: under a cursor,
+  or in a view of up to 2^18 points. A wider view has several of the stops in each column of
+  pixels, whose extremes the tables have. `Run::extremes` reads
+  the stops cut by the ends of an interval from the tapes. The tables' share of a piece of
+  the run (a `Strip`) is made on four helper threads, as finding the extremes of a supply's
+  current takes long where several waveforms overlap. The run keeps `LIVE_POINTS` points (12 Mi) in all, and `LIVE_BUDGET` (2 Mi) of a signal.
+  When it has too many, the signals with few points keep theirs, and the others are thinned to an
+  equal share of what is left (`Run::excess`). From then on a signal with more than 256 points in one
+  strip gets them merged by the helper threads (`Table::condense`), or the tables would be full again
+  within a second: writing them anew slows the run too, which shares the memory with it. The
+  thread that draws the window only adds the strips to the ends of the tables (`Viewer::feed`,
+  `waves/feed.rs`). Thinning large tables takes longer than a frame may, so other threads
+  thin copies while the window goes on drawing the tables as they were, and the points that
+  come meanwhile wait. If the user has turned to other old points meanwhile and a copy lost
+  some of them, it is thrown away and made again. A copy shares its points with
+  the original (`Arc`), so making one costs nothing, and each thinning uses the memory of
+  the tables of the one before. While more than 6 Mi numbers wait, the rest stays with the run,
+  which waits in its turn if its buffer fills;
+  what the displays and the serial lines say still comes in every frame, but the meters,
+  oscilloscopes and lit LEDs, which read points, wait too. The view follows the newest `.tran`-stop-time of x
   while its scale is the one it set; a zoom or pan changes the scale, which ends it.
 - **Parts** (`app/live_mode.rs`, `canvas.rs`, `slider.rs`): the component files' `control` and
   `[glow]` say which parts are worked and which glow; the canvas turns the pointer into
@@ -861,7 +891,10 @@ Every element implements the `Device` trait:
    are not reported in the results.
 2. `setup()` runs once. The device reserves the matrix entries it will write and gets
    back `Slot` handles. Entries in the ground row or column become `Slot::NONE`, and
-   writes to them are ignored, so devices never special-case ground.
+   writes to them are ignored, so devices never special-case ground. A device that uses an
+   unknown without an entry for it says so with `uses()`: a current source only adds to the
+   right-hand side, and a switch only reads its control voltage. What a device reserves and
+   uses decides which [part of the circuit](#independent-parts) it belongs to.
 3. `load()` runs on every Newton iteration and adds the device's values to its slots
    and to the right-hand side. It takes `&self`, so loads can later run in parallel.
    The `LoadContext` says what is being solved (`Mode::Dc`, `Mode::TransientOp` for
@@ -876,6 +909,9 @@ Devices with memory also implement the transient hooks:
 - `truncation_step()` returns the largest next step that keeps the device's local
   truncation error within tolerance.
 - `next_breakpoint()` reports the next corner of a source waveform.
+- `steady_until()` says until when the device's equations do not change with time: a DC
+  source for ever, a pulse until its next corner, a sine never. A device that does not
+  implement it may change at any time.
 - `apply_initial_conditions()` writes `ic=` values into the unknowns before a
   transient starts.
 
@@ -1298,6 +1334,145 @@ from every node to ground in every analysis.
 A linear circuit needs one solve per step, and the factorization is reused whenever
 the matrix is unchanged (a constant step, or every point of a linear DC sweep).
 
+### Independent parts
+
+A voltage source to ground fixes the voltage of its node, whatever is connected to it. Two
+loads of a 5 V supply therefore never affect each other, and neither do two pins of a
+microcontroller, except through what joins them outside it. A transient uses this
+(`analysis/parts.rs`): it cuts the circuit at the nodes that voltage sources fix, and
+solves each of the **parts** by itself, with its own small matrix and its own Newton
+iterations. Nothing is approximated, as these are the circuit's own equations in another
+order. The convergence tests are those of the whole circuit, applied to each part; only
+the currents of the sources between them have none, as they are not solved for.
+
+- **What fixes a node** is an independent voltage source on ground, or on a node another
+  one fixes. If a device reads the source's current (`F`, `H`, a formula with `I(V1)`),
+  the source is solved for like any other device, and what it feeds is one part.
+- **The sources' currents** are not unknowns of any part. Each is the sum of what the
+  parts draw from its node, taken from their solved equations.
+- **Each output of a digital driver** counts as a device of its own, since outputs only
+  share the driver's supply and common.
+- **The time points are common**: all parts take the same steps, the shortest any of
+  them asks for. Not while the run is played from [stored waveforms](#stored-waveforms),
+  where each part has a clock of its own.
+
+**Parts at rest.** Most parts of a circuit do nothing most of the time. One that is at rest
+is left out of the time points until something wakes it: a corner of a source or a driver
+in it, a change of a fixed node's voltage, a state set by a rule or from outside, or a
+source changed during a run. A part is at rest only if all of this holds:
+
+1. At two points in a row, none of its voltages moved by more than `vntol` (1 µV), none of
+   the currents it is solved for (those of its inductors and voltage sources) by more than
+   `abstol` and 1e-6 of it, and the fixed nodes it stands on did not move at all: a
+   capacitor on a supply that ramps carries a current although nothing in its part moves.
+2. None of its devices changes with time now (`steady_until()`), nor do the sources that
+   fix its nodes.
+3. It is where it would end up. No more than `abstol` (1 pA) and rounding still flows into the
+   capacitors of any node. The part is solved for its final state, with no current
+   in any capacitor and no voltage on any inductor, and that state must be where it is
+   already, within the same limits. A part that is only slow fails here: 1 V through 1 GΩ
+   into 1 mF moves 20 nV in a step of 20 ms, and is 1 V away from its end.
+4. It would stay there. An oscillator before it starts is balanced too, but the least
+   disturbance grows. A part made of resistors, capacitors, inductors and diodes always
+   stays, which the signs of its matrices show. For others, such as those with a transistor,
+   the natural frequencies are computed: none may grow. Parts of more than 40 unknowns that
+   fail the first test, and all of more than 400, are never taken to be at rest.
+
+It then takes the final state found in 3 as its solution, at most 1 µV from where it was, so
+the error does not add up however long it rests.
+
+**Watches of parts at rest.** What a watch reads cannot change while the part it is on rests,
+so a time point reads only the watches of the parts that move, and those whose subsystem
+takes a supply from one that does, as their thresholds follow it. When a fixed node moves,
+the point reads them all, and so does the next, since a subsystem samples its supplies once a
+point is accepted. A debug build reads all of them at every point and stops if one was left
+out that reads something new.
+
+The whole circuit is still solved together in the DC and AC analyses, when a part does not
+converge, and when the circuit is badly scaled (see [Refined solves](#refined-solves)).
+`.options parts=off` (`SimOptions::parts`) does it always, to compare; `simf run --stats`
+says how many parts there are.
+
+### Stored waveforms
+
+A chip that sends a byte moves the same wire the same way hundreds of times. So while nothing
+but the edges of drivers happens, a transient does not step the circuit
+(`analysis/parts/waves.rs`). It **plays** it:
+
+- From an edge on, the part it is in is solved alone, with steps of its own, until it rests or
+  its next edge comes. This is its **waveform**, and it is kept.
+- When the same edge comes again from the same voltages, the kept waveform is used again.
+- The run stops only where something happens: a waveform crosses a threshold of a chip's
+  input, a chip changes a pin or wants to look at a voltage, a source has a corner, a rule of
+  time fires, or `tmax` has passed. Where nothing happens it also stops, first soon
+  after the last event and then after twice as long each time, up to `tmax`, so that a live run
+  does not go far past the moment it is asked for.
+
+What keeps the results right:
+
+- **What makes two waveforms the same** is all that the part depends on: the level and the
+  conductance of each of its drivers, the voltages of its fixed nodes, the states its devices
+  read, the thresholds its watches compare with and what they read, and its own voltages and
+  currents at the start, within 0.1 µV or 0.1 µA.
+- **The small difference at the start is carried on.** With each waveform goes a matrix
+  that says what a small change at its start becomes at each of its points. It is applied
+  where a waveform is cut or ends. So a slow filter of fast edges does not drift.
+- **An edge that cuts a waveform** gets a time step solved to that very moment.
+- **The steps are finer.** They use Gear's method of order 2 at no more than half the
+  largest step, where its error is that of the trapezoidal rule at the whole one. The
+  truncation error is held 4000 times smaller than `trtol` asks and the smallest charge 10 times
+  smaller than `chgtol`. No value, the currents included, may be led further astray than
+  `reltol` of its largest size, or the steps stop growing. Only the first step may be taken
+  unjudged, where a current jumps at the edge: it is then a thousandth of the shortest time
+  that counts.
+- **They are checked.** The first time a waveform is used again, and the 2nd, 4th, 8th and so
+  on, it is solved once more and compared. If the two differ by more than `reltol`, none of
+  that part's waveforms is used again in the run.
+
+A point is recorded where a straight line would miss a value by more than half of `reltol` of
+its largest size, so the time points are not those of the common steps.
+
+The common steps take over whenever something moves that this does not cover, and give back after
+the next corner or once every part rests: a source or an output that ramps, a
+part of more than 12 unknowns, a device whose behavior depends on its past
+(`Device::is_repeatable`, which a device must state), a rule that reads a voltage of
+a part, a chip that follows one all the time, such as its supply or a display's contrast
+(`Subsystem::is_momentary` tells those it only looks at now and then, such as an analog
+input), or a watch between two parts that both move. A circuit that is all one part, one
+with a digital network or a rule that reads the current of a source between parts is never
+played, nor is a run with a fixed step or another integration method than the trapezoidal
+one. `.options waveforms=off`
+(`SimOptions::waveforms`) switches it off, to compare.
+
+### Trails of large parts
+
+A display whose digits share their segments is one part of 70 unknowns, too many to keep
+waveforms of. It is solved in the common steps. But after each edge a nonlinear part with drivers,
+whose waveforms are not kept, leaves a **trail** (`analysis/trails.rs`): its voltages and
+currents at every time point up to the next edge. When the same edge comes again, the trail helps:
+
+- **As a hint**, from a start that is only alike: within 0.1 V at every node and 10 % of
+  every current. Newton's iterations start at the voltages the trail leads to, and the next step
+  ends at one of its points if one is near. The iterations end by the same test and the step is
+  held to the same truncation error as without a trail. A hint that has not converged after 6
+  iterations is dropped, and the point is solved without it.
+- **As the solution**, from the same start: within 1 µV and a millionth of each voltage, with
+  the default tolerances. The same steps from there give the same solutions, so they are not
+  solved again. The small difference at the start is added to every point: a slow capacitor
+  charged by fast edges goes on charging.
+
+What makes two edges the same is what makes two waveforms the same: the drivers, the fixed
+nodes and the states read, before the edge and after it. What was taken from a trail does not
+become one. The first time a trail could be the solution, and the 2nd, 4th, 8th and so on, it is
+solved once more, with the same steps, and compared as far as the trail is followed; a
+comparison that another part's step cuts short does not count, and is made again the next time. If
+they differ by more than Newton's iterations leave open, trails are only hints after that edge,
+until the trails are forgotten (when they hold more than 64 MB). As soon as a step is
+not the trail's, because another part or a chip needs one in between, the part is solved again.
+
+The time points are not those of a run without trails, so the results are not the same
+to the last digit. `.options waveforms=off` and `parts=off` do without trails too, to compare.
+
 ## States and events
 
 Some parts have memory that is not a voltage or a current: the flip-flop of a 555, a
@@ -1360,11 +1535,29 @@ point and returns a `TransientRun`, which holds everything the loop carries from
 step to the next: the time and solution, the last three steps, the order, the next step
 wanted, an event being located, and the points and events not yet taken.
 `Simulator::advance(&mut run, until)` takes steps while the run's time is before
-`until`. The last step may end after `until`: **where the pieces end is not a
+`until`, and `Simulator::advance_while` also asks its caller before each step whether to go
+on. The last step may end after `until`: **where the pieces end is not a
 breakpoint**, so the steps never depend on how the caller cuts the run (pieces that
 follow the wall clock, one step at a time, or one call). `run.take_points()` and
 `run.take_events()` hand over what was accepted since the last call, and the run keeps
-none of it, so a long run's memory is the caller's to bound. Events are handed over in
+none of it, so a long run's memory is the caller's to bound. The run records each signal only where
+it changes (`Recording`, `simf-core/src/recording.rs`): the values that differ from the
+one before by at least a bit, and the points they are at.
+
+What was [played from stored waveforms](#stored-waveforms) is not even written out as points. The
+run keeps a **journal** of it (`played.rs`): for each stop, which waveform each moving part played and
+from when, and every value at the stop itself. The points of a waveform are kept once
+(`Shape`) however often it is played. The solved points and the journal together are a
+`Tape` (`tape.rs`). `run.take_tape()` hands it over, and whoever has it can
+
+- write out every point (`into_recording`): `take_recording()`, `take_points()` and
+  `Simulator::transient` do, and get the same, bit for bit, wherever the run was cut into
+  pieces;
+- ask what each signal did up to each stop, without its points (`moving`): its lowest and
+  its highest value on the way, and where it ended;
+- read a few signals only, over some stretch of time (`series`).
+
+Events are handed over in
 the order they were logged; a part may report one dated before an event already taken
 (a microcontroller tells of a byte once it is sent), so a caller wanting time order
 sorts them.
@@ -2055,7 +2248,8 @@ ATmega328P ([The chip](#the-chip)).
   pull-up or nothing) and its inputs (logic levels it reads), running to a tick or to
   its next change of a pin, an input's change from a tick on, and the earliest tick
   whose inputs it may not have read yet (an input may still change from there on
-  without changing what it has done). A copy is a snapshot.
+  without changing what it has done). A copy does what the original does when it is run
+  to the same ticks and given the same inputs.
 - **Where it is** (`Wiring`): each pin's node and supply domain, and what each input
   reads, a pin's node against fractions of its domain's supply, or a node such as a
   supply against fixed thresholds in volts, as a power-on or brown-out detector does.
@@ -2087,7 +2281,7 @@ ATmega328P ([The chip](#the-chip)).
   instant the solver has not reached is a look (`next_look`), so a time point
   lands on it and the voltages there are exact; the processor stops before using them
   and goes on once given (`set_sample`). An instant already passed (lockstep reading an
-  input late, a rollback within the last step) is read off the straight line between
+  input late, a rollback past it) is read off the straight line between
   the time points around it (`Activity::late_samples`). An analog node that is not a
   pin's or a supply's gets a floating pin's 1 TΩ to ground (`McuSystem::leaks`), so a
   node only on it keeps a DC path.
@@ -2096,21 +2290,31 @@ ATmega328P ([The chip](#the-chip)).
   breakpoint; the change is made when the solver reaches it, so the point there is
   solved with the drive before it, as for the digital parts. It runs at most a
   horizon past the solver's time (2²⁰ clock cycles), whose end is then a look,
-  and takes a snapshot where each look-ahead starts and every 2¹⁶ cycles after it, so
-  that a rollback replays about one step of the solver. While it waits (asleep, or held
+  and takes a snapshot where a look-ahead starts and every 2¹⁶ cycles after it, so that a
+  rollback replays about one step of the solver. While it waits (asleep, or held
   in reset: its next step is not now), running is cheap and so is running again: it
   goes to its known wake or to the step's end, with no horizon and no snapshots on the
   way, and the horizon counts from where it waited, so a long wait makes no
   time points. An input that changes at a tick it may already have read sends it back
-  to the last snapshot that may still take it, with the inputs given since; it runs again from there, and does not make twice the changes
-  up to the solver's time, which come out the same. Snapshots the solver has passed
-  are dropped, but the last. Right after a change the solver's step is very short (see
+  to the last snapshot that may still take it, with the inputs given since; it runs again
+  from there. Snapshots the solver has passed are dropped, but the last. Right after a change the solver's step is very short (see
   [Breakpoints](#analogdigital-bridges)), so a pin that reads back its own output, as
   PINx does, sees the change at the next tick without a rollback. An error found ahead,
   such as an instruction the chip does not have, stands once the solver reaches its
   time; a rollback before then undoes it. An input given before the solver's last
   time is read late, from there; a transient never gives one, as its crossings lie in
   the step it accepts (the guard is for other callers).
+- **What a snapshot is.** Right after an edge the solver's steps are nanoseconds, and a copy
+  of the processor at each would cost more than the program. So the copies are 4 µs apart
+  at least (less only if snapshots are asked for more often than that), and the scheduler keeps every call it made to the processor since the oldest
+  one: each run with the tick it was to stop at, each input, each sample. A snapshot is a
+  place in that list. To go back to it, the scheduler takes the last copy before it,
+  repeats the calls between the two, and drops what they find, which was found already.
+  Repeating the calls, and not only running to the same time, makes it safe for a chip whose
+  work depends on the ticks its runs are cut at: other cuts could lose a change the circuit
+  already has, or make it twice (`a_rollback_runs_again_exactly_as_before`). None of SimF's
+  chips is such a one today; the classic ESP32 was, before it planned
+  [its cores' turns](#the-esp32) by itself.
 - **The contract** (on the `Mcu` trait): a change at a tick depends only on the inputs
   before it; the earliest unread tick does not go back as it runs; an input's level at
   the operating point is given as its level from before the start
@@ -2139,11 +2343,13 @@ ATmega328P ([The chip](#the-chip)).
   touch only the registers, the memory and I/O that does nothing by being read. Any other
   instruction, and any state in which an interrupt could be taken, goes through the
   whole step. Each instruction has one implementation, which both ways call.
-  - The ATmega's stops short of the next event by its longest instruction, so that none
-    falls inside one. Reading most I/O registers stays in it (the peripheral read is
-    brought up to date there, the others by the next whole step); it leaves out the
-    serial interfaces' registers, whose reading has effects, and stores to any I/O
-    register but SREG and SP.
+  - The ATmega's (`cpu/fast.rs`) runs plain instructions back to back up to the next event, and
+    the one the event falls in, or one that writes a peripheral, as a whole step does. So it goes
+    on through events, up to a change of what a pin drives, a wake, or one of the few events
+    left to the whole step: interrupts, the ADC's, the comparator's and the watchdog's. **A loop
+    that only waits**, such as one that reads TWCR until the bus is done, is run once more. If
+    that pass changed no register, and what it reads stands still until the next event, all the
+    passes up to there are taken at once.
   - The C3's keeps decoded instructions by address (`simf-riscv/src/cache.rs`), each
     compared with the memory's bits when it is used, so that a program that writes code
     needs no other care; and the PMP keeps the last two regions it allowed for each
@@ -2179,7 +2385,7 @@ ATmega328P ([The chip](#the-chip)).
   puts each among the dataset's events (`Dataset::events`) by its time, prefixed with
   the instance's name.
 - **Several processors** are several subsystems, each on its own clock.
-- **What it did** (`Activity`): the rollbacks, snapshots and late changes of the last
+- **What it did** (`Activity`): the rollbacks, snapshots, copies and late changes of the last
   analysis, and, when asked, every change it made and every input it was given, with
   their ticks.
 
@@ -2848,6 +3054,15 @@ MAC16 and boolean options, single-precision floating point, seven interrupt leve
 `simf-riscv` does, it decodes an instruction once and keeps it (`DecodeCache`), and asks a `Bus` for
 everything outside it. Every instruction takes one cycle.
 
+- **Blocks** (`cache.rs`): the instructions up to the next jump are decoded together. A block is
+  good while the bus gives the same `code_version`, a number for what the memories that hold code
+  have in them. The chip changes it at a store to code it has given out, at another mapping of the
+  flash and at a command that may write the flash.
+- **Loops that only wait** (`spin.rs`). If the core comes back to an instruction with every register
+  as it was, and every word it wrote has its old value again, and it read neither the cycle
+  counter nor a peripheral, it will do the same again. Whole rounds pass at once, up to the core's
+  timer or the end of its run.
+
 - **`Fault::Later`**: a load or store that the bus cannot answer yet leaves the core before the instruction,
   so that the chip can bring everything else to that moment and run it again.
 - **Checked against the chip.** `tests/chip.rs` runs 114 instructions on 3,000 inputs each, special values
@@ -2861,10 +3076,15 @@ everything outside it. Every instruction takes one cycle.
 `simf-esp32` is the chip. Its time is counted in ticks of 1/480 MHz, which every clock divides: 2 a CPU
 cycle at 240 MHz, 6 an APB cycle.
 
-- **Two cores, one memory.** The core that is behind runs, up to the other's time or the next thing due
-  (`Esp32::advance`). A core alone (the other asleep) runs on to the next event. Only a
+- **Two cores, one memory.** The core that is behind runs, up to 4 µs past the other's time or to
+  the next thing due (`Esp32::take_turn`). A core alone (the other asleep) runs on to the next event.
+  Where a **turn** ends depends on the chip's own state only. A run that stops half-way is taken up
+  by the same core, so what the program does never depends on where the solver steps. Only a
   peripheral's register must be read or written in order: `soc::Turns` says until when a core may do it
   at once, and otherwise the access is a `Fault::Later`. S32C1I, and so FreeRTOS's locks, need no more.
+- **`set_fast(false)`** runs one instruction at a time, without blocks or skipped loops. `tests/turns.rs`
+  compares the two ways, cut at random and not at all: every pin change, register and byte of memory
+  is the same. `waited()` tells how many cycles were skipped.
 - **The start** is as ESP-IDF's bootloader leaves the chip: `firmware.rs` reads the image, finds the
   application by the partition table, copies its RAM parts and maps the rest (`FlashMap`).
 - **The ROM** (`rom.rs`) is a table of the addresses in ESP-IDF's linker files. A core that comes to

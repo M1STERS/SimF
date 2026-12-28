@@ -399,6 +399,9 @@ pub struct Bjt {
     bx: Branch<1>,
     sc: Branch<1>,
     op: OperatingPoint,
+    /// The last two operating points computed with their charges, and `gmin` there: at the
+    /// voltages looked at last, and at the last accepted time point.
+    known: [Option<(OperatingPoint, f64)>; 2],
     qbe: StateHistory,
     qbc: StateHistory,
     qbx: StateHistory,
@@ -480,6 +483,7 @@ impl Bjt {
             bx: Branch::unconnected(),
             sc: Branch::unconnected(),
             op: OperatingPoint::default(),
+            known: [None; 2],
             qbe: StateHistory::default(),
             qbc: StateHistory::default(),
             qbx: StateHistory::default(),
@@ -665,6 +669,34 @@ impl Bjt {
         op
     }
 
+    /// The operating point at these voltages with its charges, if it is known: computed at the
+    /// very same numbers, so what is found is what [`evaluate`](Self::evaluate) would give, bit
+    /// for bit (see the diode's).
+    fn known(&self, v: [f64; 4], gmin: f64) -> Option<&OperatingPoint> {
+        self.known
+            .iter()
+            .flatten()
+            .find(|(op, at)| {
+                let same = |a: f64, b: f64| a.to_bits() == b.to_bits();
+                [op.vbe, op.vbc, op.vbx, op.vsc]
+                    .into_iter()
+                    .zip(v)
+                    .all(|(a, b)| same(a, b))
+                    && same(*at, gmin)
+            })
+            .map(|(op, _)| op)
+    }
+
+    /// [`evaluate`](Self::evaluate) with the charges, kept for the next time.
+    fn evaluate_and_keep(&mut self, v: [f64; 4], gmin: f64) -> OperatingPoint {
+        if let Some(op) = self.known(v, gmin) {
+            return *op;
+        }
+        let op = self.evaluate(v, gmin, true);
+        self.known[0] = Some((op, gmin));
+        op
+    }
+
     /// The branch currents and slopes of the linearization in `ctx`.
     fn linear(&self, ctx: &LoadContext<'_>) -> Linear {
         let op = &self.op;
@@ -706,7 +738,11 @@ impl Bjt {
     /// The terminal currents (into collector, base, emitter, substrate) at `x`.
     fn terminal_currents(&self, ctx: &LoadContext<'_>) -> [f64; 4] {
         let transient = ctx.mode == Mode::Transient;
-        let op = self.evaluate(self.voltages(ctx.x), ctx.gmin, false);
+        let v = self.voltages(ctx.x);
+        let op = match self.known(v, ctx.gmin) {
+            Some(op) => *op,
+            None => self.evaluate(v, ctx.gmin, false),
+        };
         let rate = |history: &StateHistory| if transient { history.rate() } else { 0.0 };
         let ibe = op.ibe + rate(&self.qbe);
         let ibc = op.ibc + rate(&self.qbc);
@@ -722,8 +758,8 @@ impl Bjt {
     }
 
     /// The charges `(qbe, qbc, qbx, qsc)` at `x`.
-    fn charges(&self, x: Solution<'_>, gmin: f64) -> [f64; 4] {
-        let op = self.evaluate(self.voltages(x), gmin, true);
+    fn charges(&mut self, x: Solution<'_>, gmin: f64) -> [f64; 4] {
+        let op = self.evaluate_and_keep(self.voltages(x), gmin);
         [op.qbe, op.qbc, op.qbx, op.qsc]
     }
 }
@@ -796,8 +832,20 @@ impl Device for Bjt {
             Iteration::FromSolution => (self.voltages(ctx.x), false),
             Iteration::Next => self.limit(self.voltages(ctx.x)),
         };
-        self.op = self.evaluate(v, ctx.gmin, ctx.integration.is_some());
+        self.op = if ctx.integration.is_some() {
+            self.evaluate_and_keep(v, ctx.gmin)
+        } else {
+            self.evaluate(v, ctx.gmin, false)
+        };
         limited
+    }
+
+    fn is_repeatable(&self) -> bool {
+        true
+    }
+
+    fn steady_until(&self, _time: f64) -> f64 {
+        f64::INFINITY
     }
 
     fn load(&self, ctx: &LoadContext<'_>, s: &mut Stamper<'_>) {
@@ -910,6 +958,10 @@ impl Device for Bjt {
             return;
         }
         let charges = self.charges(ctx.x, ctx.gmin);
+        // (Looked at last, or known already.)
+        self.known[1] = self
+            .known(self.voltages(ctx.x), ctx.gmin)
+            .map(|op| (*op, ctx.gmin));
         let histories = [&mut self.qbe, &mut self.qbc, &mut self.qbx, &mut self.qsc];
         for (history, q) in histories.into_iter().zip(charges) {
             match (ctx.mode, ctx.integration) {
@@ -920,7 +972,7 @@ impl Device for Bjt {
         }
     }
 
-    fn truncation_step(&self, ctx: &LoadContext<'_>) -> f64 {
+    fn truncation_step(&mut self, ctx: &LoadContext<'_>) -> f64 {
         match ctx.integration {
             Some(integration) if self.has_charge() => {
                 let charges = self.charges(ctx.x, ctx.gmin);
@@ -974,6 +1026,26 @@ mod tests {
     fn transistor(model: BjtModel) -> Bjt {
         let g = NodeId::GROUND;
         Bjt::new("Q1", (g, g, g), None, model, 1.0).unwrap()
+    }
+
+    #[test]
+    fn an_operating_point_kept_is_the_one_computed() {
+        let mut q = transistor(full_model());
+        let v: [f64; 4] = [0.65, -0.1, -3.0, -5.0];
+        // The same, then one number after the other changed by the least there is.
+        let mut points = vec![(v, 1e-12), (v, 1e-12), (v, 1e-3)];
+        for k in 0..4 {
+            let mut w = v;
+            w[k] = w[k].next_up();
+            points.extend([(w, 1e-3), (v, 1e-3)]);
+        }
+        for (v, gmin) in points {
+            let wanted = q.evaluate(v, gmin, true);
+            let got = q.evaluate_and_keep(v, gmin);
+            assert_eq!(format!("{got:?}"), format!("{wanted:?}"), "{v:?} {gmin}");
+            assert_eq!([got.vbe, got.vbc, got.vbx, got.vsc], v);
+        }
+        assert!(q.known(v, 1e-12).is_none());
     }
 
     #[test]

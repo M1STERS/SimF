@@ -113,6 +113,14 @@ impl Device for Inductor {
         Ok(())
     }
 
+    fn is_repeatable(&self) -> bool {
+        true
+    }
+
+    fn steady_until(&self, _time: f64) -> f64 {
+        f64::INFINITY
+    }
+
     fn load(&self, ctx: &LoadContext<'_>, s: &mut Stamper<'_>) {
         let [pk, nk, kp, kn] = self.branch.slots;
         let k = Some(self.branch.k);
@@ -183,7 +191,7 @@ impl Device for Inductor {
         }
     }
 
-    fn truncation_step(&self, ctx: &LoadContext<'_>) -> f64 {
+    fn truncation_step(&mut self, ctx: &LoadContext<'_>) -> f64 {
         match ctx.integration {
             Some(integration) => self
                 .flux
@@ -303,6 +311,14 @@ impl Device for MutualInductance {
         Ok(())
     }
 
+    fn is_repeatable(&self) -> bool {
+        true
+    }
+
+    fn steady_until(&self, _time: f64) -> f64 {
+        f64::INFINITY
+    }
+
     fn load(&self, ctx: &LoadContext<'_>, s: &mut Stamper<'_>) {
         let Some(integration) = ctx.integration else {
             // No contribution at DC: the fluxes are constant.
@@ -342,7 +358,7 @@ impl Device for MutualInductance {
         }
     }
 
-    fn truncation_step(&self, ctx: &LoadContext<'_>) -> f64 {
+    fn truncation_step(&mut self, ctx: &LoadContext<'_>) -> f64 {
         let Some(integration) = ctx.integration else {
             return f64::INFINITY;
         };

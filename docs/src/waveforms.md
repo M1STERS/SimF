@@ -119,22 +119,30 @@ viewer never draws more than the pixels can show:
 ## Live runs
 
 In a live run, a trace's points are added as the simulation makes them, and the memory
-they may use is bounded (about two million points per run, fewer with many signals).
-Past that, old points are **thinned**, in two steps:
+they may use is bounded. Each signal has points of its own, only where it changes: while it
+keeps one value, the two ends of that stretch are enough, and the graph, the cursors and the
+pointer read the same as with every point. A signal keeps at most about two million points,
+and all of them together 12 million. Past that, old points are **thinned**, first those of
+the signals with the most, in two steps:
 
-- **Points the lines do not need are left out:** those that, for every signal of the run,
-  lie within 0.05 % of the signal's range of the line drawn without them. A square wave
-  keeps its edges, where they were.
+- **Points the line does not need are left out:** those within 0.05 % of the signal's range
+  of the line drawn without them. A square wave keeps its edges, where they were.
 - **When that is not enough, old points are merged,** the oldest first: 16 become two,
   the lowest and the highest value of each signal among them. The shape in between is
   gone, so such a stretch is drawn as a filled band from the lowest to the highest
   value, and the pointer and the cursors read `0 V to 4.66 V (old points merged)` there.
-  In the Uno example with the potentiometer and the LED (a 490 Hz PWM) the first merging
-  comes after about 20 s of the run.
+  From the first thinning on, new points of a signal that changes very often are merged as they
+  come, since they would be soon after.
+
+A circuit with a chip plays the same waveforms again and again
+([Stored waveforms](architecture.md#stored-waveforms)). The graph keeps which one was played when,
+which takes far less memory than the points. So the newest part of a
+run, the last 128 MB of it (some seconds of a busy circuit), has every point when you zoom in or place a cursor, whatever was left out
+or merged. Only what is older than that reads as above.
 
 What the graph shows is spared: from the moment a stretch is on the screen it keeps the
-points it has, however long the run goes on. A view of more than a quarter of all the
-points the table may hold is not.
+points it has, however long the run goes on. A view of more than a quarter of the points a
+signal may keep is not.
 
 ## Not yet
 

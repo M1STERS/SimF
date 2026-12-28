@@ -6,11 +6,13 @@
 //! uses Backward Euler, which stops the trapezoidal rule from ringing after a corner; so
 //! does the step after a value was seen to ring all the same (see `Ringing`).
 
+use super::parts::waves::may_play;
+use super::trails::{Causes, Hint, Trails};
 use super::{Driven, MAX_SETTLING_ROUNDS, Point, Simulator, WatchCrossing, load_context, sample};
 use crate::waveform::FunctionSettings;
 use crate::{
     AnalysisKind, Dataset, Event, Integration, IntegrationMethod, Iteration, Mode, NetworkInput,
-    NetworkOutput, Screen, Signal, SignalKind, SimError, Solution,
+    NetworkOutput, Recording, Screen, Signal, SignalKind, SimError, Solution, Tape,
 };
 
 /// A step whose truncation error asks for less than this fraction of it is rejected
@@ -52,6 +54,10 @@ const RINGING_LONGEST_WAIT: u32 = 16;
 /// reading the node crosses within the tolerance, and the jump is drawn as a vertical
 /// edge.
 const AFTER_DRIVEN: f64 = 0.5;
+/// When the common time steps take over from the parts' own (see [`super::parts::waves`]), the
+/// step after the first is this part of the largest, unless the truncation error asks for
+/// less.
+const RESUMED: f64 = 1e-3;
 
 /// A transient analysis: `.tran tstep tstop [tstart [tmax]] [uic]`.
 #[derive(Debug, Clone, PartialEq)]
@@ -158,6 +164,9 @@ fn initial_step(spec: &Transient, tmax: f64, gap: f64) -> f64 {
         / FIRST_POINT_CUT
 }
 
+/// The solution a step starts from and the one it ends at, each with its time.
+type Step<'a> = ((&'a [f64], f64), (&'a [f64], f64));
+
 /// How far a [`TransientRun`] has gone, after [`Simulator::advance`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Progress {
@@ -179,21 +188,21 @@ pub enum Progress {
 /// same values, as [`Simulator::transient`] does in one call.
 #[derive(Debug)]
 pub struct TransientRun {
-    spec: Transient,
+    pub(super) spec: Transient,
     /// The simulator's analysis this run is (see `Simulator::analysis`).
     analysis: u64,
-    tmax: f64,
+    pub(super) tmax: f64,
     /// The smallest step, as set at the start; an open-ended run raises it with the
     /// time (see [`Simulator::advance`]).
-    hmin: f64,
+    pub(super) hmin: f64,
     method: IntegrationMethod,
-    event_tolerance: f64,
+    pub(super) event_tolerance: f64,
     /// Each subsystem's watches are read within its time resolution, if finer.
     tolerances: Vec<f64>,
-    finest: f64,
+    pub(super) finest: f64,
     /// The time of the last accepted point, and its solution.
-    t: f64,
-    x: Vec<f64>,
+    pub(super) t: f64,
+    pub(super) x: Vec<f64>,
     /// Work space: the solution of the point being tried.
     next: Vec<f64>,
     /// Accepted steps, most recent first (only the first is meaningful at the start,
@@ -217,8 +226,10 @@ pub struct TransientRun {
     /// The last point ended with a jump, which the next one solves for: a driver's output
     /// or a rule's state changed at once.
     jumped: bool,
+    /// What the large parts did after the edges before (see [`super::trails`]).
+    trails: Trails,
     /// The points accepted and not yet taken.
-    points: Dataset,
+    pub(super) points: Tape,
     /// The events logged and not yet taken.
     events: Vec<Event>,
     /// What the parts did on their networks, not yet taken.
@@ -316,6 +327,30 @@ impl Ringing {
 }
 
 impl TransientRun {
+    /// Its steps start again at its time, as after a driver's jump: something may have
+    /// changed there, and the steps before it are not known.
+    pub(super) fn resume(&mut self) {
+        self.steps = [self.tmax; 3];
+        self.order = 1;
+        self.ringing = Ringing::default();
+        self.damping = false;
+        self.jumped = true;
+        self.event_target = None;
+        self.retakes = 0;
+        self.h = AFTER_DRIVEN * self.finest;
+        self.after_change = Some(RESUMED * self.tmax);
+    }
+
+    /// The same where every part is at rest and nothing jumps: no step as short as after a jump
+    /// is needed first. (Of a part that moves, the error estimate of such a step would know
+    /// nothing.)
+    pub(super) fn resume_smoothly(&mut self) {
+        self.resume();
+        self.jumped = false;
+        self.h = RESUMED * self.tmax;
+        self.after_change = None;
+    }
+
     /// The time of the last accepted point, in seconds.
     pub fn time(&self) -> f64 {
         self.t
@@ -331,19 +366,19 @@ impl TransientRun {
     /// point, unless `tstart` is after it), with the signals of [`Simulator::transient`]'s results. The run keeps
     /// none of them, so a long run's memory is the caller's.
     pub fn take_points(&mut self) -> Dataset {
-        // A transient's signals are real. The next points are about as many: each signal
-        // gets room for them at once.
-        let empty = |s: &Signal| Signal {
-            values: Vec::with_capacity(s.values.len()),
-            ..Signal::new(s.name.clone(), s.kind)
-        };
-        let empty = Dataset {
-            analysis: self.points.analysis,
-            axis: self.points.axis.as_ref().map(empty),
-            signals: self.points.signals.iter().map(empty).collect(),
-            events: Vec::new(),
-        };
-        std::mem::replace(&mut self.points, empty)
+        self.take_recording().into_dataset()
+    }
+
+    /// As [`take_points`](TransientRun::take_points), but each signal only where it changes:
+    /// in a circuit most of whose signals rest, far less to store and to read.
+    pub fn take_recording(&mut self) -> Recording {
+        self.take_tape().into_recording()
+    }
+
+    /// As [`take_recording`](TransientRun::take_recording), but what was played from stored
+    /// waveforms is not written out as points yet: that can be done elsewhere, or not at all.
+    pub fn take_tape(&mut self) -> Tape {
+        self.points.take()
     }
 
     /// The events logged since the last call, in the order they were logged. A part
@@ -390,8 +425,8 @@ impl Simulator {
             spec
         };
         let mut run = self.start_transient(spec, false)?;
-        self.step_transient(&mut run, spec.tstop)?;
-        Ok(run.points)
+        self.step_transient(&mut run, spec.tstop, &mut || true)?;
+        Ok(run.points.into_dataset())
     }
 
     /// Begins a transient analysis to be run in pieces with [`Simulator::advance`]:
@@ -414,6 +449,18 @@ impl Simulator {
     /// An error ends the run: it is returned once, and the run is finished. The
     /// points accepted before it are still in the run.
     pub fn advance(&mut self, run: &mut TransientRun, until: f64) -> Result<Progress, SimError> {
+        self.advance_while(run, until, &mut || true)
+    }
+
+    /// As [`Simulator::advance`], but the piece also ends as soon as `go_on`, asked before
+    /// each step, says no: a caller with little time (a window) gets the run back
+    /// after the step under way, which is never cut. Where a piece ends still changes nothing.
+    pub fn advance_while(
+        &mut self,
+        run: &mut TransientRun,
+        until: f64,
+        go_on: &mut dyn FnMut() -> bool,
+    ) -> Result<Progress, SimError> {
         if run.finished {
             return Ok(Progress::Finished);
         }
@@ -423,7 +470,7 @@ impl Simulator {
                 "the simulator ran another analysis since this run began".into(),
             ));
         }
-        let result = self.step_transient(run, until);
+        let result = self.step_transient(run, until, go_on);
         if let Some(fresh) = self.fresh_events.as_mut() {
             run.events.append(fresh);
         }
@@ -470,6 +517,7 @@ impl Simulator {
         if self.states[index] == value {
             return Ok(());
         }
+        self.stop_playing(run)?;
         let (x, t) = (&run.x, run.t);
         // The rules whose trigger holds before the change, to find those it makes true.
         let before: Vec<bool> = {
@@ -481,6 +529,7 @@ impl Simulator {
                 .collect()
         };
         self.states[index] = value;
+        self.wake_parts();
         let event = Event {
             time: t,
             sweep: None,
@@ -505,6 +554,7 @@ impl Simulator {
             run.finished = true;
             return Err(self.explain(e));
         }
+        run.trails.meet_corner();
         // The circuit has changed: the next step is short, as after a rule firing.
         let gap = self.next_breakpoint(t, &run.spec, run.hmin) - t;
         run.h = run.h.min(AFTER_BREAKPOINT * run.steps[0].min(gap));
@@ -529,6 +579,7 @@ impl Simulator {
             reason,
         };
         self.check_live(run).map_err(fail)?;
+        self.stop_playing(run)?;
         let device = self
             .circuit
             .devices_mut()
@@ -538,7 +589,11 @@ impl Simulator {
         let independent = device
             .as_source_mut()
             .ok_or_else(|| fail("it is not an independent source".into()))?;
-        independent.append_waveform(run.t, points).map_err(fail)
+        independent.append_waveform(run.t, points).map_err(fail)?;
+        self.wake_parts();
+        self.forget_waves();
+        run.trails.forget();
+        Ok(())
     }
 
     /// Sends `bytes` at the run's time to the port `port` of the subsystem named `part`
@@ -618,6 +673,7 @@ impl Simulator {
             reason,
         };
         self.check_live(run).map_err(fail)?;
+        self.stop_playing(run)?;
         let device = self
             .circuit
             .devices_mut()
@@ -632,6 +688,10 @@ impl Simulator {
             return Ok(());
         }
         let t = run.t;
+        self.wake_parts();
+        self.forget_waves();
+        run.trails.forget();
+        run.trails.meet_corner();
         self.log_event(
             Event {
                 time: t,
@@ -720,10 +780,7 @@ impl Simulator {
             .collect();
         let finest = tolerances.iter().copied().fold(event_tolerance, f64::min);
 
-        let mut points = self.empty_dataset(
-            AnalysisKind::Transient,
-            Some(Signal::new("time", SignalKind::Time)),
-        );
+        let mut points = self.empty_tape();
         let mut x = vec![0.0; self.system.size];
 
         // The initial point: the operating point, unless `uic` skips it or the circuit
@@ -790,6 +847,16 @@ impl Simulator {
         // second term keeps `t + h` distinguishable from `t` in double precision.
         let hmin = (1e-11 * tmax).max(1e-14 * spec.tstop);
         let t = 0.0;
+        if let Some(parts) = &mut self.parts {
+            parts.set_aside();
+            parts.prepare_waves(&self.circuit, self.named_nodes, self.keep.as_deref());
+        }
+        let trails = match &mut self.parts {
+            Some(parts) if may_play(spec, &self.options) => {
+                parts.trails(&self.circuit, &self.options)
+            }
+            _ => Trails::default(),
+        };
         let first_gap = self.next_breakpoint(t, spec, hmin) - t;
         let h = if spec.fixed_step {
             tmax
@@ -826,6 +893,7 @@ impl Simulator {
             after_change: None,
             // A source may jump at 0, and from power-on everything does.
             jumped: true,
+            trails,
             points,
             events,
             network: Vec::new(),
@@ -835,12 +903,19 @@ impl Simulator {
     }
 
     /// The analysis's loop: steps while the run's time is before `until` (and before
-    /// `tstop`, unless the run is open-ended), recording each accepted point in the run.
-    fn step_transient(&mut self, run: &mut TransientRun, until: f64) -> Result<(), SimError> {
-        let spec = &run.spec;
-        let (tmax, method, event_tolerance, finest) =
-            (run.tmax, run.method, run.event_tolerance, run.finest);
-        while run.t < until && (spec.open_ended || run.t < spec.tstop) {
+    /// `tstop`, unless the run is open-ended) and `go_on` says so, recording each accepted
+    /// point in the run.
+    fn step_transient(
+        &mut self,
+        run: &mut TransientRun,
+        until: f64,
+        go_on: &mut dyn FnMut() -> bool,
+    ) -> Result<(), SimError> {
+        let playable = self.parts.is_some() && may_play(&run.spec, &self.options);
+        let (method, event_tolerance, finest) = (run.method, run.event_tolerance, run.finest);
+        while run.t < until && (run.spec.open_ended || run.t < run.spec.tstop) && go_on() {
+            let spec = &run.spec;
+            let tmax = run.tmax;
             // An open-ended run can go on far past `tstop`, where `hmin` (a fraction of
             // `tstop`) would no longer keep `t + h` apart from `t`.
             let hmin = if spec.open_ended {
@@ -848,8 +923,28 @@ impl Simulator {
             } else {
                 run.hmin
             };
+            if self.is_playing() {
+                self.play(run, hmin)?;
+                run.trails.meet_corner();
+                continue;
+            }
             let t = run.t;
-            let wanted = run.h.min(tmax);
+            if run.trails.at_corner() {
+                let (now, steady) = self.causes(run.trails.causes(), &run.x, t);
+                run.trails.turn(t, &run.x, now, steady);
+            }
+            let mut wanted = run.h.min(tmax);
+            if run.event_target.is_some() {
+                // It has to end somewhere.
+                run.trails.leave();
+            } else if let Some((step, order)) = run.trails.next(t) {
+                wanted = step;
+                run.order = order;
+                run.damping = false;
+            } else if run.after_change.is_none() {
+                // (The short step after a jump stays as it is.)
+                wanted = run.trails.step(t, wanted, run.jumped).min(tmax);
+            }
             // The step ends at `t + wanted` at the latest (or on a corner within `hmin`
             // after it): a subsystem that computes its changes ahead computes them up to
             // there, so that its next change before it is a breakpoint.
@@ -892,8 +987,10 @@ impl Simulator {
             // A source with no rise time has jumped at its corner (PWL) or jumps just
             // after it (PULSE).
             let jumped = run.jumped || at_breakpoint;
-            if !self.solve_time_point(&mut run.next, &run.x, &point, jumped)? {
+            let hint = run.trails.hint(&run.x, t, new_t, integration.order());
+            if !self.solve_time_point(&mut run.next, &run.x, &point, jumped, hint)? {
                 self.stats.rejected_steps += 1;
+                run.trails.leave();
                 run.h = step / NEWTON_CUT;
                 run.order = 1;
                 run.damping = false;
@@ -925,6 +1022,7 @@ impl Simulator {
             }
             if !run.first_step && lte < REJECT_BELOW * step {
                 self.stats.rejected_steps += 1;
+                run.trails.leave();
                 run.h = lte;
                 if run.h < hmin {
                     return Err(SimError::TimestepTooSmall {
@@ -952,6 +1050,7 @@ impl Simulator {
             if retake.is_finite() && run.retakes < MAX_EVENT_RETAKES {
                 run.retakes += 1;
                 self.stats.rejected_steps += 1;
+                run.trails.leave();
                 run.event_target = Some(retake);
                 run.h = retake - t;
                 continue;
@@ -959,7 +1058,9 @@ impl Simulator {
 
             // Accept the point.
             std::mem::swap(&mut run.x, &mut run.next);
-            self.accept(&run.x, &point);
+            if !self.accept_by_parts(&run.x, &run.next, &point) {
+                self.accept(&run.x, &point);
+            }
             self.stats.accepted_steps += 1;
             run.t = new_t;
             let t = new_t;
@@ -971,6 +1072,10 @@ impl Simulator {
             if t >= spec.tstart {
                 self.record_time(&run.x, t, &point, &mut run.points);
             }
+            if run.trails.any() {
+                self.note_trail(&mut run.trails, t, &run.x, integration.order());
+            }
+            self.rest_parts(&mut run.x, &run.next, t)?;
             // The point is recorded with the states it was solved with; the new states
             // apply from the next step on.
             let fired = match crossing {
@@ -984,7 +1089,7 @@ impl Simulator {
             // from the crossings on, then make every change due by now.
             let solution = Solution::new(&run.x);
             for subsystem in self.circuit.subsystems_mut() {
-                sample(subsystem.as_mut(), solution);
+                sample(subsystem.as_mut(), solution, &mut self.sampled);
             }
             let read = !run.watched.is_empty();
             for crossing in run.watched.drain(..) {
@@ -1004,6 +1109,9 @@ impl Simulator {
 
             // After an event the circuit has changed, as after a source's corner.
             let corner = at_breakpoint || fired || driven != Driven::Nothing;
+            if corner {
+                run.trails.meet_corner();
+            }
             // This point was the short step after a jump: the steps go on as they would
             // have from the change.
             let resumed = run.after_change.take();
@@ -1042,11 +1150,64 @@ impl Simulator {
                 run.after_change = Some(resumed.unwrap_or(run.h));
                 run.h = run.h.min(AFTER_DRIVEN * finest);
             }
+            if playable && (corner || self.is_at_rest()) {
+                self.start_playing(run);
+            }
         }
-        if !spec.open_ended && run.t >= spec.tstop {
+        if !run.spec.open_ended && run.t >= run.spec.tstop {
             run.finished = true;
         }
         Ok(())
+    }
+
+    /// All that `causes` stand for at `t`, where the circuit is at `x`, as numbers to compare,
+    /// and whether nothing of it changes before the next edge.
+    fn causes(&mut self, causes: &Causes, x: &[f64], t: f64) -> (Vec<u64>, bool) {
+        let mut now = Vec::with_capacity(5 * causes.outputs.len() + 8);
+        let devices = self.circuit.devices_mut();
+        let mut steady = true;
+        for &(device, output) in &causes.outputs {
+            let Some(driver) = devices[device].as_driver_mut() else {
+                continue;
+            };
+            // (What it does next begins with an edge.)
+            steady &= driver.output_steady_until(output, t) > t;
+            let numbers = driver.segment(output, t).map_or([f64::NAN; 5], |s| {
+                [s.from, s.to, s.duration, s.tau, s.conductance]
+            });
+            now.extend(numbers.map(f64::to_bits));
+        }
+        now.extend(causes.fixed.iter().map(|&row| x[row].to_bits()));
+        now.extend(causes.states.iter().map(|&s| self.states[s].to_bits()));
+        let mut timed = causes.timed.iter();
+        steady &= timed.all(|&device| devices[device].steady_until(t) == f64::INFINITY);
+        (now, steady)
+    }
+
+    /// Notes the accepted point `x` at `t`, solved with order `order`, in the trail being made.
+    fn note_trail(&self, trails: &mut Trails, t: f64, x: &[f64], order: usize) {
+        match self.parts.as_ref().and_then(|parts| parts.followed(order)) {
+            Some((drawn, reached)) => trails.note(t, x, &drawn, reached),
+            None => trails.spoil(),
+        }
+    }
+
+    /// A source follows another waveform from now on: those stored hold no more.
+    fn forget_waves(&mut self) {
+        if let Some(parts) = &mut self.parts {
+            parts.forget_waves();
+        }
+    }
+
+    /// Whether the run is played from the parts' waveforms now (see
+    /// [`super::parts::waves`]).
+    fn is_playing(&self) -> bool {
+        self.parts.as_ref().is_some_and(|parts| parts.is_playing())
+    }
+
+    /// Whether every part of the circuit is at rest.
+    fn is_at_rest(&self) -> bool {
+        self.parts.as_ref().is_some_and(|parts| parts.is_at_rest())
     }
 
     /// Newton at a time point, from the previous point's solution `start`, leaving the
@@ -1060,20 +1221,30 @@ impl Simulator {
     /// cut of the step makes it worse, down to "time step too small". Circuits that
     /// converge without it never get here, so their results do not change.
     ///
+    /// A circuit of several independent parts is solved part by part (see [`super::parts`]);
+    /// only if one of them fails is it solved as a whole.
+    ///
     /// A point gets few iterations because a shorter step is a smaller change, which
     /// needs fewer. Not after a jump (`jumped`): a node with no capacitance follows it at
     /// once, however short the step, and an LED's junction voltage may rise by only a few
     /// thermal voltages per iteration. Such a point gets as many as a DC solution.
+    ///
+    /// The iterations of a part start at `hint` instead, if it has something for it, as
+    /// long as they converge from there.
     fn solve_time_point(
         &mut self,
         x: &mut [f64],
         start: &[f64],
         point: &Point<'_>,
         jumped: bool,
+        hint: Option<Hint<'_>>,
     ) -> Result<bool, SimError> {
         let mut iterations = self.options.tran_max_iterations;
         if jumped {
             iterations = iterations.max(self.options.dc_max_iterations);
+        }
+        if self.solve_by_parts(x, start, point, iterations, hint)? {
+            return Ok(true);
         }
         let first = self.badly_scaled;
         for refined in [first, true] {
@@ -1137,7 +1308,12 @@ impl Simulator {
     /// Fires the rules `fired` at the accepted solution `x` at `time`, then every rule
     /// whose trigger became true because of the new states, at the same instant, until
     /// none does.
-    fn fire(&mut self, mut fired: Vec<usize>, x: &[f64], time: f64) -> Result<(), SimError> {
+    pub(super) fn fire(
+        &mut self,
+        mut fired: Vec<usize>,
+        x: &[f64],
+        time: f64,
+    ) -> Result<(), SimError> {
         for round in 0..=MAX_SETTLING_ROUNDS {
             let before: Vec<bool> = {
                 let (states, scratch) = (&self.states, &mut self.formulas);
@@ -1191,7 +1367,8 @@ impl Simulator {
         if spec.tstart > t + hmin {
             next = next.min(spec.tstart);
         }
-        for device in self.circuit.devices() {
+        for &index in &self.timed {
+            let device = &self.circuit.devices()[index];
             let mut from = t;
             while let Some(corner) = device.next_breakpoint(from) {
                 if corner > t + hmin {
@@ -1233,32 +1410,61 @@ impl Simulator {
         out: &mut Vec<WatchCrossing>,
     ) {
         out.clear();
-        let (before, after) = (Solution::new(x0), Solution::new(x1));
-        for (subsystem, (s, values)) in self
-            .circuit
-            .subsystems()
-            .iter()
-            .zip(&self.watch_values)
-            .enumerate()
-        {
-            for (watch, (w, &value)) in s.watches().iter().zip(values).enumerate() {
-                if w.reads(after, value) == value {
-                    continue;
-                }
-                let (d0, d1) = (w.distance(before, value), w.distance(after, value));
-                let fraction = if d1 > d0 {
-                    (-d0 / (d1 - d0)).clamp(0.0, 1.0)
-                } else {
-                    1.0
-                };
-                out.push(WatchCrossing {
-                    subsystem,
-                    watch,
-                    value: !value,
-                    time: t0 + fraction * (t1 - t0),
-                });
-            }
+        let changing = self
+            .parts
+            .as_ref()
+            .and_then(|parts| parts.changing_watches(x0, x1));
+        let step = ((x0, t0), (x1, t1));
+        let Some(changing) = changing else {
+            self.every_crossing(step, out);
+            return;
+        };
+        out.extend(changing.filter_map(|(k, w)| self.crossing(k, w, step)));
+        if out.len() > 1 {
+            out.sort_unstable_by_key(|c| (c.subsystem, c.watch));
+            out.dedup_by_key(|c| (c.subsystem, c.watch));
         }
+        #[cfg(debug_assertions)]
+        {
+            let mut all = Vec::new();
+            self.every_crossing(step, &mut all);
+            let which = |c: &WatchCrossing| (c.subsystem, c.watch);
+            assert!(
+                all.iter().map(which).eq(out.iter().map(which)),
+                "a watch left out at {t1} s read something new"
+            );
+        }
+    }
+
+    /// The crossings of every watch in `step`, in order.
+    fn every_crossing(&self, step: Step<'_>, out: &mut Vec<WatchCrossing>) {
+        for (k, values) in self.watch_values.iter().enumerate() {
+            out.extend((0..values.len()).filter_map(|w| self.crossing(k, w, step)));
+        }
+    }
+
+    /// Whether, and when, watch `watch` of subsystem `subsystem` crossed a threshold in
+    /// `step`.
+    fn crossing(&self, subsystem: usize, watch: usize, step: Step<'_>) -> Option<WatchCrossing> {
+        let ((x0, t0), (x1, t1)) = step;
+        let (before, after) = (Solution::new(x0), Solution::new(x1));
+        let w = &self.circuit.subsystems()[subsystem].watches()[watch];
+        let value = self.watch_values[subsystem][watch];
+        if w.reads(after, value) == value {
+            return None;
+        }
+        let (d0, d1) = (w.distance(before, value), w.distance(after, value));
+        let fraction = if d1 > d0 {
+            (-d0 / (d1 - d0)).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        Some(WatchCrossing {
+            subsystem,
+            watch,
+            value: !value,
+            time: t0 + fraction * (t1 - t0),
+        })
     }
 
     /// Makes every subsystem's changes due by `time` and gives its drivers their new
@@ -1266,42 +1472,47 @@ impl Simulator {
     /// that jumped counts as a driver that did.
     fn advance_subsystems(&mut self, time: f64) -> Result<Driven, SimError> {
         let mut driven = Driven::Nothing;
+        for k in 0..self.watch_values.len() {
+            driven = driven.max(self.advance_subsystem(k, time)?);
+        }
+        Ok(driven)
+    }
+
+    /// The same for subsystem `k` alone.
+    pub(super) fn advance_subsystem(&mut self, k: usize, time: f64) -> Result<Driven, SimError> {
+        let mut driven = Driven::Nothing;
         let mut given = Vec::new();
         let mut events = Vec::new();
         let mut network = Vec::new();
         let mut screens = Vec::new();
-        for k in 0..self.watch_values.len() {
-            let subsystem = &mut self.circuit.subsystems_mut()[k];
-            let jumped = subsystem.advance(time)?;
-            subsystem.take_warnings(&mut given);
-            subsystem.take_events(&mut events);
-            subsystem.take_network(&mut network);
-            if self.fresh_events.is_some() && !network.is_empty() {
-                let part = subsystem.name();
-                let named = |(time, what)| NetworkEvent {
-                    time,
-                    part: part.to_string(),
-                    what,
-                };
-                self.fresh_network.extend(network.drain(..).map(named));
-            }
-            network.clear();
-            subsystem.take_screens(&mut screens);
-            if self.fresh_events.is_some() && !screens.is_empty() {
-                let part = subsystem.name();
-                let named = |(time, screen)| ScreenEvent {
-                    time,
-                    part: part.to_string(),
-                    screen,
-                };
-                self.fresh_screens.extend(screens.drain(..).map(named));
-            }
-            screens.clear();
-            if jumped {
-                driven = Driven::Jumped;
-            }
-            driven = driven.max(self.apply_changes(k));
+        let subsystem = &mut self.circuit.subsystems_mut()[k];
+        let jumped = subsystem.advance(time)?;
+        subsystem.take_warnings(&mut given);
+        subsystem.take_events(&mut events);
+        subsystem.take_network(&mut network);
+        if self.fresh_events.is_some() && !network.is_empty() {
+            let part = subsystem.name();
+            let named = |(time, what)| NetworkEvent {
+                time,
+                part: part.to_string(),
+                what,
+            };
+            self.fresh_network.extend(network.drain(..).map(named));
         }
+        subsystem.take_screens(&mut screens);
+        if self.fresh_events.is_some() && !screens.is_empty() {
+            let part = subsystem.name();
+            let named = |(time, screen)| ScreenEvent {
+                time,
+                part: part.to_string(),
+                screen,
+            };
+            self.fresh_screens.extend(screens.drain(..).map(named));
+        }
+        if jumped {
+            driven = Driven::Jumped;
+        }
+        driven = driven.max(self.apply_changes(k));
         for warning in given {
             self.warn(warning);
         }
@@ -1316,11 +1527,14 @@ impl Simulator {
         Ok(driven)
     }
 
-    fn truncation_step(&self, x: &[f64], point: &Point<'_>) -> f64 {
-        let ctx = self.context(x, point, Iteration::Next);
+    fn truncation_step(&mut self, x: &[f64], point: &Point<'_>) -> f64 {
+        if let Some(step) = self.truncation_by_parts(x, point) {
+            return step;
+        }
+        let ctx = load_context(&self.options, &self.states, x, point, Iteration::Next);
         self.circuit
-            .devices()
-            .iter()
+            .devices_mut()
+            .iter_mut()
             .map(|d| d.truncation_step(&ctx))
             .fold(f64::INFINITY, f64::min)
     }
@@ -1332,11 +1546,22 @@ impl Simulator {
         }
     }
 
-    fn record_time(&self, x: &[f64], t: f64, point: &Point<'_>, dataset: &mut Dataset) {
-        if let Some(axis) = dataset.axis.as_mut() {
-            axis.values.push(t);
+    /// A transient's signals, with no points.
+    fn empty_tape(&self) -> Tape {
+        let time = Signal::new("time", SignalKind::Time);
+        let empty = self.empty_dataset(AnalysisKind::Transient, Some(time));
+        Tape::new(Recording::from_dataset(&empty).expect("real signals and an axis"))
+    }
+
+    fn record_time(&self, x: &[f64], t: f64, point: &Point<'_>, points: &mut Tape) {
+        points.journal.going = false;
+        let points = &mut points.solved;
+        points.axis.values.push(t);
+        let values = self.other_values(x, point);
+        let all = x[..self.named_nodes].iter().chain(&values);
+        for (track, &value) in points.tracks.iter_mut().zip(self.recorded_values(all)) {
+            track.push(value);
         }
-        self.record(x, point, dataset);
     }
 }
 

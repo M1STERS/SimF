@@ -268,13 +268,21 @@ impl Device for Switch {
     }
 
     fn setup(&mut self, ctx: &mut SetupContext<'_>) -> Result<(), SimError> {
-        if let Control::Current { source, row } = &mut self.control {
-            *row = ctx
-                .branch_of(source)
-                .ok_or_else(|| SimError::InvalidControl {
-                    device: self.name.clone(),
-                    control: source.clone(),
-                })?;
+        // It only reads its control: the equations have no slope there.
+        match &mut self.control {
+            Control::Voltage { p, n } => {
+                ctx.uses(p.row());
+                ctx.uses(n.row());
+            }
+            Control::Current { source, row } => {
+                *row = ctx
+                    .branch_of(source)
+                    .ok_or_else(|| SimError::InvalidControl {
+                        device: self.name.clone(),
+                        control: source.clone(),
+                    })?;
+                ctx.uses(Some(*row));
+            }
         }
         self.slots = ctx.conductance_slots(self.p, self.n);
         Ok(())
@@ -309,6 +317,10 @@ impl Device for Switch {
         };
         self.on = state;
         state != from
+    }
+
+    fn steady_until(&self, _time: f64) -> f64 {
+        f64::INFINITY
     }
 
     fn load(&self, ctx: &LoadContext<'_>, s: &mut Stamper<'_>) {

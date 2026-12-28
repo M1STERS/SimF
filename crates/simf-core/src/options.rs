@@ -34,6 +34,15 @@ pub struct SimOptions {
     /// (ngspice's `rshunt`). Off by default; it gives a DC solution to circuits with
     /// nodes that only capacitors connect.
     pub rshunt: Option<f64>,
+    /// Whether a transient solves the parts of the circuit that do not affect each other one
+    /// by one, and leaves out those at rest (see the architecture guide). It changes the
+    /// speed: the results differ by less than the tolerances allow them to be wrong. On by default.
+    pub parts: bool,
+    /// Whether a transient keeps the waveforms of the circuit's independent parts and uses
+    /// them again when the same change comes back from the same voltages, and what the larger
+    /// ones did, their trails (see the architecture guide). It needs [`parts`](Self::parts) and the trapezoidal method, and
+    /// changes the speed and where the time points are. On by default.
+    pub waveforms: bool,
     /// The linear solver. It changes the speed, not the results: they all give the
     /// same solution to rounding.
     pub solver: SolverKind,
@@ -53,6 +62,8 @@ impl Default for SimOptions {
             chgtol: 1e-14,
             strict_steps: false,
             rshunt: None,
+            parts: true,
+            waveforms: true,
             solver: SolverKind::Auto,
         }
     }

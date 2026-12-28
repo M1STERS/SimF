@@ -8,9 +8,10 @@ use eframe::egui::{
     Shape, Stroke, Ui, Vec2,
 };
 
-use simf_core::Dataset;
+use simf_core::{Dataset, Tape};
 
-use super::load::{Plot, PlotKind, Waves};
+use super::feed::Feed;
+use super::load::{Lines, Plot, PlotKind, Run, Waves};
 use super::scale::{self, Scale, Shared};
 use super::store::{Edges, Table};
 use crate::icons::{self, Icon};
@@ -266,6 +267,8 @@ pub struct Viewer {
     follow_width: Option<f64>,
     /// Whether points have been pushed: the legend shows each trace's newest value.
     live: bool,
+    /// Points given by [`Viewer::feed`] that are not in the plot yet.
+    feed: Feed,
     /// The parts the run names by their netlist names, as they are shown (`XLED1`,
     /// `LED1`): the viewer labels `I(XLED1:a)` as `I(LED1:a)`.
     names: Vec<(String, String)>,
@@ -310,6 +313,7 @@ impl Viewer {
             follow: None,
             follow_width: None,
             live: false,
+            feed: Feed::default(),
             names: Vec::new(),
             hint: LIST_HINT,
         };
@@ -376,19 +380,100 @@ impl Viewer {
     /// Adds a live run's next points to the plot shown (see [`Waves::push`]), and moves
     /// the view on if it follows them.
     pub fn push(&mut self, more: &Dataset) -> Result<(), String> {
-        // What is on the screen keeps its points when the table is thinned.
+        self.settle()?;
+        self.protect_shown();
+        self.waves.push(more)?;
+        self.pushed();
+        Ok(())
+    }
+
+    /// As [`push`](Viewer::push), but without ever keeping the caller, who is drawing the
+    /// window, waiting: when the plot holds too many points, another thread thins them. The
+    /// plot stays as it is meanwhile, and the points come into it a little later, at a call
+    /// of [`catch_up`](Viewer::catch_up).
+    pub fn feed(&mut self, more: impl IntoIterator<Item = Tape>) -> Result<(), String> {
+        let signals = self.waves.plots.first().map(|plot| &plot.signals[..]);
+        for more in more {
+            self.feed.push(more, signals.unwrap_or(&[]));
+        }
+        self.catch_up()
+    }
+
+    /// Brings the points of [`feed`](Viewer::feed) that wait into the plot, if they can come
+    /// now. To be called every frame while there may be some.
+    pub fn catch_up(&mut self) -> Result<(), String> {
+        self.bring(false)
+    }
+
+    /// Brings them in, waiting for the thread that thins the points if there is one.
+    pub fn settle(&mut self) -> Result<(), String> {
+        self.bring(true)
+    }
+
+    /// Sets the points the first plot keeps of each signal, which it cannot make again (for
+    /// tests: a live run keeps many).
+    #[cfg(test)]
+    pub(crate) fn set_budget(&mut self, each: usize) {
+        let all = super::load::LIVE_POINTS;
+        self.waves.plots[0].runs[0].set_limits(super::load::Limits {
+            all,
+            each,
+            tapes: 0,
+        });
+    }
+
+    /// Whether points wait, or are being thinned.
+    pub fn is_busy(&self) -> bool {
+        self.feed.is_busy()
+    }
+
+    /// As [`catch_up`](Viewer::catch_up), after the run: gives back the memory only a run
+    /// needs once no points wait.
+    pub fn wind_down(&mut self) -> Result<(), String> {
+        let result = self.bring(false);
+        if !self.feed.is_busy() {
+            self.feed.free();
+        }
+        result
+    }
+
+    /// Whether so many points wait that no more should be given for now.
+    pub fn is_full(&self) -> bool {
+        self.feed.is_full()
+    }
+
+    fn bring(&mut self, wait: bool) -> Result<(), String> {
+        if !self.feed.is_busy() {
+            return Ok(());
+        }
+        self.protect_shown();
+        let Some(plot) = self.waves.plots.first_mut() else {
+            self.feed.drop_all();
+            return Err("no plot to add points to".into());
+        };
+        self.feed.settle(plot, wait)?;
+        self.pushed();
+        Ok(())
+    }
+
+    /// What is on the screen keeps its points when the table is thinned.
+    fn protect_shown(&mut self) {
         let (lo, hi) = (self.x.lo.min(self.x.hi), self.x.lo.max(self.x.hi));
         for run in self.waves.plots.iter_mut().flat_map(|plot| &mut plot.runs) {
-            run.table.protect(Some((lo, hi)));
+            for table in run.tables_mut() {
+                table.protect(Some((lo, hi)));
+            }
         }
-        self.waves.push(more)?;
+    }
+
+    /// The view after points came into the plot.
+    fn pushed(&mut self) {
         self.live = true;
         if self.is_following() {
             self.follow_now();
         } else {
             self.follow = None;
         }
-        Ok(())
     }
 
     fn follow_now(&mut self) {
@@ -414,7 +499,8 @@ impl Viewer {
     pub fn newest(&self, name: &str) -> Option<f64> {
         let plot = self.plot();
         let (column, _) = plot.columns(plot.signal(name)?);
-        plot.runs.last()?.table.y(column).last().copied()
+        let (table, column) = plot.runs.last()?.table_of(column);
+        table.y(column).last().copied()
     }
 
     /// The waves shown.
@@ -865,10 +951,10 @@ impl Viewer {
                     if !self.shown_runs.get(r).copied().unwrap_or(true) {
                         continue;
                     }
-                    if let Some(whole) = run
-                        .table
+                    let (table, column) = run.table_of(curve.column);
+                    if let Some(whole) = table
                         .x_range()
-                        .and_then(|(from, to)| run.table.extremes(curve.column, from, to))
+                        .and_then(|(from, to)| table.extremes(column, from, to))
                     {
                         for v in [whole.min, whole.max] {
                             if v.is_finite() {
@@ -876,7 +962,7 @@ impl Viewer {
                             }
                         }
                     }
-                    if let Some(e) = run.table.extremes(curve.column, self.x.lo, self.x.hi) {
+                    if let Some(e) = run.extremes(curve.column, self.x.lo, self.x.hi) {
                         for v in [e.min, e.max] {
                             if v.is_finite() {
                                 ranges[a].0 = ranges[a].0.min(v);
@@ -934,7 +1020,7 @@ impl Viewer {
     }
 
     fn place_cursor(&mut self, k: usize, pane: usize, signal: usize, run: usize, x: f64) -> bool {
-        let Some((lo, hi)) = self.plot().runs.get(run).and_then(|r| r.table.x_range()) else {
+        let Some((lo, hi)) = self.plot().runs.get(run).and_then(Run::x_range) else {
             return false;
         };
         self.cursors[k] = Some(Cursor {
@@ -953,10 +1039,14 @@ impl Viewer {
 
     /// The values a cursor reads: one per curve of its trace, with the unit.
     fn cursor_values(&self, c: &Cursor) -> Vec<(f64, String)> {
-        let table = &self.plot().runs[c.run].table;
+        let run = &self.plot().runs[c.run];
         self.curves(c.signal)
             .into_iter()
-            .filter_map(|curve| Some((table.value_entering(curve.column, c.x)?, curve.unit)))
+            .filter_map(|curve| {
+                let lines = run.lines(curve.column, c.x, c.x);
+                let (table, column) = lines.table();
+                Some((table.value_entering(column, c.x)?, curve.unit))
+            })
             .collect()
     }
 
@@ -973,18 +1063,18 @@ impl Viewer {
                 continue;
             };
             let name = self.label(&plot.signals[c.signal].name);
-            let run = &plot.runs[c.run].label;
+            let shown = &plot.runs[c.run];
+            let run = &shown.label;
             let run = if run.is_empty() {
                 String::new()
             } else {
                 format!(" ({run})")
             };
             let v = self.cursor_values(c);
-            let table = &plot.runs[c.run].table;
             let ys: Vec<String> = self
                 .curves(c.signal)
                 .iter()
-                .filter_map(|curve| reading(table, curve, c.x))
+                .filter_map(|curve| reading(shown, curve, c.x))
                 .collect();
             lines.push(format!(
                 "Cursor {}: {name}{run} at {} = {}",
@@ -993,7 +1083,11 @@ impl Viewer {
                 ys.join(", ")
             ));
             // No differences from a value that is no longer known.
-            let merged = |curve: &Curve| table.merged_range(curve.column, c.x);
+            let merged = |curve: &Curve| {
+                let lines = shown.lines(curve.column, c.x, c.x);
+                let (table, column) = lines.table();
+                table.merged_range(column, c.x)
+            };
             let known = !self
                 .curves(c.signal)
                 .iter()
@@ -1270,7 +1364,8 @@ impl Viewer {
                     for (s, info) in plot.signals.iter().enumerate() {
                         ui.label(self.label(&info.name));
                         for run in &plot.runs {
-                            ui.monospace(value_text(run.table.y(s)[0], &info.unit));
+                            let (table, column) = run.table_of(s);
+                            ui.monospace(value_text(table.y(column)[0], &info.unit));
                         }
                         ui.end_row();
                     }
@@ -1465,6 +1560,15 @@ impl Viewer {
     fn dense(&self, table: &Table, pixels: usize) -> bool {
         let (lo, hi) = (self.x.lo.min(self.x.hi), self.x.lo.max(self.x.hi));
         table.indices(lo, hi).len() > 2 * pixels || table.has_merged(lo, hi)
+    }
+
+    /// Whether a signal has two points in a row with the same value in view.
+    fn rests(&self, table: &Table, column: usize) -> bool {
+        let (lo, hi) = (self.x.lo.min(self.x.hi), self.x.lo.max(self.x.hi));
+        let inside = table.indices(lo, hi);
+        let end = (inside.end + 1).min(table.len());
+        let y = &table.y(column)[inside.start.saturating_sub(1).min(end)..end];
+        y.windows(2).any(|w| w[0].to_bits() == w[1].to_bits())
     }
 
     /// The edges of `pixels` columns across the view, for [`Table::edges`].
@@ -1729,12 +1833,12 @@ impl Viewer {
         let traces = self.panes[p].traces.clone();
         let mut shapes = Vec::new();
         let mut mesh = egui::Mesh::default();
+        let (lo, hi) = (self.x.lo.min(self.x.hi), self.x.lo.max(self.x.hi));
         for &r in &shown {
-            let table = &self.waves.plots[self.plot].runs[r].table;
-            // Dense runs: where the column edges fall, found once for all the traces.
-            let edges = self
-                .dense(table, pixels)
-                .then(|| table.edges(&self.column_edges(pixels)));
+            let run = &self.waves.plots[self.plot].runs[r];
+            // Dense tables: where the column edges fall, found once for all the traces of a
+            // table.
+            let mut known: Vec<(&Table, Option<Edges>)> = Vec::new();
             for (t, trace) in traces.iter().enumerate() {
                 let base = colors[trace.slot];
                 let width = if self.selected == Some((p, t)) {
@@ -1747,9 +1851,26 @@ impl Viewer {
                     let Some(axis) = axes.iter().find(|a| a.unit == curve.unit) else {
                         continue;
                     };
-                    if let Some(edges) = &edges {
-                        for [x, top, bottom] in
-                            self.bands(rect, &axis.scale, table, curve.column, edges)
+                    let lines = run.lines(curve.column, lo, hi);
+                    let (table, column) = lines.table();
+                    let find = || {
+                        let dense = self.dense(table, pixels);
+                        dense.then(|| table.edges(&self.column_edges(pixels)))
+                    };
+                    let own;
+                    let edges = if let Lines::Kept(table, _) = lines {
+                        let place = known.iter().position(|(t, _)| std::ptr::eq(*t, table));
+                        let place = place.unwrap_or_else(|| {
+                            known.push((table, find()));
+                            known.len() - 1
+                        });
+                        &known[place].1
+                    } else {
+                        own = find();
+                        &own
+                    };
+                    if let Some(edges) = edges {
+                        for [x, top, bottom] in self.bands(rect, &axis.scale, table, column, edges)
                         {
                             // Dashed: every other 5 points left out.
                             if curve.dashed && ((x - rect.left()) / 5.0) as i64 % 2 == 1 {
@@ -1765,9 +1886,13 @@ impl Viewer {
                         continue;
                     }
                     let stroke = Stroke::new(width, color);
-                    let lines = self.polyline(rect, &axis.scale, table, curve.column);
-                    for p in dots(&lines, rect.width()) {
-                        shapes.push(Shape::circle_filled(p, width + 1.0, color));
+                    let lines = self.polyline(rect, &axis.scale, table, column);
+                    // (Of a stretch where a signal keeps its value, a live run has only the
+                    // ends: they do not show where its points were.)
+                    if !(run.is_live() && self.rests(table, column)) {
+                        for p in dots(&lines, rect.width()) {
+                            shapes.push(Shape::circle_filled(p, width + 1.0, color));
+                        }
                     }
                     for line in lines {
                         if line.len() == 1 {
@@ -1810,10 +1935,12 @@ impl Viewer {
                 text,
             );
             if c.pane == p {
-                let table = &self.waves.plots[self.plot].runs[c.run].table;
+                let run = &self.waves.plots[self.plot].runs[c.run];
                 for curve in self.curves(c.signal) {
+                    let lines = run.lines(curve.column, c.x, c.x);
+                    let (table, column) = lines.table();
                     if let Some(axis) = axes.iter().find(|a| a.unit == curve.unit)
-                        && let Some(y) = table.value_entering(curve.column, c.x)
+                        && let Some(y) = table.value_entering(column, c.x)
                         && let Some(pos) = self.screen(rect, &axis.scale, c.x, y)
                     {
                         clip.circle_stroke(pos, 5.0, Stroke::new(2.0, text));
@@ -2025,7 +2152,7 @@ impl Viewer {
                     if !self.is_run_shown(r) {
                         continue;
                     }
-                    let Some(e) = run.table.extremes(curve.column, a, b) else {
+                    let Some(e) = run.extremes(curve.column, a, b) else {
                         continue;
                     };
                     let to_y =
@@ -2075,11 +2202,10 @@ impl Viewer {
                 Some((nt, r)) if nt == t => r,
                 _ => self.shown_runs.iter().position(|&s| s).unwrap_or(0),
             };
-            let table = &plot.runs[run].table;
             let values: Vec<String> = self
                 .curves(trace.signal)
                 .iter()
-                .filter_map(|c| reading(table, c, x))
+                .filter_map(|c| reading(&plot.runs[run], c, x))
                 .collect();
             if values.is_empty() {
                 continue;
@@ -2106,9 +2232,11 @@ impl Viewer {
 
 /// What a curve reads at `x`, in words: its value, or where a live run's points were
 /// merged, the lowest and highest it had around there.
-fn reading(table: &Table, curve: &Curve, x: f64) -> Option<String> {
-    let value = table.value_entering(curve.column, x)?;
-    Some(match table.merged_range(curve.column, x) {
+fn reading(run: &Run, curve: &Curve, x: f64) -> Option<String> {
+    let lines = run.lines(curve.column, x, x);
+    let (table, column) = lines.table();
+    let value = table.value_entering(column, x)?;
+    Some(match table.merged_range(column, x) {
         Some([min, max]) if min < max => format!(
             "{} to {} (old points merged)",
             value_text(min, &curve.unit),
@@ -2168,10 +2296,10 @@ mod tests {
                         unit: String::new(),
                     },
                 ],
-                runs: vec![Run {
-                    label: String::new(),
-                    table: Table::new(x.clone(), vec![v, i, x]).unwrap(),
-                }],
+                runs: vec![Run::new(
+                    String::new(),
+                    Table::new(x.clone(), vec![v, i, x]).unwrap(),
+                )],
                 problem: None,
             }],
         }
@@ -2196,6 +2324,25 @@ mod tests {
         assert_eq!(v.cursor_x(1), Some(1e-3));
     }
 
+    /// The table of the one signal of a live run.
+    fn only(v: &Viewer) -> &Table {
+        let [table] = v.plot().runs[0].tables() else {
+            panic!("one signal");
+        };
+        table
+    }
+
+    fn recording(points: &Dataset) -> Tape {
+        simf_core::Recording::from_dataset(points).unwrap().into()
+    }
+
+    /// The same points of a sawtooth from 0 to 1 V, which has no two alike in a row.
+    fn saw(from: usize, to: usize) -> Dataset {
+        let mut points = square(from, to);
+        points.signals[0].values = (from..to).map(|k| (k % 40) as f64 / 39.0).collect();
+        points
+    }
+
     /// Points `from..to` of a square wave of 1 V, 40 points a period of 40 µs, high for
     /// the first half: point `k` at `k` µs.
     fn square(from: usize, to: usize) -> Dataset {
@@ -2214,11 +2361,83 @@ mod tests {
         }
     }
 
+    /// What the viewer draws in a window.
+    fn drawn(v: &mut Viewer) -> Vec<Shape> {
+        fn add(shape: Shape, to: &mut Vec<Shape>) {
+            match shape {
+                Shape::Vec(shapes) => shapes.into_iter().for_each(|s| add(s, to)),
+                shape => to.push(shape),
+            }
+        }
+        let ctx = egui::Context::default();
+        let mut shapes = Vec::new();
+        // (The first frame only finds out how large things are.)
+        for _ in 0..2 {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 500.0))),
+                ..egui::RawInput::default()
+            };
+            shapes.clear();
+            let mut output = ctx.run_ui(input, |ui| v.show(ui));
+            output.textures_delta.clear();
+            (output.shapes.into_iter()).for_each(|s| add(s.shape, &mut shapes));
+        }
+        shapes
+    }
+
+    /// Two traces of a live run, whose points are at other times, both with too many to draw
+    /// one by one: each is drawn from its own.
+    #[test]
+    fn traces_with_points_of_their_own_are_each_drawn_from_theirs() {
+        let mut points = saw(0, 80_000);
+        let mut square = square(0, 80_000).signals.remove(0);
+        square.name = "V(b)".into();
+        points.signals.insert(0, square);
+        let mut v = Viewer::new(Waves::live(&points, "x"));
+        v.add("V(b)").unwrap();
+        v.add("V(a)").unwrap();
+        let lengths: Vec<usize> = (v.plot().runs[0].tables().iter().map(Table::len)).collect();
+        assert!(lengths[0] < 10_000 && lengths[1] == 80_000, "{lengths:?}");
+        let shapes = drawn(&mut v);
+        let mut meshes = shapes.iter().filter_map(|s| match s {
+            Shape::Mesh(mesh) => Some(mesh),
+            _ => None,
+        });
+        let mesh = meshes.next().expect("bands");
+        let rect = v.plot_rect(0).unwrap();
+        let place = |volts: f64| {
+            rect.bottom() - v.y_scale(0, 0).unwrap().fraction(volts) as f32 * rect.height()
+        };
+        // A column is two periods or more wide: each band goes from 0 to 1 V, a trace's
+        // line width more.
+        let bands: Vec<&[egui::epaint::Vertex]> = mesh.vertices.chunks(4).collect();
+        let columns = rect.width().ceil() as usize;
+        assert_eq!(bands.len(), 2 * columns);
+        for band in bands {
+            let y = band.iter().map(|v| v.pos.y);
+            let (top, bottom) = (y.clone().fold(f32::MAX, f32::min), y.fold(0.0, f32::max));
+            assert!((top - (place(1.0) - 1.0)).abs() < 0.6, "{top}");
+            assert!((bottom - (place(0.0) + 1.0)).abs() < 0.6, "{bottom}");
+        }
+    }
+
+    #[test]
+    fn a_level_stretch_of_a_live_run_gets_no_dots() {
+        // Drawn: a mark at each point of the sawtooth, and none on the square wave.
+        for (points, dots) in [(square(0, 41), 0), (saw(0, 41), 41)] {
+            let mut v = Viewer::new(Waves::live(&points, "x"));
+            v.add("V(a)").unwrap();
+            assert!(v.plot().runs[0].is_live());
+            let shapes = drawn(&mut v);
+            let circles = shapes.iter().filter(|s| matches!(s, Shape::Circle(_)));
+            assert_eq!(circles.count(), dots);
+        }
+    }
+
     #[test]
     fn a_wave_being_looked_at_keeps_its_shape_as_the_run_goes_on() {
         let mut v = Viewer::new(Waves::live(&square(0, 1), "x"));
-        let table = &mut v.waves.plots[0].runs[0].table;
-        *table = std::mem::replace(table, Table::empty(0)).with_budget(Some(2048));
+        v.set_budget(2048);
         v.add("V(a)").unwrap();
         v.push(&square(1, 1000)).unwrap();
         // Three periods, stopped there; then the run goes on for 5000 periods.
@@ -2226,23 +2445,23 @@ mod tests {
         let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 100.0));
         let drawn = |v: &Viewer| {
             let axis = Scale::linear(0.0, 1.0);
-            v.polyline(rect, &axis, &v.plot().runs[0].table, 0)
+            v.polyline(rect, &axis, only(v), 0)
         };
         let before = drawn(&v);
-        assert!(!v.dense(&v.plot().runs[0].table, 400));
+        assert!(!v.dense(only(&v), 400));
         for k in (1000..200_000).step_by(500) {
             v.push(&square(k, k + 500)).unwrap();
-            assert!(v.plot().runs[0].table.len() <= 2048);
+            assert!(only(&v).len() <= 2048);
         }
         assert_eq!(drawn(&v), before);
-        assert!(!v.dense(&v.plot().runs[0].table, 400));
+        assert!(!v.dense(only(&v), 400));
         assert!(v.set_cursor(0, 425e-6));
         assert_eq!(v.readout(), ["Cursor 1: V(a) at 425 µs = 0 V"]);
 
         // Elsewhere the blocks were merged: drawn by columns as the band from 0 to
         // 1 V, not as lines that were never there, and read as such.
         v.set_x(1410e-6, 1530e-6);
-        let table = &v.plot().runs[0].table;
+        let table = only(&v);
         assert!(v.dense(table, 400));
         let edges = table.edges(&v.column_edges(400));
         let bands = v.bands(rect, &Scale::linear(0.0, 1.0), table, 0, &edges);
@@ -2264,11 +2483,233 @@ mod tests {
         );
     }
 
+    /// `signals` sawtooth waves, signal `s` between 0 and `s + 1`.
+    fn saws(from: usize, to: usize, signals: usize) -> Dataset {
+        use simf_core::{Signal, SignalKind};
+        let mut points = saw(from, to);
+        let one = points.signals.remove(0);
+        points.signals = (0..signals)
+            .map(|s| {
+                let mut signal = Signal::new(format!("V({s})"), SignalKind::Voltage);
+                signal.values = one.values.iter().map(|v| v * (s + 1) as f64).collect();
+                signal
+            })
+            .collect();
+        points
+    }
+
+    #[test]
+    fn a_large_table_is_thinned_while_the_window_goes_on_drawing_it() {
+        const SIGNALS: usize = 99;
+        const BUDGET: usize = 8192;
+        let mut v = Viewer::new(Waves::live(&saws(0, 1, SIGNALS), "x"));
+        v.set_budget(BUDGET);
+        v.add("V(98)").unwrap();
+        v.follow(100e-6);
+        let run = |v: &Viewer| v.plot().runs[0].clone();
+        v.feed([recording(&saws(1, BUDGET, SIGNALS))]).unwrap();
+        assert!(run(&v).tables().iter().all(|t| t.len() == BUDGET));
+        assert!(!v.feed.is_busy());
+        // One point too many: it is there at once, and nothing has been thinned yet.
+        v.feed([recording(&saws(BUDGET, BUDGET + 1, SIGNALS))])
+            .unwrap();
+        assert!(v.feed.is_busy(), "thinned by the thread that draws");
+        let before = run(&v);
+        assert!(before.tables().iter().all(|t| t.len() == BUDGET + 1));
+        assert_eq!(v.x_scale().hi, BUDGET as f64 * 1e-6);
+        // More points come: sooner or later all of them are there, in order, and the table
+        // is within its budget.
+        let mut last = BUDGET + 1;
+        for _ in 0..30 {
+            v.feed([recording(&saws(last, last + 700, SIGNALS))])
+                .unwrap();
+            last += 700;
+        }
+        v.settle().unwrap();
+        assert!(!v.feed.is_busy());
+        assert_eq!(v.x_scale().hi, (last - 1) as f64 * 1e-6);
+        let after = run(&v);
+        assert_eq!(after.tables().len(), SIGNALS);
+        let expected: Vec<f64> = (last - 100..last).map(|k| k as f64 * 1e-6).collect();
+        for (s, table) in after.tables().iter().enumerate() {
+            assert!(table.len() <= BUDGET, "{}", table.len());
+            assert!(table.x().is_sorted());
+            // What is shown is whole: the newest 100 points, and each signal's own values.
+            let lines = after.lines(s, expected[0], expected[99]);
+            let (near, column) = lines.table();
+            assert_eq!(&near.x()[near.len() - 100..], expected);
+            let newest = &near.y(column)[near.len() - 100..];
+            assert_eq!(newest, &saws(last - 100, last, SIGNALS).signals[s].values);
+            let e = table.extremes(0, 0.0, 1.0).unwrap();
+            assert_eq!((e.min, e.max), (0.0, (s + 1) as f64));
+        }
+        // A copy taken before is as it was.
+        assert!(before.tables().iter().all(|t| t.len() == BUDGET + 1));
+        // Refused points are told of, also after a thinning.
+        v.feed([recording(&saws(last, last + 2 * BUDGET, SIGNALS))])
+            .unwrap();
+        let refused = v
+            .feed([recording(&saws(0, 1, SIGNALS))])
+            .and_then(|()| v.settle());
+        assert!(refused.unwrap_err().contains("go back"));
+    }
+
+    #[test]
+    fn a_wave_turned_to_during_a_thinning_keeps_its_shape() {
+        const BUDGET: usize = 2048;
+        let mut v = Viewer::new(Waves::live(&saw(0, 1), "x"));
+        v.set_budget(BUDGET);
+        v.add("V(a)").unwrap();
+        v.feed([recording(&saw(1, BUDGET))]).unwrap();
+        // Looking at the newest points when a thinning begins, and at three old periods
+        // while it goes on.
+        v.set_x(1900e-6, 2047e-6);
+        // (The other points wait.)
+        let waiting =
+            [(1, 40), (40, 90), (90, 101)].map(|(a, b)| recording(&saw(BUDGET + a, BUDGET + b)));
+        v.feed(
+            [recording(&saw(BUDGET, BUDGET + 1))]
+                .into_iter()
+                .chain(waiting),
+        )
+        .unwrap();
+        assert!(v.is_busy());
+        v.set_x(410e-6, 530e-6);
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 100.0));
+        let drawn = |v: &Viewer| {
+            let axis = Scale::linear(0.0, 1.0);
+            v.polyline(rect, &axis, only(v), 0)
+        };
+        let before = drawn(&v);
+        v.settle().unwrap();
+        assert_eq!(drawn(&v), before);
+        let newest: Vec<f64> = (BUDGET..BUDGET + 101).map(|k| k as f64 * 1e-6).collect();
+        assert!(only(&v).x().ends_with(&newest));
+        // Each batch is thinned while the next comes: the view stays, and no point is lost.
+        for k in (BUDGET + 101..60_000).step_by(500) {
+            v.feed([recording(&saw(k, k + 500))]).unwrap();
+            if k % 3 == 0 {
+                v.settle().unwrap();
+            }
+        }
+        v.settle().unwrap();
+        assert_eq!(drawn(&v), before);
+        assert!(!v.dense(only(&v), 400));
+        let table = only(&v);
+        assert!(table.len() <= BUDGET && table.x().is_sorted());
+        let (_, end) = table.x_range().unwrap();
+        let lines = v.plot().runs[0].lines(0, end - 299e-6, end);
+        let near = lines.table().0;
+        let last = near.x()[near.len() - 300..].to_vec();
+        assert!(last.windows(2).all(|w| (w[1] - w[0] - 1e-6).abs() < 1e-12));
+        // After the run its memory goes, once.
+        assert!(v.feed.keeps_memory());
+        v.wind_down().unwrap();
+        assert!(!v.feed.keeps_memory());
+    }
+
+    /// Fast and slow signals fill the run: the fast ones must shrink to a third at once. The
+    /// thinning ends, and the old stretch on the screen keeps every point.
+    #[test]
+    fn an_old_stretch_looked_at_is_spared_when_a_signal_must_lose_many_points() {
+        let points = |from: usize, to: usize| {
+            let mut points = noises(from, to, 20);
+            for (s, signal) in points.signals.iter_mut().enumerate().skip(3) {
+                // Every 7th point only.
+                let held = |k: usize| ((k / 7 * (s + 7)) as f64 * 1.7).sin();
+                signal.values = (from..to).map(held).collect();
+            }
+            points
+        };
+        for (lo, hi) in [(600, 700), (3000, 3100), (6000, 6100), (9000, 9100)] {
+            let mut v = Viewer::new(Waves::live(&points(0, 1), "x"));
+            let limits = super::super::load::Limits {
+                tapes: 0,
+                all: 60_000,
+                each: 1 << 20,
+            };
+            v.waves.plots[0].runs[0].set_limits(limits);
+            v.feed([recording(&points(1, 10_000))]).unwrap();
+            v.set_x(lo as f64 * 1e-6, hi as f64 * 1e-6);
+            let start = std::time::Instant::now();
+            let mut last = 10_000;
+            while last < 13_000 || v.is_busy() {
+                assert!(start.elapsed().as_secs() < 20, "never ends, at {lo}");
+                if last < 13_000 {
+                    v.feed([recording(&points(last, last + 100))]).unwrap();
+                    last += 100;
+                }
+                v.catch_up().unwrap();
+                std::thread::yield_now();
+            }
+            let run = &v.plot().runs[0];
+            assert!(run.tables().iter().map(Table::len).sum::<usize>() <= 60_000);
+            let table = &run.tables()[0];
+            assert!(table.has_merged(0.0, 1.0), "the noise was merged");
+            let shown = table.indices(lo as f64 * 1e-6, hi as f64 * 1e-6);
+            assert!(shown.len() >= 100, "{} at {lo}", shown.len());
+            assert_eq!(table.x().last(), Some(&(12_999.0 * 1e-6)));
+        }
+    }
+
+    /// A budget of a few blocks can leave no room for the stretch looked at: its points go too,
+    /// and the thinning ends all the same.
+    #[test]
+    fn a_stretch_that_cannot_be_spared_does_not_keep_the_thinning_going() {
+        for lo in (0..2_000).step_by(37) {
+            let mut v = Viewer::new(Waves::live(&noises(0, 1, 2), "x"));
+            let limits = super::super::load::Limits {
+                tapes: 0,
+                all: 1 << 20,
+                each: 64,
+            };
+            v.waves.plots[0].runs[0].set_limits(limits);
+            v.set_x(lo as f64 * 1e-6, (lo + 11) as f64 * 1e-6);
+            v.feed([recording(&noises(1, 2_100, 2))]).unwrap();
+            let start = std::time::Instant::now();
+            while v.is_busy() {
+                assert!(start.elapsed().as_secs() < 10, "never ends, at {lo}");
+                v.catch_up().unwrap();
+                std::thread::yield_now();
+            }
+        }
+    }
+
+    /// `signals` signals of noise, of which no point can be left out.
+    fn noises(from: usize, to: usize, signals: usize) -> Dataset {
+        let mut points = saws(from, to, signals);
+        for (s, signal) in points.signals.iter_mut().enumerate() {
+            let noise = |k: usize| ((k * (s + 7)) as f64 * 1.7).sin();
+            signal.values = (from..to).map(noise).collect();
+        }
+        points
+    }
+
+    #[test]
+    fn a_viewer_with_too_many_points_waiting_says_so() {
+        let mut v = Viewer::new(Waves::live(&saws(0, 1, 2), "x"));
+        assert!(!v.is_full());
+        let points = crate::waves::load::LIVE_POINTS / 2 / 3;
+        let signals = v.plot().signals.clone();
+        v.feed.push(recording(&saws(1, points / 2, 2)), &signals);
+        assert!(!v.is_full());
+        v.feed
+            .push(recording(&saws(points / 2, points + 2, 2)), &signals);
+        assert!(v.is_full());
+        v.settle().unwrap();
+        assert!(!v.is_full());
+        // All of them are in the tables, within their budget.
+        for table in v.plot().runs[0].tables() {
+            assert!(table.len() <= crate::waves::LIVE_BUDGET);
+            assert_eq!(table.x().last(), Some(&((points + 1) as f64 * 1e-6)));
+        }
+    }
+
     #[test]
     fn the_low_part_of_a_square_wave_is_drawn_flat() {
         // 5 V, then 0 V but for rounding that changes sign at every point.
         let mut waves = ramp();
-        let table = &mut waves.plots[0].runs[0].table;
+        let run = &mut waves.plots[0].runs[0];
         let x: Vec<f64> = (0..100).map(f64::from).collect();
         let y: Vec<f64> = (0..100)
             .map(|k| match k {
@@ -2277,7 +2718,10 @@ mod tests {
                 _ => -7e-15,
             })
             .collect();
-        *table = Table::new(x, vec![y.clone(), y.clone(), y]).unwrap();
+        *run = Run::new(
+            String::new(),
+            Table::new(x, vec![y.clone(), y.clone(), y]).unwrap(),
+        );
         let mut v = Viewer::new(waves);
         v.add("V(a)").unwrap();
         v.set_x(60.0, 90.0);
@@ -2318,14 +2762,14 @@ mod tests {
     fn a_full_pane_sends_the_next_trace_to_a_new_one() {
         let mut waves = ramp();
         let plot = &mut waves.plots[0];
-        let x = plot.runs[0].table.x().to_vec();
+        let x = plot.runs[0].table_of(0).0.x().to_vec();
         plot.signals = (0..9)
             .map(|k| SignalInfo {
                 name: format!("V(n{k})"),
                 unit: "V".into(),
             })
             .collect();
-        plot.runs[0].table = Table::new(x.clone(), vec![x; 9]).unwrap();
+        plot.runs[0] = Run::new(String::new(), Table::new(x.clone(), vec![x; 9]).unwrap());
         let mut v = Viewer::new(waves);
         for k in 0..8 {
             assert_eq!(v.add(&format!("V(n{k})")).unwrap(), 0);
@@ -2487,10 +2931,10 @@ mod tests {
         let i = x.iter().map(|t| 10.0 * t).collect();
         let plot = &mut w.plots[0];
         plot.runs[0].label = "run 1".into();
-        plot.runs.push(Run {
-            label: "run 2".into(),
-            table: Table::new(x.clone(), vec![v, i, x]).unwrap(),
-        });
+        plot.runs.push(Run::new(
+            "run 2".into(),
+            Table::new(x.clone(), vec![v, i, x]).unwrap(),
+        ));
         w
     }
 
@@ -2529,7 +2973,10 @@ mod tests {
         let mut w = ramp();
         let x: Vec<f64> = (0..=30).map(|i| 10f64.powf(f64::from(i) / 10.0)).collect();
         let y = vec![1.0; x.len()];
-        w.plots[0].runs[0].table = Table::new(x, vec![y.clone(), y.clone(), y]).unwrap();
+        w.plots[0].runs[0] = Run::new(
+            String::new(),
+            Table::new(x, vec![y.clone(), y.clone(), y]).unwrap(),
+        );
         let mut v = Viewer::new(w);
         v.fit();
         assert!(!v.x_scale().log);

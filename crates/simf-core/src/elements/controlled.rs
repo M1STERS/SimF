@@ -60,6 +60,14 @@ impl Device for Vcvs {
         Ok(())
     }
 
+    fn is_repeatable(&self) -> bool {
+        true
+    }
+
+    fn steady_until(&self, _time: f64) -> f64 {
+        f64::INFINITY
+    }
+
     fn load(&self, _ctx: &LoadContext<'_>, s: &mut Stamper<'_>) {
         self.branch.stamp(s);
         s.add(self.control_slots[0], -self.gain);
@@ -138,6 +146,14 @@ impl Device for Vccs {
             ctx.slot(n, cn),
         ];
         Ok(())
+    }
+
+    fn is_repeatable(&self) -> bool {
+        true
+    }
+
+    fn steady_until(&self, _time: f64) -> f64 {
+        f64::INFINITY
     }
 
     fn load(&self, _ctx: &LoadContext<'_>, s: &mut Stamper<'_>) {
@@ -227,6 +243,14 @@ impl Device for Cccs {
         Ok(())
     }
 
+    fn is_repeatable(&self) -> bool {
+        true
+    }
+
+    fn steady_until(&self, _time: f64) -> f64 {
+        f64::INFINITY
+    }
+
     fn load(&self, _ctx: &LoadContext<'_>, s: &mut Stamper<'_>) {
         s.add(self.slots[0], self.gain);
         s.add(self.slots[1], -self.gain);
@@ -304,6 +328,14 @@ impl Device for Ccvs {
         self.branch = VoltageBranch::setup(ctx, self.p, self.n);
         self.control_slot = ctx.slot(Some(self.branch.k), Some(kc));
         Ok(())
+    }
+
+    fn is_repeatable(&self) -> bool {
+        true
+    }
+
+    fn steady_until(&self, _time: f64) -> f64 {
+        f64::INFINITY
     }
 
     fn load(&self, _ctx: &LoadContext<'_>, s: &mut Stamper<'_>) {

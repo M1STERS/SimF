@@ -78,6 +78,14 @@ impl Device for Capacitor {
         Ok(())
     }
 
+    fn is_repeatable(&self) -> bool {
+        true
+    }
+
+    fn steady_until(&self, _time: f64) -> f64 {
+        f64::INFINITY
+    }
+
     fn load(&self, ctx: &LoadContext<'_>, s: &mut Stamper<'_>) {
         // Open at DC: nothing to stamp.
         if let Some(integration) = ctx.integration {
@@ -131,7 +139,7 @@ impl Device for Capacitor {
         }
     }
 
-    fn truncation_step(&self, ctx: &LoadContext<'_>) -> f64 {
+    fn truncation_step(&mut self, ctx: &LoadContext<'_>) -> f64 {
         match ctx.integration {
             Some(integration) => self
                 .charge

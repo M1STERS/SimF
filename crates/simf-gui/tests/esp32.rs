@@ -83,7 +83,7 @@ fn until(h: &mut Harness<'_, SimfApp>, what: &str, ok: impl Fn(&SimfApp) -> bool
 }
 
 /// Lets the clock reach `t` and the run follow it: in steps of 20 ms, as a real clock
-/// moves, since a run behind its clock by more than `MAX_LEAD` (50 ms) goes on from
+/// moves, since a run behind its clock by more than `MAX_LEAD` goes on from
 /// where it is and never catches up.
 fn to(h: &mut Harness<'_, SimfApp>, clock: &ManualClock, t: f64) {
     loop {

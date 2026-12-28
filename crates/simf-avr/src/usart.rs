@@ -57,7 +57,7 @@ use std::collections::VecDeque;
 use simf_mcu::Framing;
 
 use crate::port::{Override, Pin, PortId, Ticks};
-use crate::serial::{Fault, Inputs, SerialReport, SerialWarning};
+use crate::serial::{Fault, Inputs, SerialReport, SerialWarning, sooner};
 
 // Data addresses (Register Summary, p. 621).
 // USART0's; the others have theirs in the same order from another base ([`Unit::base`]).
@@ -131,6 +131,12 @@ impl Unit {
     #[inline]
     pub(crate) fn owns(&self, address: u16) -> bool {
         matches!(address.wrapping_sub(self.base), 0..=2 | 4..=6)
+    }
+
+    /// Whether data address `address` is its UDRn, whose reading takes a byte.
+    #[inline]
+    pub(crate) fn is_data(&self, address: u16) -> bool {
+        address == self.base + (UDR0 - UCSR0A)
     }
 
     /// The register at `address`, by name.
@@ -635,6 +641,12 @@ impl Usart {
     /// (A start bit is found as RXD is read, and a slave's XCK edges as XCK is, which the
     /// core sees to when the pins change.)
     pub(crate) fn next_event(&self) -> Option<u64> {
+        if matches!(self.rx.state, Rx::Off) && self.tx.shift.is_none() && self.tx.buffer.is_none() {
+            // Most are off, or on their way only as a slave of another's clock.
+            if self.mode() != Mode::SyncSlave {
+                return None;
+            }
+        }
         let rx = match self.rx.state {
             Rx::Frame { first, bit, .. } => {
                 let (samples, last) = self.rx_samples();
@@ -648,7 +660,7 @@ impl Usart {
         } else {
             (None, None)
         };
-        [self.tx_next(), rx, xck, seen].into_iter().flatten().min()
+        sooner(sooner(self.tx_next(), rx), sooner(xck, seen))
     }
 
     /// Brings it up to edge `edge`: the transmitter's clocks, and every sample of RXD
@@ -1521,6 +1533,9 @@ impl Usart {
     /// The interrupts it requests, bit k for vector k: RXC0, UDRE0 and TXC0 while
     /// enabled (§20.11.3).
     pub(crate) fn requests(&self) -> u64 {
+        if self.b & (RXCIE0 | UDRIE0 | TXCIE0) == 0 {
+            return 0;
+        }
         let [received, empty, sent] = self.unit.vectors;
         let mut requests = 0;
         if self.b & RXCIE0 != 0 && !self.rx.fifo.is_empty() {

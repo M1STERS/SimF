@@ -17,7 +17,26 @@ pub struct Statistics {
     pub unknowns: usize,
     /// Entries of the matrix that can be non-zero.
     pub matrix_entries: usize,
-    /// Newton iterations (one per solve in a linear circuit).
+    /// Independent parts a transient solves one by one (see the architecture guide): 0 if
+    /// the circuit is solved as a whole.
+    pub parts: usize,
+    /// How often a time point left out a part because it was at rest.
+    pub parts_at_rest: u64,
+    /// Waveforms of single parts solved to be used again (see the architecture guide), how
+    /// often one was used again, and how often one solved again to check it did not agree.
+    pub waveforms: u64,
+    /// See [`waveforms`](Self::waveforms).
+    pub waveforms_reused: u64,
+    /// See [`waveforms`](Self::waveforms).
+    pub waveforms_refused: u64,
+    /// Solutions of a large part whose iterations started at what it did after the same edge
+    /// before (see the architecture guide).
+    pub steps_hinted: u64,
+    /// Solutions of a large part taken from what it did after the same edge before, from the
+    /// same voltages.
+    pub steps_repeated: u64,
+    /// Newton iterations (one per solve in a linear circuit). At a time point solved by
+    /// parts, those of the part that took most.
     pub newton_iterations: u64,
     /// Matrix factorizations.
     pub factorizations: u64,
@@ -60,6 +79,13 @@ impl std::ops::AddAssign for Statistics {
     fn add_assign(&mut self, other: Self) {
         self.unknowns = self.unknowns.max(other.unknowns);
         self.matrix_entries = self.matrix_entries.max(other.matrix_entries);
+        self.parts = self.parts.max(other.parts);
+        self.parts_at_rest += other.parts_at_rest;
+        self.waveforms += other.waveforms;
+        self.waveforms_reused += other.waveforms_reused;
+        self.waveforms_refused += other.waveforms_refused;
+        self.steps_hinted += other.steps_hinted;
+        self.steps_repeated += other.steps_repeated;
         self.newton_iterations += other.newton_iterations;
         self.factorizations += other.factorizations;
         self.reused_factorizations += other.reused_factorizations;
@@ -84,6 +110,41 @@ impl fmt::Display for Statistics {
             "  unknowns           {} ({} matrix entries)",
             self.unknowns, self.matrix_entries
         )?;
+        if self.parts > 0 {
+            writeln!(
+                f,
+                "  independent parts  {} (left out at rest {} times)",
+                self.parts, self.parts_at_rest
+            )?;
+        }
+        if self.waveforms > 0 {
+            writeln!(
+                f,
+                "  waveforms          {} solved, used again {} times",
+                self.waveforms, self.waveforms_reused
+            )?;
+        }
+        if self.waveforms_refused > 0 {
+            writeln!(
+                f,
+                "  waveforms refused  {} did not repeat",
+                self.waveforms_refused
+            )?;
+        }
+        if self.steps_hinted > 0 {
+            writeln!(
+                f,
+                "  steps hinted       {} started where one like it ended",
+                self.steps_hinted
+            )?;
+        }
+        if self.steps_repeated > 0 {
+            writeln!(
+                f,
+                "  steps repeated     {} of a large part, known already",
+                self.steps_repeated
+            )?;
+        }
         writeln!(f, "  Newton iterations  {}", self.newton_iterations)?;
         writeln!(
             f,

@@ -2,8 +2,8 @@
 //! chapters 4, 5 and 8), as the ESP32 has it.
 
 use crate::bus::{Bus, Fault, Width};
-use crate::cache::DecodeCache;
-use crate::decode::{Insn, Op};
+use crate::cache::{Block, DecodeCache};
+use crate::decode::{B4CONST, B4CONSTU, Insn, Op};
 use crate::float;
 
 /// The special registers' numbers (ISA Tables 5-127 on).
@@ -225,6 +225,8 @@ pub struct Cpu {
     next_match: u64,
     /// Where [`run`](Self::run) stops to look again: a CCOMPARE set nearer moves it.
     stop_at: u64,
+    /// Set when the program reads CCOUNT.
+    pub(crate) count_read: bool,
     config: Config,
 }
 
@@ -298,6 +300,7 @@ impl Cpu {
             ccompare: [0; 3],
             match_at: [u64::MAX; 3],
             next_match: u64::MAX,
+            count_read: false,
             stop_at: 0,
             config,
         };
@@ -675,41 +678,527 @@ impl Cpu {
                 return Exit::Limit;
             }
             while self.cycle < self.stop_at {
-                let Some(word) = bus.code(self.pc) else {
-                    return Exit::NoCode;
+                let exit = match bus.code_version() {
+                    Some(version) => self.ready(bus, cache, version),
+                    None => self.alone(bus, cache),
                 };
-                let insn = cache.get(self.pc, word);
-                let trap = if insn.window > self.free {
-                    Err(Trap::Overflow)
-                } else {
-                    self.execute(bus, insn)
-                };
-                match trap {
-                    Ok(()) => self.cycle += 1,
-                    Err(Trap::Exit(Exit::Later)) if bus.turn(self.cycle) => {
-                        match self.again(bus, insn) {
-                            Ok(()) => self.cycle += 1,
-                            Err(trap) => {
-                                if let Some(exit) = self.trap(bus, trap) {
-                                    return exit;
-                                }
-                            }
-                        }
-                        if bus.after() {
-                            return Exit::Limit;
-                        }
-                    }
-                    Err(trap) => {
-                        if let Some(exit) = self.trap(bus, trap) {
-                            return exit;
-                        }
-                    }
+                if exit.is_some() {
+                    return exit.unwrap_or(Exit::Limit);
                 }
                 if self.due != 0 || self.waiting {
                     break;
                 }
             }
         }
+    }
+
+    /// Runs the block at the program counter, or at the vector of an interrupt to take, before
+    /// the cycle `until` and the next timer, and says why the run stops there, if it does.
+    /// `None` if it is there, or waits.
+    #[inline]
+    pub(crate) fn next_block<B: Bus>(
+        &mut self,
+        bus: &mut B,
+        cache: &mut DecodeCache,
+        until: u64,
+    ) -> Option<Option<Exit<B::Error>>> {
+        self.stop_at = until.min(self.next_match);
+        if self.cycle >= self.stop_at {
+            return None;
+        }
+        if self.due != 0 {
+            self.take_interrupt();
+        } else if self.waiting {
+            return None;
+        }
+        let version = bus.code_version()?;
+        Some(self.ready(bus, cache, version))
+    }
+
+    /// The cycle of the next match of a CCOMPARE.
+    pub fn next_match(&self) -> u64 {
+        self.next_match
+    }
+
+    /// Goes through a loop of `round` cycles `rounds` times more, which changes nothing else.
+    pub(crate) fn pass_rounds(&mut self, rounds: u64, round: u64) {
+        self.cycle += rounds * round;
+    }
+
+    /// Whether everything but the time is as in `other`.
+    pub(crate) fn is_as(&self, other: &Cpu) -> bool {
+        // (Every field is named, so that a new one cannot be forgotten.)
+        let Cpu {
+            ar,
+            base,
+            window_start,
+            free,
+            pc,
+            ps,
+            sar,
+            lbeg,
+            lend,
+            lcount,
+            loop_end,
+            br,
+            scompare1,
+            acc,
+            mr,
+            threadptr,
+            fr,
+            fcr,
+            fsr,
+            f64_state,
+            cpenable,
+            epc,
+            eps,
+            excsave,
+            depc,
+            exccause,
+            excvaddr,
+            debugcause,
+            vecbase,
+            misc,
+            kept,
+            intenable,
+            latched,
+            lines,
+            due,
+            waiting,
+            cycle: _,
+            ccount_offset,
+            ccompare,
+            match_at,
+            next_match,
+            stop_at: _,
+            count_read: _,
+            config,
+        } = other;
+        let bits = |f: &[f32; 16]| f.map(f32::to_bits);
+        self.ar == *ar
+            && (self.base, self.window_start, self.free) == (*base, *window_start, *free)
+            && (self.pc, self.ps, self.sar) == (*pc, *ps, *sar)
+            && (self.lbeg, self.lend, self.lcount) == (*lbeg, *lend, *lcount)
+            && (self.loop_end, self.br, self.scompare1) == (*loop_end, *br, *scompare1)
+            && (self.acc, self.mr, self.threadptr) == (*acc, *mr, *threadptr)
+            && (bits(&self.fr), self.fcr, self.fsr) == (bits(fr), *fcr, *fsr)
+            && (self.f64_state, self.cpenable) == (*f64_state, *cpenable)
+            && (self.epc, self.eps, self.excsave) == (*epc, *eps, *excsave)
+            && (self.depc, self.exccause, self.excvaddr) == (*depc, *exccause, *excvaddr)
+            && (self.debugcause, self.vecbase) == (*debugcause, *vecbase)
+            && (self.misc, self.kept, self.intenable) == (*misc, *kept, *intenable)
+            && (self.latched, self.lines) == (*latched, *lines)
+            && (self.due, self.waiting) == (*due, *waiting)
+            && (self.ccount_offset, self.ccompare) == (*ccount_offset, *ccompare)
+            && (self.match_at, self.next_match) == (*match_at, *next_match)
+            && self.config == *config
+    }
+
+    /// Runs the instruction at the program counter; why the run stops there, if it does.
+    #[inline(always)]
+    fn alone<B: Bus>(&mut self, bus: &mut B, cache: &mut DecodeCache) -> Option<Exit<B::Error>> {
+        let Some(word) = bus.code(self.pc) else {
+            return Some(Exit::NoCode);
+        };
+        let insn = cache.get(self.pc, word);
+        self.one(bus, insn)
+    }
+
+    /// Runs `insn`, at the program counter.
+    #[inline(always)]
+    fn one<B: Bus>(&mut self, bus: &mut B, insn: Insn) -> Option<Exit<B::Error>> {
+        let trap = if insn.window > self.free {
+            Err(Trap::Overflow)
+        } else {
+            self.execute(bus, insn)
+        };
+        match trap {
+            Ok(()) => self.cycle += 1,
+            Err(Trap::Exit(Exit::Later)) if bus.turn(self.cycle) => {
+                match self.again(bus, insn) {
+                    Ok(()) => self.cycle += 1,
+                    Err(trap) => {
+                        if let Some(exit) = self.trap(bus, trap) {
+                            return Some(exit);
+                        }
+                    }
+                }
+                if bus.after() {
+                    return Some(Exit::Limit);
+                }
+            }
+            Err(trap) => return self.trap(bus, trap),
+        }
+        None
+    }
+
+    /// The same, for an instruction inside a block.
+    #[inline(never)]
+    fn one_aside<B: Bus>(&mut self, bus: &mut B, insn: Insn) -> Option<Exit<B::Error>> {
+        self.one(bus, insn)
+    }
+
+    #[cold]
+    fn alone_aside<B: Bus>(
+        &mut self,
+        bus: &mut B,
+        cache: &mut DecodeCache,
+    ) -> Option<Exit<B::Error>> {
+        self.alone(bus, cache)
+    }
+
+    /// Runs the block at the program counter, whose instructions nothing can come between, as
+    /// far as the cycle `stop_at`.
+    #[inline(always)]
+    fn ready<B: Bus>(
+        &mut self,
+        bus: &mut B,
+        cache: &mut DecodeCache,
+        version: u64,
+    ) -> Option<Exit<B::Error>> {
+        if !cache.prepare(bus, version, self.pc, self.loop_end) {
+            return self.alone_aside(bus, cache);
+        }
+        let block = cache.block(self.pc);
+        let left = self.stop_at - self.cycle;
+        let mut count = left.min(block.len.into()) as usize;
+        if block.window > self.free {
+            count = count.min(cache.fits(block, self.free));
+        }
+        // (What a loop's last instruction does if it goes to the loop's end is `execute`'s.)
+        if block.leaves && block.end == self.loop_end {
+            count = count.min(block.len as usize - 1);
+        }
+        if count == 0 {
+            return self.alone_aside(bus, cache);
+        }
+        self.block(bus, cache, block, count)
+    }
+
+    /// Runs the first `count` instructions of `block`, as [`execute`](Self::execute) does each.
+    #[inline(always)]
+    fn block<B: Bus>(
+        &mut self,
+        bus: &mut B,
+        cache: &DecodeCache,
+        block: &Block,
+        count: usize,
+    ) -> Option<Exit<B::Error>> {
+        let start = self.cycle;
+        let base = self.base;
+        macro_rules! a {
+            ($n:expr) => {
+                self.ar[(base + u32::from($n)) as usize & 63]
+            };
+        }
+        let mut steps = cache.steps(block, count).iter();
+        while let Some(step) = steps.next() {
+            // Which of the block's steps this is. (Worked out where it is asked for: a count
+            // kept at each step would cost as much as the step.)
+            macro_rules! k {
+                () => {
+                    count - 1 - steps.len()
+                };
+            }
+            let (op, r, s, t, imm) = (step.op, step.r, step.s, step.t, step.imm);
+            // What this instruction does alone: all of it, or what its quick form leaves.
+            macro_rules! alone {
+                () => {{
+                    let place = cache.place(block, k!());
+                    self.pc = place.pc;
+                    self.cycle = start + k!() as u64;
+                    let version = bus.code_version();
+                    let exit = self.one_aside(bus, place.insn);
+                    let next = place.pc.wrapping_add(place.insn.len.into());
+                    if exit.is_some()
+                        || steps.len() == 0
+                        || self.pc != next
+                        || self.due != 0
+                        || self.waiting
+                        || bus.code_version() != version
+                    {
+                        return exit;
+                    }
+                    continue;
+                }};
+            }
+            macro_rules! load {
+                ($width:expr, $address:expr) => {
+                    match bus.quick_load($address, $width) {
+                        Some(v) => v,
+                        None => alone!(),
+                    }
+                };
+            }
+            macro_rules! store {
+                ($width:expr) => {
+                    if !bus.quick_store(a!(s).wrapping_add(imm), $width, a!(t)) {
+                        alone!()
+                    }
+                };
+            }
+            macro_rules! go {
+                ($to:expr) => {{
+                    self.pc = $to;
+                    self.cycle = start + k!() as u64 + 1;
+                    return None;
+                }};
+            }
+            macro_rules! branch {
+                ($taken:expr) => {
+                    if $taken {
+                        go!(imm)
+                    }
+                };
+            }
+            use Op::*;
+            match op {
+                L32i => a!(t) = load!(Width::Word, a!(s).wrapping_add(imm)),
+                L32r => a!(t) = load!(Width::Word, imm),
+                L8ui => a!(t) = load!(Width::Byte, a!(s).wrapping_add(imm)),
+                L16ui => a!(t) = load!(Width::Half, a!(s).wrapping_add(imm)),
+                L16si => a!(t) = load!(Width::Half, a!(s).wrapping_add(imm)) as i16 as u32,
+                S32i => store!(Width::Word),
+                S8i => store!(Width::Byte),
+                S16i => store!(Width::Half),
+                Movi => a!(t) = imm,
+                Mov => a!(t) = a!(s),
+                Addi => a!(t) = a!(s).wrapping_add(imm),
+                Add => a!(r) = a!(s).wrapping_add(a!(t)),
+                Addx2 => a!(r) = (a!(s) << 1).wrapping_add(a!(t)),
+                Addx4 => a!(r) = (a!(s) << 2).wrapping_add(a!(t)),
+                Addx8 => a!(r) = (a!(s) << 3).wrapping_add(a!(t)),
+                Sub => a!(r) = a!(s).wrapping_sub(a!(t)),
+                Subx2 => a!(r) = (a!(s) << 1).wrapping_sub(a!(t)),
+                Subx4 => a!(r) = (a!(s) << 2).wrapping_sub(a!(t)),
+                Subx8 => a!(r) = (a!(s) << 3).wrapping_sub(a!(t)),
+                And => a!(r) = a!(s) & a!(t),
+                Or => a!(r) = a!(s) | a!(t),
+                Xor => a!(r) = a!(s) ^ a!(t),
+                Neg => a!(r) = a!(t).wrapping_neg(),
+                Abs => a!(r) = (a!(t) as i32).unsigned_abs(),
+                Extui => a!(r) = a!(t) >> (imm & 31) & ((1u32 << (s & 31)) - 1),
+                Slli => a!(r) = a!(s) << (imm & 31),
+                Srli => a!(r) = a!(t) >> (imm & 31),
+                Srai => a!(r) = (a!(t) as i32 >> (imm & 31)) as u32,
+                Beqz => branch!(a!(s) == 0),
+                Bnez => branch!(a!(s) != 0),
+                Bltz => branch!((a!(s) as i32) < 0),
+                Bgez => branch!((a!(s) as i32) >= 0),
+                Beqi => branch!(a!(s) as i32 == B4CONST[usize::from(r & 15)]),
+                Bnei => branch!(a!(s) as i32 != B4CONST[usize::from(r & 15)]),
+                Blti => branch!((a!(s) as i32) < B4CONST[usize::from(r & 15)]),
+                Bgei => branch!((a!(s) as i32) >= B4CONST[usize::from(r & 15)]),
+                Bltui => branch!(a!(s) < B4CONSTU[usize::from(r & 15)] as u32),
+                Bgeui => branch!(a!(s) >= B4CONSTU[usize::from(r & 15)] as u32),
+                Beq => branch!(a!(s) == a!(t)),
+                Bne => branch!(a!(s) != a!(t)),
+                Blt => branch!((a!(s) as i32) < a!(t) as i32),
+                Bge => branch!((a!(s) as i32) >= a!(t) as i32),
+                Bltu => branch!(a!(s) < a!(t)),
+                Bgeu => branch!(a!(s) >= a!(t)),
+                Bany => branch!(a!(s) & a!(t) != 0),
+                Bnone => branch!(a!(s) & a!(t) == 0),
+                Ball => branch!(!a!(s) & a!(t) == 0),
+                Bnall => branch!(!a!(s) & a!(t) != 0),
+                Bbc => branch!(a!(s) >> (a!(t) & 31) & 1 == 0),
+                Bbs => branch!(a!(s) >> (a!(t) & 31) & 1 != 0),
+                Bbci => branch!(a!(s) >> (t & 31) & 1 == 0),
+                Bbsi => branch!(a!(s) >> (t & 31) & 1 != 0),
+                Bf => branch!(self.br >> (s & 15) & 1 == 0),
+                Bt => branch!(self.br >> (s & 15) & 1 != 0),
+                J => go!(imm),
+                Jx => go!(a!(s)),
+                Call0 => {
+                    a!(0u8) = block.end;
+                    go!(imm)
+                }
+                Callx0 => {
+                    let to = a!(s);
+                    a!(0u8) = block.end;
+                    go!(to)
+                }
+                Call4 => {
+                    self.call(t, block.end);
+                    go!(imm)
+                }
+                Callx4 => {
+                    let to = a!(s);
+                    self.call(t, block.end);
+                    go!(to)
+                }
+                Entry => {
+                    if !self.entry(s, imm) {
+                        alone!()
+                    }
+                    go!(block.end)
+                }
+                Retw => {
+                    // (It leaves the program counter where it is if it cannot return.)
+                    self.pc = cache.place(block, k!()).pc;
+                    if self.retw::<()>().is_err() {
+                        alone!()
+                    }
+                    self.cycle = start + k!() as u64 + 1;
+                    return None;
+                }
+                Loop => {
+                    self.lcount = a!(s).wrapping_sub(1);
+                    self.lbeg = block.end;
+                    self.lend = imm;
+                    self.loop_changed();
+                    go!(block.end)
+                }
+                Srl => a!(r) = funnel(0, a!(t), self.sar),
+                Sll => a!(r) = funnel(a!(s), 0, self.sar),
+                Sra => a!(r) = funnel((a!(t) as i32 >> 31) as u32, a!(t), self.sar),
+                Src => a!(r) = funnel(a!(s), a!(t), self.sar),
+                Ssr => self.sar = a!(s) & 31,
+                Ssl => self.sar = 32 - (a!(s) & 31),
+                Ssa8l => self.sar = (a!(s) & 3) * 8,
+                Ssai => self.sar = imm,
+                Mull => a!(r) = a!(s).wrapping_mul(a!(t)),
+                Moveqz => {
+                    if a!(t) == 0 {
+                        a!(r) = a!(s);
+                    }
+                }
+                Movnez => {
+                    if a!(t) != 0 {
+                        a!(r) = a!(s);
+                    }
+                }
+                Movltz => {
+                    if (a!(t) as i32) < 0 {
+                        a!(r) = a!(s);
+                    }
+                }
+                Movgez => {
+                    if (a!(t) as i32) >= 0 {
+                        a!(r) = a!(s);
+                    }
+                }
+                Nop => {}
+                Rsr => {
+                    // (CCOUNT is as of this instruction.)
+                    self.cycle = start + k!() as u64;
+                    self.count_read |= imm == u32::from(sr::CCOUNT);
+                    match self.special(imm as u8) {
+                        Some(v) => a!(t) = v,
+                        None => alone!(),
+                    }
+                }
+                Wsr => {
+                    self.cycle = start + k!() as u64;
+                    if !self.set_special(imm as u8, a!(t)) {
+                        alone!()
+                    }
+                    go!(block.end)
+                }
+                Rsil => {
+                    let old = self.ps;
+                    a!(t) = old;
+                    self.set_ps(old & !INTLEVEL | imm);
+                    go!(block.end)
+                }
+                S32c1i => {
+                    let address = a!(s).wrapping_add(imm);
+                    let old = load!(Width::Word, address);
+                    if old == self.scompare1 && !bus.quick_store(address, Width::Word, a!(t)) {
+                        alone!()
+                    }
+                    a!(t) = old;
+                }
+                Rfwo | Rfwu => {
+                    let to = self.epc[0];
+                    self.return_from_window(op == Rfwo);
+                    go!(to)
+                }
+                Rfe => {
+                    let to = self.epc[0];
+                    self.set_ps(self.ps & !EXCM);
+                    go!(to)
+                }
+                Rfi if (1..=7).contains(&imm) => {
+                    let to = self.epc[imm as usize - 1];
+                    self.set_ps(self.eps[imm as usize - 1]);
+                    go!(to)
+                }
+                Nsau => a!(t) = a!(s).leading_zeros(),
+                Min => a!(r) = (a!(s) as i32).min(a!(t) as i32) as u32,
+                Max => a!(r) = (a!(s) as i32).max(a!(t) as i32) as u32,
+                Minu => a!(r) = a!(s).min(a!(t)),
+                Maxu => a!(r) = a!(s).max(a!(t)),
+                Sext => {
+                    let up = (31 - imm) & 31;
+                    a!(r) = ((a!(s) << up) as i32 >> up) as u32;
+                }
+                Mul16u => a!(r) = (a!(s) & 0xffff) * (a!(t) & 0xffff),
+                Mul16s => {
+                    a!(r) = (i32::from(a!(s) as i16) * i32::from(a!(t) as i16)) as u32;
+                }
+                Muluh => a!(r) = ((u64::from(a!(s)) * u64::from(a!(t))) >> 32) as u32,
+                Quou if a!(t) != 0 => a!(r) = a!(s) / a!(t),
+                Remu if a!(t) != 0 => a!(r) = a!(s) % a!(t),
+                Quos if a!(t) != 0 => {
+                    a!(r) = (a!(s) as i32).wrapping_div(a!(t) as i32) as u32;
+                }
+                Rems if a!(t) != 0 => {
+                    a!(r) = (a!(s) as i32).wrapping_rem(a!(t) as i32) as u32;
+                }
+                Movf => {
+                    if self.br >> (t & 15) & 1 == 0 {
+                        a!(r) = a!(s);
+                    }
+                }
+                Movt => {
+                    if self.br >> (t & 15) & 1 != 0 {
+                        a!(r) = a!(s);
+                    }
+                }
+                _ => alone!(),
+            }
+        }
+        self.cycle = start + count as u64;
+        if count < block.len as usize {
+            self.pc = cache.place(block, count).pc;
+        } else if block.end == self.loop_end {
+            // Round the hardware loop again.
+            self.lcount -= 1;
+            self.pc = self.lbeg;
+            self.loop_changed();
+        } else {
+            self.pc = block.end;
+        }
+        None
+    }
+
+    /// ENTRY with register `s` and a frame of `size` bytes; false, with nothing changed, if it
+    /// raises an exception.
+    #[inline(always)]
+    fn entry(&mut self, s: u8, size: u32) -> bool {
+        let callinc = self.callinc();
+        if s > 3 || self.ps & (WOE | EXCM) != WOE || callinc > self.free {
+            return false;
+        }
+        let sp = self.a(s).wrapping_sub(size);
+        self.set_a(callinc << 2 | s, sp);
+        self.base = (self.base + 4 * u32::from(callinc)) & 63;
+        self.window_start |= 1 << (self.base / 4);
+        self.window_changed();
+        true
+    }
+
+    /// What RFWO (after an overflow) and RFWU do, all but the jump to EPC1.
+    fn return_from_window(&mut self, overflow: bool) {
+        let bit = 1 << (self.base / 4);
+        if overflow {
+            self.window_start &= !bit;
+        } else {
+            self.window_start |= bit;
+        }
+        self.base = 4 * (self.ps >> 8 & 15);
+        self.set_ps(self.ps & !EXCM);
     }
 
     /// [`execute`](Self::execute), for an access to a peripheral.
@@ -882,18 +1371,12 @@ impl Cpu {
                 next = to;
             }
             Entry => {
-                let callinc = self.callinc();
                 if s > 3 || self.ps & (WOE | EXCM) != WOE {
                     return Err(Trap::Exception(ILLEGAL_INSTRUCTION, None));
                 }
-                if callinc > self.free {
+                if !self.entry(s, insn.imm as u32) {
                     return Err(Trap::Overflow);
                 }
-                let sp = self.a(s).wrapping_sub(insn.imm as u32);
-                self.set_a(callinc << 2 | s, sp);
-                self.base = (self.base + 4 * u32::from(callinc)) & 63;
-                self.window_start |= 1 << (self.base / 4);
-                self.window_changed();
             }
             Retw => return self.retw(),
             Srl => self.set_a(r, funnel(0, self.a(t), self.sar)),
@@ -1100,10 +1583,13 @@ impl Cpu {
                 }
                 self.set_a(t, old);
             }
-            Rsr => match self.special(insn.imm as u8) {
-                Some(v) => self.set_a(t, v),
-                None => return illegal,
-            },
+            Rsr => {
+                self.count_read |= insn.imm == i32::from(sr::CCOUNT);
+                match self.special(insn.imm as u8) {
+                    Some(v) => self.set_a(t, v),
+                    None => return illegal,
+                }
+            }
             Wsr => {
                 self.privileged()?;
                 if !self.set_special(insn.imm as u8, b) {
@@ -1111,6 +1597,7 @@ impl Cpu {
                 }
             }
             Xsr => {
+                self.count_read |= insn.imm == i32::from(sr::CCOUNT);
                 let Some(old) = self.special(insn.imm as u8) else {
                     return illegal;
                 };
@@ -1159,14 +1646,7 @@ impl Cpu {
             }
             Rfwo | Rfwu => {
                 next = self.epc[0];
-                let bit = 1 << (self.base / 4);
-                if op == Rfwo {
-                    self.window_start &= !bit;
-                } else {
-                    self.window_start |= bit;
-                }
-                self.base = 4 * (self.ps >> 8 & 15);
-                self.set_ps(self.ps & !EXCM);
+                self.return_from_window(op == Rfwo);
             }
             Rotw => {
                 self.base = self.base.wrapping_add((4 * insn.imm) as u32) & 63;

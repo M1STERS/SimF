@@ -55,6 +55,42 @@ pub trait Bus {
     /// Stores the low `width` of `value` at `address`.
     fn store(&mut self, address: u32, width: Width, value: u32) -> Result<(), Fault<Self::Error>>;
 
+    /// The number of what the memories that hold code have in them, as this core sees them,
+    /// never 0: while it is the same, so is the answer of [`kept_code`](Bus::kept_code) and
+    /// [`constant`](Bus::constant) for an address that gave one, on any bus that gives this
+    /// number. `None`: nothing is kept, and every instruction is read and run alone.
+    fn code_version(&self) -> Option<u64> {
+        None
+    }
+
+    /// As [`code`](Bus::code), for an instruction that is kept while
+    /// [`code_version`](Bus::code_version) stays as it is after this. `None` where the core
+    /// must read it again each time.
+    fn kept_code(&mut self, address: u32) -> Option<u32> {
+        let _ = address;
+        None
+    }
+
+    /// The word at `address`, if no store can change it without changing
+    /// [`code_version`](Bus::code_version).
+    fn constant(&self, address: u32) -> Option<u32> {
+        let _ = address;
+        None
+    }
+
+    /// What [`load`](Bus::load) gives, where that is quick to know; `None` says nothing.
+    fn quick_load(&self, address: u32, width: Width) -> Option<u32> {
+        let _ = (address, width);
+        None
+    }
+
+    /// Does what [`store`](Bus::store) does, where that is quick and does not change
+    /// [`code_version`](Bus::code_version); false if it did nothing.
+    fn quick_store(&mut self, address: u32, width: Width, value: u32) -> bool {
+        let _ = (address, width, value);
+        false
+    }
+
     /// Whether an access just answered [`Fault::Later`] may go now, at the core's cycle
     /// `cycle`: the core then does its instruction again at once, and calls
     /// [`after`](Bus::after).

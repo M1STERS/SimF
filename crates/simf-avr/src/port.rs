@@ -114,8 +114,7 @@ pub(crate) struct Schedule {
     changes: VecDeque<(Ticks, bool)>,
 }
 
-/// As derived, but quick when it holds no change, as most do: an ATmega2560 in a circuit has 88
-/// of them or more in each snapshot.
+/// As derived, but quick when it holds no change, as most do: each snapshot has many of them.
 impl Clone for Schedule {
     #[inline]
     fn clone(&self) -> Self {
@@ -179,13 +178,6 @@ impl Schedule {
     #[inline]
     pub(crate) fn changes_after(&self, t: Ticks) -> impl Iterator<Item = (Ticks, bool)> + '_ {
         let k = self.changes.partition_point(|&(at, _)| at <= t);
-        self.changes.iter().skip(k).copied()
-    }
-
-    /// Its changes at or after `from`, in order.
-    #[inline]
-    pub(crate) fn changes_from(&self, from: Ticks) -> impl Iterator<Item = (Ticks, bool)> + '_ {
-        let k = self.changes.partition_point(|&(at, _)| at < from);
         self.changes.iter().skip(k).copied()
     }
 
@@ -253,6 +245,99 @@ impl Schedule {
     }
 }
 
+/// The levels of a port's eight pins in time, as eight [`Schedule`]s would keep them but in
+/// one queue: a port whose pins stand still is one byte and an empty queue to read, to
+/// forget and to copy.
+#[derive(Debug, Default)]
+struct Lines {
+    /// The levels until the first change.
+    base: u8,
+    /// Each change: (tick, bit, level), in time order.
+    changes: VecDeque<(Ticks, u8, bool)>,
+}
+
+/// As derived, but quick when it holds no change.
+impl Clone for Lines {
+    #[inline]
+    fn clone(&self) -> Self {
+        Self {
+            base: self.base,
+            changes: if self.changes.is_empty() {
+                VecDeque::new()
+            } else {
+                self.changes.clone()
+            },
+        }
+    }
+}
+
+impl Lines {
+    /// The levels at `t`, or before any change if `t` is `None`.
+    #[inline]
+    fn at(&self, t: Option<Ticks>) -> u8 {
+        let mut levels = self.base;
+        if let Some(t) = t {
+            for &(at, bit, high) in &self.changes {
+                if at > t {
+                    break;
+                }
+                levels = levels & !(1 << bit) | u8::from(high) << bit;
+            }
+        }
+        levels
+    }
+
+    /// Line `bit`'s changes at or after `from`, in order.
+    fn changes_from(&self, bit: u8, from: Ticks) -> impl Iterator<Item = (Ticks, bool)> + '_ {
+        let of_bit = self.changes.iter().filter(move |&&(_, b, _)| b == bit);
+        of_bit
+            .filter(move |&&(at, _, _)| at >= from)
+            .map(|&(at, _, high)| (at, high))
+    }
+
+    /// From `at` on, line `bit` is `high` (until a later change); a change of it already at
+    /// that tick is replaced.
+    fn set(&mut self, bit: u8, at: Ticks, high: bool) {
+        let mut k = self.changes.partition_point(|&(t, _, _)| t < at);
+        while let Some(change) = self.changes.get_mut(k).filter(|c| c.0 == at) {
+            if change.1 == bit {
+                change.2 = high;
+                return;
+            }
+            k += 1;
+        }
+        self.changes.insert(k, (at, bit, high));
+    }
+
+    /// Folds the changes at or before `t` into `base`.
+    #[inline]
+    fn prune(&mut self, t: Ticks) {
+        while let Some(&(at, bit, high)) = self.changes.front() {
+            if at > t {
+                break;
+            }
+            self.base = self.base & !(1 << bit) | u8::from(high) << bit;
+            self.changes.pop_front();
+        }
+    }
+
+    /// Keeps only the last change of each line in (`after`, `to`] (see
+    /// [`Schedule::squash`]).
+    fn squash(&mut self, after: Ticks, to: Ticks) {
+        let mut later = 0_u8;
+        for k in (0..self.changes.len()).rev() {
+            let (at, bit, _) = self.changes[k];
+            if at <= after || at > to {
+                continue;
+            }
+            if later & 1 << bit != 0 {
+                self.changes.remove(k);
+            }
+            later |= 1 << bit;
+        }
+    }
+}
+
 /// The levels of a port's eight pins at `t`.
 #[inline]
 fn levels_at(schedules: &[Schedule; 8], t: Option<Ticks>) -> u8 {
@@ -293,7 +378,7 @@ pub(crate) struct Port {
     /// The pins that are I/O pins: PC7 does not exist, and an oscillator or the RESET
     /// pin may take others. Their bits read 0 and ignore writes.
     pub(crate) mask: u8,
-    external: [Schedule; 8],
+    external: Lines,
     /// The ticks at which a pin's level may change that the interrupt logic has not
     /// sampled yet (outside changes and the ends of writes), in time order.
     unsampled: VecDeque<Ticks>,
@@ -327,7 +412,7 @@ impl Port {
             own: (!joined).then(Box::default),
             written: false,
             mask,
-            external: Default::default(),
+            external: Lines::default(),
             unsampled: VecDeque::new(),
             last_change: [None; 8],
             taken: 0,
@@ -635,7 +720,7 @@ impl Port {
 
     /// The levels of the pins at tick `t` (`None`: before reset).
     fn levels(&self, t: Option<Ticks>) -> u8 {
-        let external = levels_at(&self.external, t);
+        let external = self.external.at(t);
         let pins = self.readable_at(t);
         let Some(own) = &self.own else {
             return external & pins;
@@ -656,19 +741,31 @@ impl Port {
         value
     }
 
-    /// Every history it keeps.
+    /// Every history it keeps, but for what drives it from outside.
     fn schedules(&mut self) -> impl Iterator<Item = &mut Schedule> {
         let own = self.own.iter_mut();
-        self.external
-            .iter_mut()
-            .chain(own.flat_map(|own| own.directions.iter_mut().chain(&mut own.outputs)))
+        own.flat_map(|own| own.directions.iter_mut().chain(&mut own.outputs))
             .chain(self.taken_at.iter_mut().flat_map(|s| s.iter_mut()))
             .chain(self.disabled_at.iter_mut().flat_map(|s| s.iter_mut()))
+    }
+
+    /// Whether its pins stand still: every change is latched, and forgotten. Until the next
+    /// one there is nothing to sample or to forget.
+    pub(crate) fn is_still(&self) -> bool {
+        let own = self.own.iter();
+        let mut kept = own
+            .flat_map(|own| own.directions.iter().chain(&own.outputs))
+            .chain(self.taken_at.iter().flat_map(|s| s.iter()))
+            .chain(self.disabled_at.iter().flat_map(|s| s.iter()));
+        self.unsampled.is_empty()
+            && self.external.changes.is_empty()
+            && kept.all(Schedule::is_empty)
     }
 
     /// Folds the outside changes at or before `t` into the levels they leave: nothing
     /// reads or latches the pins before `t` any more.
     pub(crate) fn forget_until(&mut self, t: Ticks) {
+        self.external.prune(t);
         for schedule in self.schedules() {
             schedule.prune(t);
         }
@@ -679,6 +776,7 @@ impl Port {
     /// falling edge after `to`, which reads the level they leave, and the interrupt logic
     /// has taken them at their own ticks already.
     pub(crate) fn squash(&mut self, after: Ticks, to: Ticks) {
+        self.external.squash(after, to);
         for schedule in self.schedules() {
             schedule.squash(after, to);
         }
@@ -694,7 +792,7 @@ impl Port {
         }
         match &self.own {
             Some(own) if own.directions[k].at(at) => own.outputs[k].at(at),
-            _ => self.external[k].at(at),
+            _ => self.external.at(at) & 1 << bit != 0,
         }
     }
 
@@ -702,7 +800,7 @@ impl Port {
     /// of what drives it from outside or, on its own, of its direction or output.
     pub(crate) fn next_change_from(&self, bit: u8, from: Ticks) -> Option<Ticks> {
         let k = bit as usize;
-        let external = self.external[k].first_from(from);
+        let external = self.external.changes_from(bit, from).next().map(|c| c.0);
         let disabling = self
             .disabled_at
             .as_ref()
@@ -720,15 +818,15 @@ impl Port {
     /// or not.
     #[inline]
     pub(crate) fn outside_level(&self, bit: u8, t: Ticks) -> bool {
-        self.external[bit as usize].at(Some(t))
+        self.external.at(Some(t)) & 1 << bit != 0
     }
 
     /// What drives pin `bit` from outside, its changes from `from` to `to`, whether the
     /// port has the pin or not (a peripheral that took it reads it so).
     #[inline]
     pub(crate) fn outside_changes(&self, bit: u8, from: Ticks, to: Ticks) -> Vec<(Ticks, bool)> {
-        self.external[bit as usize]
-            .changes_from(from)
+        self.external
+            .changes_from(bit, from)
             .take_while(|&(at, _)| at <= to)
             .collect()
     }
@@ -762,13 +860,13 @@ impl Port {
     #[cfg(test)]
     #[inline]
     pub(crate) fn held_changes(&self) -> usize {
-        self.external.iter().map(Schedule::len).sum()
+        self.external.changes.len()
     }
 
     /// From `at` on, pin `bit` is driven `high` (or low) from outside.
     #[inline]
     pub(crate) fn set_external(&mut self, bit: u8, high: bool, at: Ticks) {
-        self.external[bit as usize].set(at, high);
+        self.external.set(bit, at, high);
         self.may_change_at(at);
         self.note_change(bit, at);
     }
@@ -777,7 +875,7 @@ impl Port {
     /// change, nothing to latch.
     #[inline]
     pub(crate) fn set_base(&mut self, bit: u8, high: bool) {
-        self.external[bit as usize].set_base(high);
+        self.external.base = self.external.base & !(1 << bit) | u8::from(high) << bit;
     }
 }
 
@@ -804,6 +902,51 @@ mod tests {
         s.squash(30, 39);
         s.squash(5, 30);
         assert_eq!(s.len(), 3);
+    }
+
+    #[test]
+    fn lines_are_eight_schedules() {
+        // The same random changes, squashes and prunings on both: every level, and every
+        // next change, is the same after each.
+        let mut lines = Lines::default();
+        let mut one = <[Schedule; 8]>::default();
+        let mut state = 1_u64;
+        let mut below = |n: u64| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (state >> 33) % n
+        };
+        let mut pruned = 0;
+        for _ in 0..3000 {
+            let (bit, high) = (below(8) as u8, below(2) == 0);
+            match below(12) {
+                0 => {
+                    pruned += below(8);
+                    lines.prune(pruned);
+                    one.iter_mut().for_each(|s| s.prune(pruned));
+                }
+                1 => {
+                    let (after, to) = (pruned + below(20), pruned + 10 + below(30));
+                    lines.squash(after, to);
+                    one.iter_mut().for_each(|s| s.squash(after, to));
+                }
+                _ => {
+                    let at = pruned + 1 + below(40);
+                    lines.set(bit, at, high);
+                    one[bit as usize].set(at, high);
+                }
+            }
+            for t in pruned..pruned + 45 {
+                assert_eq!(lines.at(Some(t)), levels_at(&one, Some(t)));
+                for bit in 0..8 {
+                    let next = lines.changes_from(bit, t).next().map(|c| c.0);
+                    assert_eq!(next, one[bit as usize].first_from(t));
+                }
+            }
+            assert_eq!(lines.at(None), levels_at(&one, None));
+        }
+        assert!(one.iter().any(|s| !s.is_empty()));
     }
 
     #[test]

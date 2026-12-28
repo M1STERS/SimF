@@ -229,7 +229,12 @@ impl Device for Behavioral {
                 self.branch = VoltageBranch::setup(ctx, self.p, self.n);
                 vec![(Some(self.branch.k), -1.0)]
             }
-            PolyOutput::Current => vec![(self.p.row(), 1.0), (self.n.row(), -1.0)],
+            PolyOutput::Current => {
+                // Its formula may read nothing: then it reserves no entry there.
+                ctx.uses(self.p.row());
+                ctx.uses(self.n.row());
+                vec![(self.p.row(), 1.0), (self.n.row(), -1.0)]
+            }
         };
         self.entries.clear();
         for (input, column) in self.rows.iter().enumerate() {
@@ -267,6 +272,18 @@ impl Device for Behavioral {
             Some(reason)
         };
         false
+    }
+
+    fn is_repeatable(&self) -> bool {
+        true
+    }
+
+    fn steady_until(&self, time: f64) -> f64 {
+        if self.quantities.contains(&Quantity::Time) {
+            time
+        } else {
+            f64::INFINITY
+        }
     }
 
     fn load(&self, ctx: &LoadContext<'_>, s: &mut Stamper<'_>) {

@@ -16,7 +16,9 @@ use crate::model::{List, M328p, M2560, MAX_PORTS, MAX_TIMERS, MAX_USARTS, Model,
 use crate::port::{Drive, Override, Pin, PinChange, Port, Ticks};
 use crate::prescaler::Prescaler;
 use crate::registers::Warning;
-use crate::serial::{Fault, Inputs as SerialInputs, Serial, SerialReport, SerialWarning};
+use crate::serial::{
+    ALL_UNITS, Fault, Inputs as SerialInputs, Serial, SerialReport, SerialWarning, Units, sooner,
+};
 use crate::timer::{self, Edges, Inputs, Output, Problem, Report, Timer};
 use crate::tosc::{ExternalClock, TimerOscillator};
 use crate::usart::usart_sent_by;
@@ -175,11 +177,40 @@ const H: u8 = 5;
 const T: u8 = 6;
 const I: u8 = 7;
 
-/// The flash and its decoded instructions, shared by the copies of a processor.
+/// What does not change as a program runs, shared by the copies of a processor: the flash,
+/// its decoded instructions, and what is at each address below SRAM.
 #[derive(Debug)]
 struct Flash {
     bytes: Vec<u8>,
-    ops: Vec<Op>,
+    code: Vec<fast::Decoded>,
+    registers: Vec<Register>,
+}
+
+/// Whose register an I/O address is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Place {
+    /// PINx, DDRx and PORTx (0, 1 and 2) of a port, by its index.
+    Port(u8, u8),
+    Clkpr,
+    Mcucr,
+    /// GTCCR and ASSR.
+    Prescalers,
+    Timer(u8, timer::Reg),
+    Serial,
+    Adc,
+    Comparator,
+    Eeprom,
+    Watchdog,
+    /// The core's, or a plain byte.
+    Data,
+}
+
+/// What an address below SRAM is.
+#[derive(Debug, Clone, Copy)]
+struct Register {
+    place: Place,
+    /// A store to it acts at the instruction's end, where the peripherals take it.
+    at_end: bool,
 }
 
 /// What one call of [`Avr::step`] did.
@@ -359,6 +390,20 @@ impl fmt::Debug for AnalogSource {
     }
 }
 
+/// In [`Core::ports_written`] and [`Core::stirred`]: every port.
+const ALL_PORTS: u16 = !0;
+
+/// The indices of the ports in a mask such as [`Core::stirred`].
+#[inline(always)]
+fn ports_in<M: Model>(mask: u16) -> impl Iterator<Item = usize> {
+    let mut left = mask & ((1 << M::CHIP.ports.len()) - 1);
+    std::iter::from_fn(move || {
+        let k = left.trailing_zeros() as usize;
+        left &= left.wrapping_sub(1);
+        (k < 16).then_some(k)
+    })
+}
+
 /// The serial interfaces' first bit and the ADC's in [`Core::warned_frozen`].
 const FROZEN_SERIAL: usize = MAX_TIMERS;
 const FROZEN_ADC: usize = FROZEN_SERIAL + MAX_USARTS + 2;
@@ -425,8 +470,22 @@ pub struct Core<M: Model> {
     /// The units ([`Warning::Asleep`]'s, bit k of [`Serial::busy_units`]'s order, bit 3
     /// the ADC) a sleep has stopped with work under way, which a warning has said.
     warned_asleep: u8,
-    /// Whether the instruction executing changed a port's registers.
-    ports_written: bool,
+    /// The ports whose registers the instruction executing changed (bit k for port k;
+    /// [`ALL_PORTS`] for what may change any pin's drive).
+    ports_written: u16,
+    /// The ports that may hold a change not sampled, latched or forgotten yet, bit k for
+    /// port k: a port without its bit is still ([`Port::is_still`]).
+    stirred: u16,
+    /// Whether the interrupt logic, the timers' synchronizers, the noise cancelers and the
+    /// comparator have nothing under way that the time alone moves on, as
+    /// [`Core::sample_pins`] last found ([`Core::is_calm`]): then only a change of a pin or
+    /// a store gives it something to do. What may end that sets it to false.
+    calm: bool,
+    /// The CPU cycles of the instructions run back to back ([`Core::run_fast`]).
+    fast_cycles: u64,
+    /// Every shortcut is left out: each step looks at everything
+    /// ([`AvrChip::set_fast`](crate::AvrChip::set_fast)).
+    thorough: bool,
     /// Each pin's drive, to find what changed.
     drives: M::PerPort<[Drive; 8]>,
     changes: Vec<PinChange>,
@@ -462,6 +521,10 @@ pub struct Core<M: Model> {
     serial_inputs: M::PerPort<u8>,
     /// Whether they read any pin.
     serial_reads: bool,
+    /// Those with a change of a pin that [`Core::note_serial_read`] has passed and they may
+    /// not have read (one inside an instruction): the next event of any brings them up to
+    /// date too. The others miss nothing when they are left behind.
+    serial_owing: Units,
     /// What the two timers of the output compare modulator put into it: OC1C and OC0A,
     /// `None` for one not connected to the pin.
     modulator: [Option<bool>; 2],
@@ -469,11 +532,15 @@ pub struct Core<M: Model> {
     /// here on makes the interrupt logic bring them up to date before the port forgets
     /// the pin's past.
     serial_read: Ticks,
+    /// A report of theirs to fill again, empty between uses: it keeps its room.
+    serial_report: SerialReport,
     /// What the peripherals did for the simulation's events, not taken yet: (tick,
     /// words), in the order they were found.
     events: Vec<(Ticks, String)>,
     /// How each USART sends its frames, as the last event that said so.
     framing: [Option<Framing>; MAX_USARTS],
+    /// Whether a timer counts its clock pin.
+    pin_clocked: bool,
     /// The tick of the timers' next event (`Ticks::MAX` if none).
     timers_due: Ticks,
     /// Timer2's asynchronous side.
@@ -555,6 +622,22 @@ impl<M: Model> Core<M> {
         }
     }
 
+    /// The ports the timers' pins are on, bit k for port k.
+    const TIMER_PORTS: u16 = {
+        let mut ports = 0;
+        let mut k = 0;
+        while k < M::CHIP.timers.len() {
+            let spec = M::CHIP.timers[k];
+            if let Some(pin) = spec.clock_pin {
+                ports |= 1 << M::CHIP.port(pin.port);
+            }
+            if let Some(pin) = spec.capture_pin {
+                ports |= 1 << M::CHIP.port(pin.port);
+            }
+            k += 1;
+        }
+        ports
+    };
     /// The program counter's words: a power of two, less one.
     const PC_MASK: u32 = (M::CHIP.flash_bytes / 2 - 1) as u32;
     /// The cycles a program counter of three bytes adds to each push or pop of it.
@@ -659,6 +742,7 @@ impl<M: Model> Core<M> {
     ///
     /// If there is no comparison `k`.
     pub fn set_compare(&mut self, k: usize, high: bool, at: Ticks) {
+        self.calm = false;
         self.comparator.set_input(k, high, at);
         self.refresh_comparator_due();
     }
@@ -666,6 +750,7 @@ impl<M: Model> Core<M> {
     /// The comparison `k` (as [`Avr::set_compare`]) read `high` from before the start: no
     /// change.
     pub fn set_initial_compare(&mut self, k: usize, high: bool) {
+        self.calm = false;
         self.comparator.set_initial(k, high);
         self.refresh_comparator_due();
     }
@@ -705,11 +790,18 @@ impl<M: Model> Core<M> {
         bytes.resize(M::CHIP.flash_bytes, 0xff);
         let words = M::CHIP.flash_bytes / 2;
         let word = |k: usize| u16::from_le_bytes([bytes[2 * k], bytes[2 * k + 1]]);
-        let ops = (0..words)
+        let mut code: Vec<_> = (0..words)
             .map(|k| decode(word(k), word((k + 1) % words), M::CHIP.long_pc))
+            .map(Self::decoded)
             .collect();
+        Self::mark_waits(&mut code);
+        let registers = (0..M::CHIP.sram_start).map(Self::register_at).collect();
         Self {
-            flash: Arc::new(Flash { bytes, ops }),
+            flash: Arc::new(Flash {
+                bytes,
+                code,
+                registers,
+            }),
             data: Box::new(M::Data::from_fn(|_| 0)),
             setup,
             pc: 0,
@@ -733,7 +825,11 @@ impl<M: Model> Core<M> {
             flags_due: Vec::new(),
             sleeping: None,
             warned_asleep: 0,
-            ports_written: false,
+            ports_written: 0,
+            stirred: ALL_PORTS,
+            calm: false,
+            fast_cycles: 0,
+            thorough: false,
             drives: List::from_fn(|_| [Drive::Input { pull_up: false }; 8]),
             changes: Vec::new(),
             warned: 0,
@@ -754,10 +850,13 @@ impl<M: Model> Core<M> {
             serial_due: Ticks::MAX,
             serial_inputs: List::from_fn(|_| 0),
             serial_reads: false,
+            serial_owing: 0,
             modulator: [None; 2],
             serial_read: 0,
+            serial_report: SerialReport::default(),
             events: Vec::new(),
             framing: [None; MAX_USARTS],
+            pin_clocked: false,
             timers_due: Ticks::MAX,
             asynch: Async::default(),
             fault: None,
@@ -776,6 +875,59 @@ impl<M: Model> Core<M> {
             watchdog_due: Ticks::MAX,
             watchdog_reset: None,
         }
+    }
+
+    /// The CPU cycles of the instructions run back to back since it was made.
+    pub(crate) fn fast_cycles(&self) -> u64 {
+        self.fast_cycles
+    }
+
+    /// Leaves out every shortcut from now on, or takes them again.
+    pub(crate) fn set_thorough(&mut self, thorough: bool) {
+        self.thorough = thorough;
+        self.stirred = ALL_PORTS;
+        self.calm = false;
+    }
+
+    /// What is at address `address`, below SRAM.
+    fn register_at(address: u16) -> Register {
+        let timer = Self::timer_register(address);
+        let place = if let Some((k, register)) = M::CHIP.port_register(address) {
+            Place::Port(k as u8, register as u8)
+        } else if address == CLKPR {
+            Place::Clkpr
+        } else if address == MCUCR {
+            Place::Mcucr
+        } else if address == GTCCR || address == ASSR {
+            Place::Prescalers
+        } else if let Some((k, reg)) = timer {
+            Place::Timer(k as u8, reg)
+        } else if Serial::<M>::owns(address) {
+            Place::Serial
+        } else if analog::owns(address) {
+            Place::Adc
+        } else if address == analog::ACSR {
+            Place::Comparator
+        } else if eeprom::owns(address) {
+            Place::Eeprom
+        } else if address == WDTCSR {
+            Place::Watchdog
+        } else {
+            Place::Data
+        };
+        let at_end = !matches!(
+            place,
+            Place::Port(..) | Place::Clkpr | Place::Mcucr | Place::Data
+        ) || Self::is_prr(address)
+            || M::CHIP.didr.iter().any(|d| d.address == address)
+            || address == MCUSR;
+        Register { place, at_end }
+    }
+
+    /// Port `k` may hold something to sample or to forget from now on.
+    #[inline(always)]
+    fn stir(&mut self, k: usize) {
+        self.stirred |= 1 << k;
     }
 
     fn new_timers() -> M::PerTimer<Timer> {
@@ -800,6 +952,7 @@ impl<M: Model> Core<M> {
         self.serial_reads = false;
         self.modulator = [None; 2];
         self.serial_read = 0;
+        self.pin_clocked = false;
         self.timers_due = Ticks::MAX;
         self.adc = Adc::new(Self::adc_kind(&self.setup));
         self.analog_due = Ticks::MAX;
@@ -862,7 +1015,9 @@ impl<M: Model> Core<M> {
         self.latched = List::from_fn(|_| 0);
         self.flags_due.clear();
         self.sleeping = None;
-        self.ports_written = false;
+        self.ports_written = 0;
+        self.stirred = ALL_PORTS;
+        self.calm = false;
         self.drives = List::from_fn(|_| [Drive::Input { pull_up: false }; 8]);
         self.changes.clear();
         self.reset_timers();
@@ -984,7 +1139,9 @@ impl<M: Model> Core<M> {
         self.inhibit = false;
         self.flags_due.clear();
         self.sleeping = None;
-        self.ports_written = false;
+        self.ports_written = 0;
+        self.stirred = ALL_PORTS;
+        self.calm = false;
         self.reset_timers();
         for port in self.ports.all_mut() {
             port.reset(at);
@@ -1040,6 +1197,8 @@ impl<M: Model> Core<M> {
         self.now = t0;
         self.sampled = t0;
         self.cycle = 0;
+        self.stirred = ALL_PORTS;
+        self.calm = false;
         self.reset_timers();
         let latch = self.clock.falling_before(t0).unwrap_or(0);
         for k in 0..M::CHIP.ports.len() {
@@ -1096,7 +1255,7 @@ impl<M: Model> Core<M> {
             self.catch_up_timers(start);
         }
         if start >= self.serial_due {
-            self.catch_up_serial(start);
+            self.catch_up_serial(start, 0);
         }
         if start >= self.comparator_due {
             self.catch_up_comparator(start);
@@ -1134,7 +1293,7 @@ impl<M: Model> Core<M> {
                 cycles += 4 + Self::LONG;
             }
             self.current = self.pc;
-            self.push_pc(self.pc)?;
+            self.push_pc(self.pc).map_err(|e| *e)?;
             self.set_flag(I, false);
             self.pc = 2 * vector as u32;
             self.cycle += cycles;
@@ -1146,7 +1305,7 @@ impl<M: Model> Core<M> {
                 self.catch_up_timers(self.now);
             }
             if self.now >= self.serial_due {
-                self.catch_up_serial(self.now);
+                self.catch_up_serial(self.now, 0);
             }
             if self.now >= self.analog_due {
                 self.catch_up_analog(self.now);
@@ -1180,9 +1339,16 @@ impl<M: Model> Core<M> {
             }
             return Ok(Step::Asleep);
         }
+        self.run_instruction(self.flash.code[self.pc as usize].op)?;
+        Ok(Step::Instruction)
+    }
+
+    /// Runs the instruction `op` at the program counter, starting now with everything around
+    /// the CPU brought up to now; brings up to its end what acts by then.
+    fn run_instruction(&mut self, op: Op) -> Result<(), AvrError> {
+        let start = self.now;
         self.inhibit = false;
         self.current = self.pc;
-        let op = self.flash.ops[self.pc as usize];
         // A store takes effect at the instruction's end: what the timers do to a pin
         // before then sees the port as it was.
         if let Some(cycles) = store_cycles(op, Self::LONG) {
@@ -1192,13 +1358,13 @@ impl<M: Model> Core<M> {
                 self.catch_up_timers(before_end);
             }
             if before_end >= self.serial_due {
-                self.catch_up_serial(before_end);
+                self.catch_up_serial(before_end, 0);
             }
             if before_end >= self.analog_due {
                 self.catch_up_analog(before_end);
             }
         }
-        let cycles = self.execute(op)?;
+        let cycles = self.execute(op, op.words()).map_err(|e| *e)?;
         let end = self.clock.after(start, cycles);
         if let Some(value) = self.clkpr_written.take() {
             self.write_clkpr(value, end)?;
@@ -1221,7 +1387,7 @@ impl<M: Model> Core<M> {
                 self.catch_up_timers(end);
             }
             if end >= self.serial_due {
-                self.catch_up_serial(end);
+                self.catch_up_serial(end, 0);
             }
             if end >= self.analog_due {
                 self.catch_up_analog(end);
@@ -1239,9 +1405,8 @@ impl<M: Model> Core<M> {
         if self.serial_reads {
             self.note_serial_read(self.clock.edges_until(end));
         }
-        self.clock.forget_before(start);
-        if self.ports_written {
-            self.ports_written = false;
+        self.clock.forget_before(start, self.adc.hold());
+        if self.ports_written != 0 {
             self.settle_ports();
         }
         if self.halt != 0 {
@@ -1251,7 +1416,7 @@ impl<M: Model> Core<M> {
             self.now = self.clock.after(self.now, halt);
             self.cycle += halt;
         }
-        Ok(Step::Instruction)
+        Ok(())
     }
 
     /// The interrupts it would take now: those requested, while I is set and no
@@ -1289,7 +1454,7 @@ impl<M: Model> Core<M> {
                 }
             }
             if self.now >= self.serial_due {
-                self.catch_up_serial(self.now);
+                self.catch_up_serial(self.now, 0);
                 if self.changes.len() > changes {
                     return false;
                 }
@@ -1446,7 +1611,9 @@ impl<M: Model> Core<M> {
                 timer.next_event(&self.prescalers[prescaler_of(k)], self.inputs_of(k))
             })
             .map(|e| self.clock.edge(e));
-        let captures = timers.filter_map(|(k, timer)| {
+        // (One that stands still takes none.)
+        let captures = timers.filter(|(_, timer)| !timer.is_frozen());
+        let captures = captures.filter_map(|(k, timer)| {
             let base = timer.base();
             let queue = self.captures[k].iter();
             queue
@@ -1621,6 +1788,7 @@ impl<M: Model> Core<M> {
             let ticks = self.timer_tick(k, e).unwrap_or(self.now);
             let seen = self.timer2_flag_seen(e, ticks);
             self.flags_due.push((seen, TIFR2, bits));
+            self.calm = false;
         }
     }
 
@@ -1757,6 +1925,7 @@ impl<M: Model> Core<M> {
             }
         }
         self.timers_due = next;
+        self.pin_clocked = self.timers.all().iter().any(Timer::clocked_by_pin);
     }
 
     /// The level of the output compare modulator's pin (DS40002211A §19): one timer's
@@ -1785,20 +1954,23 @@ impl<M: Model> Core<M> {
                 level = self.modulated();
             }
             self.ports[k].set_override(o.pin.bit, level, ticks);
+            self.stir(k);
             self.note_drive(o.pin, ticks);
         }
     }
 
     /// The serial interfaces' overrides take over their pins (or give them back), in
     /// time order, with the changes of drive that makes.
-    fn show_serial_pins(&mut self, mut pins: Vec<(u64, Pin, Override)>) {
+    fn show_serial_pins(&mut self, pins: &mut Vec<(u64, Pin, Override)>) {
         if pins.is_empty() {
             return;
         }
         pins.sort_by_key(|&(edge, _, _)| edge);
-        for (edge, pin, o) in pins {
+        for (edge, pin, o) in pins.drain(..) {
             let ticks = self.clock.edge(edge);
-            self.ports[M::CHIP.port(pin.port)].set_serial(pin.bit, o, ticks);
+            let k = M::CHIP.port(pin.port);
+            self.ports[k].set_serial(pin.bit, o, ticks);
+            self.stir(k);
             self.note_drive(pin, ticks);
         }
     }
@@ -2137,13 +2309,19 @@ impl<M: Model> Core<M> {
 
     // --- The serial interfaces (DS40002061B §19, §20, §21, §22) ---
 
-    /// Brings the serial interfaces up to tick `t`, with the pins they change.
-    fn catch_up_serial(&mut self, t: Ticks) {
+    /// Brings the serial interfaces up to tick `t`, with the pins they change: those of
+    /// `units`, those that read a pin that changed, and those with something to do.
+    fn catch_up_serial(&mut self, t: Ticks, units: Units) {
         let edge = self.clock.edges_until(t);
-        self.advance_serial(edge);
-        self.refresh_serial_inputs();
-        self.note_serial_read(edge);
+        let units = if self.thorough || !self.setup.joined {
+            // (On its own, what one drives another reads.)
+            ALL_UNITS
+        } else {
+            units | self.serial_units_changed() | std::mem::take(&mut self.serial_owing)
+        };
+        self.advance_serial(edge, units);
         self.refresh_serial_due();
+        self.note_serial_read(edge);
     }
 
     /// Which pins the serial interfaces read now.
@@ -2156,7 +2334,7 @@ impl<M: Model> Core<M> {
     /// giving the ports the pins each changed before they read on: a TWI reads back the
     /// lines it drives (its own SCL rising, its own bit on SDA). At `edge`, again until
     /// nothing changes: what they changed there sets when they next look.
-    fn advance_serial(&mut self, edge: u64) {
+    fn advance_serial(&mut self, edge: u64, units: Units) {
         // Only the TWI reads back its own pins: the others go in one pass.
         let stepped = self.serial.reads_own_pins();
         let mut last = None;
@@ -2166,16 +2344,22 @@ impl<M: Model> Core<M> {
                 .next_event()
                 .filter(|&e| stepped && e < edge && Some(e) > last)
                 .unwrap_or(edge);
-            let mut report = SerialReport::default();
             let inputs = PinView::<M> {
                 ports: &self.ports,
                 clock: &self.clock,
             };
-            self.serial.catch_up(to, &inputs, &mut report);
-            let changed = !report.pins.is_empty();
-            self.take_serial_report(report);
+            self.serial
+                .catch_up(to, units, &inputs, &mut self.serial_report);
+            let mut changed = false;
+            if !self.serial_report.is_empty() {
+                changed = !self.serial_report.pins.is_empty();
+                let mut report = std::mem::take(&mut self.serial_report);
+                self.take_serial_report(&mut report);
+                // (Emptied, with its room.)
+                self.serial_report = report;
+            }
             if to == edge && !(stepped && changed) {
-                return;
+                break;
             }
             if to < edge {
                 last = Some(to);
@@ -2185,15 +2369,62 @@ impl<M: Model> Core<M> {
 
     /// Whether a pin the serial interfaces read may have changed since they last read it.
     fn serial_inputs_changed(&self) -> bool {
-        if !self.serial_reads {
-            return false;
-        }
-        let mut pins = self.serial_inputs.all().iter().enumerate();
-        pins.any(|(k, &mask)| {
-            (0..8).any(|bit| {
-                mask & 1 << bit != 0 && self.ports[k].changed_since(bit, self.serial_read)
-            })
+        self.serial_pins_changed().next().is_some()
+    }
+
+    /// The ports with such pins, and those pins.
+    fn serial_pins_changed(&self) -> impl Iterator<Item = (usize, u8)> {
+        // (A still port's changes were all read before it forgot them.)
+        let ports = if self.serial_reads {
+            self.looked_at()
+        } else {
+            0
+        };
+        ports_in::<M>(ports).filter_map(|k| {
+            let mask = self.serial_inputs[k];
+            if mask == 0 {
+                return None;
+            }
+            let changed = (0..8)
+                .filter(|bit| {
+                    mask & 1 << bit != 0 && self.ports[k].changed_since(*bit, self.serial_read)
+                })
+                .fold(0, |pins, bit| pins | 1 << bit);
+            (changed != 0).then_some((k, changed))
         })
+    }
+
+    /// The serial interfaces that read one of those pins.
+    fn serial_units_changed(&self) -> Units {
+        self.serial_pins_changed()
+            .fold(0, |units, (k, pins)| units | self.serial.readers(k, pins))
+    }
+
+    /// The ports to look at for changes: the stirred ones, or without shortcuts all.
+    #[inline(always)]
+    fn looked_at(&self) -> u16 {
+        if self.thorough {
+            ALL_PORTS
+        } else {
+            self.stirred
+        }
+    }
+
+    /// The first change of a pin the serial interfaces read that they have not read yet: it
+    /// may lie ahead.
+    fn serial_inputs_change(&self) -> Option<Ticks> {
+        let from = self.serial_read;
+        let mut first = None;
+        for (k, pins) in self.serial_pins_changed() {
+            for bit in (0..8).filter(|bit| pins & 1 << bit != 0) {
+                // (One the port no longer has is in the past.)
+                let at = self.ports[k]
+                    .next_change_from(bit, from)
+                    .unwrap_or(self.now);
+                first = sooner(first, Some(at));
+            }
+        }
+        first
     }
 
     /// The serial interfaces have read their input pins up to CPU clock edge `edge`: a
@@ -2208,20 +2439,26 @@ impl<M: Model> Core<M> {
             }
             .latch(edge)
                 + 1;
+            if read > self.serial_read && self.looked_at() != 0 {
+                self.serial_owing |= self.serial_units_changed();
+            }
             self.serial_read = self.serial_read.max(read);
             self.sampled = self.sampled.max(read);
         }
     }
 
     /// What the serial interfaces reported.
-    fn take_serial_report(&mut self, report: SerialReport) {
-        if let Some(what) = report.forbidden {
+    fn take_serial_report(&mut self, report: &mut SerialReport) {
+        if report.is_empty() {
+            return;
+        }
+        if let Some(what) = report.forbidden.take() {
             self.fail(AvrError::Forbidden {
                 address: self.address(),
                 what,
             });
         }
-        for (register, peripheral, place) in report.frozen {
+        for (register, peripheral, place) in report.frozen.drain(..) {
             let bit = 1 << (FROZEN_SERIAL + place);
             if self.warned_frozen & bit == 0 {
                 self.warned_frozen |= bit;
@@ -2232,8 +2469,8 @@ impl<M: Model> Core<M> {
                 });
             }
         }
-        self.show_serial_pins(report.pins);
-        for (k, mut framing) in report.framing {
+        self.show_serial_pins(&mut report.pins);
+        for (k, mut framing) in report.framing.drain(..) {
             framing.baud *= self.clock_hz / f64::from(self.clock_division());
             if self.framing[k] != Some(framing) {
                 let name = M::CHIP.usarts[k].name;
@@ -2248,10 +2485,10 @@ impl<M: Model> Core<M> {
                 self.events.push((at, framing.event(name)));
             }
         }
-        for (edge, words) in report.events {
+        for (edge, words) in report.events.drain(..) {
             self.events.push((self.clock.edge(edge), words));
         }
-        for SerialWarning { register, what } in report.warnings {
+        for SerialWarning { register, what } in report.warnings.drain(..) {
             if self.warns_first(register, what) {
                 self.warnings.push(Warning::Serial {
                     ticks: self.now,
@@ -2291,7 +2528,7 @@ impl<M: Model> Core<M> {
         end: Ticks,
     ) -> Result<(), AvrError> {
         let edge = self.clock.edges_until(end);
-        self.advance_serial(edge);
+        self.advance_serial(edge, ALL_UNITS);
         let mut report = SerialReport::default();
         let inputs = PinView::<M> {
             ports: &self.ports,
@@ -2303,10 +2540,10 @@ impl<M: Model> Core<M> {
         // Brought up to the same edge again: an interface the store enabled finds the
         // changes already known on the pins it now follows, for its next event. (The
         // next step's start would too; this keeps the due right in between.)
-        self.serial.catch_up(edge, &inputs, &mut report);
+        self.serial.catch_up(edge, ALL_UNITS, &inputs, &mut report);
         self.refresh_serial_inputs();
         self.note_serial_read(edge);
-        self.take_serial_report(report);
+        self.take_serial_report(&mut report);
         self.refresh_serial_due();
         written.map_err(|Fault::Reserved(what)| AvrError::Reserved {
             address: self.address(),
@@ -2320,7 +2557,7 @@ impl<M: Model> Core<M> {
         if self.now >= self.serial_due || self.serial_reads {
             // On a copy of the whole processor: the ports take the pins they change.
             let mut copy = self.clone();
-            copy.advance_serial(edge);
+            copy.advance_serial(edge, ALL_UNITS);
             return copy.serial.peek(address, edge);
         }
         self.serial.peek(address, edge)
@@ -2328,12 +2565,24 @@ impl<M: Model> Core<M> {
 
     /// A serial interface's register as an instruction starting now reads it.
     fn read_serial(&mut self, address: u16) -> u8 {
-        self.catch_up_serial(self.now);
+        if !self.thorough
+            && self.now < self.serial_due
+            && Serial::<M>::only_reads(address)
+            && !self.serial_inputs_changed()
+        {
+            // (A program waits for a byte by reading a register over and over: between
+            // events there is nothing to bring up to date.)
+            let mut report = SerialReport::default();
+            let value = self.serial.read(address, 0, &mut report);
+            self.take_serial_report(&mut report);
+            return value;
+        }
+        self.catch_up_serial(self.now, ALL_UNITS);
         let mut report = SerialReport::default();
         let value = self
             .serial
             .read(address, self.clock.edges_until(self.now), &mut report);
-        self.take_serial_report(report);
+        self.take_serial_report(&mut report);
         self.refresh_serial_due();
         value
     }
@@ -2481,12 +2730,25 @@ impl<M: Model> Core<M> {
     /// timers count up to `end` as they were, then take theirs; so do the serial
     /// interfaces.
     fn write_io(&mut self, end: Ticks) -> Result<(), AvrError> {
+        self.calm = false;
         if end >= self.serial_due {
-            self.catch_up_serial(end);
+            self.catch_up_serial(end, 0);
         }
         // The timers before the ADC: the flags they set at the end are the writes' to
         // lose against ("setting wins"), whether the ADC listens to them or not.
-        let mut set = self.catch_up_timers(end);
+        // (With none of their events by the end, stores to the serial interfaces alone need
+        // not have them there.)
+        let for_serial = !self.thorough
+            && end < self.timers_due
+            && self
+                .io_writes
+                .iter()
+                .all(|&(address, _, _)| Serial::<M>::owns(address));
+        let mut set = if for_serial {
+            [0; MAX_TIMERS]
+        } else {
+            self.catch_up_timers(end)
+        };
         if end >= self.analog_due {
             self.catch_up_analog(end);
         }
@@ -2506,7 +2768,8 @@ impl<M: Model> Core<M> {
             !due
         });
         let mut outputs = Vec::new();
-        for (address, value, mask) in std::mem::take(&mut self.io_writes) {
+        let mut writes = std::mem::take(&mut self.io_writes);
+        for (address, value, mask) in writes.drain(..) {
             if Serial::<M>::owns(address) {
                 self.write_serial(address, value, mask, end)?;
                 continue;
@@ -2551,6 +2814,7 @@ impl<M: Model> Core<M> {
                 *byte = (*byte & !mask | value & mask) & didr.bits;
                 let disabled = *byte << didr.shift;
                 self.ports[didr.port].set_disabled(disabled, end);
+                self.stir(didr.port);
                 continue;
             }
             if Self::is_prr(address) {
@@ -2594,8 +2858,11 @@ impl<M: Model> Core<M> {
                 });
             }
         }
-        self.show_outputs(outputs);
-        self.refresh_timers_due();
+        self.io_writes = writes;
+        if !for_serial {
+            self.show_outputs(outputs);
+            self.refresh_timers_due();
+        }
         Ok(())
     }
 
@@ -2623,7 +2890,7 @@ impl<M: Model> Core<M> {
     fn apply_power(&mut self, end: Ticks) -> bool {
         self.refreeze();
         let stop = self.power();
-        self.catch_up_serial(end);
+        self.catch_up_serial(end, ALL_UNITS);
         let inputs = PinView::<M> {
             ports: &self.ports,
             clock: &self.clock,
@@ -2631,8 +2898,8 @@ impl<M: Model> Core<M> {
         let edge = self.clock.edges_until(end);
         self.serial.set_power(stop, edge, &inputs);
         let mut report = SerialReport::default();
-        self.serial.catch_up(edge, &inputs, &mut report);
-        self.take_serial_report(report);
+        self.serial.catch_up(edge, ALL_UNITS, &inputs, &mut report);
+        self.take_serial_report(&mut report);
         self.refresh_serial_due();
         self.catch_up_analog(end);
         let stopped_enabled = self.adc.set_power(stop & PRADC != 0, edge);
@@ -2648,6 +2915,7 @@ impl<M: Model> Core<M> {
     /// way; in Idle and ADC Noise Reduction an ADC conversion starts as the CPU halts
     /// (§24.6).
     fn enter_sleep(&mut self, end: Ticks) {
+        self.calm = false;
         let edge = self.clock.edges_until(end);
         let clamp = self.clamped();
         let Some(sleep) = &mut self.sleeping else {
@@ -2844,6 +3112,7 @@ impl<M: Model> Core<M> {
     /// stopped go on from there. The timers' prescalers count clkIO, which stood still
     /// too: their taps come later by the edges it stood still.
     fn wake(&mut self, sleep: Sleep, r: Ticks) {
+        self.calm = false;
         if sleep.mode.gate() == 0 {
             return;
         }
@@ -3079,7 +3348,8 @@ impl<M: Model> Core<M> {
         } else {
             self.ports[port].give(pins, end);
         }
-        self.ports_written = true;
+        self.ports_written = ALL_PORTS;
+        self.stir(port);
         Ok(())
     }
 
@@ -3133,10 +3403,7 @@ impl<M: Model> Core<M> {
     }
 
     /// A timer's register as an instruction starting now reads it.
-    fn read_timer(&mut self, address: u16) -> u8 {
-        let Some((k, reg)) = Self::timer_register(address) else {
-            return 0;
-        };
+    fn read_timer(&mut self, address: u16, k: usize, reg: timer::Reg) -> u8 {
         // With EXCLK, an edge on TOSC1 at now is read here: its events are due now.
         self.sample_tosc1(self.now);
         if self.now >= self.timers_due {
@@ -3387,6 +3654,7 @@ impl<M: Model> Core<M> {
     /// Writes the byte at data address `address` directly, for loading memory: no
     /// register's side effect runs (a port register is not written).
     pub fn set_data(&mut self, address: u16, value: u8) {
+        self.calm = false;
         self.data[address as usize] = value;
     }
 
@@ -3428,6 +3696,7 @@ impl<M: Model> Core<M> {
     pub fn set_input(&mut self, pin: Pin, high: bool, at: Ticks) {
         let k = M::CHIP.port(pin.port);
         self.ports[k].set_external(pin.bit, high, at);
+        self.stir(k);
         // A serial interface reading the pin sees the change at the first CPU clock edge
         // whose latch reads it, and may act there (an SPI slave's MISO, say): its next
         // event is due there at the latest. (The next step's start, which catches the
@@ -3451,6 +3720,11 @@ impl<M: Model> Core<M> {
     /// The pins' changes of drive since the last call, in time order.
     pub fn take_changes(&mut self) -> Vec<PinChange> {
         std::mem::take(&mut self.changes)
+    }
+
+    /// [`Core::take_changes`], each given to `take`.
+    pub(crate) fn drain_changes(&mut self, take: impl FnMut(PinChange)) {
+        self.changes.drain(..).for_each(take);
     }
 
     /// What the program did that SimF does not model, since the last call, in time
@@ -3497,10 +3771,47 @@ impl<M: Model> Core<M> {
 
     // --- External and pin change interrupts (DS40002061B §13) ---
 
+    /// Whether nothing is under way that [`Core::sample_pins`] moves on as time passes, but
+    /// for the changes the stirred ports hold.
+    fn is_calm(&self) -> bool {
+        self.sleeping.is_none()
+            && self.flags_due.is_empty()
+            && !(self.asynch.as2 && self.asynch.exclk)
+            && !self.comparator.holds_changes()
+            && self.canceler.all().iter().all(|c| c.run.is_none())
+            && !self.pin_clocked
+    }
+
+    /// Where a capture found late takes TCNTn from: the timers as they are now.
+    fn move_anchor(&mut self) {
+        for (k, spec) in M::CHIP.timers.iter().enumerate() {
+            if spec.capture_pin.is_some() {
+                self.anchor[k] = self.timers[k];
+            }
+        }
+        self.anchor_prescaler = self.prescalers[0];
+    }
+
     /// Brings the interrupt logic up to now: latches the pins' levels at every falling
     /// edge before now where one may have changed, starts the flags those changes set
     /// ([`FLAG_EDGES`] rising edges later), and sets the flags due by now.
+    #[inline]
     fn sample_pins(&mut self) {
+        if self.calm && self.stirred == 0 && !self.thorough {
+            debug_assert!(self.is_calm() && self.ports.all().iter().all(Port::is_still));
+            self.sampled = self.sampled.max(self.now);
+            // The anchor stays while the timers only count: from there they count again to
+            // the same. (A late capture has them do so once, and moves it.)
+            if self.now >= self.timers_due {
+                self.move_anchor();
+            }
+            return;
+        }
+        self.sample_moving_pins();
+    }
+
+    /// [`Core::sample_pins`] with something to look at.
+    fn sample_moving_pins(&mut self) {
         let now = self.now;
         // The timers' pins may have been read further, inside the last instruction.
         self.sampled = self.sampled.max(now);
@@ -3510,40 +3821,46 @@ impl<M: Model> Core<M> {
             // The timers' own synchronizers first: the schedules are pruned below. A
             // capture found here whose edge Timer1 has passed takes TCNT1 from the
             // anchor, which is then moved here.
-            if self.sample_timer_pins(until, true, true) {
+            // (On still ports, only a run of a noise canceler or the comparator, through
+            // ACIC, may have something for them.)
+            let moving = self.looked_at() & Self::TIMER_PORTS != 0
+                || self.comparator.ever_captures()
+                || self.canceler.all().iter().any(|c| c.run.is_some());
+            if moving && self.sample_timer_pins(until, true, true) {
                 self.refresh_timers_due();
             }
             // A timer counting its pin with no event coming would keep every edge
             // queued until it is next brought up to date: bring it up to now once edges
             // of its queue lie behind, so only those in flight stay.
             let edge = self.clock.edges_until(now);
+            let counting = self.pin_clocked;
             let behind = (0..M::CHIP.timers.len()).any(|k| {
-                self.timers[k].clocked_by_pin()
+                counting
+                    && self.timers[k].clocked_by_pin()
                     && self.clock_edges[k].front().is_some_and(|&(e, _)| e <= edge)
             });
             if behind {
                 self.catch_up_timers(now);
             }
-            for (k, spec) in M::CHIP.timers.iter().enumerate() {
-                if spec.capture_pin.is_some() {
-                    self.anchor[k] = self.timers[k];
-                }
-            }
-            self.anchor_prescaler = self.prescalers[0];
+            self.move_anchor();
             // The serial interfaces read their input pins' samples as they come: before
             // the ports forget the pins' past below, they read those up to now.
             if self.serial_inputs_changed() {
-                self.catch_up_serial(now);
+                self.catch_up_serial(now, 0);
             }
             // The latch's last edge before now, where PINx reads too.
             let latch = self.clock.falling_until(until);
             self.latch_pins(until);
-            for k in 0..M::CHIP.ports.len() {
-                // Without this, a program that never reads PINx would keep every
-                // outside change.
-                if let Some(latch) = latch {
+            if let Some(latch) = latch {
+                for k in ports_in::<M>(self.looked_at()) {
+                    // Without this, a program that never reads PINx would keep every
+                    // outside change.
                     self.ports[k].forget_until(latch);
+                    if self.ports[k].is_still() {
+                        self.stirred &= !(1 << k);
+                    }
                 }
+                self.stirred &= (1 << M::CHIP.ports.len()) - 1;
             }
             if self.comparator.holds_changes() {
                 self.sample_comparator(now, latch);
@@ -3586,6 +3903,7 @@ impl<M: Model> Core<M> {
             }
         }
         self.clear_level_flags();
+        self.calm = self.is_calm();
     }
 
     /// The pins' changes up to `until` into the interrupt logic: through the synchronizer,
@@ -3595,7 +3913,7 @@ impl<M: Model> Core<M> {
     /// CPU clock runs again (C5).
     fn latch_pins(&mut self, until: Ticks) {
         loop {
-            for k in 0..M::CHIP.ports.len() {
+            for k in ports_in::<M>(self.looked_at()) {
                 while self.ports[k]
                     .first_unsampled()
                     .is_some_and(|t| !self.asynchronous(t))
@@ -3612,7 +3930,7 @@ impl<M: Model> Core<M> {
                     }
                 }
             }
-            let next = (0..M::CHIP.ports.len())
+            let next = ports_in::<M>(self.looked_at())
                 .filter_map(|k| {
                     let t = self.ports[k].first_unsampled()?;
                     (t <= until && self.asynchronous(t)).then_some((t, k))
@@ -3783,8 +4101,11 @@ impl<M: Model> Core<M> {
     }
 
     fn sample_clock_pins(&mut self, t: Ticks) {
-        let counting = |k: usize| self.timers[k].clocked_by_pin();
-        if !(0..M::CHIP.timers.len()).any(counting) {
+        debug_assert_eq!(
+            self.pin_clocked,
+            self.timers.all().iter().any(Timer::clocked_by_pin)
+        );
+        if !self.pin_clocked {
             return;
         }
         let Some(latch) = self.latest_latch_counted_by(t) else {
@@ -3957,17 +4278,23 @@ impl<M: Model> Core<M> {
     }
 
     /// After an instruction wrote a port: its registers take effect from the
-    /// instruction's end, and the pins whose drive changed are recorded.
-    fn settle_ports(&mut self) {
+    /// instruction's end, and the pins whose drive changed are recorded. Returns whether a
+    /// serial interface had to be told of a direction, which may change its next event.
+    fn settle_ports(&mut self) -> bool {
         let end = self.now;
+        let mut written = std::mem::take(&mut self.ports_written);
+        if self.thorough {
+            written = ALL_PORTS;
+        }
         // XCKn's direction tells a USART's synchronous master from its slave (§20.3); SS's
         // whether a master SPI follows it (§19.3.2).
         let output = |pin: Pin| self.ports[M::CHIP.port(pin.port)].ddr & 1 << pin.bit != 0;
         let ss_output = output(M::CHIP.spi.ss);
         let units = M::CHIP.usarts.iter().enumerate();
         let mut turned = units.filter(|&(k, u)| output(u.xck) != self.serial.xck_output(k));
-        if turned.next().is_some() || ss_output != self.serial.ss_output() {
-            self.catch_up_serial(end);
+        let told = turned.next().is_some() || ss_output != self.serial.ss_output();
+        if told {
+            self.catch_up_serial(end, ALL_UNITS);
             let edge = self.clock.edges_until(end);
             let mut report = SerialReport::default();
             let inputs = PinView::<M> {
@@ -3986,8 +4313,8 @@ impl<M: Model> Core<M> {
                 self.serial
                     .set_ss_output(ss_output, edge, &inputs, &mut report);
             }
-            self.serial.catch_up(edge, &inputs, &mut report);
-            self.take_serial_report(report);
+            self.serial.catch_up(edge, ALL_UNITS, &inputs, &mut report);
+            self.take_serial_report(&mut report);
             self.refresh_serial_due();
         }
         if let Some((k, bit)) = M::CHIP.modulated
@@ -3996,9 +4323,16 @@ impl<M: Model> Core<M> {
             // The PORT bit chooses between AND and OR.
             let level = self.modulated();
             self.ports[k].set_override(bit, level, end);
+            self.stir(k);
+            written |= 1 << k;
         }
         let disabled = self.pull_ups_disabled();
-        for (k, &id) in M::CHIP.ports.iter().enumerate() {
+        for k in ports_in::<M>(written) {
+            let id = M::CHIP.ports[k];
+            if !self.setup.joined {
+                // (Joined, a pin changes only as its node does.)
+                self.stir(k);
+            }
             self.ports[k].commit(end);
             let pins = M::CHIP.port_pins[k];
             for bit in 0..8 - pins.leading_zeros() as u8 {
@@ -4013,6 +4347,7 @@ impl<M: Model> Core<M> {
                 }
             }
         }
+        told
     }
 
     // --- The data space ---
@@ -4021,20 +4356,24 @@ impl<M: Model> Core<M> {
         2 * self.current
     }
 
-    fn read_data(&mut self, address: u16) -> Result<u8, AvrError> {
+    fn read_data(&mut self, address: u16) -> Result<u8, Box<AvrError>> {
         if address > M::CHIP.ramend {
-            return Err(AvrError::DataAddress {
+            return Err(Box::new(AvrError::DataAddress {
                 address: self.address(),
                 data: u32::from(address),
-            });
+            }));
         }
-        Ok(match M::CHIP.port_register(address) {
-            Some((k, 0)) => self.ports[k].read_pins(self.now, &self.clock),
-            Some((k, 1)) => self.ports[k].ddr,
-            Some((k, _)) => self.ports[k].port,
-            None if address == CLKPR => self.clkpr(self.now),
-            None if address == MCUCR => self.mcucr(self.now),
-            None if address == GTCCR || address == ASSR => {
+        if address >= M::CHIP.sram_start {
+            return Ok(self.data[address as usize]);
+        }
+        Ok(match self.flash.registers[address as usize].place {
+            Place::Data => self.data[address as usize],
+            Place::Port(k, 0) => self.ports[k as usize].read_pins(self.now, &self.clock),
+            Place::Port(k, 1) => self.ports[k as usize].ddr,
+            Place::Port(k, _) => self.ports[k as usize].port,
+            Place::Clkpr => self.clkpr(self.now),
+            Place::Mcucr => self.mcucr(self.now),
+            Place::Prescalers => {
                 // As a timer's register (`read_timer`): TOSC1 up to now first.
                 self.sample_tosc1(self.now);
                 if self.now >= self.timers_due {
@@ -4046,22 +4385,21 @@ impl<M: Model> Core<M> {
                     self.assr(self.now)
                 }
             }
-            None if Self::timer_register(address).is_some() => self.read_timer(address),
-            None if Serial::<M>::owns(address) => self.read_serial(address),
-            None if analog::owns(address) => self.read_adc(address),
-            None if address == analog::ACSR => self.read_comparator(),
-            None if eeprom::owns(address) => self.eeprom.read(address, self.now),
-            None if address == WDTCSR => {
+            Place::Timer(k, reg) => self.read_timer(address, k as usize, reg),
+            Place::Serial => self.read_serial(address),
+            Place::Adc => self.read_adc(address),
+            Place::Comparator => self.read_comparator(),
+            Place::Eeprom => self.eeprom.read(address, self.now),
+            Place::Watchdog => {
                 if self.now >= self.watchdog_due {
                     self.catch_up_watchdog(self.now);
                 }
                 self.watchdog.read(self.now, self.wdrf())
             }
-            None => self.data[address as usize],
         })
     }
 
-    fn write_data(&mut self, address: u16, value: u8) -> Result<(), AvrError> {
+    fn write_data(&mut self, address: u16, value: u8) -> Result<(), Box<AvrError>> {
         self.write_bits(address, value, 0xff)
     }
 
@@ -4069,12 +4407,12 @@ impl<M: Model> Core<M> {
     /// store (`mask` 0xff), one bit for SBI and CBI, which operate on that bit alone
     /// (DS40002061B §8). An interrupt flag is cleared by writing 1 to it, and kept by
     /// writing 0; writing 1 to a PINx bit toggles that PORTx bit.
-    fn write_bits(&mut self, address: u16, value: u8, mask: u8) -> Result<(), AvrError> {
+    fn write_bits(&mut self, address: u16, value: u8, mask: u8) -> Result<(), Box<AvrError>> {
         if address > M::CHIP.ramend {
-            return Err(AvrError::DataAddress {
+            return Err(Box::new(AvrError::DataAddress {
                 address: self.address(),
                 data: u32::from(address),
-            });
+            }));
         }
         if !(0x20..M::CHIP.sram_start).contains(&address) {
             // SRAM, or a register r0–r31: plain bytes.
@@ -4082,8 +4420,9 @@ impl<M: Model> Core<M> {
             *byte = *byte & !mask | value & mask;
             return Ok(());
         }
-        if let Some((k, register)) = M::CHIP.port_register(address) {
-            let port = &mut self.ports[k];
+        let Register { place, at_end } = self.flash.registers[address as usize];
+        if let Place::Port(k, register) = place {
+            let port = &mut self.ports[k as usize];
             let pins = port.pins();
             port.before_write();
             match register {
@@ -4091,35 +4430,28 @@ impl<M: Model> Core<M> {
                 1 => port.ddr = (port.ddr & !mask | value & mask) & pins,
                 _ => port.port = (port.port & !mask | value & mask) & pins,
             }
-            self.ports_written = true;
+            self.ports_written |= 1 << k;
             return Ok(());
+        }
+        if !matches!(address, SPL | SPH | SREG) {
+            // (An interrupt's sense, or a flag, may have changed.)
+            self.calm = false;
         }
         if address == CLKPR {
             // At the instruction's end, where the timed sequence is counted.
             self.clkpr_written = Some(value & mask);
             return Ok(());
         }
-        if address == GTCCR
-            || address == ASSR
-            || Self::is_prr(address)
-            || M::CHIP.didr.iter().any(|d| d.address == address)
-            || analog::owns(address)
-            || address == analog::ACSR
-            || Self::timer_register(address).is_some()
-            || Serial::<M>::owns(address)
-            || eeprom::owns(address)
-            || address == WDTCSR
-            || address == MCUSR
-        {
+        if at_end {
             // At the instruction's end, where the peripherals take them.
             self.io_writes.push((address, value, mask));
             return Ok(());
         }
         if address == MCUCR && value & mask & IVSEL_IVCE != 0 {
-            return Err(AvrError::NotModeled {
+            return Err(Box::new(AvrError::NotModeled {
                 address: self.address(),
                 what: "moving the interrupt vectors to the boot section (MCUCR's IVCE and IVSEL)",
-            });
+            }));
         }
         let timed = if M::CHIP.bod_sleep { BODS | BODSE } else { JTD };
         if address == MCUCR && mask & timed != 0 {
@@ -4133,18 +4465,18 @@ impl<M: Model> Core<M> {
         let new = (old & !plain | value & plain) & !(value & mask & flags);
         if address == SMCR && matches!(new & SM, 0b1000 | 0b1010) {
             // SM2:0 100 and 101 are reserved (Table 10-2), as CLKPS's reserved values.
-            return Err(AvrError::Reserved {
+            return Err(Box::new(AvrError::Reserved {
                 address: self.address(),
                 what: format!(
                     "the reserved SM2:0 value {:03b} in SMCR (Table 10-2)",
                     new >> 1 & 0b111
                 ),
-            });
+            }));
         }
         self.data[address as usize] = new;
         self.note_write(address, old, new);
         if address == MCUCR {
-            self.ports_written = true;
+            self.ports_written = ALL_PORTS;
         }
         if address == SREG && old & 1 << I == 0 && new & 1 << I != 0 {
             // As after SEI: the next instruction runs before any pending interrupt.
@@ -4153,21 +4485,21 @@ impl<M: Model> Core<M> {
         Ok(())
     }
 
-    fn push(&mut self, value: u8) -> Result<(), AvrError> {
+    fn push(&mut self, value: u8) -> Result<(), Box<AvrError>> {
         let sp = self.sp();
         self.write_data(sp, value)?;
         self.set_sp(sp.wrapping_sub(1));
         Ok(())
     }
 
-    fn pop(&mut self) -> Result<u8, AvrError> {
+    fn pop(&mut self) -> Result<u8, Box<AvrError>> {
         let sp = self.sp().wrapping_add(1);
         self.set_sp(sp);
         self.read_data(sp)
     }
 
     /// Pushes a return address: its low byte first, so it sits high byte first above SP.
-    fn push_pc(&mut self, pc: u32) -> Result<(), AvrError> {
+    fn push_pc(&mut self, pc: u32) -> Result<(), Box<AvrError>> {
         self.push(pc as u8)?;
         self.push((pc >> 8) as u8)?;
         if M::CHIP.long_pc {
@@ -4176,23 +4508,26 @@ impl<M: Model> Core<M> {
         Ok(())
     }
 
-    fn pop_pc(&mut self) -> Result<u32, AvrError> {
+    fn pop_pc(&mut self) -> Result<u32, Box<AvrError>> {
         let top = if M::CHIP.long_pc { self.pop()? } else { 0 };
         let high = self.pop()?;
         let low = self.pop()?;
         Ok(u32::from_be_bytes([0, top, high, low]) & Self::PC_MASK)
     }
 
+    #[inline(always)]
     fn set_sp(&mut self, sp: u16) {
         self.data[SPL as usize] = sp as u8;
         self.data[SPH as usize] = (sp >> 8) as u8;
     }
 
+    #[inline(always)]
     fn pointer(&self, p: Ptr) -> u16 {
         let low = p.low();
         u16::from(self.data[low]) | u16::from(self.data[low + 1]) << 8
     }
 
+    #[inline(always)]
     fn set_pointer(&mut self, p: Ptr, v: u16) {
         let low = p.low();
         self.data[low] = v as u8;
@@ -4201,69 +4536,78 @@ impl<M: Model> Core<M> {
 
     // --- Flags ---
 
+    #[inline(always)]
     fn flag(&self, bit: u8) -> bool {
         self.sreg() & 1 << bit != 0
     }
 
+    #[inline(always)]
     fn set_flag(&mut self, bit: u8, on: bool) {
         let s = self.sreg() & !(1 << bit) | u8::from(on) << bit;
         self.set_sreg(s);
     }
 
     /// Sets the flags in `mask` to the bits of `value`.
+    #[inline(always)]
     fn set_flags(&mut self, mask: u8, value: u8) {
         let s = self.sreg() & !mask | value & mask;
         self.set_sreg(s);
     }
 
+    #[inline(always)]
     fn reg(&self, r: u8) -> u8 {
         self.data[r as usize]
     }
 
+    #[inline(always)]
     fn set_reg(&mut self, r: u8, v: u8) {
         self.data[r as usize] = v;
     }
 
+    /// An addition, with its flags (the Instruction Set Manual's equations, worked on whole
+    /// bytes: bit 4 of `a ^ b ^ r` is the carry out of bit 3).
+    #[inline(always)]
     fn add8(&mut self, a: u8, b: u8, carry: bool) -> u8 {
-        let r = a.wrapping_add(b).wrapping_add(u8::from(carry));
-        let carries = a & b | b & !r | !r & a;
-        let v = (a & b & !r | !a & !b & r) & 0x80 != 0;
-        let n = r & 0x80 != 0;
-        self.set_flags(
-            0b0011_1111,
-            flags(
-                carries & 0x08 != 0,
-                n ^ v,
-                v,
-                n,
-                r == 0,
-                carries & 0x80 != 0,
-            ),
-        );
+        let sum = u16::from(a) + u16::from(b) + u16::from(carry);
+        let r = sum as u8;
+        self.set_arithmetic(a ^ b ^ r, (a ^ r) & (b ^ r), r, r == 0, sum);
         r
     }
 
     /// A subtraction; with `keep_z`, Z stays set only if it was and the result is 0
     /// (SBC, SBCI, CPC).
+    #[inline(always)]
     fn sub8(&mut self, a: u8, b: u8, carry: bool, keep_z: bool) -> u8 {
-        let r = a.wrapping_sub(b).wrapping_sub(u8::from(carry));
-        let borrows = !a & b | b & r | r & !a;
-        let v = (a & !b & !r | !a & b & r) & 0x80 != 0;
-        let n = r & 0x80 != 0;
+        let difference = u16::from(a)
+            .wrapping_sub(u16::from(b))
+            .wrapping_sub(u16::from(carry));
+        let r = difference as u8;
         let z = r == 0 && (!keep_z || self.flag(Z));
-        self.set_flags(
-            0b0011_1111,
-            flags(borrows & 0x08 != 0, n ^ v, v, n, z, borrows & 0x80 != 0),
-        );
+        self.set_arithmetic(a ^ b ^ r, (a ^ b) & (a ^ r), r, z, difference);
         r
     }
 
+    /// H, S, V, N, Z and C after an addition or a subtraction: H is bit 4 of `half`, V bit 7
+    /// of `overflow`, N bit 7 of the result `r`, C bit 8 of `wide`.
+    #[inline(always)]
+    fn set_arithmetic(&mut self, half: u8, overflow: u8, r: u8, z: bool, wide: u16) {
+        let (n, v) = (r >> 7, overflow >> 7);
+        let set = (half >> 4 & 1) << H
+            | (n ^ v) << S
+            | v << V
+            | n << N
+            | u8::from(z) << Z
+            | (wide >> 8) as u8 & 1;
+        self.set_flags(0b0011_1111, set);
+    }
+
     /// AND, OR, EOR and their immediates: S, V (cleared), N and Z.
+    #[inline(always)]
     fn logic(&mut self, r: u8) -> u8 {
-        let n = r & 0x80 != 0;
+        let n = r >> 7;
         self.set_flags(
             1 << S | 1 << V | 1 << N | 1 << Z,
-            flags(false, n, false, n, r == 0, false),
+            n << S | n << N | u8::from(r == 0) << Z,
         );
         r
     }
@@ -4278,7 +4622,7 @@ impl<M: Model> Core<M> {
 
     /// Skips the next instruction; returns the cycles that adds (1 or 2).
     fn skip(&mut self) -> u64 {
-        let words = self.flash.ops[self.pc as usize].words();
+        let words = self.flash.code[self.pc as usize].op.words();
         self.pc = self.pc.wrapping_add(words) & Self::PC_MASK;
         u64::from(words)
     }
@@ -4293,8 +4637,10 @@ impl<M: Model> Core<M> {
         self.set_flags(1 << Z | 1 << C, u8::from(r == 0) << Z | u8::from(c) << C);
     }
 
-    fn execute(&mut self, op: Op) -> Result<u64, AvrError> {
-        let next = self.pc.wrapping_add(op.words()) & Self::PC_MASK;
+    /// Runs `op`, of `words` words, at the program counter; returns the cycles it takes.
+    #[inline(always)]
+    fn execute(&mut self, op: Op, words: u32) -> Result<u64, Box<AvrError>> {
+        let next = self.pc.wrapping_add(words) & Self::PC_MASK;
         self.pc = next;
         Ok(match op {
             Op::Add(d, r) => {
@@ -4681,10 +5027,10 @@ impl<M: Model> Core<M> {
                 3
             }
             Op::Spm => {
-                return Err(AvrError::NotModeled {
+                return Err(Box::new(AvrError::NotModeled {
                     address: self.address(),
                     what: "self-programming of the flash (SPM)",
-                });
+                }));
             }
             Op::Wdr => {
                 // The watchdog restarts at the instruction's end, with the stores.
@@ -4714,17 +5060,17 @@ impl<M: Model> Core<M> {
                 1
             }
             Op::Invalid(note) => {
-                return Err(AvrError::InvalidOpcode {
+                return Err(Box::new(AvrError::InvalidOpcode {
                     address: self.address(),
                     opcode: self.word(self.current),
-                    note,
-                });
+                    note: note.text(),
+                }));
             }
             Op::Undefined(what) => {
-                return Err(AvrError::Undefined {
+                return Err(Box::new(AvrError::Undefined {
                     address: self.address(),
-                    what: what.to_string(),
-                });
+                    what: what.text().to_string(),
+                }));
             }
         })
     }
@@ -4827,7 +5173,11 @@ impl<M: Model> SerialInputs for PinView<'_, M> {
     }
 
     fn next_change(&self, pin: Pin, from: Ticks) -> Option<Ticks> {
-        self.ports[M::CHIP.port(pin.port)].next_change_from(pin.bit, from)
+        let port = &self.ports[M::CHIP.port(pin.port)];
+        if !port.changed_since(pin.bit, from) {
+            return None;
+        }
+        port.next_change_from(pin.bit, from)
     }
 
     fn first_edge_reading(&self, t: Ticks) -> u64 {

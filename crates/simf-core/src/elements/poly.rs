@@ -219,7 +219,12 @@ impl Device for PolySource {
                 self.branch = VoltageBranch::setup(ctx, self.p, self.n);
                 vec![(Some(self.branch.k), -1.0)]
             }
-            PolyOutput::Current => vec![(self.p.row(), 1.0), (self.n.row(), -1.0)],
+            PolyOutput::Current => {
+                // Its inputs may all be ground: then it reserves no entry there.
+                ctx.uses(self.p.row());
+                ctx.uses(self.n.row());
+                vec![(self.p.row(), 1.0), (self.n.row(), -1.0)]
+            }
         };
         self.entries.clear();
         for (input, columns) in columns.iter().enumerate() {
@@ -244,6 +249,14 @@ impl Device for PolySource {
             self.at = at;
         }
         false
+    }
+
+    fn is_repeatable(&self) -> bool {
+        true
+    }
+
+    fn steady_until(&self, _time: f64) -> f64 {
+        f64::INFINITY
     }
 
     fn load(&self, _ctx: &LoadContext<'_>, s: &mut Stamper<'_>) {

@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::HashMap;
 
 use crate::{Slot, Stamper};
@@ -7,18 +8,52 @@ use crate::{Slot, Stamper};
 pub(crate) struct PatternBuilder {
     entries: Vec<(usize, usize)>,
     lookup: HashMap<(usize, usize), Slot>,
+    /// The entries reserved, and the unknowns used without one, since the last
+    /// [`take_use`](Self::take_use).
+    used: Use,
+}
+
+/// What of the equations one device uses: the entries it reserved, by index, and the
+/// unknowns it uses without an entry (see [`crate::SetupContext::uses`]), and the states
+/// it reads.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct Use {
+    pub(crate) entries: Vec<usize>,
+    pub(crate) unknowns: Vec<usize>,
+    pub(crate) states: RefCell<Vec<usize>>,
 }
 
 impl PatternBuilder {
+    /// The device looked up the state variable `state`.
+    pub(crate) fn reads_state(&self, state: Option<usize>) {
+        self.used.states.borrow_mut().extend(state);
+    }
+
     pub(crate) fn slot(&mut self, row: Option<usize>, col: Option<usize>) -> Slot {
         let (Some(row), Some(col)) = (row, col) else {
             return Slot::NONE;
         };
         let entries = &mut self.entries;
-        *self.lookup.entry((row, col)).or_insert_with(|| {
+        let slot = *self.lookup.entry((row, col)).or_insert_with(|| {
             entries.push((row, col));
             Slot::from_index(entries.len() - 1)
-        })
+        });
+        self.used.entries.extend(slot.index());
+        slot
+    }
+
+    pub(crate) fn uses(&mut self, unknown: Option<usize>) {
+        self.used.unknowns.extend(unknown);
+    }
+
+    /// What was used since the last call, each entry and unknown once.
+    pub(crate) fn take_use(&mut self) -> Use {
+        let mut used = std::mem::take(&mut self.used);
+        for list in [&mut used.entries, &mut used.unknowns, used.states.get_mut()] {
+            list.sort_unstable();
+            list.dedup();
+        }
+        used
     }
 
     pub(crate) fn into_entries(self) -> Vec<(usize, usize)> {

@@ -500,6 +500,8 @@ fn esc_closes_the_popup_and_not_the_run() {
     });
     firmware(&mut t, "blink");
     t.h.state_mut().check_firmware();
+    // A frame with the sketch: clangd may know it from before the run, and then nothing waits.
+    t.h.step();
     let clangd = t.clangd.clone();
     until(&mut t.h, "the sketch is told", |_| {
         !clangd.heard("textDocument/didOpen").is_empty()

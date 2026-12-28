@@ -151,6 +151,89 @@ impl DigitalDriver {
             .segment(time)
             .map(|s| (s.level(time), s.conductance))
     }
+
+    /// The segment output `output` follows at `time`.
+    pub(crate) fn segment(&self, output: usize, time: f64) -> Option<&Segment> {
+        self.outputs[output].segment(time)
+    }
+
+    // One output at a time: outputs share only the driver's supply and common, so where
+    // sources fix those, each belongs to its own part of the circuit.
+
+    /// The matrix entries of output `output`.
+    pub(crate) fn output_entries(&self, output: usize) -> Vec<usize> {
+        // Its capacitance is between the same nodes as its conductance.
+        let output = &self.outputs[output];
+        let mut entries: Vec<usize> = output
+            .slots
+            .iter()
+            .chain(&output.supply_slots)
+            .filter_map(|slot| slot.index())
+            .collect();
+        entries.sort_unstable();
+        entries.dedup();
+        entries
+    }
+
+    /// [`Device::load`] of output `output`.
+    pub(crate) fn load_output(&self, output: usize, ctx: &LoadContext<'_>, s: &mut Stamper<'_>) {
+        let output = &self.outputs[output];
+        if let Some(segment) = output.segment(ctx.time) {
+            let g = segment.conductance;
+            if self.supply.is_some() {
+                // A CMOS stage: g·r to the supply, g·(1 − r) to the common.
+                // Most drive one side only: a conductance of 0 adds nothing.
+                let r = segment.level(ctx.time);
+                let (low, high) = (g * (1.0 - r), g * r);
+                if low != 0.0 {
+                    s.conductance(&output.slots, low);
+                }
+                if high != 0.0 {
+                    s.conductance(&output.supply_slots, high);
+                }
+            } else {
+                // A level behind a conductance: its Norton equivalent, a current
+                // g·level from com into the output's node.
+                let current = g * segment.level(ctx.time) * ctx.source_scale;
+                s.conductance(&output.slots, g);
+                s.add_rhs(output.node.row(), current);
+                s.add_rhs(self.com.row(), -current);
+            }
+        }
+        if let Some(capacitor) = &output.capacitor {
+            capacitor.load(ctx, s);
+        }
+    }
+
+    /// [`Device::accept`] of output `output`.
+    pub(crate) fn accept_output(&mut self, output: usize, ctx: &LoadContext<'_>) {
+        let output = &mut self.outputs[output];
+        if let Some(capacitor) = &mut output.capacitor {
+            capacitor.accept(ctx);
+        }
+        // The time never goes back: a long run would keep every edge there was.
+        if ctx.mode == Mode::Transient && output.segments.len() >= 2 * EDGES_KEPT {
+            let past = output.segments.partition_point(|s| s.start <= ctx.time);
+            output.segments.drain(..past.saturating_sub(EDGES_KEPT));
+        }
+    }
+
+    /// [`Device::truncation_step`] of output `output`.
+    pub(crate) fn output_truncation_step(&mut self, output: usize, ctx: &LoadContext<'_>) -> f64 {
+        let capacitor = self.outputs[output].capacitor.as_mut();
+        capacitor.map_or(f64::INFINITY, |c| c.truncation_step(ctx))
+    }
+
+    /// [`Device::steady_until`] of output `output`.
+    pub(crate) fn output_steady_until(&self, output: usize, time: f64) -> f64 {
+        let segments = &self.outputs[output].segments;
+        let started = segments.partition_point(|s| s.start <= time);
+        let next = segments.get(started).map_or(f64::INFINITY, |s| s.start);
+        match started.checked_sub(1).map(|k| &segments[k]) {
+            Some(now) if now.level(time) != now.to => time,
+            _ => next,
+        }
+    }
 }
 
 impl Device for DigitalDriver {
@@ -181,32 +264,8 @@ impl Device for DigitalDriver {
     }
 
     fn load(&self, ctx: &LoadContext<'_>, s: &mut Stamper<'_>) {
-        for output in &self.outputs {
-            if let Some(segment) = output.segment(ctx.time) {
-                let g = segment.conductance;
-                if self.supply.is_some() {
-                    // A CMOS stage: g·r to the supply, g·(1 − r) to the common.
-                    // Most drive one side only: a conductance of 0 adds nothing.
-                    let r = segment.level(ctx.time);
-                    let (low, high) = (g * (1.0 - r), g * r);
-                    if low != 0.0 {
-                        s.conductance(&output.slots, low);
-                    }
-                    if high != 0.0 {
-                        s.conductance(&output.supply_slots, high);
-                    }
-                } else {
-                    // A level behind a conductance: its Norton equivalent, a current
-                    // g·level from com into the output's node.
-                    let current = g * segment.level(ctx.time) * ctx.source_scale;
-                    s.conductance(&output.slots, g);
-                    s.add_rhs(output.node.row(), current);
-                    s.add_rhs(self.com.row(), -current);
-                }
-            }
-            if let Some(capacitor) = &output.capacitor {
-                capacitor.load(ctx, s);
-            }
+        for output in 0..self.outputs.len() {
+            self.load_output(output, ctx, s);
         }
     }
 
@@ -242,23 +301,14 @@ impl Device for DigitalDriver {
     }
 
     fn accept(&mut self, ctx: &LoadContext<'_>) {
-        for output in &mut self.outputs {
-            if let Some(capacitor) = &mut output.capacitor {
-                capacitor.accept(ctx);
-            }
-            // The time never goes back: a long run would keep every edge there was.
-            if ctx.mode == Mode::Transient && output.segments.len() >= 2 * EDGES_KEPT {
-                let past = output.segments.partition_point(|s| s.start <= ctx.time);
-                output.segments.drain(..past.saturating_sub(EDGES_KEPT));
-            }
+        for output in 0..self.outputs.len() {
+            self.accept_output(output, ctx);
         }
     }
 
-    fn truncation_step(&self, ctx: &LoadContext<'_>) -> f64 {
-        self.outputs
-            .iter()
-            .filter_map(|o| o.capacitor.as_ref())
-            .map(|c| c.truncation_step(ctx))
+    fn truncation_step(&mut self, ctx: &LoadContext<'_>) -> f64 {
+        (0..self.outputs.len())
+            .map(|output| self.output_truncation_step(output, ctx))
             .fold(f64::INFINITY, f64::min)
     }
 
@@ -320,6 +370,16 @@ impl Device for DigitalDriver {
             out.push(current);
         }
         out.push(-total);
+    }
+
+    fn is_repeatable(&self) -> bool {
+        true
+    }
+
+    fn steady_until(&self, time: f64) -> f64 {
+        (0..self.outputs.len())
+            .map(|output| self.output_steady_until(output, time))
+            .fold(f64::INFINITY, f64::min)
     }
 
     fn as_driver_mut(&mut self) -> Option<&mut DigitalDriver> {
@@ -417,6 +477,42 @@ mod tests {
         // Cut short by another segment, it ends there.
         driver.push(0, edge(1_200_000));
         assert_eq!(driver.next_breakpoint(1.0), Some(1.2));
+    }
+
+    #[test]
+    fn an_output_is_steady_until_its_next_change() {
+        let mut driver = DigitalDriver::new("U1", NodeId::GROUND);
+        driver.add_output(NodeId::GROUND, 0.0).unwrap();
+        let steady = |driver: &DigitalDriver, time| driver.output_steady_until(0, time);
+        assert_eq!(steady(&driver, 0.0), f64::INFINITY);
+        driver.push(0, Segment::constant(0.0, 0.01));
+        assert_eq!(steady(&driver, 0.5), f64::INFINITY);
+        // A ramp from 1 to 1.5 s, then an exponential from 2 s on.
+        let ramp = Segment {
+            start: 1.0,
+            to: 5.0,
+            duration: 0.5,
+            ..Segment::constant(0.0, 0.01)
+        };
+        driver.push(0, ramp);
+        let falling = Segment {
+            start: 2.0,
+            to: 0.0,
+            tau: 0.1,
+            ..Segment::constant(5.0, 0.01)
+        };
+        driver.push(0, falling);
+        for (time, until) in [
+            (0.5, 1.0),
+            (1.0, 1.0),
+            (1.25, 1.25),
+            (1.5, 2.0),
+            (2.0, 2.0),
+            (3.0, 3.0),
+        ] {
+            assert_eq!(steady(&driver, time), until, "at {time}");
+            assert_eq!(driver.steady_until(time), until, "at {time}");
+        }
     }
 
     #[test]

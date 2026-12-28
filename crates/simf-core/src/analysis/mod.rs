@@ -13,7 +13,9 @@ use crate::{
 
 mod ac;
 mod newton;
+mod parts;
 mod small_signal;
+mod trails;
 mod transient;
 
 pub use ac::{AcScale, AcSweep, FrequencySweep};
@@ -26,6 +28,8 @@ const MAX_SWEEP_POINTS: usize = 10_000_000;
 /// A DC solution is solved again at most this many times while rules change the
 /// states (see [`Simulator::settle`]).
 const MAX_SETTLING_ROUNDS: usize = 10;
+/// See [`Simulator::rounding_floor`].
+const ROUNDING_MARGIN: f64 = 16.0;
 
 /// A linear DC sweep of one independent source (`.dc SRC start stop step`).
 #[derive(Debug, Clone, PartialEq)]
@@ -131,6 +135,11 @@ pub struct Simulator {
     system: MnaSystem,
     solver: Box<dyn LinearSolver>,
     nonlinear: bool,
+    /// The circuit's independent parts, if it has several.
+    // (Taken out and put back many times at each stop.)
+    parts: Option<Box<parts::Parts>>,
+    /// The devices that can have corners.
+    timed: Vec<usize>,
     /// The diagonal entry of every node row.
     diagonal: Vec<Slot>,
     /// For every node row, the indices of its matrix entries.
@@ -189,6 +198,8 @@ pub struct Simulator {
     keep: Option<Vec<bool>>,
     /// Work space for the subsystems' output changes.
     changes: Vec<(usize, Segment)>,
+    /// Work space for the voltages a subsystem samples.
+    sampled: Vec<f64>,
     stats: Statistics,
     /// The run's control, if a caller watches it.
     control: Option<Arc<RunControl>>,
@@ -307,10 +318,11 @@ impl Simulator {
         let states = circuit.states().iter().map(|&(_, value)| value).collect();
 
         let mut pattern = PatternBuilder::default();
+        let mut uses = Vec::with_capacity(circuit.devices().len());
         for ((device, own_branches), own_nodes) in circuit
             .devices_mut()
             .iter_mut()
-            .zip(branch_ranges)
+            .zip(branch_ranges.iter().cloned())
             .zip(node_ranges)
         {
             let mut ctx = SetupContext {
@@ -321,6 +333,7 @@ impl Simulator {
                 pattern: &mut pattern,
             };
             device.setup(&mut ctx)?;
+            uses.push(pattern.take_use());
         }
         // Every node row gets a diagonal entry, for `rshunt`, gmin stepping and forcing
         // node voltages with `.ic` and `.nodeset`.
@@ -348,12 +361,36 @@ impl Simulator {
             .collect();
         let current_counts = names.iter().map(Vec::len).collect();
         let current_names = names.into_iter().flatten().collect();
+        let (drivers, watch_values) = resolve_subsystems(&mut circuit)?;
+        let parts = if options.parts {
+            let layout = parts::Layout {
+                uses: &uses,
+                branches: &branch_ranges,
+                pattern: &system.pattern,
+                diagonal: &diagonal,
+                unknowns: system.size,
+                drivers: &drivers,
+            };
+            parts::Parts::new(&mut circuit, &layout, options.solver)
+                .map_err(|e| SimError::Solver(e.to_string()))?
+                .map(Box::new)
+        } else {
+            None
+        };
+        let timed = (0..circuit.devices().len())
+            .filter(|&k| {
+                let device = &mut circuit.devices_mut()[k];
+                device.as_source_mut().is_some()
+                    || device.as_driver_mut().is_some()
+                    || device.steady_until(0.0) != f64::INFINITY
+            })
+            .collect();
         let stats = Statistics {
             unknowns: system.size,
             matrix_entries: system.pattern.len(),
+            parts: parts.as_deref().map_or(0, parts::Parts::count),
             ..Statistics::default()
         };
-        let (drivers, watch_values) = resolve_subsystems(&mut circuit)?;
         let subsystem_signals = circuit.subsystems().iter().map(|s| s.signals().len()).sum();
 
         Ok(Self {
@@ -366,6 +403,8 @@ impl Simulator {
             system,
             solver,
             nonlinear,
+            parts,
+            timed,
             diagonal,
             row_entries,
             no_dc_path,
@@ -386,6 +425,7 @@ impl Simulator {
             warnings: Vec::new(),
             formulas: FormulaScratch::default(),
             drivers,
+            sampled: Vec::new(),
             watch_values,
             settling: Settling::FromScratch,
             subsystem_signals,
@@ -530,7 +570,7 @@ impl Simulator {
         let solution = Solution::new(x);
         for k in 0..self.watch_values.len() {
             let subsystem = &mut self.circuit.subsystems_mut()[k];
-            sample(subsystem.as_mut(), solution);
+            sample(subsystem.as_mut(), solution, &mut self.sampled);
             for (watch, value) in subsystem.watches().iter().zip(&mut self.watch_values[k]) {
                 *value = watch.reads(solution, false);
             }
@@ -550,6 +590,9 @@ impl Simulator {
         let mut driven = Driven::Nothing;
         for &(output, segment) in &changes {
             let (device, pin) = self.drivers[k][output];
+            if let Some(parts) = &mut self.parts {
+                parts.wake_output(k, output);
+            }
             if let Some(driver) = devices[device].as_driver_mut() {
                 let jumped = driver.push(pin, segment);
                 driven = driven.max(if jumped {
@@ -573,7 +616,7 @@ impl Simulator {
         for k in 0..self.watch_values.len() {
             let subsystem = &mut self.circuit.subsystems_mut()[k];
             // Drivers that changed with the supplies need settling again too.
-            let resampled = sample(subsystem.as_mut(), solution);
+            let resampled = sample(subsystem.as_mut(), solution, &mut self.sampled);
             let mut new = false;
             for (watch, value) in subsystem.watches().iter().zip(&mut self.watch_values[k]) {
                 let reads = watch.reads(solution, *value);
@@ -641,7 +684,18 @@ impl Simulator {
         for (state, value) in updates {
             self.states[state] = value;
         }
-        Ok(self.states != before)
+        let changed = self.states != before;
+        if changed {
+            self.wake_parts();
+        }
+        Ok(changed)
+    }
+
+    /// Something changed that any part of the circuit may depend on.
+    fn wake_parts(&mut self) {
+        if let Some(parts) = &mut self.parts {
+            parts.wake_all();
+        }
     }
 
     /// Logs the rules `fired` as events at `time`.
@@ -1025,7 +1079,6 @@ impl Simulator {
     /// there makes Newton fail on rounding noise; measured changes between iterates
     /// were 0.3 to 5 times `ε` times the sum, so the floor is 16 times.
     fn rounding_floor(&self, x: &[f64]) -> Vec<f64> {
-        const MARGIN: f64 = 16.0;
         let node_rows = self.row_entries.len();
         let mut row_sum: Vec<f64> = self.system.rhs[..node_rows]
             .iter()
@@ -1039,7 +1092,7 @@ impl Simulator {
         let mut floor = vec![0.0; x.len()];
         for &(row, col) in &self.system.pattern {
             if row < node_rows && self.unknowns[col].kind == SignalKind::Current {
-                floor[col] = f64::max(floor[col], MARGIN * f64::EPSILON * row_sum[row]);
+                floor[col] = f64::max(floor[col], ROUNDING_MARGIN * f64::EPSILON * row_sum[row]);
             }
         }
         floor
@@ -1091,6 +1144,23 @@ impl Simulator {
     /// Appends one point: every node voltage, the subsystems' signals, then every device
     /// current, of those that are recorded.
     fn record(&self, x: &[f64], point: &Point<'_>, dataset: &mut Dataset) {
+        let values = self.other_values(x, point);
+        let all = x[..self.named_nodes].iter().chain(&values);
+        for (signal, &value) in dataset.signals.iter_mut().zip(self.recorded_values(all)) {
+            signal.values.push(value);
+        }
+    }
+
+    /// The values of the recorded signals at the solution `x`.
+    fn signal_values(&self, x: &[f64], point: &Point<'_>) -> Vec<f64> {
+        let values = self.other_values(x, point);
+        let all = x[..self.named_nodes].iter().chain(&values).copied();
+        self.recorded_values(all).collect()
+    }
+
+    /// The values at `x` of the signals after the node voltages: the subsystems' and the
+    /// currents.
+    fn other_values(&self, x: &[f64], point: &Point<'_>) -> Vec<f64> {
         let expected = self.subsystem_signals + self.current_names.len();
         let mut values = Vec::with_capacity(expected);
         for subsystem in self.circuit.subsystems() {
@@ -1105,25 +1175,24 @@ impl Simulator {
             expected,
             "a device or a subsystem reported the wrong number of values"
         );
-        let all = x[..self.named_nodes].iter().chain(&values);
-        for (signal, &value) in dataset.signals.iter_mut().zip(self.recorded_values(all)) {
-            signal.values.push(value);
-        }
+        values
     }
 }
 
 /// Gives `subsystem` the voltages of its supplies at `x` (see [`Subsystem::sample`]).
-/// Returns the names of its parts whose drivers changed with them.
-pub(crate) fn sample(subsystem: &mut dyn Subsystem, x: Solution<'_>) -> Vec<String> {
+/// Returns the names of its parts whose drivers changed with them. `values` is work space.
+pub(crate) fn sample(
+    subsystem: &mut dyn Subsystem,
+    x: Solution<'_>,
+    values: &mut Vec<f64>,
+) -> Vec<String> {
     if subsystem.supplies().is_empty() {
         return Vec::new();
     }
-    let values: Vec<f64> = subsystem
-        .supplies()
-        .iter()
-        .map(|&(p, n)| x.voltage(p) - x.voltage(n))
-        .collect();
-    subsystem.sample(&values)
+    values.clear();
+    let supplies = subsystem.supplies().iter();
+    values.extend(supplies.map(|&(p, n)| x.voltage(p) - x.voltage(n)));
+    subsystem.sample(values)
 }
 
 /// For every subsystem of a circuit: the device and output index of each of its

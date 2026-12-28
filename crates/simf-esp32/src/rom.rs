@@ -5,6 +5,9 @@
 //! them: before the function's ENTRY they are the caller's a10 on after a CALL8, by
 //! PS.CALLINC.
 
+use std::collections::HashMap;
+use std::sync::LazyLock;
+
 use simf_xtensa::Cpu;
 
 use crate::chip::{Esp32, TICK_HZ};
@@ -140,7 +143,7 @@ const FUNCTIONS: &[(&str, u32, Function)] = &[
     }),
     ("mmu_init", 0x4000_95a4, |c| {
         let core = c.arg(0) as usize & 1;
-        c.chip.soc.mmu.entries[core] = [1 << 8; 256];
+        c.chip.soc.unmap(core);
         c.done()
     }),
     // (core, process, virtual address, physical address, page size in KB, pages)
@@ -149,9 +152,8 @@ const FUNCTIONS: &[(&str, u32, Function)] = &[
         let (from, to, pages) = (c.arg(2), c.arg(3), c.arg(5));
         let first = FlashMap::index(from);
         for k in 0..pages.min(256) as usize {
-            if let Some(entry) = c.chip.soc.mmu.entries[core].get_mut(first + k) {
-                *entry = (to / 0x1_0000).wrapping_add(k as u32);
-            }
+            let page = (to / 0x1_0000).wrapping_add(k as u32);
+            c.chip.soc.map_page(core, first + k, page);
         }
         c.give(0)
     }),
@@ -597,7 +599,7 @@ impl Call<'_> {
     fn register(&mut self, address: u32, value: u32) {
         let soc = &mut self.chip.soc;
         soc.set_now(self.now);
-        soc.peripherals.store(address, value, &mut soc.flash);
+        soc.store_register(address, value);
     }
 
     fn io_mux(&mut self, change: impl Fn(u32) -> u32) -> Result<u64, Box<Esp32Error>> {
@@ -741,6 +743,28 @@ impl Call<'_> {
     }
 }
 
+/// Whether the ROM function at `address` depends on the core's registers and memory only, and
+/// changes nothing but the registers: `ets_delay_us`, `ets_get_cpu_frequency`,
+/// `_xtos_set_intlevel` and the compiler's helpers.
+pub(crate) fn is_plain(address: u32) -> bool {
+    matches!(
+        address,
+        0x4000_8534
+            | 0x4000_855c
+            | 0x4000_bfdc
+            | 0x4000_20c0..=0x4000_2f3c
+            | 0x4000_c7b0..=0x4000_d280
+            | 0x4006_32c8..=0x4006_4b08
+    ) && find(address).is_some()
+}
+
+/// The function at `address`.
+fn find(address: u32) -> Option<Function> {
+    static BY_ADDRESS: LazyLock<HashMap<u32, Function>> =
+        LazyLock::new(|| FUNCTIONS.iter().map(|f| (f.1, f.2)).collect());
+    BY_ADDRESS.get(&address).copied()
+}
+
 /// Runs the ROM function at the core's program counter and returns to its caller: its
 /// cycles.
 pub(crate) fn call(chip: &mut Esp32, core: usize) -> Result<u64, Box<Esp32Error>> {
@@ -752,7 +776,7 @@ pub(crate) fn call(chip: &mut Esp32, core: usize) -> Result<u64, Box<Esp32Error>
         chip.cpus[core].set_pc(SYSTEM_CALLS + 40 * k as u32 + 4);
         return Ok(1);
     }
-    let Some(&(_, _, function)) = FUNCTIONS.iter().find(|&&(_, address, _)| address == pc) else {
+    let Some(function) = find(pc) else {
         let name = chip.firmware.rom_name(pc).map(str::to_string);
         let from = back & 0x3fff_ffff | pc & 0xc000_0000;
         return Err(Box::new(Esp32Error::RomFunction {

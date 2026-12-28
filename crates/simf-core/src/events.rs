@@ -133,6 +133,20 @@ impl Formula {
     }
 }
 
+impl Formula {
+    /// The rows of the unknowns it reads. The formula must have been resolved.
+    fn rows(&self) -> impl Iterator<Item = usize> {
+        self.sources.iter().filter_map(|source| match *source {
+            Source::Unknown(row) => Some(row),
+            _ => None,
+        })
+    }
+
+    fn reads_time(&self) -> bool {
+        self.sources.contains(&Source::Time)
+    }
+}
+
 /// A comparison of two formulas, such as `V(c) > 2/3*V(vcc)`.
 #[derive(Debug, Clone)]
 pub struct Condition {
@@ -161,6 +175,16 @@ impl Condition {
             )),
             _ => Err("a condition must be a comparison, such as `V(a) > 1`".into()),
         }
+    }
+
+    /// The rows of the unknowns it reads.
+    pub(crate) fn rows(&self) -> impl Iterator<Item = usize> {
+        self.left.rows().chain(self.right.rows())
+    }
+
+    /// Whether it can change with time alone.
+    pub(crate) fn reads_time(&self) -> bool {
+        self.left.reads_time() || self.right.reads_time()
     }
 
     fn formulas_mut(&mut self) -> [&mut Formula; 2] {
@@ -260,6 +284,16 @@ impl Rule {
 
     pub(crate) fn trigger(&self) -> &Condition {
         &self.trigger
+    }
+
+    /// The unknowns its guards read.
+    pub(crate) fn guard_rows(&self) -> impl Iterator<Item = usize> {
+        self.guards.iter().flat_map(Condition::rows)
+    }
+
+    /// The unknowns the values it sets are made of.
+    pub(crate) fn assignment_rows(&self) -> impl Iterator<Item = usize> {
+        self.assignments.iter().flat_map(|a| a.value.rows())
     }
 
     /// Resolves every formula of the rule, and the states it sets.

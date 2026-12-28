@@ -2,12 +2,13 @@
 //! voltage between two of its part's pins from the run's points, and is lit in its
 //! colour while that is above its level, or shows the colour its SK68XX data sets.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use simf_components::LampShows;
-use simf_core::Dataset;
 use simf_schematic::{Connectivity, ItemId, PartKind, Schematic};
 
+use super::values::Points;
 use crate::run::lamp::Sk68;
 
 /// A lamp during a live run.
@@ -29,23 +30,24 @@ enum Shown {
 }
 
 impl LiveLamp {
+    /// The signals it reads.
+    pub(super) fn signals(&self) -> Vec<String> {
+        let nets = self.between.iter().flatten();
+        nets.map(|net| format!("V({net})")).collect()
+    }
+
     /// Takes a live run's new points. A net the points lack reads 0 V.
-    pub(super) fn push(&mut self, points: &Dataset) {
-        let Some(times) = points.axis.as_ref().map(|a| &a.values) else {
+    pub(super) fn push(&mut self, points: &impl Points) {
+        let Some(times) = points.times() else {
             return;
         };
-        let find = |net: &Option<String>| -> Option<&[f64]> {
-            let name = format!("V({})", net.as_ref()?);
-            points
-                .signals
-                .iter()
-                .find(|s| s.name.eq_ignore_ascii_case(&name))
-                .map(|s| s.values.as_slice())
-        };
+        let find = |net: &Option<String>| points.values_of(&format!("V({})", net.as_ref()?));
         let (plus, minus) = (find(&self.between[0]), find(&self.between[1]));
-        let at = |s: Option<&[f64]>, k: usize| s.and_then(|s| s.get(k)).copied().unwrap_or(0.0);
+        let at = |s: &Option<Cow<'_, [f64]>>, k: usize| {
+            s.as_ref().and_then(|s| s.get(k)).copied().unwrap_or(0.0)
+        };
         for (k, &t) in times.iter().enumerate() {
-            let v = at(plus, k) - at(minus, k);
+            let v = at(&plus, k) - at(&minus, k);
             match &mut self.shows {
                 Shown::Level(_, lit) => *lit = v > self.above,
                 Shown::Sk68(decoder) => decoder.push(t, v),
@@ -131,7 +133,7 @@ pub(super) fn lit(lamps: &[LiveLamp]) -> HashMap<(ItemId, String), [u8; 3]> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use simf_core::{AnalysisKind, Signal, SignalKind};
+    use simf_core::{AnalysisKind, Dataset, Signal, SignalKind};
 
     fn signal(name: String, kind: SignalKind, values: &[f64]) -> Signal {
         let mut s = Signal::new(name, kind);

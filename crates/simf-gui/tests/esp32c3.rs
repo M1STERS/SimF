@@ -86,7 +86,7 @@ fn until(h: &mut Harness<'_, SimfApp>, what: &str, ok: impl Fn(&SimfApp) -> bool
 }
 
 /// Lets the clock reach `t` and the run follow it: in steps of 20 ms, as a real clock
-/// moves, since a run behind its clock by more than `MAX_LEAD` (50 ms) goes on from
+/// moves, since a run behind its clock by more than `MAX_LEAD` goes on from
 /// where it is and never catches up.
 fn to(h: &mut Harness<'_, SimfApp>, clock: &ManualClock, t: f64) {
     loop {
@@ -693,8 +693,8 @@ fn the_start_pages_c3_example_blinks_counts_and_hears_boot() {
             plot.signals.iter().map(|s| &s.name).collect::<Vec<_>>()
         )
     });
-    let table = &plot.runs[0].table;
-    let (t, v) = (table.x(), table.y(plot.columns(s).0));
+    let (table, column) = plot.runs[0].table_of(plot.columns(s).0);
+    let (t, v) = (table.x(), table.y(column));
     let rises = crossings(t, v, 1.65, true);
     let falls = crossings(t, v, 1.65, false);
     assert_eq!((rises.len(), falls.len()), (1, 1), "{rises:?} {falls:?}");

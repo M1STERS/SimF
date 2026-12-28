@@ -29,6 +29,7 @@ use eframe::egui::{
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use simf_gui::run::{ManualClock, State};
+use simf_gui::waves::Table;
 use simf_gui::{SimfApp, Tool};
 use simf_schematic::{Document, Point, Rotation};
 
@@ -400,16 +401,24 @@ fn to(h: &mut Harness<'_, SimfApp>, clock: &ManualClock, t: f64) {
 /// The live run's points so far of `signals`, with their times.
 fn series(h: &Harness<'_, SimfApp>, signals: [&str; 2]) -> (Vec<f64>, [Vec<f64>; 2]) {
     let plot = h.state().waves().expect("the viewer").plot();
-    let table = &plot.runs[0].table;
-    let column = |name: &str| {
+    // (Each has only the points where it changes: both, at the times of either.)
+    let tables = signals.map(|name| {
         let s = plot
             .signals
             .iter()
             .position(|s| s.name.eq_ignore_ascii_case(name))
             .unwrap_or_else(|| panic!("no {name}"));
-        table.y(s).to_vec()
+        plot.runs[0].table_of(s)
+    });
+    let mut times: Vec<f64> = tables.iter().flat_map(|(t, _)| t.x().to_vec()).collect();
+    times.sort_by(f64::total_cmp);
+    times.dedup();
+    let at_all = |(table, column): (&Table, usize)| -> Vec<f64> {
+        let at = |&t: &f64| table.value_entering(column, t).expect("during the run");
+        times.iter().map(at).collect()
     };
-    (table.x().to_vec(), signals.map(column))
+    let values = tables.map(at_all);
+    (times, values)
 }
 
 /// The knob's value as the window shows it.

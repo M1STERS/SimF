@@ -26,6 +26,7 @@
 //! the sample's tick.
 
 use std::collections::VecDeque;
+use std::sync::Arc;
 
 use crate::clock::Clock;
 use crate::port::{Schedule, Ticks};
@@ -437,6 +438,12 @@ impl Adc {
         }
     }
 
+    /// The edge of the sample of the conversion under way, taken or not.
+    #[inline]
+    pub(crate) fn hold(&self) -> Option<u64> {
+        self.conversion.map(|c| c.hold)
+    }
+
     /// The sample given to the conversion under way: its edge and the tick it was
     /// taken at.
     #[inline]
@@ -762,8 +769,8 @@ const ACSR_KEPT: u8 = 0xcf;
 pub(crate) struct Comparator {
     acsr: u8,
     aci: bool,
-    /// What each comparison reads, from outside.
-    inputs: Vec<Schedule>,
+    /// What each comparison reads, from outside: shared by snapshots until one changes.
+    inputs: Arc<[Schedule]>,
     /// The comparison read from each tick on (None: ACD, output 0), in order, and the
     /// one read before the first.
     selection: VecDeque<(Ticks, Option<usize>)>,
@@ -789,7 +796,7 @@ impl Comparator {
         Self {
             acsr: 0,
             aci: false,
-            inputs: vec![Schedule::default(); 2 * (inputs + 1)],
+            inputs: vec![Schedule::default(); 2 * (inputs + 1)].into(),
             selection: VecDeque::new(),
             selected: Some(0),
             acic: Schedule::default(),
@@ -815,14 +822,14 @@ impl Comparator {
     /// From `at` on, comparison `k` reads `high`.
     #[inline]
     pub(crate) fn set_input(&mut self, k: usize, high: bool, at: Ticks) {
-        self.inputs[k].set(at, high);
+        Arc::make_mut(&mut self.inputs)[k].set(at, high);
         self.held = true;
     }
 
     /// Comparison `k` read `high` from before the start: no change.
     #[inline]
     pub(crate) fn set_initial(&mut self, k: usize, high: bool) {
-        self.inputs[k].set_base(high);
+        Arc::make_mut(&mut self.inputs)[k].set_base(high);
         if self.selected == Some(k) && self.selection.is_empty() {
             self.synced = high;
         }
@@ -914,6 +921,10 @@ impl Comparator {
         loop {
             let t = self.next_output_change(from)?;
             let latch = clock.falling_from(t);
+            if latch == Ticks::MAX {
+                // The clock stands still: it will see that once it runs again.
+                return None;
+            }
             let level = self.output(latch);
             if level != self.synced {
                 return Some((latch, clock.rising_after(latch, 2), level));
@@ -965,7 +976,10 @@ impl Comparator {
     /// first falling edge after `to`, which reads the level they leave.
     #[inline]
     pub(crate) fn squash(&mut self, after: Ticks, to: Ticks) {
-        for input in &mut self.inputs {
+        if self.inputs.iter().all(Schedule::is_empty) {
+            return;
+        }
+        for input in Arc::make_mut(&mut self.inputs) {
             input.squash(after, to);
         }
     }
@@ -986,8 +1000,10 @@ impl Comparator {
     /// Forgets what it read before tick `t`: nothing reads its inputs there any more.
     pub(crate) fn forget_until(&mut self, t: Ticks) {
         let t = t.min(self.seen);
-        for input in &mut self.inputs {
-            input.prune(t);
+        if !self.inputs.iter().all(Schedule::is_empty) {
+            for input in Arc::make_mut(&mut self.inputs) {
+                input.prune(t);
+            }
         }
         while let Some(&(at, k)) = self.selection.front() {
             if at > t {

@@ -246,6 +246,12 @@ impl Timg {
     }
 }
 
+impl super::unit::Timed for Timg {
+    fn due(&self, _now: Ticks) -> Option<Ticks> {
+        self.next_event()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

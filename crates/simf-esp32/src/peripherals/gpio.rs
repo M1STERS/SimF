@@ -75,7 +75,7 @@ fn rtc_pad(n: usize) -> Option<(usize, u32, u32, u32)> {
 }
 
 /// The levels of the peripherals' outputs, by the matrix's signal number.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Signals {
     driven: [u128; 2],
     high: [u128; 2],
@@ -108,6 +108,11 @@ pub(crate) struct Gpio {
     /// The pads' levels in the circuit.
     pub(crate) level: u64,
     pub(crate) strap: u32,
+    // Of the registers above, a bit for each pad: FUN_IE, and the level interrupts, low
+    // (or no kind the manual gives) and high.
+    reads: u64,
+    holds_low: u64,
+    holds_high: u64,
 }
 
 impl Gpio {
@@ -122,7 +127,7 @@ impl Gpio {
                 };
             }
         }
-        Gpio {
+        let mut gpio = Gpio {
             mux: std::array::from_fn(|n| {
                 2 << 10
                     | match reset(n) {
@@ -141,7 +146,23 @@ impl Gpio {
             rtc,
             level,
             strap: 0,
+            reads: 0,
+            holds_low: 0,
+            holds_high: 0,
+        };
+        for n in 0..GPIOS {
+            gpio.sort(n);
         }
+        gpio
+    }
+
+    /// Pad `n`'s bits in `reads` and the two after it, by its registers.
+    fn sort(&mut self, n: usize) {
+        let set = |bits: &mut u64, on: bool| *bits = *bits & !(1 << n) | u64::from(on) << n;
+        let kind = self.pin[n] >> 7 & 7;
+        set(&mut self.reads, self.mux[n] & FUN_IE != 0);
+        set(&mut self.holds_low, kind >= 4 && kind != 5);
+        set(&mut self.holds_high, kind == 5);
     }
 
     /// GPIO_STRAPPING at a reset's end: MTDI, GPIO0, GPIO2, GPIO4, MTDO and GPIO5, in bits
@@ -163,6 +184,7 @@ impl Gpio {
             return false;
         };
         self.mux[n] = value & 0x7fff;
+        self.sort(n);
         true
     }
 
@@ -222,7 +244,11 @@ impl Gpio {
             0x50 => self.status = self.status & LOW | v << 32 & ALL,
             0x54 => self.status |= v << 32 & ALL,
             0x58 => self.status &= !(v << 32),
-            0x88..0x128 => self.pin[(offset as usize - 0x88) / 4] = value,
+            0x88..0x128 => {
+                let n = (offset as usize - 0x88) / 4;
+                self.pin[n] = value;
+                self.sort(n);
+            }
             0x130..0x530 => self.in_sel[(offset as usize - 0x130) / 4] = value,
             0x530..0x5d0 => self.out_sel[(offset as usize - 0x530) / 4] = value,
             _ => return false,
@@ -233,9 +259,7 @@ impl Gpio {
 
     /// The pads whose input is enabled, at their levels.
     fn seen(&self) -> u64 {
-        (0..GPIOS)
-            .filter(|&n| self.mux[n] & FUN_IE != 0)
-            .fold(0, |bits, n| bits | self.level & 1 << n)
+        self.level & self.reads
     }
 
     /// Pad `n` is at `high` from now on.
@@ -253,12 +277,8 @@ impl Gpio {
 
     /// The level interrupts: STATUS stays set while the level is there.
     pub(crate) fn hold_levels(&mut self) {
-        for n in 0..GPIOS {
-            let kind = self.pin[n] >> 7 & 7;
-            if kind >= 4 && (self.seen() >> n & 1 != 0) == (kind == 5) {
-                self.status |= 1 << n;
-            }
-        }
+        let seen = self.seen();
+        self.status |= seen & self.holds_high | !seen & self.holds_low;
     }
 
     /// The pads that interrupt a core.
@@ -412,6 +432,47 @@ mod tests {
         assert!(g.input(14, (3, 0)));
         g.store(0x130 + 4 * 14, IN_MATRIX | IN_INV | 19);
         assert!(!g.input(14, (3, 0)));
+    }
+
+    /// GPIO_PINn_INT_TYPE (TRM, GPIO_PINn_REG): 1 a rising edge, 2 a falling one, 3 any, 4 a low
+    /// level, 5 a high one. STATUS cleared by the program is set again while the level is there.
+    #[test]
+    fn each_kind_of_interrupt_comes_at_its_edge_or_level() {
+        const STATUS_W1TC: u32 = 0x4c;
+        for (kind, rises, stays_high, falls, stays_low) in [
+            (0, false, false, false, false),
+            (1, true, false, false, false),
+            (2, false, false, true, false),
+            (3, true, false, true, false),
+            // (STATUS, set by the level before, stays set until it is cleared.)
+            (4, true, false, true, true),
+            (5, true, true, true, false),
+        ] {
+            for enabled in [true, false] {
+                let mut g = Gpio::new(0);
+                g.mux_store(
+                    IO_MUX[18].into(),
+                    2 << 12 | if enabled { FUN_IE } else { 0 },
+                );
+                g.store(0x88 + 4 * 18, 1 << 15 | kind << 7);
+                let mut seen = Vec::new();
+                for high in [true, false] {
+                    g.store(STATUS_W1TC, 1 << 18);
+                    g.set_level(18, high);
+                    seen.push(g.requests(0));
+                    g.store(STATUS_W1TC, 1 << 18);
+                    seen.push(g.requests(0));
+                }
+                // Without FUN_IE the input reads 0, whatever the pad's level.
+                let wanted = if enabled {
+                    vec![rises, stays_high, falls, stays_low]
+                } else {
+                    vec![kind == 4; 4]
+                };
+                assert_eq!(seen, wanted, "kind {kind}, FUN_IE {enabled}");
+                assert!(!g.requests(1));
+            }
+        }
     }
 
     /// PAD_DRIVER (PINn's bit 2) leaves a high level to the circuit, and FUN_DRV is the

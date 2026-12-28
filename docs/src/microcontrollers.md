@@ -679,7 +679,7 @@ not; the flag must be cleared before it can rise again.
 Joined to a circuit, the chip asks the scheduler for the voltages at each sample's
 instant, which it knows when the conversion starts, so the solver puts a time point
 there. If the solver has already passed it (in lockstep after an input read late, or
-after a rollback within the last step), the voltages are read off the straight line
+after a rollback past it), the voltages are read off the straight line
 between the time points around it; the scheduler counts these as `late_samples` (none
 in SimF's tests).
 
@@ -1057,9 +1057,10 @@ The pins' values are from Espressif's datasheet v5.3 (see `library/components/da
 and pulls of 45 kΩ. GPIO34, 35, 36 and 39 are inputs only and have no pulls. GPIO6 to GPIO11 go to the
 module's flash and are not on the board's header.
 
-A sketch that waits with `delay()` runs many times faster than real time on a desktop computer. One that
-never waits keeps a core busy at 240 million instructions a second, and a live run then goes at about
-half the real speed: a `delay(1)` in `loop()` is enough to bring it back.
+A sketch that waits with `delay()`, or whose `loop()` only asks again and again whether something came,
+runs many times faster than real time. One that calculates without a pause keeps a core busy at 240 million
+instructions a second. On a laptop the chip alone then runs at about 1.8 times real time, which leaves
+little for the circuit around it: a `delay(1)` in `loop()` gives it room.
 
 ## The ESP32-C3
 

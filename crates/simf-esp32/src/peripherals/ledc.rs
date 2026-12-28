@@ -446,3 +446,9 @@ impl Ledc {
         }
     }
 }
+
+impl super::unit::Timed for Ledc {
+    fn due(&self, _now: Ticks) -> Option<Ticks> {
+        self.next_event()
+    }
+}

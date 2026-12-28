@@ -6,12 +6,14 @@
 //! `window` of simulated time ([`crate::run::meter`]): during a live run the last
 //! window, after a transient the window that ends at cursor 1, or at the end.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use simf_components::{InstrumentKind, MeterMode, SymbolPoint};
-use simf_core::{AnalysisKind, Dataset};
+use simf_core::AnalysisKind;
 use simf_schematic::{Connectivity, ItemId, Part, PartKind, Schematic};
 
+use super::values::Points;
 use super::{SimfApp, operating_point};
 use crate::canvas::{MeterFace, TagState};
 use crate::properties::MeterView;
@@ -50,32 +52,27 @@ impl MeterSignal {
     /// voltages, or the current. `Err` names a signal the dataset does not have.
     pub(super) fn values(
         &self,
-        dataset: &Dataset,
+        dataset: &impl Points,
         range: std::ops::Range<usize>,
     ) -> Result<Vec<f64>, String> {
-        let find = |name: &str| -> Result<&[f64], String> {
-            dataset
-                .signals
-                .iter()
-                .find(|s| s.name.eq_ignore_ascii_case(name))
-                .map(|s| s.values.get(range.clone()).unwrap_or(&[]))
-                .ok_or_else(|| name.to_string())
-        };
+        let find = |name: &str| dataset.values_of(name).ok_or_else(|| name.to_string());
         let n = range.len();
+        let at = |values: &Option<Cow<'_, [f64]>>, k: usize| {
+            let value = values.as_ref().and_then(|v| v.get(range.start + k));
+            value.copied().unwrap_or(0.0)
+        };
         match self {
             MeterSignal::Voltage { plus, minus } => {
-                let side = |net: &Option<String>| -> Result<Option<&[f64]>, String> {
-                    net.as_ref().map(|n| find(&format!("V({n})"))).transpose()
+                let side = |net: &Option<String>| {
+                    let find = |n: &String| find(&format!("V({n})"));
+                    net.as_ref().map(find).transpose()
                 };
                 let (p, m) = (side(plus)?, side(minus)?);
-                Ok((0..n)
-                    .map(|k| {
-                        p.map_or(0.0, |p| p.get(k).copied().unwrap_or(0.0))
-                            - m.map_or(0.0, |m| m.get(k).copied().unwrap_or(0.0))
-                    })
-                    .collect())
+                Ok((0..n).map(|k| at(&p, k) - at(&m, k)).collect())
             }
-            MeterSignal::Current(name) => Ok(find(name)?.to_vec()),
+            MeterSignal::Current(name) => {
+                Ok(find(name)?.get(range.clone()).unwrap_or(&[]).to_vec())
+            }
         }
     }
 
@@ -291,15 +288,22 @@ pub(super) struct LiveMeter {
 }
 
 impl LiveMeter {
+    /// The signals it reads.
+    pub(super) fn signals(&self) -> Vec<String> {
+        self.signal
+            .as_ref()
+            .map_or(Vec::new(), MeterSignal::plotted)
+    }
+
     /// Takes a live run's new points.
-    pub(super) fn push(&mut self, points: &Dataset) {
+    pub(super) fn push(&mut self, points: &impl Points) {
         let Ok(signal) = &self.signal else {
             return;
         };
-        let Some(times) = points.axis.as_ref().map(|a| &a.values) else {
+        let Some(times) = points.times() else {
             return;
         };
-        match signal.values(points, 0..points.len()) {
+        match signal.values(points, 0..points.count()) {
             Ok(values) => {
                 for (&t, &x) in times.iter().zip(&values) {
                     self.window.push(t, x);

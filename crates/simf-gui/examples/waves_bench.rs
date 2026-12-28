@@ -70,10 +70,7 @@ fn main() {
                     unit: "V".into(),
                 })
                 .collect(),
-            runs: vec![Run {
-                label: String::new(),
-                table,
-            }],
+            runs: vec![Run::new(String::new(), table)],
             problem: None,
         }],
     };

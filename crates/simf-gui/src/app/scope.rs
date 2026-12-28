@@ -16,10 +16,11 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 
 use simf_components::{InstrumentKind, SymbolPoint};
-use simf_core::{AnalysisKind, Dataset};
+use simf_core::AnalysisKind;
 use simf_schematic::{Catalog, Connectivity, ItemId, Part, PartKind, Schematic};
 
 use super::meters::pin_net;
+use super::values::Points;
 use super::{SimfApp, operating_point};
 use crate::run::scope::{
     LiveBuffer, Screen, ScreenState, Settings, Shown, Sweep, TriggerMode, autoset_channel,
@@ -138,17 +139,15 @@ pub(super) fn settings_of(
 
 /// The values of `net` (`None`: ground) at every point of `dataset`; `Err` names the
 /// signal it lacks.
-fn net_values<'a>(dataset: &'a Dataset, net: &Option<String>) -> Result<Cow<'a, [f64]>, String> {
+fn net_values<'a>(
+    dataset: &'a impl Points,
+    net: &Option<String>,
+) -> Result<Cow<'a, [f64]>, String> {
     match net {
-        None => Ok(Cow::Owned(vec![0.0; dataset.len()])),
+        None => Ok(Cow::Owned(vec![0.0; dataset.count()])),
         Some(net) => {
             let name = format!("V({net})");
-            dataset
-                .signals
-                .iter()
-                .find(|s| s.name.eq_ignore_ascii_case(&name))
-                .map(|s| Cow::Borrowed(s.values.as_slice()))
-                .ok_or(name)
+            dataset.values_of(&name).ok_or(name)
         }
     }
 }
@@ -173,9 +172,15 @@ pub(super) struct LiveScope {
 }
 
 impl LiveScope {
+    /// The signals it reads.
+    pub(super) fn signals(&self) -> Vec<String> {
+        let nets = self.probes.iter().flatten().flatten();
+        nets.map(|net| format!("V({net})")).collect()
+    }
+
     /// Takes a live run's new points.
-    pub(super) fn push(&mut self, points: &Dataset) {
-        let Some(times) = points.axis.as_ref().map(|a| &a.values) else {
+    pub(super) fn push(&mut self, points: &impl Points) {
+        let Some(times) = points.times() else {
             return;
         };
         let mut lists: Vec<Option<Cow<'_, [f64]>>> = Vec::with_capacity(self.probes.len());

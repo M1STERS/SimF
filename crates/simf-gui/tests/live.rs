@@ -2,6 +2,8 @@
 //! clock: knobs dragged and wheeled, a button pressed and released, a switch flipped, an
 //! LED glowing, the schematic locked, and Stop.
 
+mod common;
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -207,6 +209,21 @@ fn a_knob_turned_by_dragging_and_by_the_wheel_changes_the_running_circuit() {
     // The schematic itself keeps its value.
     let part = &h.state().document().schematic().parts[2];
     assert_eq!(part.parameters["position"], "0.25");
+}
+
+/// The viewer shows something else then: the run goes on without it, and ends.
+#[test]
+fn a_run_ends_though_other_waveforms_were_opened() {
+    let (mut h, clock) = divider();
+    start(&mut h);
+    to(&mut h, &clock, 1e-3);
+    h.state_mut().open_waves(&common::raw("tran_rc_step"));
+    h.step();
+    to(&mut h, &clock, 5e-3);
+    h.state_mut().stop();
+    until(&mut h, "the run ends", |app| !app.is_live());
+    let shown = h.state().waves().unwrap().waves();
+    assert_eq!(shown.source, "tran_rc_step.raw");
 }
 
 #[test]
@@ -1144,8 +1161,12 @@ fn the_schematic_is_locked_while_live_and_stop_keeps_the_points() {
     assert!(!h.state().is_live());
     let said = h.state().status().unwrap().to_string();
     assert!(said.starts_with("Live run stopped at"), "{said}");
-    let points = h.state().waves().unwrap().plot().runs[0].table.len();
-    assert!(points > 2, "{points}");
+    // (Of a voltage that never changes, only the ends.)
+    let kept = h.state().waves().unwrap().plot().x_range();
+    assert!(
+        kept.is_some_and(|(from, to)| from == 0.0 && to >= held),
+        "{kept:?}, held at {held}"
+    );
     // Editing works again.
     h.key_press(Key::Delete);
     h.step();

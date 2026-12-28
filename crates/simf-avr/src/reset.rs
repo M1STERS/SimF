@@ -128,6 +128,13 @@ impl ResetLogic {
             .is_some_and(|m| m.active(t))
     }
 
+    /// Whether every input stands still: whatever its level, no source becomes active then
+    /// (a low from before every change is active already).
+    #[inline]
+    pub(crate) fn is_still(&self) -> bool {
+        self.monitors.iter().flatten().all(|m| m.level.is_empty())
+    }
+
     /// The first source to become active at or after `from`, and when, with the BOD
     /// turned off in the window `bod_off` (asleep, by BODS).
     pub(crate) fn next_activation(
@@ -135,6 +142,9 @@ impl ResetLogic {
         from: Ticks,
         bod_off: Option<(Ticks, Ticks)>,
     ) -> Option<(Ticks, Source)> {
+        if self.is_still() {
+            return None;
+        }
         self.activations(from, Ticks::MAX, bod_off).first().copied()
     }
 
@@ -146,6 +156,9 @@ impl ResetLogic {
         to: Ticks,
         bod_off: Option<(Ticks, Ticks)>,
     ) -> Vec<(Ticks, Source)> {
+        if self.is_still() {
+            return Vec::new();
+        }
         let mut found: Vec<(Ticks, Source)> = Source::ALL
             .iter()
             .filter_map(|&s| {
@@ -218,6 +231,18 @@ mod tests {
         // A change to the level it has is none.
         let m = monitor(10, true, &[(100, false), (104, false), (130, true)]);
         assert_eq!(m.activation(0, None), Some(110));
+    }
+
+    #[test]
+    fn an_input_that_stands_still_activates_nothing() {
+        // What `ResetLogic::is_still` says: neither high nor low from before every change.
+        for base in [false, true] {
+            let m = monitor(10, base, &[]);
+            for from in [0, 5, 1000] {
+                assert_eq!(m.activation(from, None), None);
+                assert_eq!(m.activation(from, Some((0, 2000))), None);
+            }
+        }
     }
 
     #[test]

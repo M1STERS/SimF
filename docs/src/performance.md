@@ -848,3 +848,180 @@ Mega's first second reached 0.95. In the window, the Mega's was seen at 0.79, 32
 - **Most of what is left in the Mega's run** is the solver (139 ms), writing the matrix (47 ms),
   running the two chips' programs (about 150 ms, a quarter of it run again after an input
   arrives in what had been run ahead) and recording the points (37 ms).
+
+## Independent parts, and parts at rest (Phase 21)
+
+A transient solves the parts of a circuit that do not affect each other one by one, and
+leaves out those at rest (see [Independent parts](architecture.md#independent-parts)). In a
+circuit with a microcontroller nearly every pin is a part, and nearly all are at rest.
+
+`simf run --quiet`, the time of the whole command; laptop on the adaptor, the two versions
+in turn, the best of 3 runs:
+
+| Circuit | Unknowns | Parts | Before | Now | Ratio |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Mega and Uno example, 0.5 s | 121 | 111 | 642 ms | 441 ms | 1.5 |
+| Mega with an LCD on I2C, 0.5 s | 117 | 111 | 2289 ms | 1419 ms | 1.6 |
+| ESP32 with an LCD on I2C, 0.08 s | 80 | 58 | 6456 ms | 3006 ms | 2.1 |
+| Keypad and display, 0.5 s | 86 | 8 | 601 ms | 578 ms | 1.04 |
+| LM35 and display, 0.5 s | 86 | 14 | 1132 ms | 1068 ms | 1.06 |
+
+- **The equations now cost little**: evaluating devices, writing the matrix, factoring and
+  solving took 717 ms of the Mega with the LCD, and take 58 ms. What is left is the
+  microcontrollers' programs, and recording 250 signals at each of 168 000 time points.
+- **The keypad and the LM35 gain almost nothing.** Their displays tie most of the circuit
+  into one large part, which never rests.
+- **The results are as accurate as before.** Against a reference with `reltol=1e-6` and
+  steps of at most 1 µs, over 2 to 12 ms of each circuit, the largest error and the
+  root mean square of the errors, of the voltages and of the currents, are the same before
+  and after to three digits. (In the ESP32's, whose currents are off by 0.1 nA at most, the
+  errors of the currents are smaller now.)
+
+## Chips stopped less often (Phase 21)
+
+The solver takes many short steps after every edge, and each used to cost a chip more than
+the instructions in it. With the Mega's LCD, its instructions took 0.26 s of a run of 0.5 s,
+and the chip 0.55 s. Three changes, measured as in the last
+section, but the best of 4 runs:
+
+| Circuit | Before | Now | Ratio |
+| --- | ---: | ---: | ---: |
+| Mega and Uno example, 0.5 s | 438 ms | 419 ms | 1.05 |
+| Mega with an LCD on I2C, 0.5 s | 1405 ms | 1065 ms | 1.3 |
+| ESP32 with an LCD on I2C, 0.08 s | 3003 ms | 2141 ms | 1.4 |
+| Keypad and display, 0.5 s | 570 ms | 575 ms | 1.0 |
+| LM35 and display, 0.5 s | 1059 ms | 1060 ms | 1.0 |
+
+- **Copies of a chip at least 4 µs apart**, not one at each step: 14 000 instead of 76 000 on the
+  Mega, 9 700 instead of 176 000 on the ESP32, where they had taken
+  0.5 s. A snapshot between two is the first of them and the calls made to the chip since.
+- **The AVR's fast path runs up to an edge it knows of** on a pin of its serial interfaces.
+  It used to stop as soon as one was known, however far ahead.
+- **A time point reads only the watches that can have changed** (see
+  [Independent parts](architecture.md#independent-parts)): 86 pins of a Mega were compared
+  with their thresholds at each of 168 000 points.
+- **Nothing else changes**: every voltage and every current at every time point of the five
+  runs is the same as before to the last digit saved, and so is every event.
+- **Tried and left out**: solving a step first and running the chip over it after, told when
+  its inputs cross. The Mega went back to a snapshot as often (14 220 times), since the
+  instruction under way at an I2C edge has already read the pin, and the run took as long.
+
+## Stored waveforms (Phase 21)
+
+What a part does after an edge is solved once, stored, and played again at the next edge like
+it (see [Stored waveforms](architecture.md#stored-waveforms)). The time of the whole command, the best of
+5 runs, against the version of the last section:
+
+| Circuit | Before | Now | Ratio |
+| --- | ---: | ---: | ---: |
+| Mega and Uno example, 0.5 s | 424 ms | 360 ms | 1.2 |
+| Mega with an LCD on I2C, 0.5 s | 1059 ms | 779 ms | 1.4 |
+| ESP32 with an LCD on I2C, 0.08 s | 2161 ms | 1115 ms | 1.9 |
+| Keypad and display, 0.5 s | 578 ms | 576 ms | 1.0 |
+| LM35 and display, 0.5 s | 1063 ms | 1073 ms | 1.0 |
+
+- **Few waveforms do all the work**: 11 are solved for the Mega and the Uno, and played 1 570
+  times.
+- **The first moments cost more**: each waveform is solved once, in finer steps. The slowest
+  20 ms of the Mega and Uno run, its first, took 16 ms before and takes 20 ms now.
+- **The keypad and the LM35 gain nothing**: the large part their displays make is not
+  played from waveforms.
+- **The results are as accurate as before, or more.** Against a reference with `reltol=1e-6` and
+  steps of at most 1 µs, over a few milliseconds of each circuit, read off straight lines
+  between the recorded points, the root mean square of the errors is:
+
+| Circuit | Voltages, before | Now | Currents, before | Now |
+| --- | ---: | ---: | ---: | ---: |
+| Mega and Uno | 299 µV | 11.7 µV | 8.71 µA | 0.21 µA |
+| Mega with an LCD | 68.2 µV | 38.5 µV | 28.9 nA | 13.5 nA |
+| ESP32 with an LCD | 11.9 nV | 11.4 nV | 1.13 pA | 1.07 pA |
+| Keypad, LM35 | | the same | | the same |
+
+- **The events are the same**, in the same order and at the same times, but for the ESP32's:
+  they move by up to 8 µs. They did before too: by up to 18 µs when only the largest time step was
+  changed, because its two cores took turns where the solver stopped. ([Not any
+  more](#faster-chips-phase-21).)
+- **Finer steps cost little here.** With a truncation error held 500 times smaller than
+  `trtol` asks, the average of a PWM through a filter as slow as its period was 1.5 mV off, the
+  common steps' 0.8 mV. Held 4000 times smaller it is 0.2 mV off, and the runs take
+  as long.
+
+## The window while a slow circuit runs (Phase 21)
+
+A faster engine first made the window worse. It hands over 200 000 points a second and more, each with
+the values of 100 signals or more, and the thread that draws the window also stored them: with an
+LCD on a Mega it drew 3 to 13 frames a second, and one of the ESP32's frames took 3.4 s. A click
+waited for the end of a piece of the run, up to 1.2 s; it could before this phase too. Now the
+storing is done mostly on other threads, and a piece ends with the step under way after 5 ms (see
+[Live runs from the window](architecture.md#live-runs-from-the-window)).
+
+- **A signal is stored only when it changes.** In the two LCD circuits over nine values in ten
+  repeated the one before. It changes no result: every signal reads the same at every recorded time.
+- **What was played from a stored waveform is not written out.** The run keeps which waveform played
+  and when, and the window works out the points it draws. (A batch run still writes every point of every
+  signal: most of the time of the ESP32's runs above goes there.)
+- **Old points are merged as they come** once a long run has been thinned. Before, the tables were
+  written again several times a second, about 200 MB, and that slowed the run itself.
+
+[Real time](#real-time-phase-21) has the speeds.
+
+## Faster chips (Phase 21)
+
+Each chip on its own, the best of 5 runs of the same program for the AVR, one of 3 equal ones for the ESP32:
+
+| Program | Before | Now |
+| --- | ---: | ---: |
+| ATmega328P, two-wire master | 12.4× real time | 22.4× |
+| ATmega328P, `fade` (PWM) | 8.5× | 12.3× |
+| ATmega328P, `blink` | 9.3× | 13.1× |
+| ESP32, a sketch that never sleeps | 0.5× | 1.8× |
+
+- **The AVR goes on through events** that do not change a pin, and takes a loop that only waits, for a
+  bus say, in one go. Every change of a pin and every event is the same as before.
+- **The ESP32 runs decoded blocks**, and takes waiting loops in one go too. A sketch whose
+  `loop()` only asks two serial ports for bytes runs 18 times faster than real time.
+- **The ESP32's cores take turns by the chip's own state.** They used to by where the solver stopped, so
+  the time step could move an event by up to 18 µs. Now it cannot. The events are in the same order as
+  before this change, at times up to 9 µs away from the old ones.
+
+## Trails of large parts (Phase 21)
+
+The displays of the keypad and the LM35 are one large part, too large for stored waveforms. Its last
+solution after the same edge now helps with the next (see
+[Trails of large parts](architecture.md#trails-of-large-parts)).
+
+The time steps are not the same as without trails, so the results differ in their last digits. Each
+circuit was run with 15 values of `trtol` from 6.6 to 7.4, and compared with a strict run. The median of the
+largest voltage error is 33 mV with trails and 38 mV without for the LM35, and 94 mV and 121 mV for the
+keypad. These are the errors at the steepest edges; the root mean square is about equal.
+
+## Real time (Phase 21)
+
+The aim of the phase: a circuit with a microcontroller plays at real time, and no accuracy is lost for it.
+Live, without a window open (the window's own work and egui's at 1920×1080, not the drawing by the
+GPU), seconds 2 to 12, on the laptop on its adaptor with nothing else at work:
+
+| Circuit | Speed, before the phase | Now | Waiting for the clock | Typical frame | Slowest frame |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Mega and Uno example | 0.88 | 1.00 | 71 % | 2 ms | 5 ms |
+| Mega with an LCD on I2C | 0.26 | 1.00 | 67 % | 2 ms | 6 ms |
+| ESP32 with an LCD on I2C | 0.02 | 1.00 | 20 % | 3 ms | 7 ms |
+| Keypad and display, no key pressed | 0.91 | 1.00 | 43 % | 3 ms | 48 ms |
+| Keypad and display, four digits lit | | 1.00 | 41 % | 3 ms | 14 ms |
+| LM35 and display | 0.40 | 1.00 | 19 % | 5 ms | 14 ms |
+
+- **The ESP32's start is the hardest moment.** It falls about 0.15 s behind in the first two seconds and
+  makes most of it up. A run makes up at most a quarter of a second.
+- **It is real time on this laptop, for these circuits.** "Waiting for the clock" is the room that is
+  left. A slower computer, or a larger circuit whose voltages all move, still plays slower. So does the
+  laptop when other programs keep it busy: with one at work the ESP32's circuit went at 0.6 to 0.9.
+
+The whole command, the best of 3 runs, against the version before the phase:
+
+| Circuit | Before | Now | Ratio |
+| --- | ---: | ---: | ---: |
+| Mega and Uno example, 0.5 s | 642 ms | 303 ms | 2.1 |
+| Mega with an LCD on I2C, 0.5 s | 2250 ms | 483 ms | 4.7 |
+| ESP32 with an LCD on I2C, 0.08 s | 6464 ms | 1000 ms | 6.5 |
+| Keypad and display, 0.5 s | 601 ms | 429 ms | 1.4 |
+| LM35 and display, 0.5 s | 1133 ms | 563 ms | 2.0 |

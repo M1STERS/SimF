@@ -150,6 +150,9 @@ impl Bench<'_> {
         self.until("30 ms", |b| {
             (b.h.state().live_status()?.time >= until).then_some(())
         });
+        // The run is there; the window takes its points in its next frame. (In a quiet
+        // circuit the last one it has may be 20 ms older, just after the change.)
+        self.step();
         self.h.state().live_brightness("XLED").unwrap() * IRATED
     }
 }

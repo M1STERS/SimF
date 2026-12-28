@@ -31,12 +31,28 @@ struct Stretch {
     first: u64,
 }
 
+impl Stretch {
+    /// How many whole cycles of it `ticks` ticks are (its `period` not 0). Undivided, as
+    /// most chips run, that is a shift and not a division: the clock is asked at every step.
+    #[inline(always)]
+    fn cycles_in(&self, ticks: Ticks) -> u64 {
+        if self.period == 2 {
+            ticks >> 1
+        } else {
+            ticks / self.period
+        }
+    }
+}
+
 /// The CPU clock's edges, in ticks.
 #[derive(Debug, Clone)]
 pub(crate) struct Clock {
-    /// Oldest first; the last goes on for ever. The first also stands for the cycles
-    /// before it (the cycle before the program's first is read as one of its period).
-    stretches: Vec<Stretch>,
+    /// The stretches before the last, oldest first (none in most programs: a copy then
+    /// allocates nothing). The first of all also stands for the cycles before it (the
+    /// cycle before the program's first is read as one of its period).
+    before: Vec<Stretch>,
+    /// The last stretch, which goes on for ever.
+    last: Stretch,
     /// Where the prescaler's counter counts from.
     origin: Ticks,
 }
@@ -46,33 +62,73 @@ impl Clock {
     #[inline]
     pub(crate) fn new(origin: Ticks, division: u32) -> Self {
         Self {
-            stretches: vec![Stretch {
+            before: Vec::new(),
+            last: Stretch {
                 start: origin,
                 period: 2 * Ticks::from(division),
                 first: 0,
-            }],
+            },
             origin,
         }
     }
 
+    /// Stretch `k`, the last one being `before.len()`.
+    #[inline]
+    fn stretch(&self, k: usize) -> Stretch {
+        self.before.get(k).copied().unwrap_or(self.last)
+    }
+
+    /// Forgets the stretches after stretch `k`.
+    fn truncate_after(&mut self, k: usize) {
+        if k < self.before.len() {
+            self.last = self.before[k];
+            self.before.truncate(k);
+        }
+    }
+
+    /// A new last stretch.
+    fn push(&mut self, s: Stretch) {
+        self.before.push(self.last);
+        self.last = s;
+    }
+
     /// The index of the stretch that `t` lies in (the first, for a tick before it).
+    #[inline]
     fn find(&self, t: Ticks) -> usize {
-        self.stretches
+        if self.last.start <= t {
+            return self.before.len();
+        }
+        self.before
             .partition_point(|s| s.start <= t)
             .saturating_sub(1)
     }
 
     /// Where stretch `k` ends: the next one's start.
+    #[inline]
     fn end_of(&self, k: usize) -> Ticks {
-        self.stretches.get(k + 1).map_or(Ticks::MAX, |s| s.start)
+        if k >= self.before.len() {
+            Ticks::MAX
+        } else {
+            self.stretch(k + 1).start
+        }
     }
 
     /// The rising edge `cycles` cycles after the rising edge `from` (`Ticks::MAX` if the
     /// clock is stopped before it).
-    pub(crate) fn after(&self, mut from: Ticks, mut cycles: u64) -> Ticks {
+    #[inline]
+    pub(crate) fn after(&self, from: Ticks, cycles: u64) -> Ticks {
+        if self.last.start <= from && self.last.period != 0 {
+            // In the last stretch, which has no end.
+            return from + cycles * self.last.period;
+        }
+        self.after_from_before(from, cycles)
+    }
+
+    /// [`Clock::after`], from a stretch that ends or stands still.
+    fn after_from_before(&self, mut from: Ticks, mut cycles: u64) -> Ticks {
         let mut k = self.find(from);
         loop {
-            let Stretch { period, .. } = self.stretches[k];
+            let Stretch { period, .. } = self.stretch(k);
             let end = self.end_of(k);
             if period == 0 {
                 // Stopped: its next edge is the restart.
@@ -101,7 +157,7 @@ impl Clock {
     /// stopped, no change of division ahead.
     #[inline]
     pub(crate) fn steady_from(&self, t: Ticks) -> Option<Ticks> {
-        let last = self.stretches.last()?;
+        let last = self.last;
         (last.start <= t && last.period != 0).then_some(last.period)
     }
 
@@ -110,9 +166,9 @@ impl Clock {
     #[inline]
     pub(crate) fn stop(&mut self, at: Ticks) {
         let k = self.find(at);
-        self.stretches.truncate(k + 1);
+        self.truncate_after(k);
         let first = self.edges_until(at);
-        self.stretches.push(Stretch {
+        self.push(Stretch {
             start: at,
             period: 0,
             first,
@@ -123,8 +179,8 @@ impl Clock {
     /// 2·`division` ticks from `r`, where the system clock prescaler counts from.
     #[inline]
     pub(crate) fn restart(&mut self, r: Ticks, division: u32) {
-        let first = self.stretches.last().map_or(0, |s| s.first) + 1;
-        self.stretches.push(Stretch {
+        let first = self.last.first + 1;
+        self.push(Stretch {
             start: r,
             period: 2 * Ticks::from(division),
             first,
@@ -138,9 +194,9 @@ impl Clock {
     #[inline]
     pub(crate) fn falling_before(&self, end: Ticks) -> Option<Ticks> {
         let k = self.find(end);
-        let s = self.stretches[k];
+        let s = self.stretch(k);
         let period = if end == s.start && k > 0 {
-            self.stretches[k - 1].period
+            self.stretch(k - 1).period
         } else {
             s.period
         };
@@ -156,13 +212,13 @@ impl Clock {
         let mut k = self.find(t);
         let mut t = t;
         loop {
-            let Stretch { start, period, .. } = self.stretches[k];
+            let Stretch { start, period, .. } = self.stretch(k);
             if period == 0 {
-                if k + 1 == self.stretches.len() {
+                if k == self.before.len() {
                     return Ticks::MAX;
                 }
                 k += 1;
-                t = self.stretches[k].start;
+                t = self.stretch(k).start;
                 continue;
             }
             // Falling edges at start + period/2 + m·period (before the first stretch
@@ -177,14 +233,15 @@ impl Clock {
                 return first;
             }
             k += 1;
-            t = self.stretches[k].start;
+            t = self.stretch(k).start;
         }
     }
 
     /// The last falling edge at or before `t`, or `None` before tick 0.
     pub(crate) fn falling_until(&self, t: Ticks) -> Option<Ticks> {
         let k = self.find(t);
-        let Stretch { start, period, .. } = self.stretches[k];
+        let stretch = self.stretch(k);
+        let Stretch { start, period, .. } = stretch;
         if period == 0 {
             // Stopped: the last is the one before it stopped (none known if its stretch
             // has been forgotten).
@@ -196,11 +253,11 @@ impl Clock {
         }
         let base = start + period / 2;
         if t >= base {
-            Some(base + (t - base) / period * period)
+            Some(base + stretch.cycles_in(t - base) * period)
         } else if k > 0 {
             // The last cycle of the stretch before ends at this one's start (a stopped
             // one has no falling edge: the one before it).
-            match self.stretches[k - 1].period {
+            match self.stretch(k - 1).period {
                 0 => self.falling_until(start.checked_sub(1)?),
                 before => Some(start - before / 2),
             }
@@ -213,7 +270,7 @@ impl Clock {
     /// clock is stopped before it).
     pub(crate) fn rising_after(&self, t: Ticks, k: u64) -> Ticks {
         let i = self.find(t);
-        let s = self.stretches[i];
+        let s = self.stretch(i);
         let next = if t < s.start {
             s.start
         } else if let Some(cycles) = (t - s.start).checked_div(s.period) {
@@ -233,64 +290,72 @@ impl Clock {
     pub(crate) fn edge_from(&self, t: Ticks) -> Ticks {
         match t.checked_sub(1) {
             Some(before) => self.rising_after(before, 1),
-            None => self.stretches[0].start,
+            None => self.stretch(0).start,
         }
     }
 
     /// Divides by `division` from the write at rising edge `w`, as the module says.
     pub(crate) fn divide(&mut self, w: Ticks, division: u32) {
         let k = self.find(w);
-        self.stretches.truncate(k + 1);
-        let old = self.stretches[k].period;
+        self.truncate_after(k);
+        let old = self.stretch(k).period;
         let new = 2 * Ticks::from(division);
         let last_old = w + old;
         let earliest = last_old + new;
         let aligned = self.origin + (earliest - self.origin).div_ceil(new) * new;
         let written = self.edges_until(w);
-        self.stretches.push(Stretch {
+        self.push(Stretch {
             start: last_old,
             period: aligned - last_old,
             first: written + 1,
         });
-        self.stretches.push(Stretch {
+        self.push(Stretch {
             start: aligned,
             period: new,
             first: written + 2,
         });
     }
 
-    /// Rising edge number `index` (the origin is 0).
+    /// Rising edge number `index` (the origin is 0). One of a stretch forgotten is taken as of
+    /// the period of the first that is left; if the clock stands still in that, its start.
     #[inline]
     pub(crate) fn edge(&self, index: u64) -> Ticks {
-        let k = self
-            .stretches
-            .partition_point(|s| s.first <= index)
-            .saturating_sub(1);
-        let s = self.stretches[k];
-        s.start + (index - s.first) * s.period
+        let s = if self.last.first <= index {
+            self.last
+        } else {
+            let k = self.before.partition_point(|s| s.first <= index);
+            self.stretch(k.saturating_sub(1))
+        };
+        match index.checked_sub(s.first) {
+            Some(cycles) => s.start + cycles * s.period,
+            None => s.start.saturating_sub((s.first - index) * s.period),
+        }
     }
 
     /// The number of the last rising edge at or before `t`: the edges after the origin up
     /// to `t` (0 before the origin).
     #[inline]
     pub(crate) fn edges_until(&self, t: Ticks) -> u64 {
-        let s = self.stretches[self.find(t)];
+        let s = self.stretch(self.find(t));
         if t < s.start {
             return 0;
         }
         if s.period == 0 {
             return s.first;
         }
-        s.first + (t - s.start) / s.period
+        s.first + s.cycles_in(t - s.start)
     }
 
     /// Forgets the stretches that end at or before `t`, but the one before the stretch
-    /// `t` lies in.
+    /// `t` lies in, and those from the one of edge `oldest` on, if it is still asked for.
     #[inline]
-    pub(crate) fn forget_before(&mut self, t: Ticks) {
-        let k = self.find(t);
+    pub(crate) fn forget_before(&mut self, t: Ticks, oldest: Option<u64>) {
+        let mut k = self.find(t);
         if k > 1 {
-            self.stretches.drain(..k - 1);
+            if let Some(edge) = oldest {
+                k = k.min(self.before.partition_point(|s| s.first <= edge));
+            }
+            self.before.drain(..k.saturating_sub(1));
         }
     }
 }
@@ -410,8 +475,12 @@ mod tests {
             [0, 0, 1, 8, 9, 9, 9, 10, 10, 11, 12]
         );
         // Forgetting the old stretches keeps the numbers.
-        c.forget_before(70);
+        c.forget_before(70, Some(3));
+        assert_eq!((c.edge(3), c.edge(9), c.edge(12)), (6, 18, 80));
+        c.forget_before(70, None);
         assert_eq!((c.edge(12), c.edges_until(81)), (80, 12));
+        // Edge 8 was at 16: before the stretch left, of one cycle from 18 to 48.
+        assert_eq!(c.edge(8), 0);
         // From a start at 40, divided by 4: edges every 8 ticks.
         let c = Clock::new(40, 4);
         assert_eq!(

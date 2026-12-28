@@ -43,7 +43,7 @@
 
 use crate::model::TwiPins;
 use crate::port::Override;
-use crate::serial::{Inputs, SerialReport, Watch};
+use crate::serial::{Inputs, SerialReport, Watch, sooner};
 
 // Data addresses (Register Summary, p. 622).
 pub(crate) const TWBR: u16 = 0xb8;
@@ -391,7 +391,7 @@ impl Twi {
     /// seen on SDA or SCL.
     #[inline]
     pub(crate) fn next_event(&self) -> Option<u64> {
-        [self.master_action(), self.due].into_iter().flatten().min()
+        sooner(self.master_action(), self.due)
     }
 
     /// Brings it up to CPU clock edge `until`: the edges seen on SDA and SCL and a

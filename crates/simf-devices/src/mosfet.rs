@@ -1013,6 +1013,14 @@ impl Device for Mosfet {
         limited
     }
 
+    fn is_repeatable(&self) -> bool {
+        true
+    }
+
+    fn steady_until(&self, _time: f64) -> f64 {
+        f64::INFINITY
+    }
+
     fn load(&self, ctx: &LoadContext<'_>, s: &mut Stamper<'_>) {
         if self.gd > 0.0 {
             s.conductance(&self.rd_slots, self.gd);
@@ -1143,7 +1151,7 @@ impl Device for Mosfet {
         };
     }
 
-    fn truncation_step(&self, ctx: &LoadContext<'_>) -> f64 {
+    fn truncation_step(&mut self, ctx: &LoadContext<'_>) -> f64 {
         match ctx.integration {
             Some(integration) if self.has_charge() => {
                 let op = self.charges_at(ctx, false);

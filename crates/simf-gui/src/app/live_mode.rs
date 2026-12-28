@@ -2,12 +2,13 @@
 //! the parts worked on the canvas, the points streamed into the viewer, the glowing
 //! parts and the meters, and how the run ended.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 use std::time::Duration;
 
 use eframe::egui::{self, RichText};
 use simf_components::{ComponentDef, Control, GlowColor};
-use simf_core::{Dataset, Event};
+use simf_core::Event;
 use simf_netlist::parse_value;
 use simf_schematic::{DEFAULT_TRANSIENT, ItemId, PartKind, Schematic, is_analysis};
 
@@ -18,6 +19,7 @@ use super::meters::{LiveMeter, live_meters};
 use super::scope::{LiveScope, live_scopes};
 use super::screens::{LiveScreen, live_screens};
 use super::shafts::{LiveShaft, live_shafts};
+use super::values::{Picked, Points};
 use super::{Drawer, Ran, SimfApp};
 use crate::canvas::{ControlState, Gesture, GlowState, LiveAction};
 use crate::icons::{self, Icon, Look};
@@ -239,13 +241,11 @@ fn parts(
 }
 
 /// The values of signal `name` (in any case) in `points`, with their times.
-pub(super) fn series<'a>(points: &'a Dataset, name: &str) -> Option<(&'a [f64], &'a [f64])> {
-    let t = &points.axis.as_ref()?.values;
-    let s = points
-        .signals
-        .iter()
-        .find(|s| s.name.eq_ignore_ascii_case(name))?;
-    Some((t, &s.values))
+pub(super) fn series<'a>(
+    points: &'a impl Points,
+    name: &str,
+) -> Option<(&'a [f64], Cow<'a, [f64]>)> {
+    Some((points.times()?, points.values_of(name)?))
 }
 
 /// Why Play cannot run `schematic`, if it cannot before its netlist is read: a
@@ -563,6 +563,14 @@ impl SimfApp {
             ctx.request_repaint_after(Duration::from_millis(16));
             self.take_live();
             self.poll_pages(ctx);
+        } else if let Some(viewer) = &mut self.waves {
+            // Points of a run that was dropped may still be on their way.
+            if let Err(e) = viewer.wind_down() {
+                self.status = Some(format!("The viewer cannot take the points: {e}"));
+            }
+            if viewer.is_busy() {
+                ctx.request_repaint_after(Duration::from_millis(16));
+            }
         }
         self.follow_page();
     }
@@ -607,38 +615,50 @@ impl SimfApp {
                 self.status = Some(STARTED.into());
             }
         }
-        let output = live.job.take();
+        // The points fed before that could not come into the viewer yet. While too many
+        // wait there, the next stay with the run, which waits in its turn if it must.
+        let full = self.waves.as_mut().is_some_and(|viewer| {
+            if let Err(e) = viewer.catch_up() {
+                self.status = Some(format!("The viewer cannot take the points: {e}"));
+            }
+            viewer.is_full()
+        });
+        let output = if full {
+            live.job.take_all_but_points()
+        } else {
+            live.job.take()
+        };
         super::screens::push(&mut live.screens, output.screens);
-        if let Some(points) = output.points {
+        for points in &output.points {
             for g in &mut live.glows {
+                let points = Picked::new(points, [g.signal.clone()]);
                 if let Some((t, i)) = series(&points, &g.signal) {
-                    for (&t, &i) in t.iter().zip(i) {
+                    for (&t, &i) in t.iter().zip(&*i) {
                         g.glow.push(t, i);
                     }
                 }
             }
             for scope in &mut live.scopes {
-                scope.push(&points);
+                scope.push(&Picked::new(points, scope.signals()));
             }
             for meter in &mut live.meters {
-                meter.push(&points);
+                meter.push(&Picked::new(points, meter.signals()));
             }
             for light in &mut live.lights {
-                light.push(&points);
+                light.push(&Picked::new(points, light.signals()));
             }
             for shaft in &mut live.shafts {
-                shaft.push(&points);
+                shaft.push(&Picked::new(points, shaft.signals()));
             }
             for lamp in &mut live.lamps {
-                lamp.push(&points);
+                lamp.push(&Picked::new(points, lamp.signals()));
             }
-            if live.started
-                && let Some(viewer) = &mut self.waves
+        }
+        if !output.points.is_empty() {
+            let mut points = output.points.into_iter();
+            if (!live.started || self.waves.is_none())
+                && let Some(first) = points.next()
             {
-                if let Err(e) = viewer.push(&points) {
-                    self.status = Some(format!("The viewer cannot take the points: {e}"));
-                }
-            } else {
                 // The first points, or the viewer was closed: it shows the run again,
                 // from here on.
                 if !live.started {
@@ -647,7 +667,7 @@ impl SimfApp {
                     // points.
                     self.results = None;
                 }
-                let waves = Waves::live(&points, &live.source);
+                let waves = Waves::live_from(first, &live.source);
                 match &mut self.waves {
                     Some(viewer) => viewer.replace_waves(waves),
                     None => self.waves = Some(Viewer::new(waves)),
@@ -671,6 +691,11 @@ impl SimfApp {
                 }
                 self.waves_from_run = true;
                 live.started = true;
+            }
+            if let Some(viewer) = &mut self.waves
+                && let Err(e) = viewer.feed(points)
+            {
+                self.status = Some(format!("The viewer cannot take the points: {e}"));
             }
         }
         if !output.events.is_empty() {
@@ -699,7 +724,13 @@ impl SimfApp {
             live.warned = warnings.len();
             self.problems_revision = Some(live.revision);
         }
-        if let Some(end) = live.job.take_end() {
+        // The run is over once it had ended before its last points were taken, and all of
+        // them are in the viewer.
+        let settled = !full && !self.waves.as_ref().is_some_and(Viewer::is_busy);
+        if status.state == State::Ended
+            && settled
+            && let Some(end) = live.job.take_end()
+        {
             self.serial.terminal.settle(f64::INFINITY);
             let live = self.live.take().expect("checked");
             self.finish_live(end, *live, status);
@@ -859,6 +890,54 @@ fn live_short(status: Status) -> [String; 2] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The window drives a live run whose table is thinned at every few points: when the
+    /// run is over, all it computed is in the viewer.
+    #[test]
+    fn a_run_that_ends_during_a_thinning_loses_no_point() {
+        let text = "ends\nV1 a 0 SIN(0 1 1k)\nR1 a b 1k\nC1 b 0 1u\n.tran 0 1m\n";
+        for round in 0..5 {
+            let dir = std::env::temp_dir().join(format!("simf-ends-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join("ends.cir");
+            std::fs::write(&path, text).unwrap();
+            let mut app = SimfApp::new(simf_schematic::Document::default(), Vec::new());
+            app.open(&path);
+            let clock = Arc::new(crate::run::ManualClock::new());
+            app.set_live_clock(clock.clone());
+            app.play();
+            let start = std::time::Instant::now();
+            while app.waves().is_none() {
+                assert!(
+                    start.elapsed() < Duration::from_secs(30),
+                    "{:?}",
+                    app.status()
+                );
+                app.take_live();
+            }
+            app.waves_mut().unwrap().set_budget(64);
+            for _ in 0..20 {
+                clock.advance(2e-3);
+                std::thread::sleep(Duration::from_millis(2));
+                app.take_live();
+            }
+            let live = app.live.as_ref().unwrap();
+            live.job.stop();
+            while !live.job.is_done() {
+                assert!(start.elapsed() < Duration::from_secs(30), "never stops");
+                std::thread::yield_now();
+            }
+            let time = live.job.status().time;
+            app.wait_for_live();
+            assert!(!app.is_live());
+            let viewer = app.waves().unwrap();
+            assert!(!viewer.is_busy(), "round {round}");
+            for table in viewer.plot().runs[0].tables() {
+                assert_eq!(table.x().last(), Some(&time), "round {round}");
+                assert!(table.len() <= 64);
+            }
+        }
+    }
 
     #[test]
     fn in_short_a_run_is_said_to_be_live_only_while_it_goes_on() {

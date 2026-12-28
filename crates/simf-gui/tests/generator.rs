@@ -1091,8 +1091,8 @@ fn live_the_panel_retunes_the_run_the_scope_follows_and_stop_keeps_it() {
         .iter()
         .position(|s| s.name.eq_ignore_ascii_case("V(in)"))
         .unwrap();
-    let table = &plot.runs.last().unwrap().table;
-    let (t, v) = (table.x(), table.y(s));
+    let (table, column) = plot.runs.last().unwrap().table_of(s);
+    let (t, v) = (table.x(), table.y(column));
     let slope = std::f64::consts::PI * 2e3 * 1.0;
     let mut across = 0;
     for k in 1..t.len() {

@@ -56,10 +56,12 @@ pub struct Change {
 /// time in ticks, its pins (what each drives), and its inputs (each a logic level read
 /// from the circuit: a pin, or a supply against fixed thresholds).
 ///
-/// A copy (`clone`) is a **snapshot**: running the copy and the original with the same
-/// inputs gives the same changes. The scheduler runs it ahead of the circuit's solver,
-/// keeps snapshots, and goes back to one when an input changes at a time it has
-/// passed.
+/// A copy (`clone`) and the original do the same when they get the same calls: run to the
+/// same ticks, with the same inputs and samples between. The scheduler runs it ahead of the
+/// circuit's solver, and goes back to a **snapshot** when an input changes at a time it has
+/// passed: a copy taken before, on which it repeats the calls made since. What it does may
+/// depend on where its runs are cut (two cores that take turns at a memory), but should not
+/// where it can be avoided: the cuts follow the solver's steps.
 ///
 /// The scheduler relies on these too:
 /// - **Causality**: a change at tick `c` depends only on the inputs' levels before `c`,

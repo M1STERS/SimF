@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use eframe::egui::{Event, Key, Modifiers, OutputCommand, PointerButton, Pos2, Vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use simf_gui::run::ManualClock;
+use simf_gui::run::{ManualClock, State};
 use simf_gui::{Drawer, KEYS, SimfApp};
 use simf_schematic::{Document, Point};
 
@@ -233,9 +233,15 @@ fn the_keys_of_a_run() {
                 until(&mut h, "it starts", |app| app.live_status().is_some());
             }
             ("F6", "Pause and resume") => {
+                // (The run hears of it on its own thread.)
+                let paused = |app: &SimfApp| app.live_status().unwrap().state == State::Paused;
                 press(&mut h, key);
+                until(&mut h, "it pauses", paused);
+                h.step();
                 assert!(h.query_by_label("Resume").is_some());
                 press(&mut h, key);
+                until(&mut h, "it goes on", |app| !paused(app));
+                h.step();
                 assert!(h.query_by_label("Resume").is_none());
             }
             ("Esc", "Stop") => {

@@ -6,12 +6,16 @@
 //! what it gets.
 
 use std::fmt;
+use std::sync::Arc;
 
 /// Points per block of the pyramid's finest level.
 pub const BLOCK: usize = 16;
 
-/// The point budget of a table fed by a live run (per table, all its signals sharing
-/// the x values): about two million points.
+/// The most points a signal has in one piece of a long live run: the pieces come many times a
+/// second.
+const DENSE: usize = 256;
+
+/// The most points a live run's signal keeps: about two million.
 pub const LIVE_BUDGET: usize = 1 << 21;
 
 /// How far a point left out when a table is thinned may lie from the line drawn
@@ -122,7 +126,7 @@ pub(crate) fn interpolate(x0: f64, y0: f64, x1: f64, y1: f64, t: f64) -> f64 {
 
 /// One signal's values and their pyramid: level `k` holds the smallest and largest
 /// value of each whole block of `BLOCK << k` points.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 struct Column {
     y: Vec<f64>,
     levels: Vec<Vec<[f64; 2]>>,
@@ -134,36 +138,27 @@ impl Column {
             y,
             levels: Vec::new(),
         };
-        column.rebuild();
+        column.add_blocks(0);
         column
     }
 
-    fn rebuild(&mut self) {
-        self.levels.clear();
-        let mut level: Vec<[f64; 2]> = self
-            .y
-            .as_chunks::<BLOCK>()
-            .0
-            .iter()
-            .map(|b| fold(b))
-            .collect();
-        while !level.is_empty() {
-            let next = level
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|pair| combine(pair[0], pair[1]))
-                .collect();
-            self.levels.push(level);
-            level = next;
-        }
+    /// Leaves it without points, keeping its memory.
+    fn clear(&mut self) {
+        self.y.clear();
+        self.levels.iter_mut().for_each(Vec::clear);
     }
 
-    fn push(&mut self, value: f64) {
-        self.y.push(value);
-        let n = self.y.len();
-        if n.is_multiple_of(BLOCK) {
-            let block = fold(&self.y[n - BLOCK..]);
+    /// Adds `values` to the end.
+    fn extend(&mut self, values: &[f64]) {
+        let whole = self.y.len() / BLOCK;
+        self.y.extend_from_slice(values);
+        self.add_blocks(whole);
+    }
+
+    /// Adds the whole blocks from block `from` on, the first not in the pyramid yet.
+    fn add_blocks(&mut self, from: usize) {
+        for k in from..self.y.len() / BLOCK {
+            let block = fold(&self.y[k * BLOCK..(k + 1) * BLOCK]);
             self.push_level(0, block);
         }
     }
@@ -212,6 +207,16 @@ impl Column {
     }
 }
 
+/// Adds to `to` what a thinning whose pieces are `pieces` leaves of the values `y`.
+fn follow(pieces: &[Piece], y: &[f64], to: &mut Vec<f64>) {
+    for piece in pieces {
+        match *piece {
+            Piece::Point(i, _) => to.push(y[i]),
+            Piece::Block(i, j) => to.extend(ends(&y[i..j])),
+        }
+    }
+}
+
 /// The points of one run: x values in order, and each signal's values with its
 /// pyramid.
 ///
@@ -228,15 +233,20 @@ impl Column {
 ///   the order they came. The shape inside a block is lost, its extremes are not:
 ///   [`extremes`](Table::extremes) over any part of it gives its whole height, and
 ///   [`merged_range`](Table::merged_range) says that a place is inside one. Blocks
-///   already merged are merged again only when there is nothing else to merge.
+///   already merged are merged again only when there is nothing else to merge. A table
+///   far over its budget (that of a live run's signal can fall) loses more than the oldest half so,
+///   but never the newest points, as many as half its budget.
 ///
 /// The stretch given to [`protect`](Table::protect) (what is being looked at) is left
 /// alone.
+///
+/// A clone shares its points with the original until one of them changes, so that another
+/// thread can thin a clone while the window goes on drawing the original.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Table {
-    x: Vec<f64>,
-    kinds: Vec<Kind>,
-    columns: Vec<Column>,
+    x: Arc<Vec<f64>>,
+    kinds: Arc<Vec<Kind>>,
+    columns: Arc<Vec<Column>>,
     budget: Option<usize>,
     protected: Option<(f64, f64)>,
 }
@@ -258,9 +268,9 @@ impl Table {
             return Err(TableError::Unsorted { at: at + 1 });
         }
         Ok(Self {
-            kinds: vec![Kind::Raw; x.len()],
-            x,
-            columns: signals.into_iter().map(Column::new).collect(),
+            kinds: Arc::new(vec![Kind::Raw; x.len()]),
+            x: Arc::new(x),
+            columns: Arc::new(signals.into_iter().map(Column::new).collect()),
             budget: None,
             protected: None,
         })
@@ -269,6 +279,17 @@ impl Table {
     /// An empty table of `signals` signals, for points pushed one by one.
     pub fn empty(signals: usize) -> Self {
         Self::new(Vec::new(), vec![Vec::new(); signals]).expect("empty columns")
+    }
+
+    /// Has the memory for `points` points at once. (A table that needs more takes twice as
+    /// much as it had: tables with different amounts do so at different times.)
+    pub(super) fn with_room_for(mut self, points: usize) -> Self {
+        Arc::make_mut(&mut self.x).reserve_exact(points);
+        Arc::make_mut(&mut self.kinds).reserve_exact(points);
+        for column in Arc::make_mut(&mut self.columns) {
+            column.y.reserve_exact(points);
+        }
+        self
     }
 
     /// Keeps at most `budget` points, thinning the older ones when there would be more
@@ -294,6 +315,22 @@ impl Table {
     /// `None`: no stretch is spared.
     pub fn protect(&mut self, stretch: Option<(f64, f64)>) {
         self.protected = stretch;
+    }
+
+    /// The stretch given to [`protect`](Table::protect).
+    pub fn protected(&self) -> Option<(f64, f64)> {
+        self.protected
+    }
+
+    /// Whether `thinned`, made from this table, lost points of the stretch that this one
+    /// protects now (another may have been when the thinning began).
+    pub fn is_spoiled_in(&self, thinned: &Table) -> bool {
+        let spared = &self.x[self.spared()];
+        match (spared.first(), spared.last()) {
+            // A thinning that spares them leaves every one.
+            (Some(&a), Some(&b)) => thinned.indices(a, b).len() < spared.len(),
+            _ => false,
+        }
     }
 
     /// Number of points.
@@ -335,19 +372,116 @@ impl Table {
                 signal: values.len(),
             });
         }
-        if x.is_nan() || self.x.last().is_some_and(|&last| x < last) {
-            return Err(TableError::Unsorted { at: self.x.len() });
+        let columns: Vec<&[f64]> = values.iter().map(std::slice::from_ref).collect();
+        self.extend(&[x], &columns)
+    }
+
+    /// Adds many points, as pushing them one by one would: `columns[s]` holds signal `s`'s
+    /// values at the x values `x`. Nothing is added when they are refused.
+    pub fn extend(&mut self, x: &[f64], columns: &[&[f64]]) -> Result<(), TableError> {
+        self.check(x, columns)?;
+        let mut from = 0;
+        while from < x.len() {
+            let room = match self.budget {
+                // One more than the budget thins the table.
+                Some(budget) => (budget + 1).saturating_sub(self.len()).max(1),
+                None => usize::MAX,
+            };
+            let to = from.saturating_add(room).min(x.len());
+            self.add(x, columns, from..to);
+            self.thin_to_budget();
+            from = to;
         }
-        self.x.push(x);
-        self.kinds.push(Kind::Raw);
-        for (column, &v) in self.columns.iter_mut().zip(values) {
-            column.push(v);
-        }
-        self.thin_to_budget();
         Ok(())
     }
 
-    fn thin_to_budget(&mut self) {
+    /// Adds a live run's next points of the one signal of this table, one after another.
+    /// They must come after those there are ([`check_times`](Table::check_times)).
+    pub(super) fn adder(&mut self) -> Adder<'_> {
+        let column = &mut Arc::make_mut(&mut self.columns)[0];
+        Adder {
+            x: Arc::make_mut(&mut self.x),
+            kinds: Arc::make_mut(&mut self.kinds),
+            whole: column.y.len() / BLOCK,
+            column,
+        }
+    }
+
+    /// Adds the points of `more`, a table made with [`adder`](Table::adder), one or more after
+    /// those there are.
+    pub(super) fn join(&mut self, more: &Table) {
+        let mut adder = self.adder();
+        let raw = more.kinds.iter().take(2);
+        // (The first points may go on with the value of the last one here.)
+        let one_by_one = raw.take_while(|&&kind| kind == Kind::Raw).count();
+        for k in 0..one_by_one {
+            adder.point(more.x[k], more.y(0)[k]);
+        }
+        adder.x.extend_from_slice(&more.x[one_by_one..]);
+        adder.kinds.extend_from_slice(&more.kinds[one_by_one..]);
+        (adder.column.y).extend_from_slice(&more.y(0)[one_by_one..]);
+    }
+
+    /// Whether points at the x values `x` can come after those there are.
+    pub(super) fn check_times(&self, x: &[f64]) -> Result<(), TableError> {
+        let mut last = self.x.last().copied().unwrap_or(f64::NEG_INFINITY);
+        for (k, &v) in x.iter().enumerate() {
+            if v.is_nan() || v < last {
+                return Err(TableError::Unsorted {
+                    at: self.x.len() + k,
+                });
+            }
+            last = v;
+        }
+        Ok(())
+    }
+
+    /// Whether the points `x`, `columns` can be added.
+    fn check(&self, x: &[f64], columns: &[&[f64]]) -> Result<(), TableError> {
+        if columns.len() != self.columns.len() {
+            return Err(TableError::Lengths {
+                x: self.columns.len(),
+                signal: columns.len(),
+            });
+        }
+        if let Some(column) = columns.iter().find(|c| c.len() != x.len()) {
+            return Err(TableError::Lengths {
+                x: x.len(),
+                signal: column.len(),
+            });
+        }
+        self.check_times(x)
+    }
+
+    fn add(&mut self, x: &[f64], columns: &[&[f64]], these: std::ops::Range<usize>) {
+        let kinds = Arc::make_mut(&mut self.kinds);
+        kinds.resize(kinds.len() + these.len(), Kind::Raw);
+        Arc::make_mut(&mut self.x).extend_from_slice(&x[these.clone()]);
+        for (column, values) in Arc::make_mut(&mut self.columns).iter_mut().zip(columns) {
+            column.extend(&values[these.clone()]);
+        }
+    }
+
+    /// Sets the most points it keeps without thinning it yet.
+    pub(super) fn set_budget(&mut self, budget: usize) {
+        self.budget = Some(budget.max(4 * BLOCK));
+    }
+
+    /// The most points it keeps, if there is a limit.
+    pub fn budget(&self) -> Option<usize> {
+        self.budget
+    }
+
+    /// Thins the table if it holds more points than its budget (see the type's
+    /// documentation).
+    pub fn thin_to_budget(&mut self) {
+        self.thin_reusing(None);
+    }
+
+    /// As [`thin_to_budget`](Table::thin_to_budget), using the memory of `old`, a table no
+    /// longer needed, if there is one that nobody else shares: asking the system for this
+    /// much memory slows down the whole program.
+    pub fn thin_reusing(&mut self, old: Option<Table>) {
         let Some(budget) = self.budget else {
             return;
         };
@@ -355,16 +489,38 @@ impl Table {
             return;
         }
         let goal = budget / 4 * 3;
-        self.leave_out(self.x.len() / 4 * 3);
-        self.merge(self.x.len() / 2, goal, |kind| !kind.merged());
-        self.merge(self.x.len() / 2, goal, Kind::merged);
+        // What becomes of the points is known from few values; the many are then moved once.
+        let mut steps = vec![self.leave_out(self.x.len() / 4 * 3)];
+        steps.extend(self.merge(self.x.len() / 2, goal, |kind| !kind.merged()));
+        steps.extend(self.merge(self.x.len() / 2, goal, Kind::merged));
+        let spare = old.and_then(|old| Arc::try_unwrap(old.columns).ok());
+        self.rewrite(&steps, spare.unwrap_or_default());
+        // Still too many (points came faster than its share allows now): all but the newest,
+        // still the oldest first, and still without the stretch in view.
+        // (Each merging makes the table shorter, so where the newest start is asked every time.)
+        let newest = |table: &Self| table.x.len().saturating_sub(budget / 2);
+        let mut steps = Vec::new();
+        while self.x.len() > budget {
+            let before = steps.len();
+            steps.extend(self.merge(newest(self), goal, |kind| !kind.merged()));
+            steps.extend(self.merge(newest(self), goal, Kind::merged));
+            if steps.len() == before {
+                let any = self.merge(newest(self), goal, |_| true);
+                let Some(any) = any else { break };
+                steps.push(any);
+            }
+        }
+        if !steps.is_empty() {
+            self.rewrite(&steps, Vec::new());
+        }
         // Still too many (a budget of a few blocks): anything goes.
         while self.x.len() > budget {
             let half = self.x.len() / 2 / BLOCK * BLOCK;
             let blocks = (0..half).step_by(BLOCK);
             let mut pieces: Vec<Piece> = blocks.map(|i| Piece::Block(i, i + BLOCK)).collect();
             pieces.extend((half..self.x.len()).map(|i| Piece::Point(i, self.kinds[i])));
-            self.rewrite(&pieces);
+            self.outline(&pieces);
+            self.rewrite(&[pieces], Vec::new());
         }
     }
 
@@ -383,8 +539,8 @@ impl Table {
     }
 
     /// Leaves out the raw points before point `end` that no line needs (see the type's
-    /// documentation).
-    fn leave_out(&mut self, end: usize) {
+    /// documentation): the pieces to [`rewrite`](Self::rewrite) the signals' values with.
+    fn leave_out(&mut self, end: usize) -> Vec<Piece> {
         // The signals that change, with how far off the line a point may be. Below a
         // billionth of the largest value, or 1e-15, a change is rounding.
         let signals: Vec<(&[f64], f64)> = self
@@ -414,7 +570,14 @@ impl Table {
         let mut kept = 0;
         for k in 0..self.x.len() {
             let free = |i: usize| {
-                i < end && self.kinds[i] == Kind::Raw && !spared.contains(&i) && i + 1 < end
+                // (A point beside a merged block says where the unknown ends.)
+                let beside = |i: usize| self.kinds[i].merged();
+                i < end
+                    && self.kinds[i] == Kind::Raw
+                    && !spared.contains(&i)
+                    && i + 1 < end
+                    && !beside(i + 1)
+                    && !(i > 0 && beside(i - 1))
             };
             if !free(k) {
                 // The end of a line that points were left out of stays from now on: the
@@ -459,29 +622,38 @@ impl Table {
                 slopes.fill((f64::NEG_INFINITY, f64::INFINITY));
             }
         }
-        self.rewrite(&pieces);
+        self.outline(&pieces);
+        pieces
     }
 
     /// Merges blocks of points before point `end` whose kinds are `which`, the oldest
-    /// first, until at most `goal` points are left.
-    fn merge(&mut self, end: usize, goal: usize, which: impl Fn(Kind) -> bool) {
+    /// first, until at most `goal` points are left: the pieces to
+    /// [`rewrite`](Self::rewrite) the signals' values with, if there is anything to merge.
+    fn merge(
+        &mut self,
+        end: usize,
+        goal: usize,
+        which: impl Fn(Kind) -> bool,
+    ) -> Option<Vec<Piece>> {
         let n = self.x.len();
         if n <= goal {
-            return;
+            return None;
         }
         let spared = self.spared();
         let mut left = n;
         let mut pieces: Vec<Piece> = Vec::with_capacity(n);
         let mut i = 0;
         while i < n {
-            let block = i..i + BLOCK;
+            // (Not between the two points of a merged block.)
+            let cuts = self.kinds.get(i + BLOCK - 1) == Some(&Kind::First);
+            let block = i..i + BLOCK + usize::from(cuts);
             if left > goal
                 && block.end <= end
                 && (block.end <= spared.start || block.start >= spared.end)
                 && self.kinds[block.clone()].iter().all(|&kind| which(kind))
             {
                 pieces.push(Piece::Block(block.start, block.end));
-                left -= BLOCK - 2;
+                left -= block.len() - 2;
                 i = block.end;
             } else {
                 // A merged block's two points stay together.
@@ -493,60 +665,95 @@ impl Table {
             }
         }
         if left == n {
-            return;
+            return None;
         }
-        self.rewrite(&pieces);
+        self.outline(&pieces);
+        Some(pieces)
     }
 
-    /// Makes the table what `pieces` say. In place: a point never moves to a later one.
-    fn rewrite(&mut self, pieces: &[Piece]) {
-        let mut n = 0;
+    /// Merges the points, block by block, until there are no more than [`DENSE`]: all but the
+    /// last few.
+    pub(super) fn condense(&mut self) {
+        while self.x.len() > DENSE {
+            // (A goal it does not reach: every block is merged once.)
+            let Some(pieces) = self.merge(self.x.len() - 1, 1, |_| true) else {
+                return;
+            };
+            self.rewrite(&[pieces], Vec::new());
+        }
+    }
+
+    /// Makes the x values and the kinds what `pieces` say. The signals' values follow with
+    /// [`rewrite`](Self::rewrite).
+    fn outline(&mut self, pieces: &[Piece]) {
+        let mut x = Vec::with_capacity(self.room());
+        let mut kinds = Vec::with_capacity(self.room());
         for piece in pieces {
             match *piece {
                 Piece::Point(i, kind) => {
-                    self.x[n] = self.x[i];
-                    self.kinds[n] = kind;
-                    n += 1;
+                    x.push(self.x[i]);
+                    kinds.push(kind);
                 }
                 Piece::Block(i, j) => {
-                    (self.x[n], self.x[n + 1]) = (self.x[i], self.x[j - 1]);
-                    (self.kinds[n], self.kinds[n + 1]) = (Kind::First, Kind::Second);
-                    n += 2;
+                    x.extend([self.x[i], self.x[j - 1]]);
+                    kinds.extend([Kind::First, Kind::Second]);
                 }
             }
         }
-        self.x.truncate(n);
-        self.kinds.truncate(n);
-        let rewrite = |columns: &mut [Column]| {
-            for column in columns {
-                let mut n = 0;
-                for piece in pieces {
-                    match *piece {
-                        Piece::Point(i, _) => {
-                            column.y[n] = column.y[i];
-                            n += 1;
-                        }
-                        Piece::Block(i, j) => {
-                            [column.y[n], column.y[n + 1]] = ends(&column.y[i..j]);
-                            n += 2;
-                        }
-                    }
+        (self.x, self.kinds) = (Arc::new(x), Arc::new(kinds));
+    }
+
+    /// The points a table just thinned has the memory for: its budget and half as many more.
+    /// (A live run's tables pass their budgets until all of them together have too many
+    /// points: this is about as far as they go, so that adding points moves nothing.)
+    fn room(&self) -> usize {
+        self.budget.map_or(0, |budget| budget + budget / 2)
+    }
+
+    /// Makes the signals' values what `steps` say, one after another: each the pieces of a
+    /// thinning of what the one before left. Clones keep what they had: the values go to the
+    /// memory of `spare`, and to new memory where there is none.
+    fn rewrite(&mut self, steps: &[Vec<Piece>], spare: Vec<Column>) {
+        let room = self.room();
+        let values = self.x.len() * self.columns.len();
+        let mut spare = spare.into_iter();
+        let mut work: Vec<(&Column, Column)> = (self.columns.iter())
+            .map(|column| (column, spare.next().unwrap_or_default()))
+            .collect();
+        let rewrite = |share: &mut [(&Column, Column)]| {
+            let (mut from, mut to) = (Vec::new(), Vec::new());
+            for (column, new) in share {
+                let Some((last, before)) = steps.split_last() else {
+                    continue;
+                };
+                let mut y = &column.y;
+                for step in before {
+                    to.clear();
+                    follow(step, y, &mut to);
+                    std::mem::swap(&mut from, &mut to);
+                    y = &from;
                 }
-                column.y.truncate(n);
-                column.rebuild();
+                new.clear();
+                new.y.reserve(room);
+                follow(last, y, &mut new.y);
+                new.add_blocks(0);
+                new.levels.retain(|level| !level.is_empty());
             }
         };
-        if n * self.columns.len() < 1 << 20 {
-            rewrite(&mut self.columns);
+        if values < 1 << 20 {
+            rewrite(&mut work);
         } else {
-            // Many values, within one frame of the window: a few threads share them.
-            let each = self.columns.len().div_ceil(4);
+            // Many values: several threads share them.
+            let threads = std::thread::available_parallelism().map_or(1, |n| n.get() / 2);
+            let each = work.len().div_ceil(threads.clamp(1, 8));
             std::thread::scope(|scope| {
-                for columns in self.columns.chunks_mut(each) {
-                    scope.spawn(|| rewrite(columns));
+                for share in work.chunks_mut(each) {
+                    scope.spawn(|| rewrite(share));
                 }
             });
         }
+        let columns = work.into_iter().map(|(_, new)| new).collect();
+        self.columns = Arc::new(columns);
     }
 
     /// The points around the segment from point `k − 1` to point `k` whose values bound
@@ -668,8 +875,10 @@ impl Table {
         );
         // The segments the ends of the interval cut, where they stand for more than a
         // line.
-        for k in [i, j] {
-            if let Some(points) = self.hidden(k) {
+        // (At a point as it was pushed, the interval ends right there.)
+        let at = |k: usize, t: f64| self.x[k] == t && !self.kinds[k].merged();
+        for (k, whole) in [(i, at(i, a)), (j, at(j - 1, b))] {
+            if let Some(points) = self.hidden(k).filter(|_| !whole) {
                 [min, max] = combine([min, max], fold(&y[points]));
             }
         }
@@ -738,6 +947,71 @@ impl Table {
             edges.clipped[c + 1],
             edges.upto[c + 1],
         ))
+    }
+}
+
+/// Adds points to a live run's table of one signal ([`Table::adder`]). The pyramid follows when
+/// it is dropped.
+pub(super) struct Adder<'a> {
+    x: &'a mut Vec<f64>,
+    kinds: &'a mut Vec<Kind>,
+    column: &'a mut Column,
+    /// The blocks the pyramid has.
+    whole: usize,
+}
+
+impl Adder<'_> {
+    /// The value of the last point.
+    pub(super) fn last(&self) -> Option<f64> {
+        self.column.y.last().copied()
+    }
+
+    /// Adds a point. Of a stretch with one value, only the first and the last point are kept:
+    /// the line is the same at every x, and the table always ends where the run does.
+    pub(super) fn point(&mut self, t: f64, value: f64) {
+        let n = self.x.len();
+        // (By the bits: −0 is not 0, and a NaN is itself. A merged block's end is not its value
+        // there.)
+        let y = &self.column.y;
+        let repeats = |k: usize| self.kinds[k] == Kind::Raw && y[k].to_bits() == value.to_bits();
+        if n >= 2 && repeats(n - 1) && repeats(n - 2) {
+            self.x[n - 1] = t;
+        } else {
+            self.push(t, value, Kind::Raw);
+        }
+    }
+
+    /// The signal keeps its value up to `t`.
+    pub(super) fn hold(&mut self, t: f64) {
+        if let (Some(&last), Some(value)) = (self.x.last(), self.last())
+            && last < t
+        {
+            self.point(t, value);
+        }
+    }
+
+    /// The points from `a` to `b`, whose smallest and largest values are `range`, as a merged
+    /// block.
+    pub(super) fn block(&mut self, a: f64, b: f64, range: [f64; 2]) {
+        let [mut first, mut second] = range;
+        // The one the line comes to first is likely nearer.
+        if (self.last()).is_some_and(|last| (last - first).abs() > (last - second).abs()) {
+            std::mem::swap(&mut first, &mut second);
+        }
+        self.push(a, first, Kind::First);
+        self.push(b, second, Kind::Second);
+    }
+
+    fn push(&mut self, t: f64, value: f64, kind: Kind) {
+        self.x.push(t);
+        self.kinds.push(kind);
+        self.column.y.push(value);
+    }
+}
+
+impl Drop for Adder<'_> {
+    fn drop(&mut self) {
+        self.column.add_blocks(self.whole);
     }
 }
 
@@ -826,9 +1100,15 @@ mod tests {
         let built = Column::new(y.clone());
         let mut pushed = Column::new(Vec::new());
         for &v in &y {
-            pushed.push(v);
+            pushed.extend(&[v]);
         }
         assert_eq!(built, pushed);
+        // Many at once, ending inside blocks and on their ends.
+        let mut extended = Column::new(Vec::new());
+        for part in [&y[..5], &y[5..32], &y[32..32], &y[32..700], &y[700..]] {
+            extended.extend(part);
+        }
+        assert_eq!(built, extended);
         // 1000 points: 62 whole blocks of 16, then 31, 15, 7, 3, 1.
         let lengths: Vec<usize> = built.levels.iter().map(Vec::len).collect();
         assert_eq!(lengths, [62, 31, 15, 7, 3, 1]);
@@ -882,6 +1162,100 @@ mod tests {
         assert_eq!(table.extremes(0, 1.0, 0.5), None);
     }
 
+    /// A wire that changes between 0 V and 5 V every 100 s, `edges` times: each time a block of
+    /// 1 s from the value before to the next one, and then it keeps that.
+    fn wire(edges: usize) -> Table {
+        let mut table = Table::empty(1);
+        let mut adder = table.adder();
+        adder.point(0.0, 0.0);
+        for k in 1..=edges {
+            let (t, to) = (100.0 * k as f64, if k % 2 == 1 { 5.0 } else { 0.0 });
+            adder.hold(t - 1.0);
+            adder.block(t, t + 1.0, [0.0, 5.0]);
+            adder.point(t + 2.0, to);
+            // (Told in pieces: only the last end counts.)
+            adder.hold(t + 50.0);
+        }
+        drop(adder);
+        table
+    }
+
+    #[test]
+    fn a_wire_at_rest_between_two_blocks_is_known_there() {
+        let quiet = |table: &Table, k: usize| {
+            let t = 100.0 * k as f64 + 40.0;
+            assert_eq!(table.merged_range(0, t), None, "{k}");
+            let e = table.extremes(0, t - 38.0, t + 59.0).unwrap();
+            assert_eq!((e.min, e.max), (e.first, e.last), "{k}");
+            assert_eq!(e.min, if k % 2 == 1 { 5.0 } else { 0.0 });
+            // The edge itself shows its whole height.
+            let e = table.extremes(0, t - 39.9, t - 39.8).unwrap();
+            assert_eq!((e.min, e.max), (0.0, 5.0));
+        };
+        let table = wire(100);
+        (1..100).for_each(|k| quiet(&table, k));
+        // Leaving out what the line does not need leaves that as it was.
+        let mut thinned = table.clone();
+        let pieces = thinned.leave_out(thinned.len());
+        thinned.rewrite(&[pieces], Vec::new());
+        (1..100).for_each(|k| quiet(&thinned, k));
+    }
+
+    #[test]
+    fn merging_never_parts_the_two_points_of_a_block() {
+        for budget in [64, 100, 333, 1000] {
+            // Three points for each change, so that some group of points ends within a block.
+            let mut table = Table::empty(1);
+            let mut adder = table.adder();
+            adder.point(0.0, 0.0);
+            for k in 1..=1000 {
+                let (t, to) = (100.0 * f64::from(k), if k % 2 == 1 { 5.0 } else { 0.0 });
+                adder.block(t, t + 1.0, [0.0, 5.0]);
+                adder.point(t + 50.0, to);
+            }
+            drop(adder);
+            let mut table = table.with_budget(Some(budget));
+            assert!(table.len() <= budget);
+            let kinds = &table.kinds;
+            for k in 0..kinds.len() {
+                let pair = kinds[k] == Kind::First;
+                assert_eq!(
+                    pair,
+                    kinds.get(k + 1) == Some(&Kind::Second),
+                    "{budget}: {k}"
+                );
+            }
+            assert_eq!(table.x_range(), Some((0.0, 100_050.0)));
+            table.protect(None);
+            let e = table.extremes(0, 0.0, 1e9).unwrap();
+            assert_eq!((e.min, e.max), (0.0, 5.0));
+        }
+    }
+
+    #[test]
+    fn a_condensed_piece_keeps_its_ends_and_its_peaks() {
+        let all = wire(1000);
+        let mut few = all.clone();
+        few.condense();
+        assert!(few.len() <= DENSE, "{}", few.len());
+        assert_eq!(few.x_range(), all.x_range());
+        // It goes on from its last value.
+        let end = all.x_range().unwrap().1;
+        assert_eq!(few.value_leaving(0, end), all.value_leaving(0, end));
+        for k in 0..200 {
+            let (a, b) = (500.0 * f64::from(k), 500.0 * f64::from(k) + 700.0);
+            let (few, all) = (
+                few.extremes(0, a, b).unwrap(),
+                all.extremes(0, a, b).unwrap(),
+            );
+            assert!(few.min <= all.min && few.max >= all.max, "{k}");
+        }
+        // One with few points stays as it is.
+        let mut short = wire(10);
+        short.condense();
+        assert_eq!(short, wire(10));
+    }
+
     #[test]
     fn thinning_keeps_each_blocks_extremes_in_time_order() {
         let mut table = Table::empty(1).with_budget(Some(4 * BLOCK));
@@ -910,7 +1284,8 @@ mod tests {
         for (i, &v) in y.iter().enumerate() {
             table.push(i as f64, &[v]).unwrap();
         }
-        table.merge(32, 0, |kind| !kind.merged());
+        let pieces = table.merge(32, 0, |kind| !kind.merged()).unwrap();
+        table.rewrite(&[pieces], Vec::new());
         assert_eq!(&table.x()[..5], &[0.0, 15.0, 16.0, 31.0, 32.0]);
         assert_eq!(&table.y(0)[..5], &[9.0, -2.0, -7.0, 4.0, 0.0]);
         // Any part of a block shows its whole height; the place between the two blocks,
@@ -928,6 +1303,53 @@ mod tests {
     }
 
     #[test]
+    fn a_table_thinned_in_the_memory_of_another_is_the_same() {
+        // First a line, whose points are left out, then noise, which is merged.
+        let filled = |points: usize, seed: f64| {
+            let mut table = Table::empty(2);
+            for i in 0..points {
+                let noise = if i < 200 {
+                    0.0
+                } else {
+                    (i as f64 * seed).sin()
+                };
+                table.push(i as f64, &[noise, i as f64]).unwrap();
+            }
+            table.budget = Some(1000);
+            table
+        };
+        let mut fresh = filled(1500, 1.7);
+        let (shared, mut reused, mut kept) = (fresh.clone(), fresh.clone(), fresh.clone());
+        fresh.thin_to_budget();
+        assert!(fresh.len() <= 1000 && fresh.has_merged(200.0, 300.0));
+        assert!(fresh.x()[1] > 100.0, "left out: {:?}", &fresh.x()[..4]);
+        // Every value is that of a point of its own time, or of its block: 16 points, of
+        // which the first may stand for the whole line.
+        let whole = filled(1500, 1.7);
+        for (k, &x) in fresh.x().iter().enumerate() {
+            let block = if fresh.kinds[k].merged() { 216 } else { 0 };
+            let near = whole
+                .extremes(0, x - block as f64, x + block as f64)
+                .unwrap();
+            assert!((near.min..=near.max).contains(&fresh.y(0)[k]), "at {x}");
+            if !fresh.kinds[k].merged() {
+                assert_eq!(fresh.y(1)[k], x);
+            }
+        }
+        // Longer than what comes into it, so that anything left behind would be seen.
+        reused.thin_reusing(Some(filled(5000, 2.3)));
+        assert_eq!(reused, fresh);
+        // One that somebody still has stays as it is.
+        let old = filled(5000, 2.3);
+        kept.thin_reusing(Some(old.clone()));
+        assert_eq!(kept, fresh);
+        assert_eq!(old, filled(5000, 2.3));
+        assert_eq!(shared, filled(1500, 1.7));
+        let e = reused.extremes(0, 0.0, 1500.0).unwrap();
+        assert!(e.min < -0.999 && e.max > 0.999);
+    }
+
+    #[test]
     fn thinning_a_block_that_starts_with_nan_keeps_its_real_extremes() {
         let mut table = Table::empty(1);
         let mut y = vec![0.0; 4 * BLOCK + 1];
@@ -938,12 +1360,14 @@ mod tests {
             table.push(i as f64, &[v]).unwrap();
         }
         let mut whole = table.clone().with_budget(Some(4 * BLOCK));
-        table.merge(32, 0, |kind| !kind.merged());
+        let pieces = table.merge(32, 0, |kind| !kind.merged()).unwrap();
+        table.rewrite(&[pieces], Vec::new());
         assert_eq!(&table.y(0)[..2], &[-3.0, 6.0]);
         // Leaving points out never leaves out a NaN, nor draws over one.
         assert!(whole.y(0)[0].is_nan());
         whole.push(1e3, &[f64::NAN]).unwrap();
-        whole.leave_out(whole.len());
+        let pieces = whole.leave_out(whole.len());
+        whole.rewrite(&[pieces], Vec::new());
         assert!(whole.y(0).last().unwrap().is_nan());
     }
 }

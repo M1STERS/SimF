@@ -182,7 +182,7 @@ fn an_alt_click_on_a_wire_plots_its_voltage_as_the_cli_computes_it() {
     );
     let plot = viewer.plot();
     let s = plot.signal("V(out)").unwrap();
-    let gui_last = *plot.runs[0].table.y(s).last().unwrap();
+    let gui_last = *plot.runs[0].tables()[0].y(s).last().unwrap();
     // The same schematic through the command line's path.
     let path = repository().join("examples/schematics/rc_filter.simf");
     let document = Document::open(&path).unwrap();
@@ -266,8 +266,7 @@ fn running_again_keeps_the_traces_on_screen() {
     assert_eq!(viewer.trace_names(0), ["V(out)"]);
     // With 2 µF the output is lower at the end: the new results are shown.
     let plot = viewer.plot();
-    let last = *plot.runs[0]
-        .table
+    let last = *plot.runs[0].tables()[0]
         .y(plot.signal("V(out)").unwrap())
         .last()
         .unwrap();

@@ -45,7 +45,7 @@ const BACKWARD_ERROR_LIMIT: f64 = 4.0;
 /// (op-amp macromodels), all harmless; TI's LMx58B model is at 1, an equation not
 /// satisfied at all. Refining every solve of every circuit cost 6 % to 17 % of the
 /// run time in most circuits, mostly for the residual (see `docs/src/performance.md`).
-const BADLY_SCALED: f64 = 1e-6;
+pub(super) const BADLY_SCALED: f64 = 1e-6;
 
 /// How many points solved by the solver that [`FixedPivotLu`](crate::solver::FixedPivotLu)
 /// falls back to are checked for bad scaling. The first few tell of the circuit, and a
@@ -553,7 +553,7 @@ impl Simulator {
 
 /// Whether every value is finite. Looks at all of them, with no early exit, so that the
 /// compiler can take several at a time: they nearly always are.
-fn all_finite(values: &[f64]) -> bool {
+pub(super) fn all_finite(values: &[f64]) -> bool {
     const EXPONENT: u64 = 0x7ff0_0000_0000_0000;
     !values
         .iter()

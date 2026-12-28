@@ -16,9 +16,11 @@ mod cache;
 mod cpu;
 mod decode;
 mod float;
+mod spin;
 mod text;
 
 pub use bus::{Bus, Fault, Width};
 pub use cache::DecodeCache;
 pub use cpu::{Config, Cpu, Exit, FETCH_PROHIBITED, sr};
 pub use decode::{Insn, Op, decode, length};
+pub use spin::{Look, WaitingLoop};

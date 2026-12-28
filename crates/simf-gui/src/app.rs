@@ -54,6 +54,7 @@ mod screens;
 mod serial_pane;
 mod shafts;
 mod start_page;
+mod values;
 
 pub use assist::{FindRust, Servers};
 pub use drawer::Drawer;
@@ -1685,8 +1686,9 @@ impl SimfApp {
         let s = plot.signal(name)?;
         let run = plot.runs.first()?;
         let cursor = viewer.cursor_x(0);
-        let at = cursor.or_else(|| run.table.x_range().map(|(_, hi)| hi))?;
-        let value = run.table.value_entering(plot.columns(s).0, at)?;
+        let at = cursor.or_else(|| run.x_range().map(|(_, hi)| hi))?;
+        let (table, column) = run.table_of(plot.columns(s).0);
+        let value = table.value_entering(column, at)?;
         Some((
             value,
             Where {

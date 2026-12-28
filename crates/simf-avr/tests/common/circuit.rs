@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use simf_avr::{Atmega328p, BOD_INPUT, Config, Fuses, Nodes, PINOUT, POR_INPUT, Pin, Program};
 use simf_core::elements::{Capacitor, Resistor, VoltageSource};
 use simf_core::waveform::{PiecewiseLinear, SourceValue, Waveform};
-use simf_core::{Circuit, Dataset, NodeId, Simulator};
+use simf_core::{Circuit, Dataset, NodeId, SimOptions, Simulator};
 use simf_devices::{Diode, DiodeModel};
 use simf_mcu::{Activity, Change, Drive, Mcu, McuSystem, Speculation, Ticks};
 
@@ -293,6 +293,20 @@ pub fn bench(
     loads: &[(Pin, Load)],
     speculation: Option<Speculation>,
 ) -> Bench {
+    let options = SimOptions::default();
+    bench_with(program, config, vcc, avcc, loads, speculation, options)
+}
+
+/// [`bench`] with the simulator's `options`.
+pub fn bench_with(
+    program: &Program,
+    config: Config,
+    vcc: SourceValue,
+    avcc: Option<SourceValue>,
+    loads: &[(Pin, Load)],
+    speculation: Option<Speculation>,
+    options: SimOptions,
+) -> Bench {
     let mut c = Circuit::new();
     let supply = c.node("vcc");
     c.add_device(VoltageSource::with_value("VCC", supply, NodeId::GROUND, vcc).unwrap())
@@ -312,7 +326,7 @@ pub fn bench(
     let chip = Atmega328p::new(program, config).unwrap();
     let activity = add_chip(&mut c, "U1", "", chip, (supply, analog), speculation);
     Bench {
-        sim: Simulator::new(c).unwrap(),
+        sim: Simulator::with_options(c, options).unwrap(),
         activity,
     }
 }

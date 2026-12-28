@@ -245,6 +245,20 @@ impl Netlist {
                         _ => return Err(invalid("one of spice or strict")),
                     };
                 }
+                "parts" => {
+                    options.parts = match entry.value.as_deref() {
+                        Some(v) if v.eq_ignore_ascii_case("on") => true,
+                        Some(v) if v.eq_ignore_ascii_case("off") => false,
+                        _ => return Err(invalid("one of on or off")),
+                    };
+                }
+                "waveforms" => {
+                    options.waveforms = match entry.value.as_deref() {
+                        Some(v) if v.eq_ignore_ascii_case("on") => true,
+                        Some(v) if v.eq_ignore_ascii_case("off") => false,
+                        _ => return Err(invalid("one of on or off")),
+                    };
+                }
                 "method" => {
                     let method = entry.value.as_deref().unwrap_or_default();
                     options.method = match method.to_ascii_lowercase().as_str() {

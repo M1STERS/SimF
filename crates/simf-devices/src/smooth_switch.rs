@@ -263,6 +263,14 @@ impl Device for SmoothSwitch {
         false
     }
 
+    fn is_repeatable(&self) -> bool {
+        true
+    }
+
+    fn steady_until(&self, _time: f64) -> f64 {
+        f64::INFINITY
+    }
+
     fn load(&self, _ctx: &LoadContext<'_>, s: &mut Stamper<'_>) {
         // i ≈ G·v + gm·(c − c*), with gm = dG/dc·v*: the current leaves `p`.
         let (c, v, g, slope) = self.at;

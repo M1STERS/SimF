@@ -5,12 +5,14 @@ mod common;
 
 use std::sync::{Arc, Mutex};
 
-use common::{Bench, Load, Op, PINS, Toy, VCC, add_toy, add_toy_sampling, bench, circuit_with};
+use common::{
+    Bench, Load, Op, PINS, Toy, VCC, add_toy, add_toy_sampling, bench, bench_with, circuit_with,
+};
 use simf_core::elements::VoltageSource;
 use simf_core::waveform::{PiecewiseLinear, Pulse, Sine, SourceValue, Waveform};
 use simf_core::{
     AcScale, AcSweep, Circuit, Dataset, DcSweep, NetworkInput, NetworkOutput, NodeId, Settling,
-    SimError, Simulator, Subsystem, Transient,
+    SimError, SimOptions, Simulator, Subsystem, Transient,
 };
 use simf_mcu::{
     Activity, Change, Delay, Domain, Drive, Electrical, ElectricalAt, Input, McuSystem, Probe,
@@ -352,7 +354,7 @@ fn running_ahead_gives_what_running_in_step_gives() {
 /// A toy that waits `cycles`, then fails unless input 0 reads high: input 0 is on pin
 /// 1, which an RC of 10 ms charges towards 5 V from time 0, so it reads high from
 /// 9.163 ms (3 V).
-fn fail_if_low_after(cycles: u64) -> Result<Activity, SimError> {
+fn fail_if_low_after(cycles: u64, waveforms: bool) -> Result<Activity, SimError> {
     let program = vec![
         Op::Wait(cycles),
         Op::FailIf {
@@ -373,7 +375,12 @@ fn fail_if_low_after(cycles: u64) -> Result<Activity, SimError> {
             farads: 10e-9,
         },
     ];
-    let Bench { mut sim, activity } = bench(Toy::new(program, MHZ, 2, 1), &loads, &[1], None);
+    let options = SimOptions {
+        waveforms,
+        ..SimOptions::default()
+    };
+    let toy = Toy::new(program, MHZ, 2, 1);
+    let Bench { mut sim, activity } = bench_with(toy, &loads, &[1], None, options);
     sim.transient(&Transient::new(0.0, 20e-3))?;
     let a = activity.lock().unwrap().clone();
     Ok(a)
@@ -385,14 +392,17 @@ fn an_error_found_ahead_counts_only_once_the_solver_reaches_it() {
     // the 1 µs since the crossing: running ahead through the step that holds the
     // crossing, the toy found the error (which is not a breakpoint); the crossing,
     // located in that step, then undid it.
-    let a = fail_if_low_after(9164).unwrap();
-    assert!(a.undone_errors > 0, "{a:?}");
-    assert_eq!(a.changes, [change(2 * 9166, 0, Drive::High)]);
-    // At 9 ms it reads low: the error stands, at its time.
-    let error = fail_if_low_after(9000).unwrap_err();
-    let message = error.to_string();
-    let at = "U1: the toy failed at tick 18000, at t = 9e-3 s";
-    assert!(message.contains(at), "{message}");
+    // (Played from waveforms, the run knows the crossing first: nothing is undone.)
+    for waveforms in [false, true] {
+        let a = fail_if_low_after(9164, waveforms).unwrap();
+        assert_eq!(a.undone_errors > 0, !waveforms, "{a:?}");
+        assert_eq!(a.changes, [change(2 * 9166, 0, Drive::High)]);
+        // At 9 ms it reads low: the error stands, at its time.
+        let error = fail_if_low_after(9000, waveforms).unwrap_err();
+        let message = error.to_string();
+        let at = "U1: the toy failed at tick 18000, at t = 9e-3 s";
+        assert!(message.contains(at), "{message}");
+    }
 }
 
 #[test]
@@ -755,6 +765,136 @@ fn an_input_the_processor_has_run_past_sends_it_back_to_a_snapshot() {
         a.changes,
         [change(2, 0, Drive::Low), change(34, 0, Drive::High)]
     );
+}
+
+/// What the simulation got from `system`: its events, warnings and network outputs.
+type Outputs = (Vec<(f64, String)>, Vec<String>, Vec<(f64, NetworkOutput)>);
+
+/// Drives `system` for 2000 ticks as a solver does after an edge, a tick at a time: each step is
+/// tried 5 ticks longer first, and the input changes every `period` ticks, where that step
+/// crosses. Its analog input is at `square`'s volts.
+fn short_steps(system: &mut McuSystem<Toy>, period: u64) -> Outputs {
+    let mut out = Outputs::default();
+    let (mut level, mut now) = (false, 0.0);
+    // (Its next point after `now`: a change, or a look, which may be past already.)
+    let next = |system: &mut McuSystem<Toy>, now: f64| {
+        let points = [system.next_event(), system.next_look()];
+        let later = points.into_iter().flatten().filter(|&at| at > now);
+        later.min_by(f64::total_cmp)
+    };
+    for tick in 1..=2000 {
+        let to = tick as f64 * TICK;
+        system.look_ahead(to + 5.0 * TICK).unwrap();
+        while let Some(at) = next(system, now).filter(|&at| at < to) {
+            now = at;
+            system.sample(&[0.0, square(at)]);
+            system.advance(at).unwrap();
+            system.look_ahead(to).unwrap();
+        }
+        system.sample(&[0.0, square(to)]);
+        if tick % period == 0 {
+            level = !level;
+            system.input_changed(0, level, to);
+        }
+        system.advance(to).unwrap();
+        system.take_events(&mut out.0);
+        system.take_warnings(&mut out.1);
+        system.take_network(&mut out.2);
+        now = to;
+    }
+    out
+}
+
+/// After [`short_steps`]: there were rollbacks, and the snapshots shared copies, one every 8
+/// ticks at most, but for those taken again after a rollback to before them.
+fn few_copies(a: &Activity) {
+    let rollbacks = a.rollbacks_to_base + a.rollbacks_to_snapshot;
+    assert!(rollbacks > 30, "{a:?}");
+    assert!(a.copies <= 2000 / 8 + rollbacks, "{a:?}");
+    // What the solver has passed is dropped.
+    assert!(
+        a.most_copies <= 4 && a.most_calls <= 60,
+        "{} {}",
+        a.most_copies,
+        a.most_calls
+    );
+    assert!(
+        3 * a.copies < 2 * a.snapshots,
+        "{} {} {rollbacks}",
+        a.copies,
+        a.snapshots
+    );
+}
+
+#[test]
+fn short_steps_share_a_snapshot_and_a_rollback_repeats_nothing() {
+    // Copies are 4 µs, 8 ticks, apart and not one a step, so an input a tick back sends the
+    // toy back past what it did since the last one: a change, an event, a warning, a word to
+    // the network, a sample. All are given once, as in lockstep.
+    let program = || {
+        let mut program = vec![
+            Op::Copy { from: 0, to: 0 },
+            Op::Report { input: 0, back: 0 },
+            Op::Say { input: 0 },
+            Op::Sample { analog: 0, hold: 2 },
+            Op::Take,
+        ];
+        for id in 0..8 {
+            program.push(Op::WarnIf {
+                input: 0,
+                high: id % 2 == 0,
+                id,
+            });
+        }
+        program.push(Op::Say { input: 0 });
+        program.push(Op::Goto(0));
+        program
+    };
+    let mut ahead = sampling_by_hand(program(), Speculation::default_for(2));
+    let mut in_step = sampling_by_hand(program(), Speculation::Off);
+    let (given, expected) = (short_steps(&mut ahead, 6), short_steps(&mut in_step, 6));
+    assert_eq!(given, expected);
+    assert!(expected.0.len() > 20 && expected.1.len() == 8 && expected.2.len() > 10);
+    let (a, expected) = (
+        snapshot_of(&ahead.activity()),
+        snapshot_of(&in_step.activity()),
+    );
+    assert!(expected.changes.len() > 10, "{expected:?}");
+    assert_eq!(expected.most_calls, 0, "in lockstep nothing is repeated");
+    assert_eq!(a.changes, expected.changes);
+    assert_eq!((a.late_changes, a.late_inputs), (0, 0));
+    few_copies(&a);
+}
+
+#[test]
+fn a_rollback_runs_again_exactly_as_before() {
+    // What this toy does depends on where its runs are cut, as with two cores that share a
+    // memory. It must still find again what it did up to the solver's time, or the circuit and
+    // the toy no longer agree on its pin: a change is lost, or made twice.
+    let program = vec![
+        Op::Set(0, Drive::High),
+        Op::Uneven,
+        Op::Uneven,
+        Op::Set(0, Drive::Low),
+        Op::Report { input: 0, back: 0 },
+        Op::Uneven,
+        Op::Goto(0),
+    ];
+    let mut system = sampling_by_hand(program, Speculation::default_for(2));
+    let (events, ..) = short_steps(&mut system, 7);
+    let a = snapshot_of(&system.activity());
+    few_copies(&a);
+    for (k, change) in a.changes.iter().enumerate() {
+        let wanted = if k % 2 == 0 { Drive::High } else { Drive::Low };
+        assert_eq!(change.drive, wanted, "change {k} of {:?}", a.changes);
+    }
+    // Each fall is reported right away.
+    let falls = a.changes.iter().filter(|c| c.drive == Drive::Low);
+    let falls: Vec<f64> = falls.map(|c| c.ticks as f64 * TICK).collect();
+    let reported: Vec<f64> = events.iter().map(|e| e.0).collect();
+    assert!(falls.len() > 10);
+    assert_eq!(reported, falls[..reported.len()]);
+    assert!(falls.len() - reported.len() <= 1);
 }
 
 #[test]
@@ -1128,7 +1268,7 @@ fn a_rollback_gives_the_snapshot_the_inputs_given_since() {
     // no rollback. Input 0 then changes at 15 (inputs may come out of tick order across
     // inputs): it goes back to its snapshot at 0, which must get input 1's change too.
     // The copy at 20 reads input 0 high (pin 0 high at 22), the one at 22 input 1 (pin 1
-    // high at 24).
+    // high at 24). And so again, sent back once more by a change at 13.
     let program = vec![
         Op::Wait(10),
         Op::Copy { from: 0, to: 0 },
@@ -1162,9 +1302,11 @@ fn a_rollback_gives_the_snapshot_the_inputs_given_since() {
     assert_eq!(system.next_event(), Some(22.0 * TICK));
     system.input_changed(1, true, 20.5 * TICK);
     system.input_changed(0, true, 14.5 * TICK);
+    system.look_ahead(30.0 * TICK).unwrap();
+    system.input_changed(0, true, 12.5 * TICK);
     step_to(&mut system, 30);
     let a = snapshot_of(&system.activity());
-    assert_eq!((a.inputs_ahead, a.rollbacks_to_base), (1, 1));
+    assert_eq!((a.inputs_ahead, a.rollbacks_to_base), (1, 2));
     assert_eq!(
         a.changes,
         [change(22, 0, Drive::High), change(24, 1, Drive::High)]
@@ -2079,31 +2221,40 @@ fn a_pads_drives_running_ahead_are_the_drives_in_step() {
         ohms: 0.0,
         farads: 0.0,
     };
-    let run = |speculation| {
+    let run = |speculation, waveforms| {
         let toy = Toy::new(program.clone(), MHZ, 2, 1);
         let loads = [Load::Resistor(1e3), source.clone()];
-        let Bench { mut sim, activity } = bench(toy, &loads, &[1], Some(speculation));
+        let options = SimOptions {
+            waveforms,
+            ..SimOptions::default()
+        };
+        let Bench { mut sim, activity } = bench_with(toy, &loads, &[1], Some(speculation), options);
         let tran = sim.transient(&Transient::new(0.0, 8e-3)).unwrap();
         let v0 = values(&tran, "V(p0)").to_vec();
         (snapshot_of(&activity), times(&tran).to_vec(), v0)
     };
-    let (off, t_off, v_off) = run(Speculation::Off);
+    let (off, t_off, v_off) = run(Speculation::Off, false);
     assert_eq!(off.changes.len(), 4, "{off:?}");
     let level = |t: f64, times: &[f64], v: &[f64]| v[times.partition_point(|&x| x <= t) - 1];
-    for speculation in [
-        Speculation::default_for(2),
-        Speculation::Ahead {
-            snapshot: 16,
-            horizon: 64,
-        },
+    let short = Speculation::Ahead {
+        snapshot: 16,
+        horizon: 64,
+    };
+    // (Played from waveforms, the run knows the input's rise first: nothing goes back.)
+    for (speculation, waveforms) in [
+        (Speculation::default_for(2), false),
+        (Speculation::default_for(2), true),
+        (short, false),
+        (short, true),
+        (Speculation::Off, true),
     ] {
-        let (ahead, t, v) = run(speculation);
+        let (ahead, t, v) = run(speculation, waveforms);
         assert_eq!(ahead.changes, off.changes, "{speculation:?}");
         for probe in [0.3e-3, 2e-3, 5.2e-3, 7e-3] {
             let (a, b) = (level(probe, &t, &v), level(probe, &t_off, &v_off));
             assert!((a - b).abs() < 1e-9, "{speculation:?} at {probe}: {a} {b}");
         }
-        if let Speculation::Ahead { snapshot: 16, .. } = speculation {
+        if (speculation, waveforms) == (short, false) {
             assert!(
                 ahead.rollbacks_to_base + ahead.rollbacks_to_snapshot > 0,
                 "{ahead:?}"

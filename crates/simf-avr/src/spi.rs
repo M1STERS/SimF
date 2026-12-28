@@ -30,7 +30,7 @@
 
 use crate::model::SpiPins;
 use crate::port::{Override, Pin};
-use crate::serial::{Inputs, SerialReport, SerialWarning, Watch};
+use crate::serial::{Inputs, SerialReport, SerialWarning, Watch, sooner};
 
 // Data addresses (I/O 0x2C–0x2E, Register Summary).
 pub(crate) const SPCR: u16 = 0x4c;
@@ -235,10 +235,7 @@ impl Spi {
     /// seen on a followed pin.
     #[inline]
     pub(crate) fn next_event(&self) -> Option<u64> {
-        [self.transfer.map(|t| t.next), self.due]
-            .into_iter()
-            .flatten()
-            .min()
+        sooner(self.transfer.map(|t| t.next), self.due)
     }
 
     /// Brings it up to CPU clock edge `until`: a master's SCK edges and the edges seen

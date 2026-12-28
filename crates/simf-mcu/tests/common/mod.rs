@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 
 use simf_core::elements::{Capacitor, Resistor, VoltageSource};
 use simf_core::waveform::SourceValue;
-use simf_core::{Circuit, NetworkInput, NetworkOutput, NodeId, Simulator};
+use simf_core::{Circuit, NetworkInput, NetworkOutput, NodeId, SimOptions, Simulator};
 use simf_mcu::{
     Activity, Change, Domain, Drive, Electrical, Input, Mcu, McuSystem, Speculation, Ticks, Wiring,
 };
@@ -50,6 +50,9 @@ pub enum Op {
     /// Waits for the conversion's sample, then reports the event "the toy sampled {v}",
     /// dated at the sample's instant; one cycle.
     Take,
+    /// One to three cycles, by how often it was run and where this run ends: a processor whose
+    /// work depends on where its runs are cut, as one of two cores does.
+    Uneven,
 }
 
 /// The toy's error: an operation that failed, and the tick it started at.
@@ -80,6 +83,8 @@ pub struct Toy {
     changes: Vec<Change>,
     /// The ticks of its clock period, as it reports them.
     cycle: Ticks,
+    /// How many times it was run.
+    runs: u64,
     /// The operations it has executed.
     pub executed: u64,
     /// The ids it has warned of (bit `id`), and its warnings not taken yet.
@@ -113,6 +118,7 @@ impl Toy {
             drives: vec![Drive::Input { pull_up: false }; pins],
             changes: Vec::new(),
             cycle: 2,
+            runs: 0,
             executed: 0,
             warned: 0,
             warnings: Vec::new(),
@@ -217,6 +223,7 @@ impl Mcu for Toy {
     }
 
     fn run(&mut self, until: Ticks) -> Result<(), Failed> {
+        self.runs += 1;
         while self.now < until {
             let op = self.program[self.pc];
             if self.asleep {
@@ -317,6 +324,10 @@ impl Mcu for Toy {
                     self.conversion = Some((analog, at));
                     self.sampled = None;
                     self.now += 2;
+                    self.pc += 1;
+                }
+                Op::Uneven => {
+                    self.now += 2 * (1 + (self.runs + until) % 3);
                     self.pc += 1;
                 }
                 Op::Take => {
@@ -586,12 +597,23 @@ pub fn circuit_with(loads: &[Load]) -> (Circuit, Vec<String>) {
 /// A bench: `toy` at 1 MHz in [`circuit_with`] `loads`, its input `k` reading pin
 /// `reads[k]`.
 pub fn bench(toy: Toy, loads: &[Load], reads: &[usize], speculation: Option<Speculation>) -> Bench {
+    bench_with(toy, loads, reads, speculation, SimOptions::default())
+}
+
+/// [`bench`] with the simulator's `options`.
+pub fn bench_with(
+    toy: Toy,
+    loads: &[Load],
+    reads: &[usize],
+    speculation: Option<Speculation>,
+    options: SimOptions,
+) -> Bench {
     let (mut c, names) = circuit_with(loads);
     let nodes: Vec<&str> = names.iter().map(String::as_str).collect();
     let inputs = reads.iter().map(|&p| Some(Input::Pin(p))).collect();
     let activity = add_toy(&mut c, "U1", toy, &nodes, inputs, speculation);
     Bench {
-        sim: Simulator::new(c).unwrap(),
+        sim: Simulator::with_options(c, options).unwrap(),
         activity,
     }
 }

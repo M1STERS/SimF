@@ -9,7 +9,7 @@ use common::*;
 use simf_avr::{Atmega328p, BOD_INPUT, Config, Fuses, POR_INPUT, Pin, Program};
 use simf_core::elements::{Resistor, VoltageSource};
 use simf_core::waveform::{Pulse, SourceValue, Waveform};
-use simf_core::{AcScale, AcSweep, Circuit, DcSweep, NodeId, Simulator, Transient};
+use simf_core::{AcScale, AcSweep, Circuit, DcSweep, NodeId, SimOptions, Simulator, Transient};
 use simf_mcu::{Activity, Drive, Mcu, Speculation, Ticks};
 
 const TICK: f64 = 0.5 / MHZ16;
@@ -1335,6 +1335,93 @@ fn a_sample_given_before_clkpr_moves_its_tick_is_asked_for_again() {
 }
 
 #[test]
+fn a_sample_taken_before_power_down_is_the_result_after_it() {
+    // Free of the scheduler's hands: 1 V at the sample, 4 V after the wake. Power-down comes
+    // between the sample and the conversion's end (the first conversion: 25 ADC clocks of 128
+    // cycles, sampled after 13.5, table 24-1), and a pin change ends it. ADC = 1 V · 1024 / 5 V.
+    let mut main = Vec::new();
+    for (address, value) in [(ADMUX, 0x40), (0x68, 1), (0x6b, 1)] {
+        main.extend(store(address, value)); // PCICR and PCMSK0: PCINT0
+    }
+    main.extend(put(SMCR, 5));
+    main.push(sei());
+    main.extend(store(ADCSRA, 0xc7));
+    // About 2300 cycles.
+    main.extend([ldi(25, 3), ldi(24, 0), dec(24), brne(-2), dec(25), brne(-5)]);
+    main.push(sleep());
+    main.extend(lds(24, ADCSRA));
+    main.extend([sbrc(24, 6), rjmp(-4)]);
+    main.extend(lds(20, 0x78));
+    main.extend(lds(21, 0x79));
+    main.push(rjmp(-1));
+    let program = layout(&main, &[(3, &[reti()])]);
+    for fast in [true, false] {
+        let mut chip = powered(&program, FAST, MHZ16);
+        chip.set_fast(fast);
+        chip.set_input(index(Pin::b(0)), true, 100_000);
+        let mut samples = 0;
+        while chip.now() < 200_000 {
+            run_blocked(&mut chip, 200_000);
+            if let Some(at) = chip.sample_needed() {
+                let volts = if chip.now() < 50_000 { 1.0 } else { 4.0 };
+                chip.set_sample(at, &[volts, 0.0, 0.0, 0.0, 0.0, 0.0, 5.0, 5.0]);
+                samples += 1;
+            }
+        }
+        let result = u16::from_le_bytes([20, 21].map(|r| chip.core().data(r)));
+        assert!((204..=205).contains(&result), "{result}, fast {fast}");
+        assert_eq!(samples, 1);
+    }
+}
+
+#[test]
+fn a_comparator_that_changes_in_a_reset_out_of_power_down_waits_for_the_clock() {
+    let mut main = put(SMCR, 5).to_vec();
+    main.extend([sleep(), rjmp(-1)]);
+    let mut chip = powered(&layout(&main, &[]), FAST, MHZ16);
+    // The input of the comparison of AIN0 with AIN1, after BOD_INPUT.
+    let comparison = BOD_INPUT + 1;
+    chip.set_initial_input(comparison, true);
+    chip.run(1000).unwrap();
+    assert!(chip.core().is_sleeping());
+    let reset = index(Pin::c(6));
+    chip.set_input(reset, false, 2000);
+    chip.set_input(reset, true, 3000);
+    chip.run(2500).unwrap();
+    assert!(chip.is_in_reset());
+    // AIN0 against AIN1, with no clock that could see it.
+    chip.set_input(comparison, false, 2600);
+    chip.set_input(comparison, true, 2700);
+    chip.run(10_000).unwrap();
+    assert!(chip.now() >= 10_000);
+}
+
+#[test]
+fn a_capture_on_its_way_as_timer1_stops_does_not_hold_the_sleep_up() {
+    // Timer1 on, with its capture's interrupt; then ADC Noise Reduction, which stops it. The
+    // edge of ICP1 comes up to 8 ticks before the sleep.
+    let mut main = Vec::new();
+    main.extend(store(0x81, 0x41));
+    main.extend(store(0x6f, 0x21));
+    main.extend(put(SMCR, 3));
+    main.extend(vec![nop(); 20]);
+    main.extend([sei(), sleep(), rjmp(-1)]);
+    let program = layout(&main, &[]);
+    let mut chip = powered(&program, FAST, MHZ16);
+    let mut asleep = chip.now();
+    while !chip.core().is_sleeping() {
+        asleep += 1;
+        chip.run(asleep).unwrap();
+    }
+    for before in 0..=8 {
+        let mut chip = powered(&program, FAST, MHZ16);
+        chip.set_input(index(Pin::b(0)), true, asleep - before);
+        chip.run(10_000).unwrap();
+        assert!(chip.now() >= 10_000, "{before}");
+    }
+}
+
+#[test]
 fn a_reset_makes_the_comparator_read_ain0_against_ain1_again() {
     // Out of power-on reset the program sets ACBG (the bandgap against AIN1: high);
     // out of an external reset (EXTRF) it leaves ACSR as the reset made it, AIN0 against
@@ -1406,14 +1493,14 @@ fn writes_the_eeprom_across_an_input() -> Program {
     ])
 }
 
-fn eeprom_bench(speculation: Speculation) -> Activity {
+fn eeprom_bench(speculation: Speculation, waveforms: bool) -> Activity {
     // PD2 rises at 1 ms, inside the write: a run ahead past it rolls back.
     let pd2 = Load::Source {
         value: pwl(&[(0.0, 0.0), (1e-3, 0.0), (1.00001e-3, 5.0)]),
         ohms: 0.0,
         farads: 0.0,
     };
-    let mut bench = bench(
+    let mut bench = bench_with(
         &writes_the_eeprom_across_an_input(),
         Config {
             clock: MHZ16,
@@ -1424,6 +1511,10 @@ fn eeprom_bench(speculation: Speculation) -> Activity {
         None,
         &[(Pin::d(2), pd2), (Pin::b(5), Load::Resistor(1e3))],
         Some(speculation),
+        SimOptions {
+            waveforms,
+            ..SimOptions::default()
+        },
     );
     bench.sim.transient(&Transient::new(0.0, 4e-3)).unwrap();
     snapshot(&bench.activity)
@@ -1431,7 +1522,7 @@ fn eeprom_bench(speculation: Speculation) -> Activity {
 
 #[test]
 fn an_eeprom_write_across_a_rollback_gives_what_running_in_step_gives() {
-    let off = eeprom_bench(Speculation::Off);
+    let off = eeprom_bench(Speculation::Off, false);
     let end: Ticks = 64 + 108_800;
     let pb5 = changes_of(&off, Pin::b(5));
     assert_eq!(pb5.len(), 2, "{off:?}");
@@ -1449,17 +1540,26 @@ fn an_eeprom_write_across_a_rollback_gives_what_running_in_step_gives() {
     for bit in [0, 5, 7] {
         assert!(changes_of(&off, Pin::d(bit)).is_empty(), "PD{bit}");
     }
-    let short = eeprom_bench(Speculation::Ahead {
+    let ahead = Speculation::Ahead {
         snapshot: 1 << 12,
         horizon: 1 << 16,
-    });
-    let default = eeprom_bench(Speculation::default_for(2));
-    for (what, a) in [("short", &short), ("default", &default)] {
+    };
+    let short = eeprom_bench(ahead, false);
+    let default = eeprom_bench(Speculation::default_for(2), false);
+    // Played from waveforms, the run knows PD2's rise before the chip gets there: nothing
+    // has to go back.
+    let played = eeprom_bench(ahead, true);
+    for (what, a, goes_back) in [
+        ("short", &short, true),
+        ("default", &default, true),
+        ("played", &played, false),
+    ] {
         assert_eq!(a.changes, off.changes, "{what}");
         assert_eq!(a.inputs, off.inputs, "{what}");
         assert_eq!(a.late_changes, 0, "{what}");
-        assert!(
+        assert_eq!(
             a.rollbacks_to_base + a.rollbacks_to_snapshot > 0,
+            goes_back,
             "{what}: {a:?}"
         );
     }
