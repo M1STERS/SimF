@@ -656,7 +656,7 @@ impl Pacer {
             self.samples.pop_front();
         }
         let (wall, run) = *self.samples.front()?;
-        (now - wall >= 0.5).then(|| (at - run) / (now - wall))
+        (now - wall >= 0.5).then_some((at - run) / (now - wall))
     }
 }
 

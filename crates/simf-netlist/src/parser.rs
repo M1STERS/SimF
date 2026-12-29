@@ -431,7 +431,7 @@ pub(crate) fn parse_element(line: &Line) -> Result<Element, ParseError> {
                 }
             }
         }
-        'e' | 'g' | 'f' | 'h' if t.get(3).is_some_and(|k| k.eq_ignore_ascii_case("poly")) => {
+        'e'..='h' if t.get(3).is_some_and(|k| k.eq_ignore_ascii_case("poly")) => {
             parse_poly(line, letter)?
         }
         'e' | 'g' => {

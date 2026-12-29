@@ -570,6 +570,7 @@ mod tests {
                 ("ws/Cargo.lock", ""),
                 ("ws/README.md", ""),
                 ("ws/src/lib.rs", ""),
+                ("ws/x/notes.txt", ""),
                 ("ws/.cargo/config.toml", ""),
                 (".cargo/config", ""),
                 ("ws/rust-toolchain.toml", ""),

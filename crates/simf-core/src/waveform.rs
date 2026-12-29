@@ -416,7 +416,7 @@ impl Function {
     /// at the end.
     fn max_step(&self) -> Option<f64> {
         let settings = self.settings();
-        (settings.shape == Shape::Sine).then(|| 1.0 / settings.frequency / SINE_STEPS_PER_PERIOD)
+        (settings.shape == Shape::Sine).then_some(1.0 / settings.frequency / SINE_STEPS_PER_PERIOD)
     }
 }
 

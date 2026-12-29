@@ -258,7 +258,7 @@ impl Parts {
 
         // The rows each element is on, and its entries.
         let mut elements = Vec::new();
-        for device in 0..circuit.devices().len() {
+        for (device, used) in layout.uses.iter().enumerate().take(circuit.devices().len()) {
             if supplies.iter().any(|s| s.device == device) {
                 continue;
             }
@@ -281,7 +281,6 @@ impl Parts {
                     output: None,
                     timed: source || given != f64::INFINITY,
                 };
-                let used = &layout.uses[device];
                 elements.push((element, used.entries.clone(), &used.unknowns[..]));
             }
         }

@@ -207,6 +207,8 @@ fn cargo_builds_release_with_json_messages_in_the_projects_folder() {
         calls[0].args,
         [
             "build",
+            "--color",
+            "never",
             "--release",
             "--message-format=json-render-diagnostics"
         ]

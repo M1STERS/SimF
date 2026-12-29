@@ -147,8 +147,8 @@ fn a_closer_look_has_every_point_of_the_run() {
     let end = whole.x_range().unwrap().1;
     assert_eq!(live.x_range(), whole.x_range());
     let (mut folded, mut closer) = (0, 0);
-    for column in 0..all.signals.len() {
-        let name = &all.signals[column].name;
+    for (column, signal) in all.signals.iter().enumerate() {
+        let name = &signal.name;
         let (table, _) = live.table_of(column);
         folded += usize::from(table.has_merged(0.0, end));
         for (a, b) in [

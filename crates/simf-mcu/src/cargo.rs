@@ -136,6 +136,9 @@ impl Builder {
         }
         let args: Vec<OsString> = [
             "build",
+            // SimF reads the errors: no colours in them, whatever cargo is set to.
+            "--color",
+            "never",
             "--release",
             "--message-format=json-render-diagnostics",
         ]

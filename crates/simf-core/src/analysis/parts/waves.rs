@@ -1220,10 +1220,9 @@ impl Simulator {
                 let (a1, a2) = integration.past();
                 part.stepping.values.copy_from_slice(&matrix);
                 for column in 0..n {
-                    for row in 0..n {
+                    for (row, rhs) in part.stepping.rhs.iter_mut().enumerate().take(n) {
                         let at = row * n + column;
-                        part.stepping.rhs[row] =
-                            -(a1 * wave.fluxes[0][at] + a2 * wave.fluxes[1][at]);
+                        *rhs = -(a1 * wave.fluxes[0][at] + a2 * wave.fluxes[1][at]);
                     }
                     let super::Part {
                         stepping, pattern, ..

@@ -90,7 +90,12 @@ jobs:
       # `tests/firmware/esp32c3` and `tests/firmware/esp32c3-wifi`, with the chip's target
       # (their tests skip without it).
       - run: rustup toolchain install 1.99.1 --profile minimal --target riscv32imc-unknown-none-elf
-      - run: cargo test --workspace --locked
+      # The runner has no graphics card: Mesa's software Vulkan driver draws the picture that a
+      # test compares with the window's.
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
+      # Every test program runs, also after one that fails.
+      - run: cargo test --workspace --locked --no-fail-fast
 
   bench:
     name: Benchmarks (report only)
