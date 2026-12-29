@@ -349,7 +349,7 @@ mod tests {
     use super::color::{Oklab, contrast, light};
 
     /// The colours of the window before there were themes, copied by hand from its last
-    /// version without them (commit 6da9961, `theme.rs`). SimF's own theme never moves
+    /// version without them (commit 98d1230, `theme.rs`). SimF's own theme never moves
     /// from them.
     const AS_IT_WAS: [(&str, u32); 45] = [
         ("sheet", 0x0C1017),
