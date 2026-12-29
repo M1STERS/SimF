@@ -38,6 +38,16 @@ function Test-Program([string]$Folder) {
     Confirm-That (($LASTEXITCODE -eq 0) -and ($said -match 'V\(out\)\s+5 V')) 'simf.exe runs a circuit'
 }
 
+# SimF in Windows' lists of what is installed: the user's and the computer's two. Not every computer
+# has all of them, and Windows chooses the one.
+function Get-Listed {
+    'HKCU:\Software', 'HKLM:\SOFTWARE', 'HKLM:\SOFTWARE\WOW6432Node' |
+        ForEach-Object { "$_\Microsoft\Windows\CurrentVersion\Uninstall" } |
+        Where-Object { Test-Path $_ } |
+        ForEach-Object { Get-ItemProperty "$_\*" } |
+        Where-Object { $_.PSObject.Properties['DisplayName'] -and $_.DisplayName -eq 'SimF' }
+}
+
 # The window that the installer opened: it stays, and is SimF's and not the box of a message.
 function Test-Window {
     Start-Sleep 20
@@ -94,8 +104,8 @@ try {
         Invoke-Installer '/i', "`"$next`"", '/qn', '/l*v', "`"$log`""
         Test-Program $installed
         Confirm-That (Test-Path (Join-Path $installed 'installed.txt')) 'an update keeps the mark of the installer'
-        $there = @(Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' |
-            Where-Object { $_.PSObject.Properties['DisplayName'] -and $_.DisplayName -eq 'SimF' })
+        $there = @(Get-Listed)
+        Write-Output "Windows lists it in: $($there.PSParentPath -join ', ')"
         Confirm-That ($there.Count -eq 1) 'and takes the place of the older version'
         foreach ($name in $names) {
             Confirm-That (Test-Path (Join-Path $installed $name)) "$name is still there"
