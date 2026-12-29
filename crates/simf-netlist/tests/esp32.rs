@@ -34,7 +34,10 @@ fn board(name: &str, sketch: &str, parameters: &str, lines: &str) -> Option<Netl
         format!("esp32\nX1 {PINS} esp32_devkit_v1 firmware=\"{name}\" {parameters}\n{lines}\n");
     match parse(name, sketch, &text) {
         Ok(netlist) => Some(netlist),
-        Err(e) if e.to_string().contains("latform 'esp32:esp32' not found") => {
+        Err(e)
+            if e.to_string()
+                .contains("platform `esp32:esp32` is not installed") =>
+        {
             skip("arduino-cli has no `esp32:esp32` core".into());
             None
         }

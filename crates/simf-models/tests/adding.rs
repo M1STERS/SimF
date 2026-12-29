@@ -178,9 +178,15 @@ fn what_is_deleted_leaves_what_others_use() {
     let two = model("Two.lib", two, &dir);
     add(&two, "A", "a", &dir, false).unwrap();
     add(&two, "B", "b", &dir, false).unwrap();
-    // One that includes the first, and files that are not a model's.
-    let third = ".include two.lib\n.subckt C 1 2\nX1 1 2 A\n.ends\n";
-    add(&model("third.lib", third, &dir), "C", "c", &dir, false).unwrap();
+    // One that includes the first (Linux tells capitals apart in the names of files), and files
+    // that are not a model's.
+    let two = if cfg!(target_os = "linux") {
+        "Two.lib"
+    } else {
+        "two.lib"
+    };
+    let third = format!(".include {two}\n.subckt C 1 2\nX1 1 2 A\n.ends\n");
+    add(&model("third.lib", &third, &dir), "C", "c", &dir, false).unwrap();
     std::fs::write(dir.join("notes.txt"), "mine").unwrap();
     std::fs::write(
         dir.join("mine.toml"),

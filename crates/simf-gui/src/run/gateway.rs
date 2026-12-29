@@ -237,6 +237,9 @@ impl Gateway {
     /// Takes the browser's new connections, and carries what there is each way, with the run
     /// at `now`. It never waits.
     pub fn poll(&mut self, network: &mut Network, now: f64) {
+        // First those there are: one whose browser has left makes room for a new one.
+        self.carry(0, network, now);
+        let old = self.links.len();
         while let Ok((browser, _)) = self.listener.accept() {
             // One too many is closed at once.
             if self.links.len() < CONNECTIONS && browser.set_nonblocking(true).is_ok() {
@@ -254,14 +257,22 @@ impl Gateway {
                 });
             }
         }
+        self.carry(old, network, now);
+    }
+
+    /// Carries what there is each way of the connections from the `first` on, and drops those
+    /// that have ended.
+    fn carry(&mut self, first: usize, network: &mut Network, now: f64) {
         let (port, bytes) = (self.chip_port, &mut self.bytes);
-        self.links.retain_mut(|link| {
+        let mut links = self.links.split_off(first);
+        links.retain_mut(|link| {
             let goes_on = link.poll(network, port, now, bytes);
             if !goes_on && let Stage::Chip(connection, _) = link.stage {
                 network.close(connection);
             }
             goes_on
         });
+        self.links.append(&mut links);
     }
 
     /// Ends its connections; the port closes.
@@ -735,6 +746,24 @@ mod tests {
         }
         assert!(!gateway.is_busy());
         assert!(network.connect(80).is_ok());
+    }
+
+    #[test]
+    fn browsers_that_left_make_room_for_those_that_come_with_them() {
+        let (mut network, mut gateway) = silent();
+        let port = gateway.port;
+        let come = || TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+        let first: Vec<TcpStream> = (0..CONNECTIONS).map(|_| come()).collect();
+        until(|| {
+            gateway.poll(&mut network, 0.0);
+            gateway.links.len() == CONNECTIONS
+        });
+        // All leave and as many come before SimF looks again.
+        drop(first);
+        let _second: Vec<TcpStream> = (0..CONNECTIONS).map(|_| come()).collect();
+        std::thread::sleep(Duration::from_millis(200));
+        gateway.poll(&mut network, 0.0);
+        assert_eq!(gateway.links.len(), CONNECTIONS);
     }
 
     #[test]
