@@ -5,7 +5,8 @@ GitHub's: it stops if SimF is installed or the user has settings of it.
 #>
 param(
     [Parameter(Mandatory)][string]$Release,
-    # Installers of the same files, with the same version or a higher one, to try updates with.
+    # Installers of the same files, to try updates with: the same version or a higher one, and the
+    # last a higher one.
     [string[]]$Then = @()
 )
 
@@ -22,9 +23,9 @@ function Confirm-That([bool]$Is, [string]$What) {
     Write-Output "ok: $What"
 }
 
-function Invoke-Installer([string[]]$Arguments) {
+function Invoke-Installer([string[]]$Arguments, [int]$Ends = 0) {
     $done = Start-Process msiexec.exe -ArgumentList $Arguments -Wait -PassThru
-    if ($done.ExitCode -ne 0) {
+    if ($done.ExitCode -ne $Ends) {
         Get-Content $script:log -Tail 60 -ErrorAction SilentlyContinue
         throw "msiexec ended with $($done.ExitCode)"
     }
@@ -114,12 +115,20 @@ try {
         $msi = $next
     }
 
-    # The desktop shortcut: yes outlives a repair, and no an update.
     if ($Then.Count -gt 0) {
-        Invoke-Installer '/fa', "`"$msi`"", '/qn', '/l*v', "`"$log`""
+        # An older version does not take the place of a newer one (1603: the installation failed).
+        $newer = (Get-Listed).DisplayVersion
+        Invoke-Installer '/i', "`"$first`"", '/qn', '/l*v', "`"$log`"" -Ends 1603
+        Confirm-That ((Get-Listed).DisplayVersion -eq $newer) "the older version is refused, and $newer stays"
+        Test-Program $installed
+
+        # The desktop shortcut: yes outlives a repair and an update, and no an update.
+        Invoke-Installer '/x', "`"$msi`"", '/qn', '/l*v', "`"$log`""
         Invoke-Installer '/i', "`"$first`"", '/qn', '/l*v', "`"$log`""
+        Invoke-Installer '/fa', "`"$first`"", '/qn', '/l*v', "`"$log`""
+        Invoke-Installer '/i', "`"$msi`"", '/qn', '/l*v', "`"$log`""
         Confirm-That (Test-Path $desktop) 'a repair and an update keep the shortcut on the desktop'
-        Invoke-Installer '/x', "`"$first`"", '/qn', '/l*v', "`"$log`""
+        Invoke-Installer '/x', "`"$msi`"", '/qn', '/l*v', "`"$log`""
         Invoke-Installer '/i', "`"$first`"", '/qn', 'DESKTOP=0', '/l*v', "`"$log`""
         Confirm-That (-not (Test-Path $desktop)) 'without it, there is none'
         Invoke-Installer '/i', "`"$msi`"", '/qn', '/l*v', "`"$log`""
