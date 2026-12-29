@@ -10,9 +10,9 @@ use std::collections::BTreeSet;
 use eframe::egui::{self, Key, Modifiers, PointerButton, Pos2, Response};
 use simf_schematic::{
     Catalog, Document, ItemId, LabelPlace, Part, PartKind, Pivot, Point, Rotation, Schematic,
-    TagBoxes, add_wire, all_items, copy_items, delete_items, hit_drawn, is_connection_point,
-    items_in, label_name_problem, label_places, mirror_items, move_items, paste, place_part,
-    plain_way, rotate_items_about, route, turn_pivot,
+    TagBoxes, TextSize, add_wire, all_items, copy_items, delete_items, hit_drawn,
+    is_connection_point, items_in, label_name_problem, label_places, mirror_items, move_items,
+    paste, place_part, plain_way, rotate_items_about, route, turn_pivot,
 };
 
 /// How near the pointer must be to an item to click it, in pixels.
@@ -40,6 +40,8 @@ pub enum Tool {
     Wire,
     /// Places net labels.
     Label,
+    /// Places titles and notes.
+    Text,
     /// Places grounds.
     Ground,
     /// Places junctions.
@@ -56,6 +58,7 @@ impl Tool {
             Tool::Place { .. } => "Place",
             Tool::Wire => "Wire",
             Tool::Label => "Label",
+            Tool::Text => "Text",
             Tool::Ground => "Ground",
             Tool::Junction => "Junction",
             Tool::Probe => "Probe",
@@ -68,7 +71,7 @@ impl Tool {
             Tool::Select => "Click selects, drag moves",
             Tool::Place { .. } => "Click to place; R turns",
             Tool::Wire => "Click corners; Esc ends",
-            Tool::Label => "Click where it goes",
+            Tool::Label | Tool::Text => "Click where it goes",
             Tool::Ground => "Click to place a ground",
             Tool::Junction => "Click where wires cross",
             Tool::Probe => "Click a wire or a pin",
@@ -90,6 +93,10 @@ impl Tool {
             Tool::Label => {
                 "Click where the label goes, then type its name and press Enter; R turns it"
             }
+            Tool::Text => {
+                "Click where the text starts, then type it and press Enter: a title or a note, which \
+                 connects nothing"
+            }
             Tool::Ground => "Click to place a ground",
             Tool::Junction => "Click to place a junction (it connects wires that cross)",
             Tool::Probe => {
@@ -109,9 +116,9 @@ enum Drag {
     Move { from: Point, ids: BTreeSet<ItemId> },
 }
 
-/// A label being named.
+/// A label being named, or a text being typed.
 #[derive(Debug, Clone, PartialEq)]
-struct LabelDraft {
+struct Draft {
     at: Point,
     name: String,
     /// Whether its field still has to take the keyboard.
@@ -155,7 +162,9 @@ pub struct Overlay {
     pub area: Option<([f32; 2], [f32; 2])>,
     /// The label about to be placed: where it would be drawn, and its name so far.
     pub label: Option<(LabelPlace, String)>,
-    /// The point a label, ground or junction would go.
+    /// The text about to be placed: where it starts, and what it says so far.
+    pub text: Option<(Point, String)>,
+    /// The point a label, text, ground or junction would go.
     pub spot: Option<Point>,
 }
 
@@ -172,7 +181,10 @@ pub struct Editor {
     /// it was last drawn.
     label_facing: Option<Rotation>,
     label_drawn: Rotation,
-    label: Option<LabelDraft>,
+    label: Option<Draft>,
+    text: Option<Draft>,
+    /// A text whose typing another tool ended, until the canvas places it.
+    ended_text: Option<Draft>,
     /// The pivot of the last turn: the selection it turned and the revision it left.
     pivot: Option<(BTreeSet<ItemId>, u64, Pivot)>,
     /// What Copy put there, for Paste from the menu (the keys use the system's).
@@ -206,6 +218,8 @@ impl Default for Editor {
             label_facing: None,
             label_drawn: Rotation::R0,
             label: None,
+            text: None,
+            ended_text: None,
             pivot: None,
             clipboard: None,
             pointer: None,
@@ -236,20 +250,25 @@ impl Editor {
         self.tag_boxes = boxes;
     }
 
-    /// Takes up `tool`, dropping whatever the last one was doing.
+    /// Takes up `tool`, dropping whatever the last one was doing, but for a text that has
+    /// words: that is placed.
     pub fn set_tool(&mut self, tool: Tool) {
         self.tool = tool;
         self.drag = None;
         self.wire = WireDraft::default();
         self.label = None;
+        if let Some(draft) = self.text.take() {
+            self.ended_text = Some(draft);
+        }
         self.label_facing = None;
     }
 
     /// Escape: ends what is under way, or goes back to selecting, or clears the
     /// selection.
     pub fn escape(&mut self, document: &mut Document) {
-        if self.label.is_some() {
+        if self.naming() {
             self.label = None;
+            self.text = None;
         } else if self.drag.is_some() {
             self.drag = None;
         } else if !self.wire.points.is_empty() {
@@ -261,9 +280,9 @@ impl Editor {
         }
     }
 
-    /// Whether a label's name is being typed (its field has the keyboard).
-    pub fn naming_label(&self) -> bool {
-        self.label.is_some()
+    /// Whether a label's name or a text is being typed (its field has the keyboard).
+    pub fn naming(&self) -> bool {
+        self.label.is_some() || self.text.is_some()
     }
 
     /// Turns the part or the label being placed, or the selection, a quarter turn.
@@ -387,11 +406,11 @@ impl Editor {
 
     /// Reads the keys that work on the sheet. One-letter keys do nothing while a text
     /// field has the keyboard, and Escape is the field's (it leaves the field) but for
-    /// a new label's name, which it drops.
+    /// a new label's name or a new text, which it drops.
     pub fn keys(&mut self, ctx: &egui::Context, document: &mut Document, catalog: &Catalog) {
         let field = ctx.text_edit_focused() || self.field_had_keyboard;
-        let in_field = field && self.label.is_none();
-        let typing = field || self.label.is_some();
+        let in_field = field && !self.naming();
+        let typing = field || self.naming();
         if !in_field && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
             self.escape(document);
         }
@@ -414,6 +433,9 @@ impl Editor {
         }
         if pressed(Modifiers::NONE, Key::L) {
             self.set_tool(Tool::Label);
+        }
+        if pressed(Modifiers::NONE, Key::T) {
+            self.set_tool(Tool::Text);
         }
         if pressed(Modifiers::NONE, Key::G) {
             self.set_tool(Tool::Ground);
@@ -699,7 +721,7 @@ impl Editor {
                     && self.label.is_none()
                     && let Some(at) = response.interact_pointer_pos().map(&to_sheet).map(snap)
                 {
-                    self.label = Some(LabelDraft {
+                    self.label = Some(Draft {
                         at,
                         name: String::new(),
                         focus: true,
@@ -717,6 +739,28 @@ impl Editor {
                         self.label_drawn = place.facing;
                         overlay.label = Some((place, name.into()));
                     }
+                }
+            }
+            Tool::Text => {
+                if response.clicked()
+                    && self.text.is_none()
+                    && let Some(at) = response.interact_pointer_pos().map(&to_sheet).map(snap)
+                {
+                    self.text = Some(Draft {
+                        at,
+                        name: String::new(),
+                        focus: true,
+                    });
+                }
+                if response.secondary_clicked() {
+                    self.set_tool(Tool::Select);
+                }
+                match &self.text {
+                    Some(draft) => {
+                        overlay.spot = Some(draft.at);
+                        overlay.text = Some((draft.at, draft.name.clone()));
+                    }
+                    None => overlay.spot = self.pointer,
                 }
             }
             Tool::Ground | Tool::Junction => {
@@ -888,6 +932,68 @@ impl Editor {
             }
             Some(false) => self.label = None,
             None => {}
+        }
+    }
+
+    /// The field where a new text is typed, at `screen` (where it starts on the screen).
+    /// Enter places it, Escape drops it, and so does leaving it empty.
+    pub fn text_field(
+        &mut self,
+        ctx: &egui::Context,
+        screen: impl Fn(Point) -> Pos2,
+        document: &mut Document,
+    ) {
+        if self.ended_text.is_some() {
+            self.place_text(document);
+        }
+        let Some(draft) = &mut self.text else {
+            return;
+        };
+        let mut done = false;
+        egui::Area::new(egui::Id::unique("sheet text"))
+            .fixed_pos(screen(draft.at) + egui::vec2(0.0, -40.0))
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    let label = ui.label("Text:").id;
+                    let field = ui
+                        .add(
+                            egui::TextEdit::singleline(&mut draft.name)
+                                .id(egui::Id::unique("sheet text field"))
+                                .desired_width(220.0),
+                        )
+                        .labelled_by(label);
+                    if draft.focus {
+                        field.request_focus();
+                        draft.focus = false;
+                    }
+                    if field.lost_focus() {
+                        // What was typed is kept when the click that ends it is elsewhere;
+                        // only Escape drops it (before it gets here).
+                        done = true;
+                    }
+                });
+            });
+        if done {
+            self.place_text(document);
+        }
+    }
+
+    /// Ends the typing of a new text, if one is being typed: places and selects it, unless it
+    /// has no words.
+    pub fn place_text(&mut self, document: &mut Document) {
+        let Some(draft) = self.ended_text.take().or_else(|| self.text.take()) else {
+            return;
+        };
+        if draft.name.trim().is_empty() {
+            return;
+        }
+        let mut added = None;
+        document.change("Text", |s| {
+            added = Some(s.add_text(draft.name, draft.at, TextSize::Normal));
+        });
+        if let Some(id) = added {
+            document.select([id]);
         }
     }
 }

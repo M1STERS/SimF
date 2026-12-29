@@ -1,4 +1,4 @@
-//! The examples the start page offers, built into the program: each is opened as a copy
+//! The examples of the start page and of the File menu, built into the program: each is opened as a copy
 //! saved in a folder the user chooses, with the files it needs (a sketch, a Cargo
 //! project) beside it.
 
@@ -18,165 +18,92 @@ pub struct Example {
     pub files: &'static [(&'static str, &'static str)],
 }
 
-/// The sketch the microcontroller examples run.
-const POT_LED_SKETCH: (&str, &str) = (
-    "pot_led/pot_led.ino",
-    include_str!("../../../examples/schematics/pot_led/pot_led.ino"),
-);
+/// The files of an example, from `examples/schematics`.
+macro_rules! files {
+    ($($file:literal),+ $(,)?) => {
+        &[$((
+            $file,
+            include_str!(concat!("../../../examples/schematics/", $file)),
+        )),+]
+    };
+}
 
-/// The examples, simplest first.
+/// How many of [`EXAMPLES`] the start page shows: the first ones.
+pub const ON_START_PAGE: usize = 12;
+
+/// The examples: those of the start page, then those only in File › Examples › More.
 pub const EXAMPLES: &[Example] = &[
     Example {
-        name: "RC filter",
-        description: "A resistor charges a capacitor: probe the capacitor and watch its voltage \
-                      rise.",
-        files: &[(
-            "rc_filter.simf",
-            include_str!("../../../examples/schematics/rc_filter.simf"),
-        )],
+        name: "Night light",
+        description: "A photoresistor, a comparator and a MOSFET: turn the light down and the \
+                      LED goes on.",
+        files: files!["night_light.simf",],
     },
     Example {
-        name: "Voltage divider",
-        description: "A resistor above a potentiometer: turn the knob while it plays.",
-        files: &[(
-            "divider_pot.simf",
-            include_str!("../../../examples/schematics/divider_pot.simf"),
-        )],
+        name: "Level meter",
+        description: "Turn the knob: four comparators light four lamps, one after the other.",
+        files: files!["level_meter.simf",],
     },
     Example {
-        name: "Arduino Uno: knob and LED",
-        description: "A sketch reads a knob on A0 and sets an LED's brightness on D9 \
-                      (arduino-cli builds it).",
-        files: &[
-            (
-                "uno_pot_led.simf",
-                include_str!("../../../examples/schematics/uno_pot_led.simf"),
-            ),
-            POT_LED_SKETCH,
+        name: "Arduino Uno: traffic lights",
+        description: "Press the button to cross: the cars stop, and a buzzer beeps while you may walk.",
+        files: files!["traffic_lights.simf", "traffic_lights/traffic_lights.ino",],
+    },
+    Example {
+        name: "Arduino Uno: weather display",
+        description: "A DHT22 sensor and a 16x2 display: warm the sensor and read it.",
+        files: files![
+            "weather_display.simf",
+            "weather_display/weather_display.ino",
         ],
     },
     Example {
-        name: "Arduino Uno: keypad and display",
-        description: "Press a key on the keypad: its digit comes in on a 4-digit \
-                      7-segment display.",
-        files: &[
-            (
-                "keypad_display.simf",
-                include_str!("../../../examples/schematics/keypad_display.simf"),
-            ),
-            (
-                "keypad_display/keypad_display.ino",
-                include_str!("../../../examples/schematics/keypad_display/keypad_display.ino"),
-            ),
-        ],
+        name: "Arduino Uno: ring of lights",
+        description: "16 lights of any colour: turn the encoder for the speed, press it for the next show.",
+        files: files!["light_ring.simf", "light_ring/light_ring.ino",],
+    },
+    Example {
+        name: "Arduino Uno: lamp with a remote control",
+        description: "Press the remote's keys: an infrared receiver changes the lamp's colour.",
+        files: files!["remote_lamp.simf", "remote_lamp/remote_lamp.ino",],
+    },
+    Example {
+        name: "Arduino Uno: parking sensor",
+        description: "Bring the wall nearer to the ultrasonic sensor: it beeps faster and shows the distance.",
+        files: files!["parking_sensor.simf", "parking_sensor/parking_sensor.ino",],
     },
     Example {
         name: "Arduino Uno: motor and servo",
         description: "A knob sets a motor's speed and direction, through an L298N module, and \
                       points an SG90 servo.",
-        files: &[
-            (
-                "motor_servo.simf",
-                include_str!("../../../examples/schematics/motor_servo.simf"),
-            ),
-            (
-                "motor_servo/motor_servo.ino",
-                include_str!("../../../examples/schematics/motor_servo/motor_servo.ino"),
-            ),
+        files: files!["motor_servo.simf", "motor_servo/motor_servo.ino",],
+    },
+    Example {
+        name: "Arduino Uno: joystick and stepper",
+        description: "A joystick turns a stepper motor through an A4988 driver, and its button \
+                      takes it back.",
+        files: files![
+            "joystick_stepper.simf",
+            "joystick_stepper/joystick_stepper.ino",
         ],
     },
     Example {
-        name: "ATmega328P: knob and LED",
-        description: "The same sketch on a bare ATmega328P chip.",
-        files: &[
-            (
-                "pot_led.simf",
-                include_str!("../../../examples/schematics/pot_led.simf"),
-            ),
-            POT_LED_SKETCH,
-        ],
-    },
-    Example {
-        name: "Arduino Nano: knob and LED",
-        description: "A knob on A7, one of the two inputs an Uno has not, sets an LED's \
-                      brightness on D3.",
-        files: &[
-            (
-                "nano_knob.simf",
-                include_str!("../../../examples/schematics/nano_knob.simf"),
-            ),
-            (
-                "nano_knob/nano_knob.ino",
-                include_str!("../../../examples/schematics/nano_knob/nano_knob.ino"),
-            ),
-        ],
-    },
-    Example {
-        name: "Arduino Mega: two boards on a serial line",
-        description: "A knob on the Mega's A15 dims an LED on an Uno, over Serial1.",
-        files: &[
-            (
-                "mega_uno.simf",
-                include_str!("../../../examples/schematics/mega_uno.simf"),
-            ),
-            (
-                "mega_knob/mega_knob.ino",
-                include_str!("../../../examples/schematics/mega_knob/mega_knob.ino"),
-            ),
-            (
-                "uno_lamp/uno_lamp.ino",
-                include_str!("../../../examples/schematics/uno_lamp/uno_lamp.ino"),
-            ),
-        ],
-    },
-    Example {
-        name: "ESP32 DevKit: knob and LED",
-        description: "An Arduino sketch reads a knob on D34, dims an LED on D26 and prints \
-                      the voltage; BOOT holds the board's blue LED on.",
-        files: &[
-            (
-                "esp32_knob.simf",
-                include_str!("../../../examples/schematics/esp32_knob.simf"),
-            ),
-            (
-                "esp32_knob/esp32_knob.ino",
-                include_str!("../../../examples/schematics/esp32_knob/esp32_knob.ino"),
-            ),
-        ],
+        name: "ESP32: spirit level",
+        description: "Tilt the motion sensor: the bubble moves on an 8x8 matrix of lights.",
+        files: files!["bubble_level.simf", "bubble_level/bubble_level.ino",],
     },
     Example {
         name: "ESP32-C3 DevKit: blink, button and Serial",
         description: "A Rust program blinks an LED on IO4, counts on UART0 and prints \
                       \"button\" when BOOT is pressed (cargo builds it).",
-        files: &[
-            (
-                "c3_devkit_blink.simf",
-                include_str!("../../../examples/schematics/c3_devkit_blink.simf"),
-            ),
-            (
-                "c3_blink/Cargo.toml",
-                include_str!("../../../examples/schematics/c3_blink/Cargo.toml"),
-            ),
-            (
-                "c3_blink/Cargo.lock",
-                include_str!("../../../examples/schematics/c3_blink/Cargo.lock"),
-            ),
-            (
-                "c3_blink/.cargo/config.toml",
-                include_str!("../../../examples/schematics/c3_blink/.cargo/config.toml"),
-            ),
-            (
-                "c3_blink/rust-toolchain.toml",
-                include_str!("../../../examples/schematics/c3_blink/rust-toolchain.toml"),
-            ),
-            (
-                "c3_blink/.gitignore",
-                include_str!("../../../examples/schematics/c3_blink/.gitignore"),
-            ),
-            (
-                "c3_blink/src/main.rs",
-                include_str!("../../../examples/schematics/c3_blink/src/main.rs"),
-            ),
+        files: files![
+            "c3_devkit_blink.simf",
+            "c3_blink/Cargo.toml",
+            "c3_blink/Cargo.lock",
+            "c3_blink/.cargo/config.toml",
+            "c3_blink/rust-toolchain.toml",
+            "c3_blink/.gitignore",
+            "c3_blink/src/main.rs",
         ],
     },
     Example {
@@ -184,52 +111,71 @@ pub const EXAMPLES: &[Example] = &[
         description: "A Rust program makes a Wi-Fi network and serves a page with a button for \
                       the LED and the knob's reading: open it in your browser (cargo builds \
                       it).",
-        files: &[
-            (
-                "c3_web.simf",
-                include_str!("../../../examples/schematics/c3_web.simf"),
-            ),
-            (
-                "c3_web/Cargo.toml",
-                include_str!("../../../examples/schematics/c3_web/Cargo.toml"),
-            ),
-            (
-                "c3_web/Cargo.lock",
-                include_str!("../../../examples/schematics/c3_web/Cargo.lock"),
-            ),
-            (
-                "c3_web/.cargo/config.toml",
-                include_str!("../../../examples/schematics/c3_web/.cargo/config.toml"),
-            ),
-            (
-                "c3_web/rust-toolchain.toml",
-                include_str!("../../../examples/schematics/c3_web/rust-toolchain.toml"),
-            ),
-            (
-                "c3_web/.gitignore",
-                include_str!("../../../examples/schematics/c3_web/.gitignore"),
-            ),
-            (
-                "c3_web/src/main.rs",
-                include_str!("../../../examples/schematics/c3_web/src/main.rs"),
-            ),
-            (
-                "c3_web/src/dhcp.rs",
-                include_str!("../../../examples/schematics/c3_web/src/dhcp.rs"),
-            ),
-            (
-                "c3_web/src/index.html",
-                include_str!("../../../examples/schematics/c3_web/src/index.html"),
-            ),
+        files: files![
+            "c3_web.simf",
+            "c3_web/Cargo.toml",
+            "c3_web/Cargo.lock",
+            "c3_web/.cargo/config.toml",
+            "c3_web/rust-toolchain.toml",
+            "c3_web/.gitignore",
+            "c3_web/src/main.rs",
+            "c3_web/src/dhcp.rs",
+            "c3_web/src/index.html",
         ],
+    },
+    Example {
+        name: "RC filter",
+        description: "A resistor charges a capacitor: probe the capacitor and watch its voltage \
+                      rise.",
+        files: files!["rc_filter.simf",],
+    },
+    Example {
+        name: "Voltage divider",
+        description: "A resistor above a potentiometer: turn the knob while it plays.",
+        files: files!["divider_pot.simf",],
+    },
+    Example {
+        name: "Arduino Uno: knob and LED",
+        description: "A sketch reads a knob on A0 and sets an LED's brightness on D9 \
+                      (arduino-cli builds it).",
+        files: files!["uno_pot_led.simf", "pot_led/pot_led.ino",],
+    },
+    Example {
+        name: "Arduino Uno: keypad and display",
+        description: "Press a key on the keypad: its digit comes in on a 4-digit \
+                      7-segment display.",
+        files: files!["keypad_display.simf", "keypad_display/keypad_display.ino",],
+    },
+    Example {
+        name: "ATmega328P: knob and LED",
+        description: "The same sketch on a bare ATmega328P chip.",
+        files: files!["pot_led.simf", "pot_led/pot_led.ino",],
+    },
+    Example {
+        name: "Arduino Nano: knob and LED",
+        description: "A knob on A7, one of the two inputs an Uno has not, sets an LED's \
+                      brightness on D3.",
+        files: files!["nano_knob.simf", "nano_knob/nano_knob.ino",],
+    },
+    Example {
+        name: "Arduino Mega: two boards on a serial line",
+        description: "A knob on the Mega's A15 dims an LED on an Uno, over Serial1.",
+        files: files![
+            "mega_uno.simf",
+            "mega_knob/mega_knob.ino",
+            "uno_lamp/uno_lamp.ino",
+        ],
+    },
+    Example {
+        name: "ESP32 DevKit: knob and LED",
+        description: "An Arduino sketch reads a knob on D34, dims an LED on D26 and prints \
+                      the voltage; BOOT holds the board's blue LED on.",
+        files: files!["esp32_knob.simf", "esp32_knob/esp32_knob.ino",],
     },
     Example {
         name: "Every symbol",
         description: "Every element's symbol and a sample of the components', side by side.",
-        files: &[(
-            "symbols.simf",
-            include_str!("../../../examples/schematics/symbols.simf"),
-        )],
+        files: files!["symbols.simf",],
     },
 ];
 
@@ -242,6 +188,11 @@ impl Example {
     /// The schematic.
     pub fn schematic(&self) -> Schematic {
         Schematic::parse(self.files[0].1).expect("the examples are read in the tests")
+    }
+
+    /// Whether `folder` has its schematic already.
+    pub fn is_in(&self, folder: &Path) -> bool {
+        folder.join(self.file()).is_file()
     }
 
     /// Writes its files into `folder` (made if missing) and returns the schematic's path.
@@ -277,8 +228,11 @@ impl Example {
 }
 
 /// Where a copy of an example is suggested: `Documents\SimF\examples` in the user's
-/// home folder, if it has one.
+/// home folder, if it has one; `examples` in a portable SimF's own.
 pub fn suggested_folder() -> Option<PathBuf> {
+    if let Some(folder) = simf_mcu::host::portable_folder() {
+        return Some(folder.join("examples"));
+    }
     let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?;
     Some(PathBuf::from(home).join("Documents/SimF/examples"))
 }

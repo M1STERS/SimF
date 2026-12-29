@@ -95,7 +95,7 @@ pub use num_complex::Complex64;
 pub use options::SimOptions;
 pub use played::Moving;
 pub use recording::{Recording, Stretch, Track};
-pub use screen::Screen;
+pub use screen::{Characters, Dots, Screen};
 pub use solver::SolverKind;
 pub use stats::Statistics;
 pub use subsystem::{DriverOutput, Segment, Settling, Subsystem, Watch};

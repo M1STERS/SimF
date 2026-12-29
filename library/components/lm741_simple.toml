@@ -1,0 +1,60 @@
+# LM741 operational amplifier, simplified: light enough for live runs, and with no file to
+# download. For a manufacturer's own model of this amplifier, see `ua741`.
+# (Not called `lm741`: that is the name a downloaded model gets.)
+#
+# Source: Texas Instruments, "LM741 Operational Amplifier", SNOSC25D, revised October 2015,
+# typical values of the LM741 and LM741C at +-15 V and 25 degC (p. 5 and 6):
+#
+#   gain 200 V/mV; slew rate 0.5 V/us; supply current 1.7 mA; short circuit 25 mA
+#   output +-14 V with 10 kOhm and +-13 V with 2 kOhm
+#   rise time 0.3 us: bandwidth 0.35/0.3 us = 1.17 MHz, by the sheet's own formula (p. 6)
+#
+# From them: `rout` and the margins to the supplies are those that give both output voltages
+# (190 Ohm and 0.73 V; the sheet gives no output resistance).
+#
+# Not modeled: bias currents (80 nA), input resistance (2 MOhm), the range of the inputs, the
+# offset null pins. The offset (1 to 2 mV typical, of either sign) is 0 unless given.
+#
+#   X1 inp inn vcc vee out lm741_simple
+
+format = 1
+
+[component]
+name = "lm741_simple"
+description = "LM741 operational amplifier, simplified: no model to download"
+title = "LM741 (simplified)"
+category = "Integrated circuits"
+prefix = "U"
+pins = ["inp", "inn", "vcc", "vee", "out"]
+
+[parameters]
+offset = { default = 0, unit = "V", description = "Input offset voltage, added to the input +" }
+
+[[subcomponent]]
+name = "amp"
+component = "opamp"
+connect = { inp = "inp", inn = "inn", vcc = "vcc", vee = "vee", out = "out" }
+parameters = { gain = "2e5", gbw = "0.35/0.3u", slew = "0.5e6", up = 0.733, down = 0.733, rout = 190, source = "25m", sink = "25m", offset = "offset", iq = "1.7m" }
+
+# The triangle: the input + above, the output at its tip, the supplies on its sides.
+[symbol]
+pins = [
+  { name = "inp", at = [0, 0] },
+  { name = "inn", at = [0, 2] },
+  { name = "vcc", at = [3, -2] },
+  { name = "vee", at = [3, 4] },
+  { name = "out", at = [6, 1] },
+]
+lines = [
+  [[0, 0], [1, 0]],
+  [[0, 2], [1, 2]],
+  [[5, 1], [6, 1]],
+  [[3, -2], [3, 0]],
+  [[3, 4], [3, 2]],
+  [[1.4, 0], [2, 0]],
+  [[1.7, -0.3], [1.7, 0.3]],
+  [[1.4, 2], [2, 2]],
+]
+polygons = [{ points = [[1, -1], [5, 1], [1, 3]] }]
+name = { at = [3.6, -1.3] }
+value = { at = [3.6, 3.3] }

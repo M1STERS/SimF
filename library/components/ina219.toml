@@ -1,0 +1,85 @@
+# Module with an INA219: it measures the current through its shunt, from Vin+ to Vin-, and the
+# voltage of Vin- to ground, on I2C.
+#
+# Source: Texas Instruments, "INA219", SBOS448G, December 2015 (see datasheets.md). What it leaves out
+# is in the chip's own notes: crates/simf-parts/src/ina219.rs.
+#
+# Put it in the supply's line: the supply to Vin+, the load to Vin-. Up to 26 V.
+#
+# The module has no document: the shunt of 0.1 Ohm, which gives 3.2 A at the chip's widest range, and
+# the 10 kOhm from SDA and SCL to VCC are assumptions.
+#
+# `address` is what a sketch gives: x40, or another with the board's jumpers.
+#
+#   X1 vcc 0 scl sda supply load ina219
+
+format = 1
+
+[component]
+name = "ina219"
+description = "INA219 meter of voltage, current and power, I2C"
+title = "INA219"
+category = "Sensors"
+prefix = "U"
+pins = ["vcc", "gnd", "scl", "sda", "vinp", "vinn"]
+
+[parameters]
+address = { default = "x40", choices = ["x40", "x41", "x44", "x45"], description = "Its address on the bus, in hexadecimal (0x40)" }
+shunt = { default = 0.1, unit = "ohm", min = 1e-6, description = "Resistance of its shunt" }
+
+[[chip]]
+name = "meter"
+model = "ina219"
+connect = { vdd = "vcc", inp = "vinp", inn = "vinn" }
+parameters = { address = "64 + address + if(address > 1.5, 2, 0)" }
+
+[[resistor]]
+name = "shunt"
+between = ["vinp", "vinn"]
+value = "shunt"
+
+# (Table of p. 5: 320 kOhm at IN-, and 20 uA into each input while it measures, taken as always.)
+[[resistor]]
+name = "input"
+between = ["vinn", "gnd"]
+value = "320k"
+
+[[current_source]]
+name = "bias"
+between = ["vinn", "gnd"]
+value = "40u * min(1, max(0, V(vinn, gnd)))"
+
+[[resistor]]
+name = "pull_scl"
+between = ["vcc", "scl"]
+value = "10k"
+
+[[resistor]]
+name = "pull_sda"
+between = ["vcc", "sda"]
+value = "10k"
+
+[symbol]
+pin_labels = true
+pins = [
+  { name = "vcc", at = [0, 0], label = "VCC" },
+  { name = "gnd", at = [0, 1], label = "GND" },
+  { name = "scl", at = [0, 2], label = "SCL" },
+  { name = "sda", at = [0, 3], label = "SDA" },
+  { name = "vinp", at = [0, 4], label = "Vin+" },
+  { name = "vinn", at = [0, 5], label = "Vin-" },
+]
+lines = [
+  [[1, -1], [10, -1], [10, 6], [1, 6], [1, -1]],
+  [[0, 0], [1, 0]],
+  [[0, 1], [1, 1]],
+  [[0, 2], [1, 2]],
+  [[0, 3], [1, 3]],
+  [[0, 4], [1, 4]],
+  [[0, 5], [1, 5]],
+]
+texts = [
+  { at = [6.7, 2.5], text = "INA219", size = 0.9, align = "center" },
+]
+name = { at = [1, -2.6] }
+value = { at = [1, -1.6] }

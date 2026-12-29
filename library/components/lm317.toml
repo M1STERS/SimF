@@ -1,0 +1,83 @@
+# LM317 adjustable voltage regulator (TO-220): 1.25 V to 37 V, 1.5 A.
+#
+# It holds 1.25 V between its output and its ADJ pin. With R1 from OUT to ADJ and R2 from ADJ to
+# ground: Vout = 1.25*(1 + R2/R1) + 50u*R2. R1 is usually 240 Ohm.
+#
+# Source: Texas Instruments, "LM317 3-Pin Adjustable Regulator", SLVS044Z, revised April 2025 (see
+# datasheets.md), typical values at 25 degC:
+#
+#   1.25 V; 50 uA out of ADJ; 0.01 % more for each volt across it; 0.1 % less from
+#   10 mA to 1.5 A                                                                   p. 8
+#   the least load, below which the output rises: 1.3 mA with 5 V across it          Fig. 6-20
+#   3.5 mA with 40 V across it                                                       p. 8
+#   it needs 1.52 V across it at 20 mA, 1.67 V at 0.2 A, 1.81 V at 0.5 A, 2.02 V at
+#   1 A, 2.24 V at 1.5 A                                                             Fig. 6-18
+#   the most it gives: 2.2 A up to 15 V across it, 0.4 A at 40 V                     p. 8
+#
+# Between those points, straight lines: an assumption, as is the start of its current at 1.5 V.
+#
+# Not modeled: the heat, the noise, and its own speed: it answers in well under a
+# microsecond.
+#
+# On the TO-220 case the pins are 1 ADJ, 2 output (and the tab), 3 input.
+#
+#   X1 in adj out lm317
+
+format = 1
+
+[component]
+name = "lm317"
+description = "LM317 adjustable voltage regulator, 1.5 A"
+title = "LM317 regulator"
+category = "Integrated circuits"
+prefix = "U"
+pins = ["in", "adj", "out"]
+
+# The current it lets through: what holds 1.25 V, and never less than the least load; but no more than
+# what the voltage across it allows, nor than its limit.
+[[current_source]]
+name = "pass"
+between = ["in", "out"]
+value = "min(max((1.25*(1 + 1e-4*(min(40, max(0, V(in, out))) - 5)) - V(out, adj))/0.84m + 10m, table(V(in, out), 5, 1.3m, 40, 3.5m)), min(table(V(in, out), 1.50, 0, 1.52, 0.02, 1.67, 0.2, 1.81, 0.5, 2.02, 1, 2.24, 1.5, 2.55, 2.2), table(V(in, out), 15, 2.2, 40, 0.4)))"
+
+# Inside a real one no voltage jumps. Without these the current would depend at once on the
+# output that it makes, and at the edge of dropout no answer could be found. They are small beside any
+# capacitor that one puts there: an assumption, the document gives none. With nothing else there, a
+# supply that rises by volts in less than a microsecond passes the output's voltage for a moment.
+[[capacitor]]
+name = "slow_in"
+between = ["in", "0"]
+value = "1n"
+
+[[capacitor]]
+name = "slow_out"
+between = ["out", "0"]
+value = "1n"
+
+[[current_source]]
+name = "adjust"
+between = ["in", "adj"]
+value = "50u * min(1, max(0, V(in, adj) - 1))"
+
+# They give a voltage to an output or an ADJ pin that is not wired.
+[[resistor]]
+name = "open_out"
+between = ["out", "0"]
+value = "1T"
+
+[[resistor]]
+name = "open_adj"
+between = ["adj", "0"]
+value = "1T"
+
+[symbol]
+pin_labels = true
+pins = [
+  { name = "in", at = [0, 1], label = "IN" },
+  { name = "adj", at = [4, 5], label = "ADJ" },
+  { name = "out", at = [8, 1], label = "OUT" },
+]
+lines = [[[0, 1], [1, 1]], [[7, 1], [8, 1]], [[4, 4], [4, 5]]]
+polygons = [{ points = [[1, 0], [7, 0], [7, 4], [1, 4]] }]
+name = { at = [1, -1.7] }
+value = { at = [1, -0.7] }

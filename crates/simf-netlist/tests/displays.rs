@@ -1,7 +1,7 @@
 //! The character displays and the I2C expander in circuits, worked by sources as a program
 //! would work them.
 
-use simf_core::{Dataset, ScreenEvent};
+use simf_core::{Characters, Dataset};
 use simf_netlist::{ParseOptions, RunSettings, Simulation, parse, parse_with, prepare, simulate};
 
 fn run(netlist: &str) -> Simulation {
@@ -9,8 +9,14 @@ fn run(netlist: &str) -> Simulation {
     simulate(&parsed).unwrap_or_else(|e| panic!("{e}\n{netlist}"))
 }
 
+/// What a display of characters showed from `time` on.
+struct Told {
+    time: f64,
+    screen: Characters,
+}
+
 /// What the window would be told of the displays of a run in pieces of 10 ms, as it takes it.
-fn screens(netlist: &str) -> Vec<ScreenEvent> {
+fn screens(netlist: &str) -> Vec<Told> {
     let netlist = parse(netlist).unwrap();
     let mut sim = prepare(&netlist, &RunSettings::default()).unwrap();
     let spec = netlist.transient().unwrap();
@@ -18,7 +24,10 @@ fn screens(netlist: &str) -> Vec<ScreenEvent> {
     let mut told = Vec::new();
     for piece in 1.. {
         sim.advance(&mut run, f64::from(piece) * 10e-3).unwrap();
-        told.append(&mut run.take_screens());
+        told.extend(run.take_screens().into_iter().map(|event| Told {
+            time: event.time,
+            screen: event.screen.characters().unwrap().clone(),
+        }));
         if run.is_finished() {
             break;
         }

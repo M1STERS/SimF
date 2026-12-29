@@ -71,19 +71,29 @@ part's name. The shipped ones:
 | `dc_motor`, `servo`, `sg90` and the steppers (`load`) | knob | As the potentiometer: how hard the shaft is braked. |
 | `lcd_16x2_i2c`, `lcd_20x4_i2c` (`contrast`) | knob | As the potentiometer: the trimmer on the back of the board. |
 | `hc_sr04` (`distance`) | knob | As the potentiometer: how far the object is, in centimetres. |
+| `dht11`, `dht22`, `bmp280`, `bme280`, `ds18b20`, `mpu6050` (not its temperature), `load_cell` (what each feels) | knob | As the potentiometer. Those with several have a field on the symbol for each: a click on the field opens its slider. |
+| `ds1307`, `ds3231` (`date`, `clock`) | date, time | A click on the date or the time on the symbol opens a box. Its + and − step the year, the month and the day, or the hour, the minute and the second (hold one to go on); or type another (`2026-12-31`, `18:30:00` or `18:30`). Then click Set, press Enter or click elsewhere. What is no date or time is not taken: Set and Enter say so, and a click elsewhere drops it. Cancel and Escape leave it as it was. |
+| `dip_switch_8` (`s1` to `s8`) | toggle | A click on one of its switches moves it. |
+| `joystick` (`x` and `y`, `pressed`) | stick, press | Drag the stick on its round pad: it follows the pointer as far as the edge, and springs back to the middle when it is let go. Hold Shift while you let go, and it stays; a click on the pad frees it. The button beside it is pressed while the left button is held on it. |
+| `rotary_encoder` (`left`, `right`, `pressed`) | press | A click on an arrow turns it one step, and holding it goes on turning. The knob is pressed while the left button is held on it. |
+| `ir_receiver` (`up`, `ok`, `k1`...) | press | The keys of its remote control, beside it. |
+| `pir_sensor` (`motion`) | press | Something moves before it while the left button is held. |
+| `flame_sensor`, `sound_sensor`, `obstacle_sensor`, `line_sensor`, `soil_sensor` (what each feels, and its trimmer) | knob | As the potentiometer: a field for each. |
+| `a4988` (`vref`) | knob | As the potentiometer: the trimmer of the coils' current. |
 | `keypad_4x4`, `keypad_4x3` (`k11`...) | press | Each key is pressed while the left button is held on it. |
 | `esp32c3_devkit` (`rst`, `boot`), `esp32_devkit_v1` (EN is `rst`, `boot`) | press | Each button is pressed while the left button is held on it, on the board's symbol: only there, so the pins beside them stay clear. |
 
-A click outside a slider and its part closes it (an Alt+click only probes), and a click on another knob opens
-that one's in its place: one part at a time has its slider open. It goes under its part, or
+A click outside a slider and its part (or its field) closes it (an Alt+click only probes), and a click on another knob opens
+that one's in its place: one slider at a time is open. It goes under its part, or
 above or beside it where that covers less of the drawing, and stays large enough to work when
-the sheet is zoomed out. While it is closed, the knob's value is written there.
+the sheet is zoomed out. While it is closed, the knob's value is written there; a part whose symbol
+has a field for the knob writes it in the field, always.
 The other parts worked show their state beside them (`pressed`, `on`, `off`),
 and an outline round the part, its name and its value, orange while a button is pressed or a
 switch is on. A part whose
 symbol has areas of its own for its controls (the DevKit's RST and BOOT, a keypad's keys, the
 [`controls`](components.md#symbol-how-a-schematic-draws-it) of its file) has no
-outline: each area is outlined in cyan, filled while it is pressed. Each change
+outline: each area is outlined in cyan; a button's is filled while it is pressed. Each change
 is applied at the run's time and logged as an event of the run (`X1:position = 0.47`),
 as `simf run --events` lists events; the window itself does not list the events yet.
 
@@ -107,6 +117,8 @@ segment is drawn as an eye sees it, not in proportion to its light: at a quarter
 `irated` it has about half of its colour. The symbol draws an unlit segment as dark as its
 lines.
 
+An RGB LED shows the mix of its three lights, each as strong as its own current.
+
 The glow pin's current is recorded in every run of a schematic, batch or live, without
 a probe, so a probe on the LED's pin, or an Alt+click on it, plots it without another
 run. As for any [probed pin](gui-running.md#probes), this puts a 0 V source in series
@@ -122,12 +134,22 @@ minute is drawn at 300, because a screen would show it standing or turning back;
 real speed. Before Play they stand at 0. Any component can have
 [one](components.md#shaft-a-part-of-the-symbol-that-turns).
 
-## Character displays
+## Sound
 
-A display shows its dots on its symbol, over its backlight, as its controller has them: the
+SimF plays no sound. A buzzer that sounds shows waves beside its symbol and its frequency (`440 Hz`,
+`2.05 kHz`); a passive one, the frequency that the program gives it. Any component can have
+[a sound](components.md#sound-a-part-that-sounds).
+
+## Displays and lights
+
+A character display shows its dots on its symbol, over its backlight, as its controller has them: the
 text, the cursor and the characters of your own. Too low a contrast shows nothing, as on a
-real one, and before Play the glass is empty. Any component can have
-[one](components.md#screen-where-a-displays-dots-are).
+real one, and before Play the glass is empty. An OLED shows its dots on a dark glass, brighter or
+dimmer with its contrast, and WS2812 lights show the colours that the program sets. A matrix with a
+MAX7219 and digits with a TM1637 show their lights in their one colour, each as strong as the program asks. Even a weak
+light is drawn so that it is plainly seen. Any component can have
+[a screen](components.md#screen-where-a-displays-dots-are) or
+[lights](components.md#pixels-lights-of-any-colour).
 
 ## A board's lamps
 
@@ -419,7 +441,8 @@ A schematic may come from someone you do not know, and its program and its page 
 - **Inside the window** the page stays on its own address: a link to elsewhere is asked about,
   and opens in your browser; if you say no, it asks no more. It downloads nothing, gets no camera, microphone or position,
   has no developer tools, and is forgotten when its port closes. The web engine is
-  Windows' own (WebView2); its working files are in `%LOCALAPPDATA%\SimF\WebView2`.
+  Windows' own (WebView2); its working files are in `%LOCALAPPDATA%\SimF\WebView2`,
+  or in a portable SimF's `SimF-data`.
 
 It carries HTTP, WebSockets included, not HTTPS, requests sent in chunks or other protocols. A netlist open as text
 has no Network tab.

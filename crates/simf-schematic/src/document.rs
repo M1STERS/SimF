@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use crate::geometry::{Point, Rotation};
+use crate::text::{SheetText, TextSize};
 
 /// An item's identity while the schematic is open: given when the item is added (or
 /// read from a file), never given to another item of the same schematic, even across
@@ -338,6 +339,8 @@ pub struct Schematic {
     pub grounds: Vec<Ground>,
     /// The probes.
     pub probes: Vec<Probe>,
+    /// The titles and notes: they connect nothing.
+    pub texts: Vec<SheetText>,
     /// The last id given: the next added item gets the one after it.
     next_id: u64,
 }
@@ -354,6 +357,7 @@ impl PartialEq for Schematic {
             && self.labels == other.labels
             && self.grounds == other.grounds
             && self.probes == other.probes
+            && self.texts == other.texts
     }
 }
 
@@ -372,6 +376,8 @@ pub enum Item<'a> {
     Ground(&'a Ground),
     /// A probe.
     Probe(&'a Probe),
+    /// A title or a note.
+    Text(&'a SheetText),
 }
 
 impl Schematic {
@@ -471,6 +477,18 @@ impl Schematic {
         id
     }
 
+    /// Adds a text whose upper left corner is at `at` and returns its id.
+    pub fn add_text(&mut self, text: impl Into<String>, at: Point, size: TextSize) -> ItemId {
+        let id = self.take_id();
+        self.texts.push(SheetText {
+            id,
+            at,
+            text: text.into(),
+            size,
+        });
+        id
+    }
+
     /// The item `id`, if the schematic has it.
     pub fn item(&self, id: ItemId) -> Option<Item<'_>> {
         if let Some(p) = self.parts.iter().find(|p| p.id == id) {
@@ -488,7 +506,10 @@ impl Schematic {
         if let Some(g) = self.grounds.iter().find(|g| g.id == id) {
             return Some(Item::Ground(g));
         }
-        self.probes.iter().find(|p| p.id == id).map(Item::Probe)
+        if let Some(p) = self.probes.iter().find(|p| p.id == id) {
+            return Some(Item::Probe(p));
+        }
+        self.texts.iter().find(|t| t.id == id).map(Item::Text)
     }
 
     /// Whether the schematic has the item `id`.
@@ -535,6 +556,7 @@ impl Schematic {
         self.probes.retain(|p| {
             p.id != id && !matches!(p.kind, ProbeKind::Current { part, .. } if part == id)
         });
+        self.texts.retain(|t| t.id != id);
         self.len() != before
     }
 
@@ -546,6 +568,7 @@ impl Schematic {
             + self.labels.len()
             + self.grounds.len()
             + self.probes.len()
+            + self.texts.len()
     }
 
     /// Whether the sheet is empty.

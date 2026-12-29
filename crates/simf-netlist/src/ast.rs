@@ -469,6 +469,53 @@ pub enum ChipModel {
         /// The rows.
         rows: usize,
     },
+    /// The controller of a display of dots, on an I2C bus.
+    Ssd1306 {
+        /// Its address.
+        address: u8,
+    },
+    /// Lights of any colour, in a chain.
+    Ws2812 {
+        /// How many.
+        count: usize,
+    },
+    /// Humidity and temperature on one line.
+    Dht(simf_parts::DhtKind),
+    /// A thermometer on a 1-Wire bus.
+    Ds18b20 {
+        /// Its serial number, or 0 for one made from its name.
+        serial: u64,
+    },
+    /// A clock.
+    Ds1307,
+    /// A clock with alarms and a thermometer.
+    Ds3231,
+    /// Pressure and temperature, and humidity.
+    Bosch(simf_parts::BoschKind),
+    /// Acceleration and rotation.
+    Mpu6050,
+    /// A converter for a load cell.
+    Hx711 {
+        /// Its readings a second.
+        rate: u32,
+    },
+    /// A meter of current and power.
+    Ina219 {
+        /// Its address.
+        address: u8,
+    },
+    /// A driver of 64 lights.
+    Max7219,
+    /// A driver of digits of seven segments.
+    Tm1637 {
+        /// How many digits.
+        digits: usize,
+    },
+    /// An infrared receiver and its remote.
+    NecRemote {
+        /// The address that the remote sends.
+        address: u8,
+    },
 }
 
 /// A microcontroller: its model and what the model needs, checked when the netlist is

@@ -180,11 +180,17 @@ fn every_shipped_component_names_its_new_parts() {
             "oscilloscope" => "Scope",
             "signal_generator" => "Gen",
             "led" => "LED",
+            "ws2812" | "ws2812_strip_8" | "ws2812_ring_16" | "ws2812_matrix_8x8" => "LED",
+            "oled_128x64" => "OLED",
             "potentiometer" => "POT",
             "push_button" | "toggle_switch" | "slide_switch" => "SW",
             "keypad_4x4" | "keypad_4x3" => "KEY",
             "2n2222" => "Q",
-            "lm35" | "l298n" | "uln2003a" | "pcf8574" => "U",
+            "dht11" | "dht22" | "ds18b20" | "bmp280" | "bme280" | "mpu6050" | "hx711"
+            | "ina219" | "ds1307" | "ds3231" => "U",
+            "load_cell" => "CELL",
+            "lm35" | "sharp_ir" | "opamp" | "lm358_simple" | "lm741_simple" | "adc0808"
+            | "l298n" | "uln2003a" | "pcf8574" => "U",
             "l298n_module" | "uln2003_module" => "DRV",
             "hc_sr04" => "US",
             "level_converter" => "LC",
@@ -194,6 +200,24 @@ fn every_shipped_component_names_its_new_parts() {
             "seven_segment" | "seven_segment_4" => "DS",
             "relay" => "RL",
             "ntc" => "NTC",
+            "ldr" => "LDR",
+            "max7219_matrix" | "rgb_led" => "LED",
+            "tm1637_display" => "DS",
+            "ir_receiver" => "IR",
+            "pir_sensor" => "PIR",
+            "joystick" => "JOY",
+            "rotary_encoder" => "ENC",
+            "dip_switch_8" => "SW",
+            "led_bar_10" => "BAR",
+            "buzzer_active" | "buzzer_passive" => "BZ",
+            "relay_module" => "RL",
+            "a4988" => "DRV",
+            "l293d" | "flame_sensor" | "sound_sensor" | "obstacle_sensor" | "line_sensor"
+            | "soil_sensor" => "U",
+            "1n4007" | "1n4148" | "1n5819" | "zener" => "D",
+            "bc547" | "bc557" | "2n3904" | "2n3906" | "tip120" | "2n7000" | "irlz44n"
+            | "irf540n" => "Q",
+            "pc817" | "lm7805" | "ams1117_33" | "lm317" | "lm393" | "lm339" => "U",
             other => panic!("no prefix chosen for `{other}`: add it here"),
         };
         assert_eq!(component.prefix, expected, "{}", component.name);

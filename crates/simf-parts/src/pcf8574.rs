@@ -6,29 +6,14 @@
 //! Each data byte of a write sets the port, as Fig. 7-3 draws it with two of them; a
 //! sentence of 7.3.1 says that those after the first are ignored, which its figure denies.
 
-/// Where it is in a transfer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Phase {
-    /// Waiting for a start: no transfer, or one with another address.
-    Idle,
-    Address,
-    Write,
-    Read,
-}
+use crate::i2c::Target;
 
 /// The logic of a PCF8574, without its delays or its supply.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pcf8574 {
     /// Its address without its pins' three bits.
     base: u8,
-    sda: bool,
-    scl: bool,
-    phase: Phase,
-    /// The clock pulses seen of this byte, 9 with its acknowledge.
-    clocks: u8,
-    shift: u8,
-    acknowledged: bool,
-    pulls_sda: bool,
+    bus: Target,
     port: u8,
     strong: u8,
 }
@@ -39,13 +24,7 @@ impl Pcf8574 {
     pub fn new(base: u8) -> Self {
         Self {
             base,
-            sda: true,
-            scl: true,
-            phase: Phase::Idle,
-            clocks: 0,
-            shift: 0,
-            acknowledged: false,
-            pulls_sda: false,
+            bus: Target::new(true, true),
             port: 0xFF,
             strong: 0,
         }
@@ -53,19 +32,19 @@ impl Pcf8574 {
 
     /// Its power-on reset, with the bus as it is.
     pub fn power_on(&mut self) {
-        let (sda, scl) = (self.sda, self.scl);
+        let (sda, scl) = self.bus.bus();
         *self = Self::new(self.base);
         self.set_bus(sda, scl);
     }
 
     /// The bus's levels, with no edge.
     pub fn set_bus(&mut self, sda: bool, scl: bool) {
-        (self.sda, self.scl) = (sda, scl);
+        self.bus.set_bus(sda, scl);
     }
 
     /// Whether it pulls SDA low.
     pub fn pulls_sda(&self) -> bool {
-        self.pulls_sda
+        self.bus.pulls_sda()
     }
 
     /// What was written to its pins: a 1 is a pin that is let go, and pulled up weakly.
@@ -80,97 +59,20 @@ impl Pcf8574 {
 
     /// SDA changes. While SCL is high it is a start or a stop.
     pub fn sda(&mut self, high: bool) {
-        if high == self.sda {
-            return;
-        }
-        self.sda = high;
-        if self.scl {
-            self.phase = if high { Phase::Idle } else { Phase::Address };
-            self.clocks = 0;
-            self.pulls_sda = false;
-        }
+        self.bus.sda(high);
     }
 
-    /// SCL changes. `address` is what A2 to A0 read, and `pins` what the port's pins read.
+    /// SCL changes. `address` is what A2 to A0 read, and `pins` what the port's pins read:
+    /// a read gives them as they are at the acknowledge before it ("Read From Port" of
+    /// Fig. 7-4).
     pub fn scl(&mut self, high: bool, address: u8, pins: u8) {
-        if high == self.scl {
-            return;
-        }
-        self.scl = high;
-        if high {
-            self.clock_rises(pins);
-        } else {
+        if !high {
             self.strong = 0;
-            self.clock_falls(address);
         }
-    }
-
-    fn clock_rises(&mut self, pins: u8) {
-        if self.phase == Phase::Idle {
-            return;
-        }
-        self.clocks += 1;
-        if self.clocks <= 8 {
-            if self.phase != Phase::Read {
-                self.shift = self.shift << 1 | u8::from(self.sda);
-            }
-            return;
-        }
-        // The acknowledge's clock.
-        match self.phase {
-            Phase::Write => {
-                self.port = self.shift;
-                self.strong = self.shift;
-            }
-            Phase::Address => {
-                if self.shift & 1 == 1 {
-                    // A read: its first byte.
-                    self.acknowledged = true;
-                }
-            }
-            Phase::Read => self.acknowledged = !self.sda,
-            Phase::Idle => {}
-        }
-        if self.reads() && self.acknowledged {
-            // The pins as they are now ("Read From Port" of Fig. 7-4).
-            self.phase = Phase::Read;
-            self.shift = pins;
-        }
-    }
-
-    fn reads(&self) -> bool {
-        self.phase == Phase::Read || (self.phase == Phase::Address && self.shift & 1 == 1)
-    }
-
-    fn clock_falls(&mut self, address: u8) {
-        match (self.phase, self.clocks) {
-            (Phase::Idle, _) => {}
-            (Phase::Address, 8) => {
-                if self.shift >> 1 == self.base | (address & 7) {
-                    self.pulls_sda = true;
-                } else {
-                    self.phase = Phase::Idle;
-                }
-            }
-            (Phase::Write, 8) => self.pulls_sda = true,
-            (Phase::Address | Phase::Write, 9) => {
-                self.phase = Phase::Write;
-                self.clocks = 0;
-                self.pulls_sda = false;
-            }
-            (Phase::Read, 9) if !self.acknowledged => {
-                // No acknowledge: the last byte. It waits for the stop.
-                self.phase = Phase::Idle;
-                self.pulls_sda = false;
-            }
-            (Phase::Read, 9) => {
-                self.clocks = 0;
-                self.pulls_sda = self.shift & 0x80 == 0;
-            }
-            // The master's acknowledge comes next.
-            (Phase::Read, 8) => self.pulls_sda = false,
-            (Phase::Read, bit) => self.pulls_sda = self.shift & (0x80 >> bit) == 0,
-            _ => {}
+        let mine = self.base | (address & 7);
+        if let Some(byte) = self.bus.scl(high, |a| a == mine, || pins) {
+            self.port = byte;
+            self.strong = byte;
         }
     }
 }
@@ -227,7 +129,7 @@ mod tests {
             }
             self.sda(true);
             self.scl(true);
-            let acknowledged = !self.chip.sda;
+            let acknowledged = !self.chip.bus.bus().0;
             self.scl(false);
             acknowledged
         }
@@ -236,7 +138,7 @@ mod tests {
             self.sda(true);
             for _ in 0..8 {
                 self.scl(true);
-                byte = byte << 1 | u8::from(self.chip.sda);
+                byte = byte << 1 | u8::from(self.chip.bus.bus().0);
                 self.scl(false);
             }
             self.sda(!acknowledge);

@@ -52,8 +52,11 @@ mod scope;
 mod scope_panel;
 mod screens;
 mod serial_pane;
+mod setup_pane;
 mod shafts;
+mod sounds;
 mod start_page;
+mod updates_pane;
 mod values;
 
 pub use assist::{FindRust, Servers};
@@ -72,6 +75,10 @@ const PIN_PIXELS: f32 = 8.0;
 /// The room (in pixels) the tools with their names need beside a live run's controls and
 /// what these say of it: with less, the tools are their icons alone while it goes on.
 const TOOLS_AND_RUN: f32 = 1000.0;
+
+/// The room the tools with their names need beside Play: with less (the smallest window), they
+/// are their icons alone.
+const TOOLS_AND_PLAY: f32 = 660.0;
 
 /// The room that rotate, mirror and delete, which a live run locks, need to be shown.
 const LOCKED_TOOLS: f32 = 700.0;
@@ -112,6 +119,8 @@ enum Leave {
     ImportKicad,
     /// A copy of the example `EXAMPLES[k]` (saved where the user chooses).
     Example(usize),
+    /// Start the installer of the new version, and close the window.
+    Install,
     /// Close the window.
     Quit,
 }
@@ -231,6 +240,12 @@ pub struct SimfApp {
     status: Option<String>,
     /// An action waiting for "save the changes?".
     leaving: Option<Leave>,
+    /// The question for the folder of an example's files, while it is open.
+    example_asked: Option<start_page::ExampleAsked>,
+    /// Whether there is a newer SimF.
+    updates: updates_pane::UpdatesPane,
+    /// Help › Set up Arduino boards…
+    setup: setup_pane::SetupPane,
     /// The window may close: the question was answered.
     may_close: bool,
     /// Whether SimF's look (colours, fonts) has been put on the window yet.
@@ -370,6 +385,9 @@ impl SimfApp {
             netlist: None,
             status: None,
             leaving: None,
+            example_asked: None,
+            updates: updates_pane::UpdatesPane::default(),
+            setup: setup_pane::SetupPane::default(),
             may_close: false,
             themed: false,
             title: String::new(),
@@ -755,6 +773,7 @@ impl SimfApp {
     // -----------------------------------------------------------------------------
 
     fn ask_or(&mut self, action: Leave, ctx: &egui::Context) {
+        self.editor.place_text(&mut self.document);
         if self.is_dirty() {
             self.leaving = Some(action);
         } else {
@@ -772,7 +791,8 @@ impl SimfApp {
             Leave::Open => self.open_dialog(),
             Leave::OpenPath(path) => self.open(&path),
             Leave::ImportKicad => self.import_kicad_dialog(),
-            Leave::Example(k) => self.example_dialog(k),
+            Leave::Example(k) => self.ask_example(k),
+            Leave::Install => self.install_update(ctx),
             Leave::Quit => {
                 self.may_close = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -874,6 +894,7 @@ impl SimfApp {
 
     /// Saves to the document's file, or asks for one; whether it was saved.
     fn save(&mut self) -> bool {
+        self.editor.place_text(&mut self.document);
         if let Some(text) = &mut self.text {
             let Some(path) = text.path.clone() else {
                 return self.save_as();
@@ -905,6 +926,7 @@ impl SimfApp {
     }
 
     fn save_as(&mut self) -> bool {
+        self.editor.place_text(&mut self.document);
         if self.text.is_some() {
             return self.save_netlist_as();
         }
@@ -1460,6 +1482,7 @@ impl SimfApp {
         self.drawer_open = Some(true);
         self.status = Some(format!("Error: {}", self.problems[0].message));
         self.problems_revision = Some(revision);
+        self.set_up_what_is_missing(setup_pane::Wanted::Run);
     }
 
     /// Plots what lies at `at` on the sheet, placing nothing (Alt+click): a wire's
@@ -2020,9 +2043,12 @@ impl SimfApp {
         if self.live.is_some() && pressed(Modifiers::NONE, Key::F6) {
             self.pause_or_resume();
         }
-        // Escape stops a run, unless a text field has it.
+        // Escape stops a run, unless a text field has it. (A date's box has lost the keyboard to
+        // the key by now.)
+        let typing = self.live.as_ref().is_some_and(|l| l.gesture.is_typing());
         if (self.running.is_some() || self.live.is_some())
             && !ctx.text_edit_focused()
+            && !typing
             && pressed(Modifiers::NONE, Key::Escape)
         {
             self.stop();
@@ -2037,10 +2063,7 @@ impl SimfApp {
         if self.waves_only || self.text.is_some() || code {
             return;
         }
-        if !ctx.text_edit_focused()
-            && !self.editor.naming_label()
-            && pressed(Modifiers::NONE, Key::F)
-        {
+        if !ctx.text_edit_focused() && !self.editor.naming() && pressed(Modifiers::NONE, Key::F) {
             self.view.fit_pending = true;
         }
         if self.live.is_some() {
@@ -2107,8 +2130,12 @@ impl SimfApp {
             ui.spacing_mut().item_spacing.x = 4.0;
             if self.text.is_none() {
                 self.page_switch(ui);
-                // Beside a live run's controls there is not always room for the names.
-                let words = self.live.is_none() || ui.available_width() >= TOOLS_AND_RUN;
+                // There is not always room for the names, least beside a live run's controls.
+                let needed = match self.live {
+                    Some(_) => TOOLS_AND_RUN,
+                    None => TOOLS_AND_PLAY,
+                };
+                let words = ui.available_width() >= needed;
                 if self.code_shown() {
                     // A live run locks the schematic, not the code.
                     self.code_tools(ui, words);
@@ -2129,11 +2156,12 @@ impl SimfApp {
     /// delete, then what is being placed.
     fn tools(&mut self, ui: &mut egui::Ui, words: bool, all: bool) {
         let colors = theme::of(ui.ctx());
-        // Junction is the one tool shown by its icon alone: it is seldom needed.
+        // Text and Junction are shown by their icons alone: they are seldom needed.
         let tools = [
             (Tool::Select, Icon::Select, true, "S"),
             (Tool::Wire, Icon::Wire, true, "W"),
             (Tool::Label, Icon::Label, true, "L"),
+            (Tool::Text, Icon::Text, false, "T"),
             (Tool::Ground, Icon::Ground, true, "G"),
             (Tool::Junction, Icon::Junction, false, "J"),
             (Tool::Probe, Icon::Probe, true, "P"),
@@ -2486,7 +2514,11 @@ impl SimfApp {
         let colors = theme::of(&ctx);
         self.typed();
         // Not while the question waits: Ctrl+Z would change what it asks about.
-        if self.leaving.is_none() {
+        if self.leaving.is_none()
+            && self.example_asked.is_none()
+            && !self.updates_open(&ctx)
+            && !self.setup_open()
+        {
             self.shortcuts(&ctx);
         }
 
@@ -2508,6 +2540,9 @@ impl SimfApp {
         self.help_page(&ctx);
         self.kicad_dialogs(&ctx);
         self.models_dialog(&ctx);
+        self.example_dialog(&ctx);
+        self.updates_dialog(&ctx);
+        self.setup_dialog(&ctx);
         if self.start && !self.waves_only {
             self.appearance_panel(ui);
             egui::CentralPanel::default().show(ui, |ui| self.start_page(ui));
@@ -2538,6 +2573,7 @@ impl SimfApp {
             return;
         }
         if self.code_shown() {
+            self.leave_live_entry();
             // The drawer's panels read the schematic, shown or not.
             self.refresh_netlist();
             self.update_scopes();
@@ -2667,6 +2703,11 @@ impl SimfApp {
                     .as_ref()
                     .map(|l| shafts::faces(&l.shafts))
                     .unwrap_or_default();
+                let sounds = self
+                    .live
+                    .as_ref()
+                    .map(|l| sounds::faces(&l.sounds))
+                    .unwrap_or_default();
                 let screens = self
                     .live
                     .as_ref()
@@ -2690,6 +2731,7 @@ impl SimfApp {
                     lamps: &lamps,
                     lights: &lights,
                     shafts: &shafts,
+                    sounds: &sounds,
                     screens: &screens,
                     grid: self.look.settings().grid,
                 };

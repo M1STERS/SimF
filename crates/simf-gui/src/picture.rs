@@ -614,6 +614,42 @@ mod tests {
         assert_ne!(at(4.9, 1.5), theme::SIMF_LIGHT.line);
     }
 
+    /// The room a text is taken to need holds what is drawn, in every size and with the widest
+    /// letters, so that a picture does not cut it; and it is not much more.
+    #[test]
+    fn a_text_fits_in_the_room_it_is_given() {
+        use simf_schematic::{Point, TextSize};
+        let catalog = Catalog::new(Vec::new());
+        for size in TextSize::ALL {
+            for words in [
+                "Proyecto II, equipo 4: ADC0808",
+                "WMWMWM@%",
+                "THE QUICK BROWN FOX 0123456789",
+                "illicit jail, it: 'fits'",
+                "Señal de 5 kΩ\nand a second line",
+            ] {
+                let mut schematic = Schematic::new();
+                schematic.add_text(words, Point::new(3, -2), size);
+                let (low, high) = schematic.texts[0].corners();
+                let room =
+                    Pos2::new(high.x as f32, high.y as f32) - Pos2::new(low.x as f32, low.y as f32);
+                let picture = on_white(&schematic, &catalog).unwrap();
+                let drawn = (picture.shapes.iter())
+                    .find_map(|s| match &s.shape {
+                        Shape::Text(text) => Some(text.galley.size() / SCALE),
+                        _ => None,
+                    })
+                    .expect("the text");
+                let said = format!("{words:?} {size:?}: {:?} in {room:?}", (drawn.x, drawn.y));
+                assert!(drawn.x <= room.x && drawn.y <= room.y, "{said}");
+                assert!(room.x <= 2.0 * drawn.x + 1.0, "{said}");
+                assert!(room.y <= drawn.y + 1.0 + 0.3 * size.font() * 2.0, "{said}");
+                let svg = picture.svg();
+                assert_eq!(svg.matches("<text").count(), words.lines().count(), "{svg}");
+            }
+        }
+    }
+
     #[test]
     fn an_empty_sheet_has_no_picture() {
         assert!(on_white(&Schematic::new(), &Catalog::new(Vec::new())).is_none());

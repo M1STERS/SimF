@@ -24,7 +24,7 @@ fn example(name: &str) -> (Window, PathBuf) {
     let dir = std::env::temp_dir().join(format!("simf-code-speed-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let uno = |n: &str| n.starts_with("Arduino Uno");
+    let uno = |n: &str| n == "Arduino Uno: knob and LED";
     let k = EXAMPLES.iter().position(|e| uno(e.name)).unwrap();
     let mut app = SimfApp::new(Document::default(), Vec::new());
     app.set_arduino(Settings {

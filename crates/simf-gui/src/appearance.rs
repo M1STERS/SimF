@@ -713,7 +713,7 @@ impl Appearance {
         if self.failed.is_some()
             && let Some(message) = &self.message
         {
-            eprintln!("warning: {message}");
+            crate::notice::say(&format!("warning: {message}"), true);
         }
         let Some(folder) = &self.folder else {
             return;
@@ -723,7 +723,10 @@ impl Appearance {
             let file = folder.join("settings.toml");
             match self.place.save(&file) {
                 Ok(()) => self.place_kept = self.place.clone(),
-                Err(e) => eprintln!("warning: the window's size and panels are not kept: {e}"),
+                Err(e) => crate::notice::say(
+                    &format!("warning: the window's size and panels are not kept: {e}"),
+                    true,
+                ),
             }
         }
     }

@@ -1,0 +1,81 @@
+# AMS1117-3.3 voltage regulator (SOT-223): 3.3 V from 4.4 V or more, up to 0.8 A.
+#
+# Source: Advanced Monolithic Systems, "AMS1117" (no revision or date; see datasheets.md), typical
+# values at 25 degC:
+#
+#   3.3 V; 0.5 mV more with 12 V across it than with 1.5 V                           p. 3
+#   3 mV less from 0 to 0.8 A                                                        p. 3
+#   it needs 1.1 V across it at 0.8 A                                                p. 3
+#   the most it gives: 1.1 A; 5 mA for itself                                        p. 3
+#
+# Assumptions: it needs 1.0 V across it with no load (the document gives only 0.8 A), 10 kOhm
+# inside from the output to ground, so that it falls to 0 V without a load, a diode from ground to
+# the output, and how the 5 mA fall with less than 2 V in.
+#
+# Not modeled: the heat, the noise, what it does above its 15 V, and its own speed: it answers
+# in well under a microsecond, and needs no capacitors here. A real one needs 22 uF at its output (p. 4), or it may
+# oscillate.
+#
+# On the SOT-223 case the pins are 1 ground, 2 output, 3 input.
+#
+#   X1 in 0 out ams1117_33
+
+format = 1
+
+[component]
+name = "ams1117_33"
+description = "AMS1117-3.3 voltage regulator: 3.3 V, 1 A, low dropout"
+title = "AMS1117-3.3"
+category = "Integrated circuits"
+prefix = "U"
+pins = ["in", "gnd", "out"]
+
+# The current it lets through: what holds the output at its voltage, but no more than what the voltage
+# across it allows, nor than its limit. It cannot take current from the output.
+[[current_source]]
+name = "pass"
+between = ["in", "out"]
+value = "max(0, min(min((3.3 + 0.5m/10.5*(min(15.3, max(4.8, V(in, gnd))) - 4.8) - V(out, gnd))/3.75m, table(V(in, out), 1.0, 0, 1.1, 0.8, 1.14, 1.12)), 1.1))"
+
+# Inside a real one no voltage jumps. Without these the current would depend at once on the
+# output that it makes, and at the edge of dropout no answer could be found. They are small beside any
+# capacitor that one puts there: an assumption, the document gives none. With nothing else there, a
+# supply that rises by volts in less than a microsecond passes the output's voltage for a moment.
+[[capacitor]]
+name = "slow_in"
+between = ["in", "gnd"]
+value = "1n"
+
+[[capacitor]]
+name = "slow_out"
+between = ["out", "gnd"]
+value = "1n"
+
+# What it takes itself.
+[[current_source]]
+name = "own"
+between = ["in", "gnd"]
+value = "5m * min(1, max(0, V(in, gnd)/2))"
+
+[[resistor]]
+name = "inside"
+between = ["out", "gnd"]
+value = "10k"
+
+# The chip's own diode: no load takes the output far below ground.
+[[diode]]
+name = "substrate"
+anode = "gnd"
+cathode = "out"
+
+[symbol]
+pin_labels = true
+pins = [
+  { name = "in", at = [0, 1], label = "IN" },
+  { name = "gnd", at = [4, 5], label = "GND" },
+  { name = "out", at = [8, 1], label = "OUT" },
+]
+lines = [[[0, 1], [1, 1]], [[7, 1], [8, 1]], [[4, 4], [4, 5]]]
+polygons = [{ points = [[1, 0], [7, 0], [7, 4], [1, 4]] }]
+name = { at = [1, -1.7] }
+value = { at = [1, -0.7] }

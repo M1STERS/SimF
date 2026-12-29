@@ -28,7 +28,9 @@ microcontrollers depend on it.
 | 19 | More microcontrollers: the Arduino Nano and Mega 2560, then the classic ESP32 (Xtensa) | Each against its datasheet, and a board where there is one | **Done** (the Nano, the Mega and the ESP32 DevKit run, the last two compared with real boards; see [Phase 19](#phase-19-more-microcontrollers)) |
 | 20 | The ecosystem: vendors' models as parts, more components (displays, motors, a servo, a keypad), KiCad import, pictures of a schematic | The parts against their datasheets; KiCad's nets the same before and after the import, pin by pin | **Done** (see [Phase 20](#phase-20-the-ecosystem)) |
 | 21 | Real time: circuits with microcontrollers and with displays play as fast as real ones | Measured against Phase 20 and against strict runs: as fast as real time, as accurate as before | **Done** (see [Phase 21](#phase-21-real-time)) |
-| 22 | Bluetooth LE for the ESP32-C3 | A phone's app, or a program in its place, talks to a simulated chip | |
+| 22 | More parts (sensors, displays, modules, semiconductors) and the first public release | Each part against its datasheet; the release installed and removed on a clean computer | The parts are in ([Components](components.md)), and version 0.1.1 is ready to be published |
+| 23 | Speed: circuits with displays on I2C, and motors driven by pulses, in real time | Measured against Phase 22, with the same results | |
+| 24 | Bluetooth LE for the ESP32-C3 | A phone's app, or a program in its place, talks to a simulated chip | |
 
 ## After the MVP
 

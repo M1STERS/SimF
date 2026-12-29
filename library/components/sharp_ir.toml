@@ -1,0 +1,63 @@
+# Sharp's analog infrared distance sensors: GP2D120 and GP2Y0A41 (4 to 30 cm), GP2Y0A21
+# (10 to 80 cm).
+#
+# Sources, all by Sharp: "GP2D120", SMA06008, 2006; "GP2Y0A41SK0F", OP13008EN; "GP2Y0A21YK0F",
+# E4-A00201EN.
+#
+# The voltages are the sheets' example curves for white paper (90 %) at 5 V, measured on the
+# drawings to about 0.02 V (the GP2Y0A21 to 0.05 V below 15 cm): Fig. 4 (p. 4), the figure of
+# p. 4, and Fig. 2 (p. 5). Real ones spread: 0.25 to 0.55 V at the far end. Between the points,
+# straight lines. Nearer than the range the voltage falls again, so a near object looks far, as
+# with the real ones. The two short ones are drawn to 40 cm: farther, the voltage stays.
+#
+# Supply current, typical (p. 2, 3 and 3): 33, 12 and 30 mA.
+#
+# Assumptions, where the sheets say nothing: 10 Ohm of output resistance; below the voltage of
+# the curve, the supply limits the output.
+#
+# Not modeled: a new reading only every 38 ms (GP2Y0A41: 16.5 ms), here it follows at once;
+# the pulses of the supply current; the color of the object; the noise.
+#
+#   X1 vcc vo gnd sharp_ir type=gp2y0a21 distance=35
+
+format = 1
+
+[component]
+name = "sharp_ir"
+description = "Sharp infrared distance sensor: GP2D120, GP2Y0A41 or GP2Y0A21"
+title = "Sharp IR distance sensor"
+category = "Sensors"
+prefix = "U"
+pins = ["vcc", "vo", "gnd"]
+nodes = ["inside"]
+
+[parameters]
+distance = { default = 20, unit = "cm", min = 0, max = 80, live = true, control = "knob", description = "Distance to the object" }
+type = { default = "gp2d120", choices = ["gp2d120", "gp2y0a41", "gp2y0a21"], description = "Which sensor: 4 to 30 cm (the first two) or 10 to 80 cm" }
+
+[[voltage_source]]
+name = "signal"
+between = ["inside", "gnd"]
+value = "min(max(0, V(vcc, gnd)), if(type < 0.5, table(distance, 0, 0.02, 0.5, 1.37, 1, 1.84, 2, 2.21, 2.5, 2.74, 3, 3.02, 3.5, 3.00, 4, 2.73, 5, 2.33, 6, 2.01, 7, 1.76, 8, 1.56, 9, 1.40, 10, 1.27, 12, 1.06, 14, 0.93, 16, 0.82, 18, 0.74, 20, 0.65, 25, 0.52, 30, 0.43, 35, 0.37, 40, 0.32), if(type < 1.5, table(distance, 0, 0.03, 0.5, 1.37, 1, 1.85, 2, 2.22, 2.5, 2.74, 3, 3.03, 3.5, 2.99, 4, 2.72, 5, 2.34, 6, 2.02, 7, 1.77, 8, 1.56, 9, 1.40, 10, 1.27, 12, 1.06, 14, 0.93, 16, 0.81, 18, 0.74, 20, 0.65, 25, 0.52, 30, 0.43, 35, 0.37, 40, 0.31), table(distance, 0, 0, 1, 0.52, 2, 1.18, 3, 1.90, 4, 2.55, 5, 3.10, 6, 3.13, 7, 2.97, 8, 2.73, 9, 2.49, 10, 2.30, 12, 2.00, 15, 1.65, 20, 1.31, 25, 1.08, 30, 0.93, 40, 0.74, 50, 0.61, 60, 0.51, 70, 0.45, 80, 0.41))))"
+
+[[resistor]]
+name = "rout"
+between = ["inside", "vo"]
+value = 10
+
+[[current_source]]
+name = "supply"
+between = ["vcc", "gnd"]
+value = "table(type, type_gp2d120, 33m, type_gp2y0a41, 12m, type_gp2y0a21, 30m) * min(1, max(0, V(vcc, gnd)))"
+
+[symbol]
+pin_labels = true
+pins = [
+  { name = "vcc", at = [0, 0], label = "VCC" },
+  { name = "vo", at = [8, 1], label = "VO" },
+  { name = "gnd", at = [0, 2], label = "GND" },
+]
+lines = [[[0, 0], [1, 0]], [[0, 2], [1, 2]], [[7, 1], [8, 1]]]
+polygons = [{ points = [[1, -1], [7, -1], [7, 3], [1, 3]] }]
+name = { at = [1, -2.4] }
+value = { at = [1, -1.4] }

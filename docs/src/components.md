@@ -164,7 +164,7 @@ r = { default = "10k", unit = "ohm", min = 0, max = 1e6, description = "Load" }
 | `choices` | no | For a parameter chosen from a list: the names, two or more (see below). |
 | `description` | no | Shown by `simf components`. |
 | `live` | no | `true` for a number that may change while the circuit runs, such as a potentiometer's position or a button being pressed (see below). |
-| `control` | no | For a live parameter: how the window's [live runs](gui-live.md#working-the-parts) work it. `"knob"` (the default: any value from `min` to `max`, which it needs), `"press"` (1 while held, 0 otherwise) or `"toggle"` (a click flips 0 and 1); `min` and `max` of the last two must allow 0 and 1. |
+| `control` | no | For a live parameter: how the window's [live runs](gui-live.md#working-the-parts) work it. `"knob"` (the default: any value from `min` to `max`, which it needs), `"press"` (1 while held, 0 otherwise), `"toggle"` (a click flips 0 and 1; as for `"press"`, `min` and `max` must allow both), `"stick"` (one of the two ways a joystick is pushed, from `min` to `max`, which it needs; let go, it springs back to their middle; it needs a pad among the symbol's `controls`), `"date"` (a day of 2000 to 2099, as the number YYYYMMDD) or `"time"` (HHMMSS); a click opens a box to type these two, and they take no `min` and `max`. |
 | `file` | no | For a text parameter: `true` if it names a file, so that the window offers Browse… and Edit for it and rebuilds when the file is saved (`firmware`, `eeprom`). |
 | `folder` | no | With `file`: `true` if a folder will do too, so that the window also offers Folder… for it: a sketch's or a Cargo project's (`firmware`). |
 
@@ -401,9 +401,41 @@ parameters = { columns = 16, rows = 2 }
 | --- | --- | --- |
 | `hd44780` | `vdd`, `gnd`, `vo`, `e`, `rs`, `rw`, `db0` to `db7` | `columns` (1 to 40; 20 at most with 4 rows), `rows` (1, 2 or 4) |
 | `pcf8574` | `vdd`, `gnd`, `scl`, `sda`, `a0` to `a2`, `p0` to `p7` | `base`, its address with `a0` to `a2` low: 32 (0x20) or 56 (0x38) |
+| `ssd1306` | `vcc`, `gnd`, `scl`, `sda` | `address`: 60 (0x3C) or 61 (0x3D) |
+| `ws2812` | `vdd`, `gnd`, `din`, `dout` | `count`, how many lights are in the chain: 1 to 256 |
+| `dht11`, `dht22` | `vdd`, `gnd`, `data`; `humidity`, `temperature` | |
+| `ds18b20` | `vdd`, `gnd`, `dq`; `temperature` | `serial`, the number in its code: 0 to 2^48 - 1 |
+| `ds1307` | `vdd`, `gnd`, `scl`, `sda`, `sqw`; `date`, `time` | |
+| `ds3231` | the same, and `temperature` | |
+| `bmp280` | `vdd`, `gnd`, `scl`, `sda`, `sdo`; `temperature`, `pressure` | |
+| `bme280` | the same, and `humidity` | |
+| `mpu6050` | `vdd`, `gnd`, `scl`, `sda`, `ad0`, `int`; `ax`, `ay`, `az`, `temperature`, `gx`, `gy`, `gz` | |
+| `hx711` | `vdd`, `gnd`, `sck`, `dout`, `avdd`, `run` (high while it is not in power-down), `ap`, `an`, `bp`, `bn` | `rate`, readings a second: 10 or 80 |
+| `ina219` | `vdd`, `gnd`, `scl`, `sda`, `inp`, `inn` | `address`: 64 (0x40) to 79 (0x4F) |
+| `max7219` | `vdd`, `gnd`, `din`, `load`, `clk`, `dout` | |
+| `tm1637` | `vdd`, `gnd`, `clk`, `dio` | `digits`: 1 to 6 |
+| `nec_remote` | `vdd`, `gnd`, `out`; `key` | `address`, sent before each command: 0 to 255 |
 
-The model has the chip's logic, the strength of its outputs and its delays. Pull-ups and its
-supply current are parts of the file.
+The pins after the semicolon are what a sensor feels, as voltages to its `gnd`: 10 mV for each °C
+and for each percent of humidity, 1 mV for each hPa, 1 V for each g and 1 mV for each °/s. A clock's are what it is set to: 1 µV for
+each step of the numbers YYYYMMDD and HHMMSS; when one changes, the clock takes it. A remote's `key` is
+the command of the key held, and 1 more, in volts: 0 V is no key. The file makes
+them from its parameters, on nodes of its own:
+
+```toml
+[parameters]
+temperature = { default = 25, unit = "degC", min = -40, max = 80, live = true, control = "knob" }
+
+[[voltage_source]]
+name = "heat"
+between = ["t", "gnd"]
+value = "temperature / 100"
+```
+
+The chip looks at them only when it measures.
+
+The model has the chip's logic, the strength of its outputs and its delays. Pull-ups are parts of
+the file, and so is the supply current of the first two; the others take theirs, by what they do.
 
 ### `[subcircuit]`: a vendor's model
 
@@ -564,7 +596,8 @@ within ±1000. Pins are on grid points (whole numbers); the drawing may use frac
 | `texts` | `{ at, text }`; or `{ at, from, word }`, the word number `word` (from 1) of the text parameter `from`, which each part may give its own (a keypad's `labels`). With `size` (its height in grid units, 0.8) and `align` (`"left"`, `"center"`, the default, or `"right"`). Texts stay upright however the part is turned, but centred words (two letters or more) run upwards on a part on its side. |
 | `name`, `value` | Where the part's name and its value (a component's title) are written: `{ at = [x, y] }`, with `align` (`"left"` by default). Of two centred ones the name is always the upper. When both are over or under the drawing, they go to its right on a part turned on its side. |
 | `pin_labels` | Whether each pin's label is written inside, next to the pin (false). |
-| `controls` | Where the part is worked in a live run, one area per live parameter: `{ parameter, from = [x, y], to = [x, y] }`, the box between two opposite corners (differing in x and in y). Each names a live parameter of the component, once, and every live parameter has one (or none has). A part with `controls` is worked only on its areas, which the window outlines in cyan (filled while pressed); without, the whole part works its first live parameter. The DevKit's RST and BOOT are two such areas. Not in an element's symbol file. |
+| `controls` | Where the part is worked in a live run, one area per live parameter: `{ parameter, from = [x, y], to = [x, y] }`, the box between two opposite corners (differing in x and in y). Each names a live parameter of the component, once, and every live parameter has one (or none has). A part with `controls` is worked only on its areas, which the window outlines in cyan (filled while pressed); without, the whole part works its first live parameter. The DevKit's RST and BOOT are two such areas. A joystick's pad has two parameters with `control = "stick"`: `{ parameter, vertical, from, to }`, `parameter` from left to right and `vertical` from the bottom to the top; it is a circle in the middle of the box. Not in an element's symbol file. |
+| `moves` | What moves with a parameter that goes from 0 to 1 (`min = 0`, `max = 1`): `{ parameter, lines, polygons, circles }`, drawn where they are at 0, and either `by = [x, y]`, how far they go, or `turn`, in degrees counter-clockwise, with `around = [x, y]`. A button's bar and a switch's blade are such. The window moves them in 0.08 s; a part whose setting is 1 is drawn so before Play too. |
 
 The built-in elements' symbols are files of their own in `library/symbols`, with
 `format = 1` and a `[symbol]` table.
@@ -726,7 +759,7 @@ shapes = [
 | --- | --- |
 | `full` | The average current at which a shape is fully lit, as `[glow]`'s. |
 | `color` | Their light's colour, as `[glow]`'s. |
-| `shapes` | Each shape: its `name`; `diodes`, the `[[diode]]`s of the file that light it (the currents of those the instance has are added: a `when` may choose among them); and `points`, the corners of a convex shape in order, or `center` and `radius`, in the symbol's grid. |
+| `shapes` | Each shape: its `name`; `diodes`, the `[[diode]]`s of the file that light it (the currents of those the instance has are added: a `when` may choose among them); and `points`, the corners of a convex shape in order, or `center` and `radius`, in the symbol's grid. With `colors`, one for each of `diodes`, the shape shows the mix of their lights instead of `color`: `["#ff0000", "#00ff00", "#0000ff"]` for an RGB LED. |
 
 In a live run a shape shines by its diodes' average current over the last 20 ms, as a
 glowing part does (see [Glowing LEDs](gui-live.md#glowing-leds)).
@@ -752,6 +785,24 @@ reading = [2.6, 4.7]
 | `polygons` | What is drawn of it, as it stands at 0 degrees: convex shapes, each its corners in order. |
 | `reading` | Where the speed or the angle is written, from that point to the right. |
 
+### `[sound]`: a part that sounds
+
+A buzzer's sound, shown in a live run as waves beside its symbol and its frequency. Nothing is
+heard, and the simulation ignores the table.
+
+```toml
+[sound]
+frequency = "hertz"
+at = [2.2, 2]
+reading = [4.4, 2]
+```
+
+| Key | What it is |
+| --- | --- |
+| `frequency` | The internal node (one of `nodes`) whose voltage to ground is the frequency in Hz, 1 V for each; 0 is silence. |
+| `at` | Where the waves come from. |
+| `reading` | Where the frequency is written, from that point to the right. |
+
 ### `[screen]`: where a display's dots are
 
 What a `[[chip]]` with a display shows, drawn on the symbol in a live run. The simulation ignores
@@ -767,10 +818,34 @@ color = "#101010"
 | Key | What it is |
 | --- | --- |
 | `chip` | The name of the `[[chip]]`; one in a subcomponent is `subcomponent:chip`. |
-| `area` | The left top and the right bottom corners of the place for its characters, in the symbol's grid. They are drawn in its middle, as large as fits with every dot a whole number of pixels, so that all look alike. |
+| `area` | The left top and the right bottom corners of the place for its characters or its dots, in the symbol's grid. They are drawn in its middle, as large as fits with every dot a whole number of pixels, so that all look alike. |
 | `color` | The dots' colour, as a light's (see `[glow]`). |
 
 Give the light behind it with [`[lights]`](#lights-shapes-that-light-up).
+
+A display of dots (`ssd1306`) makes its own light: the whole `area` is a dark glass, with the lit
+dots on it.
+
+### `[pixels]`: lights of any colour
+
+The lights of a `[[chip]]` that has them, drawn on the symbol in a live run: `ws2812`, in the colours
+the program sets, or `max7219` and `tm1637`, whose lights have the one `color` of the table. The simulation ignores the table. A component has this or a `[screen]`, not
+both.
+
+```toml
+[pixels]
+chip = "leds"
+size = 1.2
+places = [[4, 1], [5.6, 1]]
+```
+
+| Key | What it is |
+| --- | --- |
+| `chip` | The name of the `[[chip]]`; one in a subcomponent is `subcomponent:chip`. |
+| `places` | The middle of each light, `[x, y]`, in the order of the data; `[x, y, degrees]` turns its square, counter-clockwise, as the lights of a ring are: as many as the chip's `count` (checked for a chip of the component itself, not for a subcomponent's). `[x, y, degrees, width, height]` makes it a bar, as a digit's segments are. |
+| `size` | The side of the square that each is, in grid units. Not needed when every place has its own width and height. |
+| `lights` | Optional: which of the chip's lights each place shows, from 0; one light may be in several places. Without it, they go in order. A `max7219` has 64, 0 to 7 its digit 0 from bit 7 to bit 0; a `tm1637` has 8 for each digit: segments A to G, then the point. |
+| `color` | The colour of lights that have only one, as `[glow]`'s. |
 
 ## Formulas
 
@@ -1400,6 +1475,46 @@ Checked, with TI's files: the results are those of the vendor's subcircuit on an
 bit; a follower of 1 V is within 5 mV, and an amplifier of 10 within 50 mV
 (`crates/simf-netlist/tests/vendor_components.rs`).
 
+### `opamp`: general op amp
+
+`X1 inp inn vcc vee out opamp [gain=1e5] [gbw=1e6] [slew=0.5e6] [up=1.5] [down=1.5] [rout=75] [source=25m] [sink=25m] [offset=0] [iq=1.5m]`
+
+An op amp from the figures of its datasheet, without a manufacturer's model: open-loop gain,
+gain-bandwidth product, slew rate (in V/s: 0.5 V/µs is `0.5e6`), how far from each supply the
+output stops, its resistance and most current, the input offset and the supply current. The
+defaults are round figures, not those of one chip. Its pins and symbol are those of `ua741` and
+`lm358`, so one can take the other's place.
+
+With a gain of some hundreds or less the output may not reach its limits: it goes no further than
+slew · gain / (2π · gbw).
+
+It has one pole, and no bias currents, input resistance, input range or noise.
+Without power its output still takes current.
+
+Checked against closed forms: the gain and the offset; the bandwidth of an amplifier of 10; the
+slew rate both ways; both limits of the output; its resistance and most current; the currents of
+the supplies; an output that stays between the supplies when they are too low, and gives nothing
+when they are swapped
+(`crates/simf-netlist/tests/op_amps.rs`).
+
+### `lm358_simple` and `lm741_simple`: simplified op amps
+
+`X1 inp inn vcc vee out lm741_simple [offset=0]`
+
+The LM358 and the LM741 with the typical figures of TI's datasheets (SLOS068AB, the original
+LM358; SNOSC25D), without a model to download and light enough for live runs. The LM741 is an
+`opamp` with its figures. The LM358's output is its own: with a load to the negative supply it goes down
+to 5 mV of it, but it takes only 30 µA there; taking more, it stops about 0.7 V above. An
+`lm358_simple` is one of the chip's two amplifiers.
+
+They have the limits of `opamp`: no bias currents and no input range, so an input above the
+LM358's limit still works. The offset is 0 unless given; a real one has a few millivolts of either
+sign.
+
+Checked against the datasheets: gain, bandwidth, slew rate, supply current, the output's most
+current, and its voltage with loads (the LM358's by points of Figures 5-46 and 5-47, read by eye,
+within 0.1 V) (`crates/simf-netlist/tests/op_amps.rs`).
+
 ### `relay`
 
 `X1 coil1 coil2 com no nc relay [rcoil=400] [lcoil=0.5] [ipull=22.5m] [idrop=3m] [rcontact=50m]`
@@ -1479,6 +1594,96 @@ Checked: those points, VBE(sat) within 45 mV, the storage time at 150 mA within 
 135 ns read, and fT at 20 mA within 8 % of 320 MHz
 (`crates/simf-netlist/tests/everyday_parts.rs`).
 
+### Diodes: `1n4007`, `1n4148`, `1n5819` and `zener`
+
+`X1 a k 1n4148`, `X2 a k zener [voltage=5.1]`
+
+A rectifier (1 A, 1000 V), a fast switching diode, a Schottky diode (1 A, 40 V) and the Zener
+diodes of the 1N4728A series. They are SimF's own fits to the typical curves of Vishay's
+datasheets: the forward voltage within 20 mV over three decades of current or more. Each breaks
+down at the voltage it is rated for, where a real one still holds. The 1N5819's leakage is the
+same at any voltage, 0.23 mA, between the typical few microamperes and the limit of 1 mA.
+
+`voltage` of a `zener` goes from 3.3 to 24 V. It has that voltage at the current the datasheet
+measures it at (49 mA for 5.1 V, 21 mA for 12 V), and the typical resistance there. At a few
+milliamperes a real one below 6 V has less voltage than this one.
+
+Checked: the forward voltages, the capacitances, the breakdown, the 1N4148's turn-off in less
+than its 8 ns, and five Zener voltages with their resistances
+(`crates/simf-netlist/tests/semiconductors.rs`).
+
+### Transistors: `bc547`, `bc557`, `2n3904`, `2n3906` and `tip120`
+
+`X1 c b e bc547`
+
+Gummel-Poon fits by SimF to the typical curves of onsemi's datasheets: the gain within 15 %, the
+base's voltage within 55 mV, and the collector's when fully on within 20 mV (5 % for the TIP120).
+The 2N3904 and the 2N3906 are farther off near their limit: at 100 mA the 2N3906 has 23 % more gain,
+and the 2N3904 0.32 V where the curve has 0.36. Each file lists what was read and what the model gives. `bc557` and `2n3906` are PNP. For the 2N3904 and the
+2N3906 the datasheet gives a gain only relative to that at 10 mA; 200 there is an assumption, in the
+middle of its limits. The `tip120` is built as the datasheet draws it: two transistors, their two
+resistors and the diode across them. No breakdown is modeled, except of the diodes, and no heat.
+
+The pins on the case differ: a BC547 has its collector first, a 2N3904 its emitter.
+
+Checked: gain, voltages and saturation at two to four currents each, fT within 12 %, and the
+storage time of the 2N3904 (same file).
+
+### MOSFETs: `2n7000`, `irlz44n` and `irf540n`
+
+`X1 d g s irlz44n`
+
+N-channel transistors to switch a load from a pin. The IRLZ44N is fully on with 5 V at its gate;
+the IRF540N is not: it needs about 10 V, and with 3.3 V it does not conduct here, where a real
+one may a little (its threshold is 2 to 4 V). Each is a level-1 MOSFET with the diode that a
+real one has from its source to its drain. The currents and the on-resistances follow the typical curves within 15 % (the 2N7000 up to 1 A).
+
+The **switching is approximate**: the gate's capacitances do not change with the voltage, and give the
+charge of the datasheet's curve at one supply. Use a vendor's model to study losses. No current
+flows below the threshold, and there is no heat: a transistor that would burn does not.
+
+Checked: the drain current at five points each, the diode, and the gate's charge (same file).
+
+### `pc817`: optocoupler
+
+`X1 a k c e pc817 [ctr=200]`
+
+A light and a transistor that sees it, with no wire between them. `ctr` is the collector's current for
+each 100 of the light's, in percent: a real one has 80 to 600, by the letter after its name (C is
+200 to 400). The rise takes 4 µs with 100 Ω and 76 µs with 10 kΩ, as in Sharp's datasheet. Its ratio
+is the same at any current, which a real one's is not.
+
+Checked: the light's voltage, the ratio, the saturation, the two rise times, and 100 V between its
+sides (same file).
+
+### Regulators: `lm7805`, `ams1117_33` and `lm317`
+
+`X1 in gnd out lm7805`, `X1 in adj out lm317`
+
+5 V, 3.3 V and adjustable. Each holds its voltage, takes its own current, needs its dropout voltage
+(1.8 V at 1 A for the 7805, 1.1 V at 0.8 A for the AMS1117) and gives no more than its limit. The
+LM317 holds 1.25 V between OUT and ADJ, lets 50 µA out of ADJ, and needs a load of a few
+milliamperes, or its output rises.
+
+They are simplified: they answer in well under a microsecond and work without capacitors, where a
+real AMS1117 needs 22 µF. With none, a supply that rises by volts in less than a microsecond passes
+the output's voltage for a moment. They do not get hot: 12 V in and 1 A out would need a heat sink on a real 7805.
+
+Checked: the voltages, line and load regulation, dropout, own current and limits of the datasheets
+(same file).
+
+### Comparators: `lm393` and `lm339`
+
+`X1 inp inn vcc vee out lm393 [offset=0]`
+
+One comparator of the package. Its output only pulls down: **it needs a resistor up to a supply**,
+which may be another one. It takes 4 mA at 0.13 V (LM393) or 0.15 V (LM339), and 16 mA at most. It
+answers in 0.3 µs, or in 1.3 µs when the inputs differ by only 5 mV. The inputs work at any voltage
+here; a real one's need 1.5 V less than the supply.
+
+Checked: the output's voltage and limit, the delays, the supply current, the gain, and two outputs on
+one wire (same file).
+
 ### `lm35`: temperature sensor
 
 `X1 vs out gnd lm35 [temp=25] [rout=0.4]`
@@ -1494,6 +1699,171 @@ assumption: the output falls with the supply.
 
 Checked: the output from 2 to 150 °C and at −20 and −55 °C, the supply current, the drop at
 1 mA, the 1 µA, no load at all, and the lowest supply at four temperatures (`crates/simf-netlist/tests/everyday_parts.rs`).
+
+### `ldr`: photoresistor
+
+`X1 a b ldr [lux=100] [r10=14k] [gamma=0.6] [dark=1Meg]`
+
+R = r10 · (10/lux)^gamma, and never more than `dark`: by default a GL5528 by its maker's manual.
+`lux` is live. Photoresistors spread widely (the manual gives 10 to 20 kΩ at 10 lux, and its
+figure is steeper than its table's 0.6), so measure yours at two lights and give its `r10` and
+`gamma`. The manual ends at 100 lux; above, the same line goes on. It follows the light at once;
+a real one takes some 20 to 30 ms.
+
+Checked against the manual's table (`crates/simf-netlist/tests/sensors.rs`).
+
+### `sharp_ir`: Sharp's infrared distance sensors
+
+`X1 vcc vo gnd sharp_ir [distance=20] [type=gp2d120]`
+
+`type` is `gp2d120` or `gp2y0a41` (4 to 30 cm), or `gp2y0a21` (10 to 80 cm). The output is the
+example curve of the datasheet for white paper, read from its drawing; `distance`, in cm, is live. An object
+nearer than the range gives a lower voltage again, as with the real ones. The two
+short ones are drawn to 40 cm: farther, their voltage stays. The output follows at
+once; a real one measures every 38 ms (GP2Y0A41: 16.5 ms). Real ones differ from the example, by
+up to 0.15 V at the far end, so calibrate your program with your own.
+
+Checked against the tables of the same datasheets: the voltage at the far end, the difference
+between both ends and the supply current; and that the voltage goes nearly as one over the
+distance (`crates/simf-netlist/tests/sensors.rs`).
+
+### `adc0808`: analog to digital converter, 8 bits, 8 inputs
+
+`X1 in0 … in7 add_a add_b add_c ale vrefp vrefn clock start eoc out1 … out8 oe vcc gnd adc0808 [rout_high=6.5k] [rout_low=280]`
+
+TI's ADC0808. ALE's rising edge takes the address; START's falling edge begins a conversion,
+which takes 64 periods of `clock` (100 µs at 640 kHz) and ends with EOC going high. OUT1 is
+the most significant bit, and OE lets the outputs out. Each bit is compared with the input at
+its own moment, because the chip has no sample and hold.
+
+The outputs are as weak as the datasheet allows, so they drive a logic input and hardly light
+an LED: use a buffer, or lower `rout_high` and `rout_low`. The converter is exact: its error of
+up to half a step is not modeled. An LED driven by an output can pull it below a logic high.
+
+Checked: the inputs at which codes change, each on another input; the 64 clocks, and the
+outputs one clock before EOC; the outputs' strength and letting go; the currents of the reference
+and the supply (`crates/simf-netlist/tests/adc0808.rs`).
+
+### `dht11` and `dht22`: humidity and temperature on one line
+
+`X1 vcc data gnd dht22 [humidity=50] [temperature=25]`
+
+The modules with three pins, with their pull-up of 4.7 kΩ. The DHT11 tells whole percents and
+degrees, from 5 to 95 % and from 0 to 50 °C; the DHT22 tenths, from 0 to 100 % and from -40 to
+80 °C. Both are knobs.
+
+- **They send the measurement before**: reading one makes it measure for the next time. So the first
+  reading after a knob is turned is still the old one. The DHT11's sheet says so; for the DHT22 it
+  is an assumption.
+- They say nothing in the first second after power-on. A sketch should wait 2 s between readings.
+- A start must last 10 ms for the DHT11 (its sheet has 10 ms in a table and 18 ms in the text) and
+  1 ms for the DHT22, less 5 %.
+
+Checked: the bytes and the times against the examples and the tables of the sheets
+(`crates/simf-parts`, `crates/simf-netlist/tests/sensor_modules.rs`).
+
+### `ds18b20`: thermometer on a 1-Wire bus
+
+`X1 gnd dq vdd ds18b20 [temperature=25] [serial=0]`
+
+A thermometer from -55 to 125 °C in steps of 1/16 °C. Many share one line, each called by its
+code. With `serial=0` the code is made from the part's name, so those of one circuit differ.
+
+- **`dq` needs a resistor** of 4.7 kΩ to the supply, one for the whole bus: it is not in the
+  component.
+- It does the search, the alarms, the resolutions of 9 to 12 bits (a conversion takes 93.75 to
+  750 ms) and the EEPROM. Its supply has to be on `vdd`: power from the data line is not modeled.
+
+Checked: the codes of the sheet's Table 1, the check byte against the maker's example, a search among
+three (`crates/simf-parts`), and two on one bus (`crates/simf-netlist/tests/sensor_modules.rs`).
+
+### `ds1307` and `ds3231`: clocks
+
+`X1 vcc gnd sda scl sqw ds3231 [date=20260101] [clock=120000] [temperature=25]`
+
+Clock modules on I2C, at address 0x68. They start at `date` (YYYYMMDD) and `clock` (HHMMSS), not at
+the computer's time: so a circuit gives the same results every time. Their battery was put in and
+set before, so they also keep the time while `vcc` is off.
+
+In a [live run](gui-live.md) both can be set at any moment: click the date or the time on the symbol
+and type another. The one that is not typed goes on as it was. The fields say what was set last, not
+the time that runs: that is what the program reads. The clock takes it within 0.1 s.
+
+- **`ds1307`** needs 5 V: below 3.75 V it does not answer. It has 56 bytes of memory, and a square
+  wave on `sqw`, which needs a pull-up.
+- **`ds3231`** works from 2.3 V. It has two alarms, a square wave, and a thermometer, which it
+  reads every 64 s or when the program asks: `temperature`, one value for the whole run.
+- The AT24C32 memory that many boards have beside the clock, and the pins `32K` and `RST`, are not
+  modeled. The pull-ups of 4.7 kΩ are an assumption: the modules have no document.
+
+Checked: the calendar, the hours of 12, every kind of alarm (`crates/simf-parts`), and both in
+circuits over I2C (`crates/simf-netlist/tests/sensor_modules.rs`).
+
+### `bmp280` and `bme280`: the weather
+
+`X1 vcc gnd scl sda sdo bme280 [temperature=25] [pressure=1013.25] [humidity=50]`
+
+Pressure from 300 to 1100 hPa and temperature from -40 to 85 °C, and with the BME280 humidity too,
+on I2C at 0x76, or at 0x77 with `sdo` at 3.3 V. They have the chip's own calibration numbers, and
+the program works out the values from them, as with a real one. The oversampling sets how fine the
+steps are and how long a measurement takes; the filter and the modes work.
+
+There is no noise. SPI is not modeled. The regulator to 3.3 V and the pull-ups of 10 kΩ are
+assumptions. So are the numbers for the humidity: the sheet has an example for the others only.
+
+Checked: the formulas against the example of the BMP280's sheet, the times and the filter
+(`crates/simf-parts`), and what the sheet's own integer formulas give from the bytes read in a
+circuit (`crates/simf-netlist/tests/sensor_modules.rs`).
+
+### `mpu6050`: acceleration and rotation
+
+`X1 vcc gnd scl sda ad0 int mpu6050 [accel_x=0] [accel_y=0] [accel_z=1] [gyro_x=0] …`
+
+The GY-521 module: three accelerations up to 16 g, three rotations up to 2000 °/s and its
+temperature, on I2C at 0x68, or at 0x69 with `ad0` high. Each acceleration and rotation has
+its knob; `temperature` is one value for the whole run. The knobs are what the sensor feels: tilting is done by hand, with X, Y and Z, and the rotations do not change them.
+
+The scales, the sample rate, the standby bits and the interrupt work. A sample is what the sensor
+feels when the program first reads it. The FIFO, the processor inside
+(DMP), motion detection and the self-test do not: a program that switches one on gets a warning.
+There is no noise, and the filter has no delay.
+
+Checked: every scale, the sample rate, the interrupt's pulse and its level, and the warning
+(`crates/simf-parts`, `crates/simf-netlist/tests/sensor_modules.rs`).
+
+### `hx711` and `load_cell`: a scale
+
+`X1 ep en an ap bn bp gnd dt sck vcc hx711 [rate=10]`
+
+`X2 ep en an ap load_cell [load=1] [capacity=5] [sensitivity=1m] [r=1k]`
+
+A load cell is a bridge of four strain gauges that gives `sensitivity` volts for each volt it is fed
+with, at `capacity` kilograms; `load` is a knob. The HX711 feeds it from `ep` and `en`, and reads
+`ap` and `an` with 24 bits, 10 or 80 times a second. Wire the same names together.
+
+- The first reading comes 400 ms after power-on (50 ms at 80 a second), and so does the first after
+  a change of gain.
+- The code for 1 kg with the defaults and the usual gain of 128 is 2^24 · 128 · 0.001 / 5 =
+  429,497: the scale factor of a sketch.
+- `sck` high for more than 60 µs switches it off, and the cell with it.
+- The module's regulator (4.3 V) and the cell's defaults are assumptions. There is no noise and
+  no drift.
+
+Checked: the codes at two gains against the bridge's equation, the ends of the scale, the times, and
+the power-down (`crates/simf-parts`, `crates/simf-netlist/tests/sensor_modules.rs`).
+
+### `ina219`: current, voltage and power
+
+`X1 vcc gnd scl sda vinp vinn ina219 [address=x40] [shunt=0.1]`
+
+Put it in the line of a supply: the supply on `vinp`, the load on `vinn`. It measures the voltage
+over its shunt, up to 3.2 A with 0.1 Ω, and that of the load, up to 26 V, and works out the current
+and the power from the calibration that the program writes. Its address is written as in a sketch, with
+`x` for `0x`: `x40`, `x41`, `x44` or `x45`.
+
+Checked: the sheet's own example of 10 A at 12 V, the ends of the ranges, current the other way, the
+times of the conversions and the overflow (`crates/simf-parts`,
+`crates/simf-netlist/tests/sensor_modules.rs`).
 
 ### `dc_motor`: DC motor with a gearbox
 
@@ -1651,6 +2021,57 @@ the order of addresses, scrolling, characters of your own (`crates/simf-parts`),
 displays in circuits with the sheet's shortest pulses, a blinking cursor, a PWM as the contrast,
 and the supply lost and back (`crates/simf-netlist/tests/displays.rs`).
 
+### `oled_128x64`: a display of dots on I2C
+
+`X1 gnd vcc scl sda oled_128x64 [address=x3C] [color=white]`
+
+The small OLED module with an SSD1306, of 128 by 64 dots. It does the commands of the controller's
+sheet: the three ways of addressing, the start line, offset and multiplex ratio, the remaps,
+inverse, contrast, on and off, and scrolling. A live run shows its dots on the sheet, once a frame
+of its own clock (some 107 a second at first), as the panel does.
+
+- **`address`** is written as in a sketch, with `x` for `0x`: `x3C` or `x3D`.
+- **Supply**: 3.3 V or 5 V. The module's regulator and its 4.7 kΩ pull-ups keep the bus at 3.3 V.
+- **Its pump must be switched on** by the program (`SSD1306_SWITCHCAPVCC` in the usual library),
+  or it stays dark.
+
+- **Speed of a run**: at 400 kHz the bus is busy work for a simulated chip. An Uno that sends whole
+  pictures without a pause plays at about 0.15 of real time; with a few pictures a second, as a
+  `delay` between them gives, it keeps up.
+
+The module has no document, so its wiring, its regulator and its pull-ups are assumptions, and so
+is the strength of its acknowledge. Its supply current is worked out from the sheet's current of a
+segment and the dots that are lit. A real display starts with whatever is in its memory; this one
+starts dark. The sheet does not say how scrolling works inside: a program that writes while it
+scrolls may see another picture.
+
+Checked: the addressing, the tables of rows and pins, the frame's time and scrolling against the
+sheet (`crates/simf-parts`), and the module in circuits at 400 kHz, with its acknowledges, its
+supply current and its supply lost (`crates/simf-netlist/tests/oled_and_lights.rs`).
+
+### `ws2812` and its strip, ring and matrix: lights of any colour
+
+`X1 vdd din gnd dout ws2812`
+
+WS2812B lights ("NeoPixel"), each set to any colour by one wire, and each passing on the data that
+are not its own: `ws2812` is one, `ws2812_strip_8` eight in a row, `ws2812_ring_16` a ring
+that begins at the top and goes clockwise, and `ws2812_matrix_8x8` 64 of them, every row from
+left to right. For more, wire `dout` to the next one's `din`.
+
+- **Data**: a high of less than 0.6 µs is a 0 and a longer one a 1, half way between the sheet's
+  times. After a low of 50 µs the lights show what they took.
+- **Supply**: from 3.5 V. `din` is high from 0.7 of it, 3.5 V at 5 V: the 3.3 V of an ESP32 is not
+  enough by the sheet, though many real ones take it. Put a `level_converter` before the lights;
+  without one they stay dark, and a warning says why.
+- **Current**: 20 mA for each colour at its strongest and 1 mA for a dark light. The sheet gives
+  neither: both are assumptions. While the supply moves, the current is set again at every 2 %.
+
+`simf run --events` prints the colours once they have stayed the same for 0.1 s.
+
+Checked: the times of the bits at the ends of the sheet's ranges, the order of the colours, what is
+passed on (`crates/simf-parts`), and strips in circuits, with their current and the two warnings
+(`crates/simf-netlist/tests/oled_and_lights.rs`).
+
 ### `pcf8574`: eight pins on I2C
 
 `X1 a0 a1 a2 p0 p1 p2 p3 gnd p4 p5 p6 p7 int scl sda vcc pcf8574`
@@ -1688,6 +2109,177 @@ rises does it through 10 kΩ.
 Checked: both ways, the currents, the rise into 100 pF, and the transistor against its
 datasheet's resistance at two gate voltages, threshold, transconductance and diode
 (`crates/simf-netlist/tests/modules.rs`).
+
+### `max7219_matrix`: 8 by 8 lights on three wires
+
+`X1 vcc gnd din cs clk dout max7219_matrix [color=red]`
+
+A matrix of lights with a MAX7219. The Arduino library LedControl drives it. For a longer
+display join the supply, `cs` and `clk`, and take `dout` of one to `din` of the next.
+
+It works from 4 V and reads a high from 3.5 V, by the sheet: with the 3.3 V of an ESP32 it stays dark
+and a warning says why, though many real ones take it. Put a `level_converter` before it. The top row is the
+register "digit 0" and the left column bit 7: real boards differ, and are turned in several ways.
+
+Checked: the registers, decoding, intensity and test of the sheet (`crates/simf-parts`), a chain of two, and
+the warning (`crates/simf-netlist/tests/driven_displays.rs`).
+
+### `tm1637_display`: four digits and a colon on two wires
+
+`X1 clk dio vcc gnd tm1637_display [color=red]`
+
+A clock's display with a TM1637, at 4.5 V or more, with 10 kΩ from `clk` and `dio` to `vcc`. The colon is
+the point of the second digit, as the Arduino library TM1637 takes it. It answers each byte, as that library expects,
+and has no keys to read.
+
+Checked: commands, addresses, pulse widths and answers (`crates/simf-parts`), and digits and answers in a
+circuit (`crates/simf-netlist/tests/driven_displays.rs`).
+
+### `ir_receiver`: infrared receiver and its remote control
+
+`X1 out gnd vcc ir_receiver [address=0]`
+
+A receiver for 38 kHz with the 17-key remote of the usual kits: UP, LEFT, OK, RIGHT, DOWN, 0 to 9, `*`
+and `#`, each live (`up`, `k1`, `star`, `hash`...). A key sends its code in NEC's format, and a repeat
+every 108 ms while it is held. `out` is high, and low in each burst. Only this remote reaches the receiver:
+an infrared LED in the circuit does not. There is no distance and no other light.
+
+Checked: the code of each key, bit by bit with the times of the format, and the repeats
+(`crates/simf-netlist/tests/driven_displays.rs`).
+
+### `pir_sensor`: motion
+
+`X1 vcc out gnd pir_sensor [motion=0] [delay=5] [trigger=repeat] [warmup=0]`
+
+The HC-SR501. `out` goes to 3.3 V when something moves (`motion`, live), stays there for `delay` seconds, and
+then the sensor sees nothing for 3 s. With `trigger=repeat` the time counts from the last motion, with
+`single` from the first: its jumper. A real one needs nearly a minute after power; give `warmup` for that.
+
+Checked: both jumpers, the time, the 3 s, `warmup` and a supply that comes later (`crates/simf-netlist/tests/kit_parts.rs`).
+
+### Sensor modules with a comparator
+
+`X1 vcc gnd do ao flame_sensor [flame=0] [threshold=0.5] [detects=low]`
+
+`X1 vcc gnd do ao sound_sensor [sound=0] [frequency=500] [threshold=0.5] [detects=low]`
+
+`X1 vcc gnd do ao line_sensor [floor=1] [threshold=0.5] [detects=low]`
+
+`X1 vcc gnd do ao soil_sensor [moisture=0] [threshold=0.5] [detects=low]`
+
+`X1 vcc gnd do obstacle_sensor [distance=40] [reach=15] [detects=low]`
+
+The small boards of the usual kits. `ao` is the signal and `do` says whether it passed the board's
+trimmer, `threshold`, a part of `vcc`; `detects` is the level of `do` when it did. What they feel and the
+trimmer are live.
+
+- `ao` falls with more flame, a lighter floor and wetter earth. How much is an assumption: these
+  boards have no document, so calibrate a program with your own board.
+- `sound_sensor`'s `ao` is a tone of `frequency` on a third of `vcc`, so `do` gives a pulse for
+  each of its waves, not one long level.
+- `line_sensor` detects a floor that gives light back, so not a black line.
+- `obstacle_sensor` detects what is nearer than `reach`, in centimetres, of any colour. It has no `ao`.
+
+Checked: which way `ao` goes, where `do` changes, both levels of `detects`, the output against the
+LM393's sheet, and the pulses of a tone (`crates/simf-netlist/tests/kit_parts.rs`).
+
+### `joystick`: two axes and a button
+
+`X1 gnd vcc vrx vry sw joystick [x=0] [y=0] [pressed=0]`
+
+The KY-023: two potentiometers of 10 kΩ, from 0 V at -1 to `vcc` at 1, and a button from `sw` to ground.
+The board has no pull-up for it: use `pinMode(pin, INPUT_PULLUP)`. All three are live: the stick is dragged on its pad
+and springs back to 0 when it is let go. The pad is round, so pushed into a corner `x` and `y` are 0.71.
+
+Checked: both axes, their tracks and the button
+(`crates/simf-netlist/tests/kit_parts.rs`).
+
+### `rotary_encoder`: a knob that turns without end
+
+`X1 clk dt sw plus gnd rotary_encoder [left=0] [right=0] [pressed=0]`
+
+The KY-040, with 20 steps a turn, an assumption. Clockwise, `clk` changes before `dt`. In a live run a click on an arrow is one
+step of 10 ms, and holding it gives some 12 steps a second. `clk` and `dt` have 10 kΩ to `plus`; `sw` has no
+pull-up. The contacts do not bounce, as real ones do.
+
+Checked: the order of the contacts both ways, one step for a click, and the steps of a hold
+(`crates/simf-netlist/tests/kit_parts.rs`).
+
+### `rgb_led`, `led_bar_10` and `dip_switch_8`
+
+`X1 r g b com rgb_led [common=cathode] [irated=20m]`
+
+`X1 a1 ... a10 k1 ... k10 led_bar_10 [color=red] [irated=10m]`
+
+`X1 a1 ... a8 b1 ... b8 dip_switch_8 [s1=0] ... [ron=100m] [roff=1T]`
+
+`rgb_led` is a red, a green and a blue light with one common pin, their cathodes or their anodes (`common`):
+2.0 V for the red, 3.2 V for the green and 3.1 V for the blue at 20 mA. `led_bar_10` is ten LEDs with their own pins, 2.0 V at
+10 mA in red. `dip_switch_8` is eight contacts, `s1` to `s8`, live. Give each light its own resistor.
+
+Pins that are not wired need nothing: the bar and the switch hold each at ground through 1 TΩ.
+
+Checked: the volts of each light against its sheet, both commons, and each contact with its own two pins
+(`crates/simf-netlist/tests/kit_parts.rs`).
+
+### `buzzer_active` and `buzzer_passive`
+
+`X1 p n buzzer_active`
+
+`X1 p n buzzer_passive`
+
+The active one sounds by itself at 2400 Hz while it has 3 V or more, and takes 6 mA for each volt. The
+passive one is a coil of 42 Ω that sounds at the frequency it gets: `tone()` on an Arduino. Put 100 Ω or a transistor
+before it, because a pin cannot give what it takes. The window shows the frequency; nothing is heard. It is
+also `V(X1:hertz)`, 1 V for each Hz.
+
+The coil's inductance is not modeled, nor how loud it is.
+
+Checked: where the active one starts and stops and its current, and the tone of the passive one
+(`crates/simf-netlist/tests/kit_parts.rs`).
+
+### `relay_module`: a relay that a pin can switch
+
+`X1 vcc gnd in com no nc relay_module [trigger=low]`
+
+A 5 V relay with an optocoupler and its transistor. `trigger` is the level of `in` that switches it on: low
+on most boards. The coil pulls in at 3.75 V and lets go at 0.5 V, and has its diode. The contacts have
+50 mΩ, take no time and do not bounce.
+
+Checked: both triggers with 0, 3.3 and 5 V and with nothing at `in`, the current of the coil, and the contacts
+(`crates/simf-netlist/tests/kit_parts.rs`).
+
+### `a4988`: stepper motor driver
+
+`X1 enable ms1 ms2 ms3 reset sleep step dir vmot gnd b2 b1 a1 a2 vdd a4988 [vref=0.8] [rs=0.1]`
+
+The A4988 board for bipolar steppers: each rise of `step` moves the motor by a full step, a half, a quarter,
+an eighth or a sixteenth, as `ms1` to `ms3` say, `dir` says which way, and each coil gets at most
+`vref`/(8·`rs`): 1 A as it comes, 0.71 A in full steps. `vref`, the trimmer, is live. Join `reset` to `sleep`, as
+the board needs.
+
+- **Supplies**: 2.8 V or more at `vdd`. The motor's supply, `vmot`, is 8 V or more: below, the coils get less, and nothing at 7 V.
+- **The coils' current** is its average, not the chopped one, so a run is fast and shows no ripple.
+- **Speed**: the current falls behind when the motor turns fast, as in a real one. A bare motor can also miss
+  full steps at some rates (near 150 a second with `stepper_bipolar` as it comes): use smaller steps, or
+  begin slowly (AccelStepper does).
+- Heat, the protections and the 1 ms pause after `sleep` are not modeled.
+
+Checked: the currents at the places of the sheet's Table 2 in each setting, the pins, and a `stepper_bipolar`
+turned by it (`crates/simf-netlist/tests/kit_parts.rs`).
+
+### `l293d`: four half bridges
+
+`X1 en12 in1 out1 gnd out2 in2 vcc2 en34 in3 out3 out4 in4 vcc1 l293d`
+
+Drives two DC motors both ways, or a stepper's four coils, with up to 0.6 A each. An output loses 1.4 V high
+and 1.2 V low at 0.6 A, typical, so a motor gets some 2.6 V less than `vcc2`. It has its diodes inside. An input that is
+not wired reads high. `vcc1` is the logic's 5 V, `vcc2` the motors'. Its four GND are one pin.
+
+There is no limit of current and no heat. The outputs change at once.
+
+Checked: the volts of its outputs and diodes, its inputs' levels and its supply currents against its sheet's
+table, and a motor driven with pulses (`crates/simf-netlist/tests/kit_parts.rs`).
 
 ### `push_button` and `toggle_switch`
 

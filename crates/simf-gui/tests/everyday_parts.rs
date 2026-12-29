@@ -2,7 +2,7 @@
 //! own LEDs, a keypad's keys and labels, a slide switch, and a parameter chosen from a list.
 
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{Event, Key, Modifiers, PointerButton, Pos2, Vec2};
@@ -32,10 +32,14 @@ fn window(test: &str, text: &str) -> (Harness<'static, SimfApp>, Arc<ManualClock
 }
 
 fn until(h: &mut Harness<'_, SimfApp>, what: &str, ok: impl Fn(&SimfApp) -> bool) {
+    until_in(h, 60, what, ok);
+}
+
+fn until_in(h: &mut Harness<'_, SimfApp>, seconds: u64, what: &str, ok: impl Fn(&SimfApp) -> bool) {
     let start = Instant::now();
     while !ok(h.state()) {
         assert!(
-            start.elapsed() < Duration::from_secs(60),
+            start.elapsed() < Duration::from_secs(seconds),
             "never: {what} ({:?}, {:?}, {:?})",
             h.state().live_status(),
             h.state().status(),
@@ -46,10 +50,15 @@ fn until(h: &mut Harness<'_, SimfApp>, what: &str, ok: impl Fn(&SimfApp) -> bool
     }
 }
 
+/// One run starts at a time: many sketches compiled at once take longer than each is waited for.
+static STARTING: Mutex<()> = Mutex::new(());
+
 fn start(h: &mut Harness<'_, SimfApp>) {
+    let _one = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
     h.state_mut().play();
     h.step();
-    until(h, "the run starts", |app| {
+    // (arduino-cli's first build for an ESP32 compiles its whole core: more than a minute.)
+    until_in(h, 300, "the run starts", |app| {
         app.live_status().is_some_and(|s| s.state == State::Running)
     });
 }
@@ -380,6 +389,76 @@ fn the_motor_example_follows_its_knob() {
     assert!(face(&h, "M1").starts_with('-'), "{}", face(&h, "M1"));
 }
 
+/// The night light: its photoresistor is 14 kΩ at 10 lx, falling as the 0.6th power of the light
+/// (GL5528), so over 10 kΩ it is at half the supply, the knob's level, at 17.5 lx. The 1 MΩ
+/// around the comparator parts the two ways a little.
+#[test]
+fn the_night_light_goes_on_in_the_dark() {
+    let example = EXAMPLES.iter().find(|e| e.file() == "night_light.simf");
+    let (mut h, clock) = window("night-light", example.unwrap().files[0].1);
+    start(&mut h);
+    let mut now = 0.0;
+    for (lux, lit) in [
+        (100.0, false),
+        (19.0, false),
+        (16.0, true),
+        (17.5, true),
+        (19.0, false),
+        (17.5, false),
+    ] {
+        h.state_mut().set_live_value("LDR1", "lux", lux).unwrap();
+        now += 0.2;
+        to(&mut h, &clock, now);
+        let light = h.state().live_brightness("LED1").expect("LED1");
+        assert_eq!(light > 0.1, lit, "{lux} lx: {light}");
+    }
+}
+
+/// The joystick example: pushed fully to a side it turns the motor at 2400 eighths of a step per
+/// second (90 rpm) that way, let go it stops, and the button takes it back.
+#[test]
+fn the_joystick_example_turns_its_motor() {
+    if Lookup::system(None).find().is_err() {
+        eprintln!("skipped the_joystick_example_turns_its_motor: no arduino-cli");
+        return;
+    }
+    let example = EXAMPLES
+        .iter()
+        .find(|e| e.file() == "joystick_stepper.simf");
+    let example = example.unwrap();
+    let (mut h, clock) = window("joystick-example", example.files[0].1);
+    let path = h.state().document().path().unwrap().to_path_buf();
+    let sketch = path.with_file_name(example.files[1].0);
+    std::fs::create_dir_all(sketch.parent().unwrap()).unwrap();
+    std::fs::write(sketch, example.files[1].1).unwrap();
+    start(&mut h);
+    let mut now = 0.0;
+    let mut go = |h: &mut Harness<'_, SimfApp>, set: &[(&str, f64)], time: f64| {
+        for (parameter, value) in set {
+            h.state_mut()
+                .set_live_value("JOY1", parameter, *value)
+                .unwrap();
+        }
+        now += time;
+        to(h, &clock, now);
+        h.state().live_shaft("M1").expect("M1").degrees
+    };
+    let rest = go(&mut h, &[], 0.2);
+    // Up to its speed (96 changes of 5 ms), then 0.1 s: 54 degrees.
+    let from = go(&mut h, &[("x", 1.0)], 0.7);
+    let turned = (go(&mut h, &[], 0.1) - from).rem_euclid(360.0);
+    assert!((turned - 54.0).abs() < 4.0, "{turned}");
+    let from = go(&mut h, &[("x", -1.0)], 1.2);
+    let turned = (from - go(&mut h, &[], 0.1)).rem_euclid(360.0);
+    assert!((turned - 54.0).abs() < 4.0, "back: {turned}");
+    let still = go(&mut h, &[("x", 0.0)], 0.7);
+    assert!((go(&mut h, &[], 0.1) - still).abs() < 1.0);
+    go(&mut h, &[("pressed", 1.0)], 0.1);
+    let home = go(&mut h, &[("pressed", 0.0)], 2.5);
+    let off = (home - rest + 180.0).rem_euclid(360.0) - 180.0;
+    assert!(off.abs() < 1.0, "{rest} {home}");
+}
+
 /// A motor and a servo in the window: the shaft turns the way of the current and says its
 /// speed, the servo's arm stands at the angle its pulse says, and a knob brakes the motor.
 #[test]
@@ -503,7 +582,8 @@ fn a_character_display_shows_its_dots() {
     assert!(h.state().live_display("LCD1").is_none(), "before Play");
     start(&mut h);
     to(&mut h, &clock, 0.2);
-    let screen = h.state().live_display("LCD1").unwrap().clone();
+    let screen = h.state().live_display("LCD1").unwrap();
+    let screen = screen.characters().unwrap().clone();
     assert_eq!(
         (screen.columns, screen.rows, screen.cells.len()),
         (16, 2, 32)
@@ -516,5 +596,578 @@ fn a_character_display_shows_its_dots() {
     assert!(glass > 0.8, "{glass}");
     // 2 V between VDD and VO: nothing is seen.
     to(&mut h, &clock, 0.5);
-    assert_eq!(h.state().live_display("LCD1").unwrap().contrast, 0.0);
+    let screen = h.state().live_display("LCD1").unwrap();
+    assert_eq!(screen.characters().unwrap().contrast, 0.0);
+}
+
+/// Lights of any colour show what their chip told, in a live run.
+#[test]
+fn lights_show_their_colours_in_a_live_run() {
+    // 24 bits of 1.25 µs that are all 1 make white.
+    let mut points = String::from("0 0");
+    for bit in 0..24 {
+        let at = 10_000.0 + 1.25 * f64::from(bit);
+        let edges = [(0.0, 0), (0.01, 5), (0.8, 5), (0.81, 0)];
+        for (after, volts) in edges {
+            points += &format!(" {:.2}u {volts}", at + after);
+        }
+    }
+    let data = format!("PWL({points})");
+    let mut text = String::from(
+        "format = 1\n[simulation]\ncommand = \".tran 0 1\"\n\
+         [[part]]\nname = \"LED1\"\ncomponent = \"ws2812\"\nat = [0, 0]\n",
+    );
+    for (net, x, y) in [("vdd", 0, 0), ("din", 0, 1), ("0", 0, 2)] {
+        text += &label(net, x, y);
+    }
+    text += &elements(&[("V1", "V", "5", "vdd", "0"), ("V2", "V", &data, "din", "0")]);
+    let (mut h, clock) = window("lights", &text);
+    assert!(h.state().live_display("LED1").is_none(), "before Play");
+    start(&mut h);
+    to(&mut h, &clock, 0.1);
+    let lights = h.state().live_display("LED1").unwrap().lights().unwrap();
+    assert_eq!(lights, [[255; 3]]);
+}
+
+/// An OLED shows the dots that came on its bus, in a live run.
+#[test]
+fn an_oled_shows_its_dots_in_a_live_run() {
+    // I2C at 100 kHz from 10 ms on: the pump, on, and a byte of data, each in its transfer.
+    let (mut scl, mut sda) = (String::from("0 3.3"), String::from("0 3.3"));
+    let mut now = 10_000.0;
+    let set = |line: &mut String, time: f64, high: bool| {
+        let from = line.rsplit(' ').next().unwrap().to_string();
+        let volts = if high { "3.3" } else { "0" };
+        *line += &format!(" {time:.2}u {from} {:.2}u {volts}", time + 0.1);
+    };
+    for bytes in [&[0x78u16, 0x00, 0x8D, 0x14, 0xAF][..], &[0x78, 0x40, 0x05]] {
+        set(&mut sda, now, false);
+        set(&mut scl, now + 2.0, false);
+        now += 4.0;
+        for byte in bytes {
+            // The ninth bit, high, is the display's to acknowledge.
+            for bit in (0..9).rev() {
+                set(&mut sda, now, (byte << 1 | 1) >> bit & 1 == 1);
+                set(&mut scl, now + 3.0, true);
+                set(&mut scl, now + 7.0, false);
+                now += 10.0;
+            }
+        }
+        set(&mut sda, now, false);
+        set(&mut scl, now + 3.0, true);
+        set(&mut sda, now + 6.0, true);
+        now += 20.0;
+    }
+    let mut text = String::from(
+        "format = 1\n[simulation]\ncommand = \".tran 0 1\"\n\
+         [[part]]\nname = \"OLED1\"\ncomponent = \"oled_128x64\"\nat = [0, 0]\n",
+    );
+    for (k, net) in ["0", "vcc", "scl", "sda"].iter().enumerate() {
+        text += &label(net, 0, k as i32);
+    }
+    let (scl, sda) = (format!("PWL({scl})"), format!("PWL({sda})"));
+    text += &elements(&[
+        ("V1", "V", "5", "vcc", "0"),
+        ("V2", "V", &scl, "c", "0"),
+        ("V3", "V", &sda, "d", "0"),
+        ("R1", "R", "1k", "c", "scl"),
+        ("R2", "R", "1k", "d", "sda"),
+    ]);
+    let (mut h, clock) = window("oled", &text);
+    start(&mut h);
+    to(&mut h, &clock, 0.1);
+    let shown = h.state().live_display("OLED1").unwrap().dots().unwrap();
+    let all = (0..64).flat_map(|y| (0..128).map(move |x| (x, y)));
+    let lit: Vec<_> = all.filter(|&(x, y)| shown.is_lit(x, y)).collect();
+    // As after the reset, column 0 is at the right and row 0 at the bottom.
+    assert_eq!(lit, [(127, 61), (127, 63)]);
+}
+
+/// What is drawn now, meshes and texts, however deep in the shapes.
+fn drawn(h: &Harness<'_, SimfApp>) -> (Vec<[u8; 3]>, Vec<String>) {
+    use eframe::egui::Shape;
+    fn walk(shape: &Shape, colors: &mut Vec<[u8; 3]>, texts: &mut Vec<String>) {
+        match shape {
+            Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, colors, texts)),
+            Shape::Mesh(mesh) => colors.extend(mesh.vertices.iter().map(|v| {
+                let [r, g, b, _] = v.color.to_array();
+                [r, g, b]
+            })),
+            Shape::Text(text) => texts.push(text.galley.text().to_string()),
+            _ => {}
+        }
+    }
+    let (mut colors, mut texts) = (Vec::new(), Vec::new());
+    for shape in &h.output().shapes {
+        walk(&shape.shape, &mut colors, &mut texts);
+    }
+    (colors, texts)
+}
+
+/// The lights of a chip that has only one colour are drawn in the one the part is given.
+#[test]
+fn a_matrix_shows_its_lights_in_its_colour() {
+    // The display test (0F01), which lights all 64 at their strongest whatever the rest is.
+    let (mut din, mut clk) = (String::from("PWL(0 0"), String::from("PWL(0 0"));
+    for bit in 0..16 {
+        let at = 10_000.0 + 10.0 * f64::from(bit);
+        let high = 5 * (0x0F01u16 >> (15 - bit) & 1);
+        din += &format!(" {:.1}u {high} {:.1}u {high}", at + 0.1, at + 9.9);
+        clk += &format!(
+            " {:.1}u 0 {:.1}u 5 {:.1}u 5 {:.1}u 0",
+            at + 3.0,
+            at + 3.1,
+            at + 7.0,
+            at + 7.1
+        );
+    }
+    let mut text = String::from(
+        "format = 1\n[simulation]\ncommand = \".tran 0 1\"\n\
+         [[part]]\nname = \"LED1\"\ncomponent = \"max7219_matrix\"\nat = [0, 0]\n\
+         parameters = { color = \"blue\" }\n",
+    );
+    for (k, net) in ["vcc", "0", "din", "cs", "clk"].iter().enumerate() {
+        text += &label(net, 0, k as i32);
+    }
+    text += &elements(&[
+        ("V1", "V", "5", "vcc", "0"),
+        ("V2", "V", &(din + ")"), "din", "0"),
+        ("V3", "V", &(clk + ")"), "clk", "0"),
+        ("V4", "V", "PULSE(0 5 10.2m 1u 1u 1)", "cs", "0"),
+    ]);
+    let (mut h, clock) = window("matrix", &text);
+    // Its file's blue.
+    let blue = [0x3f, 0x7b, 0xff];
+    let lit = |h: &Harness<'_, SimfApp>| drawn(h).0.iter().filter(|c| **c == blue).count();
+    start(&mut h);
+    to(&mut h, &clock, 5e-3);
+    assert_eq!(lit(&h), 0);
+    to(&mut h, &clock, 0.1);
+    let lights = h.state().live_display("LED1").unwrap().lights().unwrap();
+    assert_eq!(lights, [[255; 3]; 64]);
+    assert_eq!(lit(&h), 64 * 4, "four corners for each light");
+}
+
+/// An RGB LED is one light, in the mix of what its three diodes shine.
+#[test]
+fn an_rgb_led_mixes_its_colours() {
+    let mut text = String::from(
+        "format = 1\n[simulation]\ncommand = \".tran 0 1\"\n\
+         [[part]]\nname = \"LED1\"\ncomponent = \"rgb_led\"\nat = [0, 0]\n",
+    );
+    for (net, x, y) in [("r", 0, 0), ("g", 0, 1), ("b", 0, 2), ("0", 7, 1)] {
+        text += &label(net, x, y);
+    }
+    // Of the 20 mA of a full light: red a half, green a fifth, blue none.
+    text += &elements(&[
+        ("I1", "I", "10m", "0", "r"),
+        ("I2", "I", "4m", "0", "g"),
+        ("R1", "R", "1k", "b", "0"),
+    ]);
+    let (mut h, clock) = window("rgb", &text);
+    start(&mut h);
+    to(&mut h, &clock, 50e-3);
+    let (brightness, color) = h.state().live_light("LED1", "light").unwrap();
+    assert!((brightness - 0.7).abs() < 0.01, "{brightness}");
+    // Two fifths as much green as red, as a picture says it: 0.4^(1/2.2).
+    assert_eq!(color, [255, 168, 0]);
+}
+
+/// A buzzer's frequency is written while it sounds, and not when it is silent.
+#[test]
+fn a_buzzer_says_what_it_sounds() {
+    let mut text = String::from(
+        "format = 1\n[simulation]\ncommand = \".tran 0 1\"\n\
+         [[part]]\nname = \"BZ1\"\ncomponent = \"buzzer_passive\"\nat = [0, 0]\n\
+         [[part]]\nname = \"BZ2\"\ncomponent = \"buzzer_active\"\nat = [8, 0]\n",
+    );
+    for (net, x, y) in [("tone", 0, 0), ("0", 0, 4), ("dc", 8, 0), ("0", 8, 4)] {
+        text += &label(net, x, y);
+    }
+    // 440 Hz for 0.1 s, then nothing; and 5 V from 60 ms on.
+    text += &elements(&[
+        ("V1", "V", "PULSE(0 3 0 1u 1u 1m 2.2727m 44)", "tone", "0"),
+        ("V2", "V", "PULSE(0 5 60m 1u 1u 1)", "dc", "0"),
+    ]);
+    let (mut h, clock) = window("buzzers", &text);
+    let says = |h: &Harness<'_, SimfApp>| -> Vec<String> {
+        let texts = drawn(h).1.into_iter();
+        texts
+            .filter(|t| t.ends_with(" Hz") || t.ends_with(" kHz"))
+            .collect()
+    };
+    assert_eq!(h.state().live_sound("BZ1"), None, "before Play");
+    start(&mut h);
+    to(&mut h, &clock, 50e-3);
+    let tone = h.state().live_sound("BZ1").unwrap();
+    assert!((tone - 440.0).abs() < 0.5, "{tone}");
+    assert_eq!(h.state().live_sound("BZ2"), Some(0.0));
+    assert_eq!(says(&h), ["440 Hz"]);
+    to(&mut h, &clock, 0.2);
+    assert_eq!(h.state().live_sound("BZ1"), Some(0.0));
+    assert_eq!(says(&h), ["2.40 kHz"]);
+}
+
+/// A joystick's stick follows the pointer on its pad, no farther than the edge, and springs back
+/// when it is let go; with Shift it stays. On a turned or mirrored part, its own right and up go with it.
+#[test]
+fn a_joystick_is_pushed_like_a_stick() {
+    // The pad of its file, and how far the cap goes: all but the cap of the radius of 2.5.
+    let (middle, travel) = ([6.6, 2.2], 2.5 * 0.6);
+    for (rotation, mirror) in [(0, false), (90, false), (0, true)] {
+        let turned = rotation == 90;
+        // Where a point of the symbol is on the sheet.
+        let place = |[x, y]: [f32; 2]| match (turned, mirror) {
+            (true, _) => [-y, x],
+            (_, true) => [-x, y],
+            _ => [x, y],
+        };
+        let mut text = format!(
+            "format = 1\n[simulation]\ncommand = \".tran 0 1\"\n\
+             [[part]]\nname = \"JOY1\"\ncomponent = \"joystick\"\nat = [0, 0]\nrotation = {rotation}\nmirror = {mirror}\n"
+        );
+        for (k, net) in ["0", "vcc", "x", "y"].iter().enumerate() {
+            let k = k as i32;
+            let (x, y) = if turned { (-k, 0) } else { (0, k) };
+            text += &label(net, x, y);
+        }
+        text += &elements(&[("V1", "V", "5", "vcc", "0")]);
+        let (mut h, clock) = window(&format!("joystick-{rotation}-{mirror}"), &text);
+        start(&mut h);
+        to(&mut h, &clock, 1e-3);
+        // `right` and `up` on the symbol, in parts of the way.
+        let at = |h: &Harness<'_, SimfApp>, right: f32, up: f32| {
+            let [x, y] = [middle[0] + right * travel, middle[1] - up * travel];
+            screen(h, place([x, y]))
+        };
+        let pushed = |h: &Harness<'_, SimfApp>| [control(h, "x"), control(h, "y")];
+        let near = |found: [f64; 2], wanted: [f64; 2]| {
+            let close = found.iter().zip(wanted).all(|(f, w)| (f - w).abs() < 0.02);
+            assert!(close, "{rotation} {mirror}: {found:?}, not {wanted:?}");
+        };
+        let pos = at(&h, 0.5, 0.0);
+        button(&mut h, pos, true);
+        near(pushed(&h), [0.5, 0.0]);
+        let pos = at(&h, 0.0, -0.4);
+        h.hover_at(pos);
+        h.step();
+        near(pushed(&h), [0.0, -0.4]);
+        // Past the edge, off the part: it stays at the edge, in the pointer's direction.
+        let pos = at(&h, 6.0, 8.0);
+        h.hover_at(pos);
+        h.step();
+        near(pushed(&h), [0.6, 0.8]);
+        button(&mut h, pos, false);
+        assert_eq!(pushed(&h), [0.0, 0.0], "let go");
+        let pos = at(&h, -1.0, 0.0);
+        button(&mut h, pos, true);
+        let release = Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::SHIFT,
+        };
+        h.event_modifiers(release, Modifiers::SHIFT);
+        h.step();
+        h.step();
+        near(pushed(&h), [-1.0, 0.0]);
+        // The button still works, with the stick pushed.
+        let pos = screen(&h, place([11.1, 2.2]));
+        button(&mut h, pos, true);
+        assert_eq!(control(&h, "pressed"), 1.0);
+        button(&mut h, pos, false);
+        assert_eq!(control(&h, "pressed"), 0.0);
+        near(pushed(&h), [-1.0, 0.0]);
+    }
+}
+
+/// A switch's lever swings when it is worked; a part whose setting is on is
+/// drawn closed before Play too.
+#[test]
+fn a_switch_moves_when_it_is_worked() {
+    let mut text = String::from(
+        "format = 1\n[simulation]\ncommand = \".tran 0 1\"\n\
+         [[part]]\nname = \"SW1\"\ncomponent = \"toggle_switch\"\nat = [0, 0]\n\
+         [[part]]\nname = \"SW2\"\ncomponent = \"toggle_switch\"\nat = [8, 0]\n\
+         parameters = { on = 1 }\n",
+    );
+    for x in [0, 8] {
+        text += &label("v", x, 0);
+        text += &label("0", x, 4);
+    }
+    text += &elements(&[("V1", "V", "5", "in", "0"), ("R1", "R", "1k", "in", "v")]);
+    let (mut h, clock) = window("levers", &text);
+    // How far the blade's tip is to the right of the contacts of the switch at `x`.
+    let tip = |h: &Harness<'_, SimfApp>, x: f32| {
+        let hinge = screen(h, [x, 2.7]);
+        let unit = screen(h, [x + 1.0, 2.7]).x - hinge.x;
+        let blade = h
+            .output()
+            .shapes
+            .iter()
+            .find_map(|s| lever(&s.shape, hinge));
+        (blade.expect("a blade").x - hinge.x) / unit
+    };
+    h.step();
+    assert!((tip(&h, 0.0) - 0.75).abs() < 0.01, "{}", tip(&h, 0.0));
+    assert!(tip(&h, 8.0).abs() < 0.02, "{}", tip(&h, 8.0));
+    start(&mut h);
+    to(&mut h, &clock, 1e-3);
+    h.state_mut().set_live_value("SW1", "on", 1.0).unwrap();
+    for _ in 0..3 {
+        h.step();
+    }
+    assert!(tip(&h, 0.0).abs() < 0.02, "{}", tip(&h, 0.0));
+}
+
+/// The other end of the line of two points from `hinge` upwards, in `shape`.
+fn lever(shape: &eframe::egui::Shape, hinge: Pos2) -> Option<Pos2> {
+    use eframe::egui::Shape;
+    match shape {
+        Shape::Vec(shapes) => shapes.iter().find_map(|s| lever(s, hinge)),
+        Shape::Path(p) if p.points.len() == 2 && p.points[0].distance(hinge) < 0.5 => {
+            Some(p.points[1]).filter(|end| end.y < hinge.y)
+        }
+        _ => None,
+    }
+}
+
+/// A window on a copy of the start page's example `file`; none without arduino-cli, or
+/// without the ESP32's core for an `esp32`, if it has a sketch.
+fn example(file: &str, esp32: bool) -> Option<(Harness<'static, SimfApp>, Arc<ManualClock>)> {
+    let example = EXAMPLES.iter().find(|e| e.file() == file).unwrap();
+    let sketch = example.files.get(1);
+    let data = std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("Arduino15"));
+    let data = data.or_else(|| std::env::home_dir().map(|h| h.join(".arduino15")));
+    let core = || data.is_some_and(|d| d.join("packages/esp32/hardware/esp32").is_dir());
+    if sketch.is_some() && (Lookup::system(None).find().is_err() || esp32 && !core()) {
+        assert!(
+            !esp32 || std::env::var_os("SIMF_REQUIRE_ESP32").is_none(),
+            "{file}: arduino-cli's esp32:esp32 core is not installed"
+        );
+        eprintln!("skipped {file}: arduino-cli or the board's core is not installed");
+        return None;
+    }
+    let (h, clock) = window(&format!("shown-{file}"), example.files[0].1);
+    let path = h.state().document().path().unwrap().to_path_buf();
+    if let Some((name, text)) = sketch {
+        let sketch = path.with_file_name(name);
+        std::fs::create_dir_all(sketch.parent().unwrap()).unwrap();
+        std::fs::write(sketch, text).unwrap();
+    }
+    Some((h, clock))
+}
+
+/// The lamps of `names` that are lit.
+fn lit<'a>(h: &Harness<'_, SimfApp>, names: &[&'a str]) -> Vec<&'a str> {
+    let on = |name: &&&str| h.state().live_brightness(name).unwrap() > 0.1;
+    names.iter().filter(on).copied().collect()
+}
+
+/// The level meter: five equal resistors part the 5.1 V, so its lamps go on at 1, 2, 3 and 4
+/// fifths of the knob's way.
+#[test]
+fn the_level_meter_example_lights_its_lamps_in_turn() {
+    let (mut h, clock) = example("level_meter.simf", false).unwrap();
+    start(&mut h);
+    let mut now = 0.0;
+    for (position, lamps) in [
+        (0.5, 2),
+        (0.0, 0),
+        (0.19, 0),
+        (0.21, 1),
+        (0.79, 3),
+        (1.0, 4),
+    ] {
+        h.state_mut()
+            .set_live_value("POT1", "position", position)
+            .unwrap();
+        now += 0.1;
+        to(&mut h, &clock, now);
+        let all = ["LED1", "LED2", "LED3", "LED4"];
+        assert_eq!(lit(&h, &all), all[..lamps], "{position}");
+    }
+}
+
+/// The traffic lights: a press stops the cars after 1 s of green and 1.5 s of yellow; 1 s
+/// later the walkers get green, with a beep of 1 kHz for the first 0.1 s of each half second.
+#[test]
+fn the_traffic_lights_example_lets_a_walker_cross() {
+    let Some((mut h, clock)) = example("traffic_lights.simf", false) else {
+        return;
+    };
+    start(&mut h);
+    let lamps = |h: &Harness<'_, SimfApp>| lit(h, &["LED1", "LED2", "LED3", "LED4", "LED5"]);
+    to(&mut h, &clock, 0.3);
+    assert_eq!(lamps(&h), ["LED3", "LED4"], "the cars go");
+    for (pressed, time) in [(1.0, 0.35), (0.0, 0.4)] {
+        h.state_mut()
+            .set_live_value("SW1", "pressed", pressed)
+            .unwrap();
+        to(&mut h, &clock, time);
+    }
+    to(&mut h, &clock, 1.8);
+    assert_eq!(lamps(&h), ["LED2", "LED4"], "yellow");
+    to(&mut h, &clock, 3.2);
+    assert_eq!(lamps(&h), ["LED1", "LED4"], "red");
+    assert_eq!(h.state().live_sound("BZ1"), Some(0.0));
+    to(&mut h, &clock, 3.88);
+    assert_eq!(lamps(&h), ["LED1", "LED5"], "walk");
+    let beep = h.state().live_sound("BZ1").unwrap();
+    assert!((beep - 1000.0).abs() < 20.0, "{beep}");
+}
+
+/// The weather display: what the sensor feels is on the display and in the Serial monitor. The
+/// digits' dots are SimF's own, so each is known by where else it must be: `25.0` over `50.0`,
+/// then `-7.5` over `77.5`.
+#[test]
+fn the_weather_example_shows_what_its_sensor_feels() {
+    let Some((mut h, clock)) = example("weather_display.simf", false) else {
+        return;
+    };
+    start(&mut h);
+    let cell = |h: &Harness<'_, SimfApp>, k: usize| {
+        let screen = h.state().live_display("LCD1").unwrap();
+        screen.characters().unwrap().cells[k]
+    };
+    to(&mut h, &clock, 2.0);
+    // The numbers are in the columns 8 to 11 of the two rows of 16.
+    let digit = |h: &Harness<'_, SimfApp>, row: usize, k: usize| cell(h, 16 * row + 8 + k);
+    let (two, five, zero) = (digit(&h, 0, 0), digit(&h, 0, 1), digit(&h, 0, 3));
+    assert_eq!([0, 1, 3].map(|k| digit(&h, 1, k)), [five, zero, zero]);
+    assert!(two != five && five != zero && two != zero);
+    for (parameter, value) in [("temperature", -7.5), ("humidity", 77.5)] {
+        h.state_mut()
+            .set_live_value("RH1", parameter, value)
+            .unwrap();
+    }
+    to(&mut h, &clock, 6.2);
+    let seven = digit(&h, 0, 1);
+    assert_eq!([0, 1, 3].map(|k| digit(&h, 1, k)), [seven, seven, five]);
+    assert_eq!(digit(&h, 0, 3), five);
+    assert!(seven != five && seven != zero && seven != two);
+    let said = h.state().serial_output("Uno1");
+    assert!(said.starts_with("25.0 C, 50.0 %"), "{said}");
+    assert!(said.trim_end().ends_with("-7.5 C, 77.5 %"), "{said}");
+}
+
+/// The ring: a rainbow on all its lights, then after a press a comet of six.
+#[test]
+fn the_ring_example_changes_its_show() {
+    let Some((mut h, clock)) = example("light_ring.simf", false) else {
+        return;
+    };
+    start(&mut h);
+    let on = |h: &Harness<'_, SimfApp>| {
+        let lights = h.state().live_display("LED1").unwrap().lights().unwrap();
+        lights.iter().filter(|l| **l != [0, 0, 0]).count()
+    };
+    // The rainbow: each light's colour is close to the next one's, all the way round.
+    let mut largest = 0;
+    for k in 10..=80 {
+        to(&mut h, &clock, f64::from(k) / 100.0);
+        let lights = h.state().live_display("LED1").unwrap().lights().unwrap();
+        for (k, light) in lights.iter().enumerate() {
+            let next = lights[(k + 1) % lights.len()];
+            let apart = light.iter().zip(next).map(|(a, b)| a.abs_diff(b)).max();
+            largest = largest.max(apart.unwrap());
+        }
+    }
+    assert!(largest < 60, "{largest}");
+    assert_eq!(on(&h), 16);
+    for (pressed, time) in [(1.0, 0.9), (0.0, 1.0)] {
+        h.state_mut()
+            .set_live_value("ENC1", "pressed", pressed)
+            .unwrap();
+        to(&mut h, &clock, time);
+    }
+    assert_eq!(on(&h), 6);
+    assert!(h.state().serial_output("Uno1").contains("Show 2"));
+}
+
+/// The lamp: the remote's keys 3 and OK make it blue and switch it off.
+#[test]
+fn the_remote_lamp_example_obeys_its_remote() {
+    let Some((mut h, clock)) = example("remote_lamp.simf", false) else {
+        return;
+    };
+    start(&mut h);
+    let mut now = 0.2;
+    to(&mut h, &clock, now);
+    let mut press = |h: &mut Harness<'_, SimfApp>, key: &str| {
+        for pressed in [1.0, 0.0] {
+            h.state_mut().set_live_value("IR1", key, pressed).unwrap();
+            now += 0.15;
+            to(h, &clock, now);
+        }
+        h.state().live_light("LED1", "light").unwrap()
+    };
+    let (bright, [red, green, blue]) = press(&mut h, "k3");
+    assert!(bright > 0.1, "{bright}");
+    assert!(blue > 200 && red < 50 && green < 50, "{red} {green} {blue}");
+    let (bright, _) = press(&mut h, "ok");
+    assert!(bright < 0.01, "{bright}");
+    let said = h.state().serial_output("Uno1");
+    assert!(
+        said.contains("On, blue, 80 %") && said.trim_end().ends_with("Off, blue, 80 %"),
+        "{said}"
+    );
+}
+
+/// The parking sensor: at 15 cm its red lamp and `15` on the display; under 10 cm a tone of
+/// 1.5 kHz that does not stop.
+#[test]
+fn the_parking_example_shows_the_distance_and_beeps() {
+    let Some((mut h, clock)) = example("parking_sensor.simf", false) else {
+        return;
+    };
+    start(&mut h);
+    let go = |h: &mut Harness<'_, SimfApp>, distance: f64, time: f64| {
+        h.state_mut()
+            .set_live_value("U1", "distance", distance)
+            .unwrap();
+        to(h, &clock, time);
+        lit(h, &["LED1", "LED2", "LED3"])
+    };
+    assert_eq!(go(&mut h, 150.0, 0.6), ["LED1"]);
+    assert_eq!(go(&mut h, 40.0, 1.2), ["LED2"]);
+    assert_eq!(go(&mut h, 15.0, 1.8), ["LED3"]);
+    // The segments a to g of each digit: 1 is b and c, and 5 all but b and e.
+    let lights = h.state().live_display("DS1").unwrap().lights().unwrap();
+    let segments = |digit: usize| [0, 1, 2, 3, 4, 5, 6].map(|k| lights[8 * digit + k][0] > 0);
+    let (on, off) = (true, false);
+    assert_eq!(segments(1), [off; 7]);
+    assert_eq!(segments(2), [off, on, on, off, off, off, off]);
+    assert_eq!(segments(3), [on, off, on, on, off, on, on]);
+    go(&mut h, 5.0, 2.3);
+    for time in [2.35, 2.42, 2.5] {
+        go(&mut h, 5.0, time);
+        let tone = h.state().live_sound("BZ1").unwrap();
+        assert!((tone - 1500.0).abs() < 30.0, "{time}: {tone}");
+    }
+}
+
+/// The spirit level: at rest its bubble, 2 by 2 dots, is in the middle, and 0.15 g move it by
+/// one.
+#[test]
+fn the_spirit_level_example_moves_its_bubble() {
+    let Some((mut h, clock)) = example("bubble_level.simf", true) else {
+        return;
+    };
+    start(&mut h);
+    let bubble = |h: &Harness<'_, SimfApp>| -> Vec<(usize, usize)> {
+        let lights = h.state().live_display("LED1").unwrap().lights().unwrap();
+        (0..64)
+            .filter(|&k| lights[k][0] > 0)
+            .map(|k| (k % 8, k / 8))
+            .filter(|&(x, y)| !([0, 7].contains(&x) && [0, 7].contains(&y)))
+            .collect()
+    };
+    to(&mut h, &clock, 0.8);
+    assert_eq!(bubble(&h), [(3, 3), (4, 3), (3, 4), (4, 4)]);
+    for (axis, g) in [("accel_x", 0.3), ("accel_y", -0.15)] {
+        h.state_mut().set_live_value("U1", axis, g).unwrap();
+    }
+    to(&mut h, &clock, 1.0);
+    assert_eq!(bubble(&h), [(5, 4), (6, 4), (5, 5), (6, 5)]);
 }

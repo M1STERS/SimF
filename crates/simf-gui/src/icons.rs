@@ -21,6 +21,8 @@ pub enum Icon {
     Wire,
     /// A tag.
     Label,
+    /// A capital T.
+    Text,
     /// The ground symbol.
     Ground,
     /// A dot where wires join.
@@ -108,6 +110,11 @@ fn lines(icon: Icon) -> &'static [Line] {
             ],
             true,
         )],
+        Icon::Text => &[
+            (&[(5.0, 8.0), (5.0, 5.0), (19.0, 5.0), (19.0, 8.0)], false),
+            (&[(12.0, 5.0), (12.0, 19.0)], false),
+            (&[(9.0, 19.0), (15.0, 19.0)], false),
+        ],
         Icon::Ground => &[
             (&[(12.0, 3.0), (12.0, 12.0)], false),
             (&[(5.0, 12.0), (19.0, 12.0)], false),
@@ -494,12 +501,13 @@ pub fn section(ui: &mut Ui, text: &str, count: Option<usize>, open: bool) -> boo
 mod tests {
     use super::*;
 
-    const ALL: [Icon; 24] = [
+    const ALL: [Icon; 25] = [
         Icon::Warning,
         Icon::Error,
         Icon::Select,
         Icon::Wire,
         Icon::Label,
+        Icon::Text,
         Icon::Ground,
         Icon::Junction,
         Icon::Probe,

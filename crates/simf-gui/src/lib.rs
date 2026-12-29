@@ -6,6 +6,7 @@
 
 mod app;
 pub mod appearance;
+pub mod arduino_cli;
 mod canvas;
 mod cargo_project;
 mod code;
@@ -14,6 +15,7 @@ mod editor;
 pub mod examples;
 mod icons;
 pub mod knob;
+pub mod notice;
 pub mod picture;
 mod properties;
 pub mod recent;
@@ -23,6 +25,7 @@ mod said;
 pub mod settings;
 mod slider;
 mod theme;
+pub mod updates;
 pub mod waves;
 #[cfg(windows)]
 pub mod web_view;

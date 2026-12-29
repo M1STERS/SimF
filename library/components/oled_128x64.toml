@@ -1,0 +1,73 @@
+# OLED display of 128 by 64 dots (0.96 inch), on I2C: an SSD1306 with its panel.
+#
+# Sources: Solomon Systech, "SSD1306", Rev 1.1, April 2008, and the "Application Note" Rev 0.4,
+# January 2009, bound with it (see datasheets.md). What they leave out is in the chip's own
+# notes: crates/simf-parts/src/ssd1306.rs.
+#
+# The module has no document. This is how the usual one is wired, and the libraries for it
+# expect: a 3.3 V regulator, so it works from 3.3 V and from 5 V; 4.7 kΩ from SDA and SCL to
+# those 3.3 V; no reset pin, the chip resets as its supply comes up; the panel's supply from the
+# chip's own pump, so a sketch must switch that on (SSD1306_SWITCHCAPVCC). The regulator is
+# ideal here, and the pull-ups' current is not taken from VCC.
+#
+# `address` is what a sketch gives: x3C, or x3D with the jumper on the back moved.
+#
+#   X1 0 vcc scl sda oled_128x64 address=x3C color=blue
+
+format = 1
+
+[component]
+name = "oled_128x64"
+description = "OLED display, 128 by 64 dots, I2C (SSD1306)"
+title = "OLED 128x64"
+category = "Displays"
+prefix = "OLED"
+pins = ["gnd", "vcc", "scl", "sda"]
+nodes = ["v33"]
+
+[parameters]
+address = { default = "x3C", choices = ["x3C", "x3D"], description = "Its address on the bus, in hexadecimal (0x3C)" }
+color = { default = "white", choices = ["white", "blue", "yellow"], description = "The colour of its dots" }
+
+[[chip]]
+name = "oled"
+model = "ssd1306"
+parameters = { address = "60 + address" }
+
+[[voltage_source]]
+name = "regulator"
+between = ["v33", "gnd"]
+value = "min(3.3, max(0, V(vcc, gnd)))"
+
+[[resistor]]
+name = "pull_scl"
+between = ["v33", "scl"]
+value = "4.7k"
+
+[[resistor]]
+name = "pull_sda"
+between = ["v33", "sda"]
+value = "4.7k"
+
+[screen]
+chip = "oled"
+area = [[3.2, -0.5], [16.8, 6.3]]
+color = { by = "color", white = "#ffffff", blue = "#5cb8ff", yellow = "#ffe14a" }
+
+[symbol]
+pin_labels = true
+pins = [
+  { name = "gnd", at = [0, 0], label = "GND" },
+  { name = "vcc", at = [0, 1], label = "VCC" },
+  { name = "scl", at = [0, 2], label = "SCL" },
+  { name = "sda", at = [0, 3], label = "SDA" },
+]
+lines = [
+  [[1, -1], [17.3, -1], [17.3, 6.8], [1, 6.8], [1, -1]],
+  [[0, 0], [1, 0]],
+  [[0, 1], [1, 1]],
+  [[0, 2], [1, 2]],
+  [[0, 3], [1, 3]],
+]
+name = { at = [1, -2.4] }
+value = { at = [1, -1.4] }

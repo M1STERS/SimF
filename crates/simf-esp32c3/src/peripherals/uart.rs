@@ -588,6 +588,8 @@ impl Uart {
         value: u32,
         byte: Option<u8>,
     ) -> Written {
+        // What its line did before a store that may change how it is read is no start bit.
+        self.settle(now);
         let mut written = Written::default();
         let name = ["UART0", "UART1"][self.n];
         let k = (offset / 4) as usize;
@@ -962,11 +964,13 @@ impl Uart {
         self.at_cmd.due = (ok && count >= word >> 8 & 0xFF).then_some(end + post);
     }
 
-    /// Nothing before `now` is looked at again: the receiver, idle, looks for its start
-    /// bit from there.
+    /// Everything due by `now` has run, and nothing before it is looked at again: the
+    /// receiver, idle, looks for its start bit from there. One that falls on that very tick,
+    /// given after it, still counts (the scheduler gives it when it stopped the chip there),
+    /// unless the receiver was still reading a frame or a glitch at that tick.
     pub(crate) fn settle(&mut self, now: Ticks) {
         if let Rx::Idle { cursor, .. } = &mut self.rx {
-            *cursor = (*cursor).max(now);
+            *cursor = (*cursor).max(now.saturating_sub(1));
         }
     }
 }

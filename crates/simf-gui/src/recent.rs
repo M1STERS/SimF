@@ -80,9 +80,12 @@ fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
-/// The user's settings folder: `SimF` in `%APPDATA%` on Windows, in `$XDG_CONFIG_HOME` or
+/// The user's settings folder: a portable SimF's own, else `SimF` in `%APPDATA%` on Windows, in `$XDG_CONFIG_HOME` or
 /// `~/.config` elsewhere.
 pub fn settings_folder() -> Option<PathBuf> {
+    if let Some(folder) = simf_mcu::host::portable_folder() {
+        return Some(folder);
+    }
     let folder = if cfg!(windows) {
         PathBuf::from(std::env::var_os("APPDATA")?)
     } else if let Some(config) = std::env::var_os("XDG_CONFIG_HOME") {

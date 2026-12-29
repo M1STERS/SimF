@@ -66,7 +66,15 @@ fn controls_are_checked() {
             "",
         ),
         7,
-        "\"knob\", \"press\" or \"toggle\"",
+        "\"knob\", \"press\", \"toggle\", \"stick\", \"date\" or \"time\"",
+    );
+    fails(
+        &with(
+            "d = { default = 20260101, live = true, min = 20000101, control = \"date\" }",
+            "",
+        ),
+        7,
+        "leave `min` and `max` out",
     );
     // A knob turns between its ends, so it needs both.
     fails(
@@ -446,4 +454,82 @@ fn a_board_may_have_a_serial_line() {
         17,
         "expected a boolean",
     );
+}
+
+/// A date and a time are typed as people write them, and are of the calendar.
+#[test]
+fn dates_and_times_are_read_and_written() {
+    let (date, time) = (Control::Date, Control::Time);
+    assert_eq!(date.text(20_280_229.0).as_deref(), Some("2028-02-29"));
+    assert_eq!(time.text(3_005.0).as_deref(), Some("00:30:05"));
+    assert_eq!(Control::Knob.text(1.0), None);
+    for text in ["2028-02-29", " 2028/2/29 ", "20280229"] {
+        assert_eq!(date.read(text), Some(20_280_229.0), "{text}");
+    }
+    for text in [
+        "",
+        "2027-02-29",
+        "1999-12-31",
+        "2100-01-01",
+        "2028-13-01",
+        "2028-02",
+        "28.2.2028",
+    ] {
+        assert_eq!(date.read(text), None, "{text}");
+    }
+    for (text, value) in [
+        ("18:30:05", 183_005.0),
+        ("8:05", 80_500.0),
+        ("0805", 80_500.0),
+        ("000000", 0.0),
+        ("23:59:59", 235_959.0),
+    ] {
+        assert_eq!(time.read(text), Some(value), "{text}");
+    }
+    for text in [
+        "",
+        "24:00:00",
+        "12:60",
+        "12:00:60",
+        "7",
+        "12:00:00:00",
+        "-1:00",
+        "noon",
+    ] {
+        assert_eq!(time.read(text), None, "{text}");
+    }
+    // In a netlist they are plain numbers.
+    assert_eq!(date.problem(20_000_101.0), None);
+    assert!(date.problem(20_000_101.5).is_some());
+    assert!(date.problem(20_000_100.0).is_some());
+    assert_eq!(time.problem(0.0), None);
+    assert!(time.problem(-1.0).is_some());
+    assert_eq!(Control::Knob.problem(-1.5), None);
+}
+
+#[test]
+fn a_date_and_a_time_go_up_and_down_by_each_number() {
+    use Control::{Date, Time};
+    for (control, from, place, up, to) in [
+        (Date, 20_261_228, 0, true, 20_271_228),
+        (Date, 20_991_228, 0, true, 20_001_228),
+        (Date, 20_001_228, 0, false, 20_991_228),
+        (Date, 20_261_228, 1, true, 20_260_128),
+        (Date, 20_260_128, 1, false, 20_261_228),
+        (Date, 20_261_231, 2, true, 20_261_201),
+        (Date, 20_280_201, 2, false, 20_280_229),
+        // A month or a year without that day has its last one.
+        (Date, 20_260_131, 1, true, 20_260_228),
+        (Date, 20_280_229, 0, true, 20_290_228),
+        (Time, 235_959, 0, true, 5_959),
+        (Time, 235_959, 1, true, 230_059),
+        (Time, 235_959, 2, true, 235_900),
+        (Time, 0, 0, false, 230_000),
+        (Time, 0, 1, false, 5_900),
+        (Time, 0, 2, false, 59),
+    ] {
+        let got = control.step(f64::from(from), place, up);
+        assert_eq!(got, f64::from(to), "{control:?} {from} {place} {up}");
+        assert_eq!(control.problem(got), None);
+    }
 }

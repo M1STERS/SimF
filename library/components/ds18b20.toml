@@ -1,0 +1,61 @@
+# DS18B20: a thermometer on a 1-Wire bus, where one line carries the data of many.
+#
+# Source: Maxim, "DS18B20", REV 042208 (see datasheets.md). What it leaves out is in the chip's own
+# notes: crates/simf-parts/src/ds18b20.rs.
+#
+# DQ needs a pull-up of 4.7 kOhm, which is not in it: put a resistor from DQ to VDD, one for the
+# whole bus. VDD needs its supply: power from the data line is not modeled.
+#
+# `serial` is the serial number in its code. With 0 it is made from the part's name, so several on
+# one bus differ by themselves.
+#
+#   X1 0 dq vdd ds18b20 temperature=21.5
+
+format = 1
+
+[component]
+name = "ds18b20"
+description = "DS18B20 thermometer on a 1-Wire bus"
+title = "DS18B20"
+category = "Sensors"
+prefix = "U"
+pins = ["gnd", "dq", "vdd"]
+nodes = ["t"]
+
+[parameters]
+temperature = { default = 25, unit = "degC", min = -55, max = 125, live = true, control = "knob", description = "Its temperature" }
+serial = { default = 0, min = 0, max = 281474976710655, description = "Serial number of its code; 0: made from its name" }
+
+[[chip]]
+name = "sensor"
+model = "ds18b20"
+connect = { temperature = "t" }
+parameters = { serial = "serial" }
+
+# (10 mV for each degree.)
+[[voltage_source]]
+name = "warm"
+between = ["t", "gnd"]
+value = "temperature / 100"
+
+[symbol]
+pin_labels = true
+pins = [
+  { name = "gnd", at = [0, 0], label = "GND" },
+  { name = "dq", at = [0, 1], label = "DQ" },
+  { name = "vdd", at = [0, 2], label = "VDD" },
+]
+lines = [
+  [[1, -1], [10, -1], [10, 3], [1, 3], [1, -1]],
+  [[0, 0], [1, 0]],
+  [[0, 1], [1, 1]],
+  [[0, 2], [1, 2]],
+]
+texts = [
+  { at = [5.7, 1], text = "°C", size = 0.6, align = "right" },
+]
+controls = [
+  { parameter = "temperature", from = [6, 0.5], to = [9, 1.5] },
+]
+name = { at = [1, -2.6] }
+value = { at = [1, -1.6] }

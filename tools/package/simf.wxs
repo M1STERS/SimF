@@ -1,0 +1,220 @@
+<!--
+  SimF's Windows installer (WiX 7), made by `cargo xtask package` with its option for the .msi.
+
+  For the current user only: no administrator, nothing outside the user's own folders. An
+  uninstall removes what is here; settings and models (%APPDATA%\SimF) and the cache
+  (%LOCALAPPDATA%\SimF) stay.
+
+  UpgradeCode never changes: by it, a newer version takes the place of an older one.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="SimF" Manufacturer="SimF contributors" Version="$(Version)" Language="1033"
+           UpgradeCode="A118784B-935E-4814-AC68-7E9499EB98A8" Scope="perUser" Compressed="yes">
+    <SummaryInformation Description="SimF $(Version), an electronics simulator" />
+    <!-- The older one goes inside the same transaction: if the new one fails, it comes back. The same
+         version may be installed again (a build tried before its release). -->
+    <MajorUpgrade Schedule="afterInstallInitialize" AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="A newer SimF is installed. To go back to this one, uninstall it first." />
+    <!-- Every file is written, whatever its version: what to copy is decided while the older one is
+         still there, and an equal file would be left out and then go with it. -->
+    <Property Id="REINSTALLMODE" Value="amus" />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Icon Id="simf.ico" SourceFile="$(Icon)" />
+    <Property Id="ARPPRODUCTICON" Value="simf.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/M1STERS/SimF" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+
+    <!-- The desktop shortcut: the box of the first dialog, checked at first. What was chosen is kept
+         for the next version ("asked1" is yes). When nobody is asked (/qn), DESKTOP=0 on the command
+         line is no. -->
+    <Property Id="DESKTOP" Secure="yes" />
+    <Property Id="KEPTDESKTOP">
+      <RegistrySearch Id="KeptDesktop" Root="HKCU" Key="Software\SimF\Installed" Name="Desktop" Type="raw" />
+    </Property>
+    <SetProperty Id="DESKTOP" Value="1" After="AppSearch" Sequence="first"
+                 Condition="NOT Installed AND NOT DESKTOP AND (NOT KEPTDESKTOP OR KEPTDESKTOP = &quot;asked1&quot;)" />
+    <!-- A repair writes the choice again: it has to be the same one. -->
+    <SetProperty Action="KeepDESKTOP" Id="DESKTOP" Value="1" After="AppSearch" Sequence="first"
+                 Condition="Installed AND KEPTDESKTOP = &quot;asked1&quot;" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="Programs" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="SimF" />
+      </Directory>
+    </StandardDirectory>
+
+    <!-- In a user's own folders, a component is known by a value of the registry. -->
+    <ComponentGroup Id="Files" Directory="INSTALLFOLDER">
+      <Component Id="Window" Guid="BDE60921-8BA5-44B1-B8D9-D1098764EA41">
+        <RegistryValue Root="HKCU" Key="Software\SimF\Installed" Name="Window" Type="integer" Value="1" KeyPath="yes" />
+        <RegistryValue Root="HKCU" Key="Software\SimF\Installed" Name="Desktop" Type="string" Value="asked[DESKTOP]" />
+        <File Id="simf_gui.exe" Source="$(Files)\simf-gui.exe" />
+        <Shortcut Id="StartMenu" Directory="ProgramMenuFolder" Name="SimF" Target="[#simf_gui.exe]"
+                  Description="Electronics simulator" Icon="simf.ico" WorkingDirectory="INSTALLFOLDER" />
+        <ProgId Id="SimF.Schematic" Description="SimF schematic" Icon="simf_gui.exe">
+          <Extension Id="simf">
+            <Verb Id="open" Command="Open" TargetFile="simf_gui.exe" Argument="&quot;%1&quot;" />
+          </Extension>
+        </ProgId>
+        <RemoveFolder Id="RemoveInstallFolder" Directory="INSTALLFOLDER" On="uninstall" />
+        <!-- (Only if it is empty.) -->
+        <RemoveFolder Id="RemovePrograms" Directory="Programs" On="uninstall" />
+      </Component>
+      <Component Id="Desktop" Guid="37BEDE72-7AD7-4602-995B-9DBD194855C4" Condition="DESKTOP = &quot;1&quot;">
+        <RegistryValue Root="HKCU" Key="Software\SimF\Installed" Name="DesktopShortcut" Type="integer" Value="1" KeyPath="yes" />
+        <Shortcut Id="OnDesktop" Directory="DesktopFolder" Name="SimF" Target="[INSTALLFOLDER]simf-gui.exe"
+                  Description="Electronics simulator" Icon="simf.ico" WorkingDirectory="INSTALLFOLDER" />
+      </Component>
+      <Component Id="CommandLine" Guid="6FA66C16-A281-4832-B2B5-062532903CC8">
+        <RegistryValue Root="HKCU" Key="Software\SimF\Installed" Name="CommandLine" Type="integer" Value="1" KeyPath="yes" />
+        <File Source="$(Files)\simf.exe" />
+      </Component>
+      <Component Id="Texts" Guid="1CDEFE4F-487E-4381-8A87-7538A1745FC3">
+        <RegistryValue Root="HKCU" Key="Software\SimF\Installed" Name="Texts" Type="integer" Value="1" KeyPath="yes" />
+        <File Source="$(Files)\LICENSE.txt" />
+        <File Source="$(Files)\THIRD-PARTY-LICENSES.html" />
+        <File Source="$(Files)\installed.txt" />
+      </Component>
+    </ComponentGroup>
+    <StandardDirectory Id="ProgramMenuFolder" />
+    <StandardDirectory Id="DesktopFolder" />
+
+    <Feature Id="SimF" Title="SimF">
+      <ComponentGroupRef Id="Files" />
+    </Feature>
+
+    <!-- The dialogs. Written here, so that WiX needs no extension. -->
+    <UI Id="Setup">
+      <TextStyle Id="Normal" FaceName="Segoe UI" Size="9" />
+      <TextStyle Id="Title" FaceName="Segoe UI" Size="14" Bold="yes" />
+      <Property Id="DefaultUIFont" Value="Normal" />
+      <Property Id="ErrorDialog" Value="ErrorDlg" />
+      <Dialog Id="AskDlg" Width="320" Height="156" Title="SimF Setup">
+        <Control Id="Title" Type="Text" X="16" Y="14" Width="288" Height="20" Transparent="yes" NoPrefix="yes" Text="{\Title}Install SimF $(Version)" />
+        <Control Id="Text" Type="Text" X="16" Y="42" Width="288" Height="44" Transparent="yes" NoPrefix="yes" Text="An electronics simulator. It is installed for your user only, and added to the Start menu. It opens when it is ready." />
+        <Control Id="Desktop" Type="CheckBox" X="16" Y="94" Width="288" Height="16" Property="DESKTOP" CheckBoxValue="1"
+                 Text="&amp;Put a shortcut on the desktop" />
+        <Control Id="Install" Type="PushButton" X="168" Y="128" Width="64" Height="18" Text="&amp;Install" Default="yes">
+          <Publish Event="EndDialog" Value="Return" />
+        </Control>
+        <Control Id="Cancel" Type="PushButton" X="240" Y="128" Width="64" Height="18" Text="Cancel" Cancel="yes">
+          <Publish Event="EndDialog" Value="Exit" />
+        </Control>
+      </Dialog>
+      <Dialog Id="AgainDlg" Width="320" Height="156" Title="SimF Setup">
+        <Control Id="Title" Type="Text" X="16" Y="14" Width="288" Height="20" Transparent="yes" NoPrefix="yes" Text="{\Title}SimF $(Version) is installed" />
+        <Control Id="Text" Type="Text" X="16" Y="42" Width="288" Height="44" Transparent="yes" NoPrefix="yes" Text="Repair writes its files again. To remove it, use Windows' Settings, Apps." />
+        <Control Id="Repair" Type="PushButton" X="168" Y="128" Width="64" Height="18" Text="&amp;Repair">
+          <Publish Event="Reinstall" Value="ALL" Order="1" />
+          <Publish Event="EndDialog" Value="Return" Order="2" />
+        </Control>
+        <Control Id="Close" Type="PushButton" X="240" Y="128" Width="64" Height="18" Text="Close" Default="yes" Cancel="yes">
+          <Publish Event="EndDialog" Value="Exit" />
+        </Control>
+      </Dialog>
+      <Dialog Id="ProgressDlg" Width="320" Height="156" Title="SimF Setup" Modeless="yes">
+        <Control Id="Title" Type="Text" X="16" Y="14" Width="288" Height="20" Transparent="yes" NoPrefix="yes" Text="{\Title}Please wait" />
+        <Control Id="Text" Type="Text" X="16" Y="42" Width="288" Height="44" Transparent="yes" NoPrefix="yes" Text="Windows is setting up SimF." />
+        <Control Id="Action" Type="Text" X="16" Y="80" Width="288" Height="12" Transparent="yes" NoPrefix="yes">
+          <Subscribe Event="ActionText" Attribute="Text" />
+        </Control>
+        <Control Id="Progress" Type="ProgressBar" X="16" Y="96" Width="288" Height="10" ProgressBlocks="yes" Text="Progress">
+          <Subscribe Event="SetProgress" Attribute="Progress" />
+        </Control>
+        <Control Id="Cancel" Type="PushButton" X="240" Y="128" Width="64" Height="18" Text="Cancel" Default="yes" Cancel="yes">
+          <Publish Event="SpawnDialog" Value="CancelDlg" />
+        </Control>
+      </Dialog>
+      <Dialog Id="CancelDlg" Width="320" Height="156" Title="SimF Setup">
+        <Control Id="Title" Type="Text" X="16" Y="14" Width="288" Height="20" Transparent="yes" NoPrefix="yes" Text="{\Title}Stop?" />
+        <Control Id="Text" Type="Text" X="16" Y="42" Width="288" Height="44" Transparent="yes" NoPrefix="yes" Text="Your computer is left as it was." />
+        <Control Id="No" Type="PushButton" X="168" Y="128" Width="64" Height="18" Text="&amp;Go on" Default="yes" Cancel="yes">
+          <Publish Event="EndDialog" Value="Return" />
+        </Control>
+        <Control Id="Yes" Type="PushButton" X="240" Y="128" Width="64" Height="18" Text="&amp;Stop">
+          <Publish Event="EndDialog" Value="Exit" />
+        </Control>
+      </Dialog>
+      <Dialog Id="ReadyDlg" Width="320" Height="156" Title="SimF Setup">
+        <Control Id="Title" Type="Text" X="16" Y="14" Width="288" Height="20" Transparent="yes" NoPrefix="yes" Text="{\Title}SimF is ready" />
+        <Control Id="Text" Type="Text" X="16" Y="42" Width="288" Height="44" Transparent="yes" NoPrefix="yes" Text="It is installed. The Start menu opens it." />
+        <Control Id="Close" Type="PushButton" X="240" Y="128" Width="64" Height="18" Text="Close" Default="yes" Cancel="yes">
+          <Publish Event="EndDialog" Value="Exit" />
+        </Control>
+      </Dialog>
+      <Dialog Id="StoppedDlg" Width="320" Height="156" Title="SimF Setup">
+        <Control Id="Title" Type="Text" X="16" Y="14" Width="288" Height="20" Transparent="yes" NoPrefix="yes" Text="{\Title}Nothing was changed" />
+        <Control Id="Text" Type="Text" X="16" Y="42" Width="288" Height="44" Transparent="yes" NoPrefix="yes" Text="Your computer is left as it was." />
+        <Control Id="Close" Type="PushButton" X="240" Y="128" Width="64" Height="18" Text="Close" Default="yes" Cancel="yes">
+          <Publish Event="EndDialog" Value="Exit" />
+        </Control>
+      </Dialog>
+      <Dialog Id="FailedDlg" Width="320" Height="156" Title="SimF Setup">
+        <Control Id="Title" Type="Text" X="16" Y="14" Width="288" Height="20" Transparent="yes" NoPrefix="yes" Text="{\Title}The setup failed" />
+        <Control Id="Text" Type="Text" X="16" Y="42" Width="288" Height="44" Transparent="yes" NoPrefix="yes" Text="Your computer is left as it was. Close SimF if it is open, and try again." />
+        <Control Id="Close" Type="PushButton" X="240" Y="128" Width="64" Height="18" Text="Close" Default="yes" Cancel="yes">
+          <Publish Event="EndDialog" Value="Exit" />
+        </Control>
+      </Dialog>
+      <Dialog Id="FilesInUse" Width="320" Height="156" Title="SimF Setup" KeepModeless="yes">
+        <Control Id="Text" Type="Text" X="16" Y="14" Width="288" Height="28" Transparent="yes" NoPrefix="yes"
+                 Text="These programs use files that have to change. Close them, then press Try again." />
+        <Control Id="List" Type="ListBox" X="16" Y="48" Width="288" Height="68" Property="FileInUseProcess" Sunken="yes" TabSkip="yes" />
+        <Control Id="Retry" Type="PushButton" X="96" Y="128" Width="64" Height="18" Text="&amp;Try again" Default="yes">
+          <Publish Event="EndDialog" Value="Retry" />
+        </Control>
+        <Control Id="Ignore" Type="PushButton" X="168" Y="128" Width="64" Height="18" Text="I&amp;gnore">
+          <Publish Event="EndDialog" Value="Ignore" />
+        </Control>
+        <Control Id="Exit" Type="PushButton" X="240" Y="128" Width="64" Height="18" Text="Cancel" Cancel="yes">
+          <Publish Event="EndDialog" Value="Exit" />
+        </Control>
+      </Dialog>
+      <Dialog Id="ErrorDlg" Width="320" Height="156" Title="SimF Setup" ErrorDialog="yes">
+        <Control Id="ErrorText" Type="Text" X="16" Y="14" Width="288" Height="100" Transparent="yes" NoPrefix="yes" TabSkip="no" Text="Information about the error" />
+        <Control Id="A" Type="PushButton" X="240" Y="128" Width="64" Height="18" Text="Cancel">
+          <Publish Event="EndDialog" Value="ErrorAbort" />
+        </Control>
+        <Control Id="C" Type="PushButton" X="240" Y="128" Width="64" Height="18" Text="Cancel">
+          <Publish Event="EndDialog" Value="ErrorCancel" />
+        </Control>
+        <Control Id="I" Type="PushButton" X="240" Y="128" Width="64" Height="18" Text="&amp;Ignore">
+          <Publish Event="EndDialog" Value="ErrorIgnore" />
+        </Control>
+        <Control Id="N" Type="PushButton" X="240" Y="128" Width="64" Height="18" Text="&amp;No">
+          <Publish Event="EndDialog" Value="ErrorNo" />
+        </Control>
+        <Control Id="O" Type="PushButton" X="240" Y="128" Width="64" Height="18" Text="OK">
+          <Publish Event="EndDialog" Value="ErrorOk" />
+        </Control>
+        <Control Id="R" Type="PushButton" X="240" Y="128" Width="64" Height="18" Text="&amp;Try again">
+          <Publish Event="EndDialog" Value="ErrorRetry" />
+        </Control>
+        <Control Id="Y" Type="PushButton" X="240" Y="128" Width="64" Height="18" Text="&amp;Yes">
+          <Publish Event="EndDialog" Value="ErrorYes" />
+        </Control>
+      </Dialog>
+      <InstallUISequence>
+        <Show Dialog="ReadyDlg" OnExit="success" Condition="NOT REMOVE" />
+        <Show Dialog="FailedDlg" OnExit="error" />
+        <Show Dialog="StoppedDlg" OnExit="cancel" />
+        <Show Dialog="AskDlg" After="CostFinalize" Condition="NOT Installed" />
+        <Show Dialog="AgainDlg" After="AskDlg" Condition="Installed AND NOT REMOVE AND NOT REINSTALL" />
+        <Show Dialog="ProgressDlg" After="AgainDlg" />
+      </InstallUISequence>
+      <!-- (msiexec /a, which only unpacks the files, has to have them too.) -->
+      <AdminUISequence>
+        <Show Dialog="ReadyDlg" OnExit="success" Condition="0" />
+        <Show Dialog="FailedDlg" OnExit="error" />
+        <Show Dialog="StoppedDlg" OnExit="cancel" />
+      </AdminUISequence>
+    </UI>
+
+    <!-- It opens once it is installed or updated, unless nobody is there to see it (/qn, /qb). -->
+    <CustomAction Id="OpenSimF" FileRef="simf_gui.exe" ExeCommand="" Return="asyncNoWait" />
+    <InstallExecuteSequence>
+      <Custom Action="OpenSimF" After="InstallFinalize" Condition="NOT Installed AND UILevel &gt;= 4" />
+    </InstallExecuteSequence>
+  </Package>
+</Wix>

@@ -1,0 +1,95 @@
+# A general operational amplifier with the figures of any datasheet: gain, bandwidth, slew
+# rate, output swing, resistance and current. It is far lighter than a manufacturer's model, for live
+# runs and for a first design.
+#
+#   X1 inp inn vcc vee out opamp gbw=3e6 slew=13e6
+#
+# The defaults are round figures of a general-purpose amplifier, not those of one chip.
+#
+# The stage gives at most slew*gain/(2*pi*gbw): with a gain of some hundreds or less that may be
+# below the limits of the output, which then does not reach them.
+#
+# Not modeled: bias currents, the resistance and the allowed range of the inputs, noise, what
+# the supply lets through, and any other pole. Without power the output still takes current.
+
+format = 1
+
+[component]
+name = "opamp"
+description = "Operational amplifier with your own gain, bandwidth, slew rate and output limits"
+title = "Op amp (general)"
+category = "Integrated circuits"
+prefix = "U"
+pins = ["inp", "inn", "vcc", "vee", "out"]
+nodes = ["x"]
+
+[parameters]
+gain = { default = "1e5", min = 1, description = "Open-loop gain" }
+gbw = { default = "1e6", unit = "Hz", min = 1, description = "Gain-bandwidth product" }
+slew = { default = "0.5e6", unit = "V/s", min = 1, description = "Slew rate: the fastest change of the output (0.5 V/us is 0.5e6)" }
+up = { default = 1.5, unit = "V", min = 0, description = "How far below the positive supply the output stops" }
+down = { default = 1.5, unit = "V", min = 0, description = "How far above the negative supply the output stops" }
+rout = { default = 75, unit = "ohm", min = 1, description = "Output resistance, open loop" }
+source = { default = "25m", unit = "A", min = 1e-6, description = "Most current the output gives" }
+sink = { default = "25m", unit = "A", min = 1e-6, description = "Most current the output takes" }
+offset = { default = 0, unit = "V", description = "Input offset voltage, added to the input +" }
+iq = { default = "1.5m", unit = "A", min = 0, description = "Supply current without load" }
+
+# The gain: a current into 1 nF, never more than the slew rate allows.
+[[current_source]]
+name = "stage"
+between = ["0", "x"]
+value = "slew*1n * tanh(2*pi*gbw/slew * (V(inp, inn) + offset))"
+
+[[capacitor]]
+name = "pole"
+between = ["x", "0"]
+value = "1n"
+
+[[resistor]]
+name = "dc"
+between = ["x", "0"]
+value = "gain/(2*pi*gbw*1n)"
+
+# It holds `x` between the limits of the output, within 1 mV. With too little supply for both
+# margins, the limits meet in the middle of it; with the supply reversed, at `vee`.
+[[current_source]]
+name = "limits"
+between = ["x", "0"]
+value = "slew*1n/1m * (max(0, V(x, vee) - max(max(0, V(vcc, vee))/2, V(vcc, vee) - up)) + min(0, V(x, vee) - min(max(0, V(vcc, vee))/2, down)))"
+
+# The output: `x` behind `rout`, up to the most current. One source gives both directions, so
+# that the output has its resistance at 0 V too.
+[[current_source]]
+name = "output"
+between = ["vee", "out"]
+value = "if(V(x, out) > 0, source*tanh(V(x, out)/(rout*source)), sink*tanh(V(x, out)/(rout*sink)))"
+
+# What the output gives comes from the positive supply, not from the negative one.
+[[current_source]]
+name = "supply"
+between = ["vcc", "vee"]
+value = "iq * min(1, max(0, V(vcc, vee))) + source*tanh(max(0, V(x, out))/(rout*source))"
+
+# The triangle: the input + above, the output at its tip, the supplies on its sides.
+[symbol]
+pins = [
+  { name = "inp", at = [0, 0] },
+  { name = "inn", at = [0, 2] },
+  { name = "vcc", at = [3, -2] },
+  { name = "vee", at = [3, 4] },
+  { name = "out", at = [6, 1] },
+]
+lines = [
+  [[0, 0], [1, 0]],
+  [[0, 2], [1, 2]],
+  [[5, 1], [6, 1]],
+  [[3, -2], [3, 0]],
+  [[3, 4], [3, 2]],
+  [[1.4, 0], [2, 0]],
+  [[1.7, -0.3], [1.7, 0.3]],
+  [[1.4, 2], [2, 2]],
+]
+polygons = [{ points = [[1, -1], [5, 1], [1, 3]] }]
+name = { at = [3.6, -1.3] }
+value = { at = [3.6, 3.3] }

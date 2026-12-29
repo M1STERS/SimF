@@ -32,6 +32,9 @@ const TRACK: (f32, f32) = (0.8, 5.3);
 /// The room right of the value, and the least between it and the handle, in its units.
 const MARGIN: f32 = 0.6;
 
+/// The room for a date or a time, in the same units.
+pub const TYPED_SIZE: Vec2 = Vec2::new(4.9, 1.0);
+
 /// How much slower the handle goes than the pointer with Shift held.
 const FINE: f32 = 10.0;
 
@@ -262,11 +265,11 @@ impl Slider {
     }
 }
 
-/// Writes `value` in `frame`, for a knob whose slider is closed.
-pub fn draw_value(painter: &Painter, frame: Rect, value: f64) {
+/// Writes `value` in `frame`, for a knob whose slider is closed, a date or a time.
+pub fn draw_value(painter: &Painter, frame: Rect, value: String) {
     let colors = theme::of(painter.ctx());
     let font = FontId::monospace(0.62 * frame.height() / VALUE_SIZE.y + 1.0);
-    let text = painter.layout_no_wrap(knob_text(value), font, colors.touch);
+    let text = painter.layout_no_wrap(value, font, colors.touch);
     let at = Align2::CENTER_CENTER.anchor_size(frame.center(), text.size());
     painter.rect_filled(at.expand(1.5), 2.0, colors.sheet.gamma_multiply(0.85));
     painter.galley(at.min, text, colors.touch);

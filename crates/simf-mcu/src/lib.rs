@@ -30,6 +30,7 @@ pub mod arduino;
 pub mod cargo;
 pub mod crates;
 mod framing;
+pub mod host;
 mod mcu;
 mod serial;
 mod system;

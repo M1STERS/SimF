@@ -1,0 +1,290 @@
+# Bar of ten LEDs, each with its own two pins.
+#
+# Source: Kingbright, "DC-10SEKWA", DSAK2950, V.5A, JUL/04/2016 (see datasheets.md), p. 2: 2.0 V at
+# 10 mA and 15 pF, typical, of an orange light. The red here is taken as alike, and goes through that point with the shape of the
+# `seven_segment` component's curve; the other colours are those of the `led` component: assumptions.
+#
+# `a1` to `a10` are the anodes, on the side with the cut corner, and `k1` to `k10` the cathodes
+# across from them. Give each its own resistor.
+#
+#   X1 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 k1 k2 k3 k4 k5 k6 k7 k8 k9 k10 led_bar_10
+
+format = 1
+
+[component]
+name = "led_bar_10"
+description = "Bar of 10 LEDs, each with its own pins"
+title = "LED bar, 10"
+category = "Lights and switches"
+prefix = "BAR"
+pins = ["a1", "a2", "a3", "a4", "a5", "a6", "a7", "a8", "a9", "a10", "k1", "k2", "k3", "k4", "k5", "k6", "k7", "k8", "k9", "k10"]
+
+[parameters]
+color = { default = "red", choices = ["red", "green", "yellow", "blue", "white"], description = "The colour of its lights, and the forward voltage that goes with it" }
+irated = { default = "10m", unit = "A", min = 0, description = "Average current at which a light is full (for the schematic editor; the simulation does not read it)" }
+
+[[diode]]
+name = "d1"
+anode = "a1"
+cathode = "k1"
+[diode.model]
+is = "table(color, color_red, 5.953e-12, color_green, 1.345e-34, color_yellow, 6.38e-34, color_blue, 3.894e-14, color_white, 3.894e-14)"
+n = "table(color, color_red, 3.557, color_green, 1, color_yellow, 1, color_blue, 4.118, color_white, 4.118)"
+rs = "table(color, color_red, 4.57, color_green, 13.912, color_yellow, 10.526, color_blue, 20.247, color_white, 20.247)"
+cjo = "table(color, color_red, 15p, color_green, 15p, color_yellow, 15p, color_blue, 100p, color_white, 100p)"
+
+[[diode]]
+name = "d2"
+anode = "a2"
+cathode = "k2"
+[diode.model]
+is = "table(color, color_red, 5.953e-12, color_green, 1.345e-34, color_yellow, 6.38e-34, color_blue, 3.894e-14, color_white, 3.894e-14)"
+n = "table(color, color_red, 3.557, color_green, 1, color_yellow, 1, color_blue, 4.118, color_white, 4.118)"
+rs = "table(color, color_red, 4.57, color_green, 13.912, color_yellow, 10.526, color_blue, 20.247, color_white, 20.247)"
+cjo = "table(color, color_red, 15p, color_green, 15p, color_yellow, 15p, color_blue, 100p, color_white, 100p)"
+
+[[diode]]
+name = "d3"
+anode = "a3"
+cathode = "k3"
+[diode.model]
+is = "table(color, color_red, 5.953e-12, color_green, 1.345e-34, color_yellow, 6.38e-34, color_blue, 3.894e-14, color_white, 3.894e-14)"
+n = "table(color, color_red, 3.557, color_green, 1, color_yellow, 1, color_blue, 4.118, color_white, 4.118)"
+rs = "table(color, color_red, 4.57, color_green, 13.912, color_yellow, 10.526, color_blue, 20.247, color_white, 20.247)"
+cjo = "table(color, color_red, 15p, color_green, 15p, color_yellow, 15p, color_blue, 100p, color_white, 100p)"
+
+[[diode]]
+name = "d4"
+anode = "a4"
+cathode = "k4"
+[diode.model]
+is = "table(color, color_red, 5.953e-12, color_green, 1.345e-34, color_yellow, 6.38e-34, color_blue, 3.894e-14, color_white, 3.894e-14)"
+n = "table(color, color_red, 3.557, color_green, 1, color_yellow, 1, color_blue, 4.118, color_white, 4.118)"
+rs = "table(color, color_red, 4.57, color_green, 13.912, color_yellow, 10.526, color_blue, 20.247, color_white, 20.247)"
+cjo = "table(color, color_red, 15p, color_green, 15p, color_yellow, 15p, color_blue, 100p, color_white, 100p)"
+
+[[diode]]
+name = "d5"
+anode = "a5"
+cathode = "k5"
+[diode.model]
+is = "table(color, color_red, 5.953e-12, color_green, 1.345e-34, color_yellow, 6.38e-34, color_blue, 3.894e-14, color_white, 3.894e-14)"
+n = "table(color, color_red, 3.557, color_green, 1, color_yellow, 1, color_blue, 4.118, color_white, 4.118)"
+rs = "table(color, color_red, 4.57, color_green, 13.912, color_yellow, 10.526, color_blue, 20.247, color_white, 20.247)"
+cjo = "table(color, color_red, 15p, color_green, 15p, color_yellow, 15p, color_blue, 100p, color_white, 100p)"
+
+[[diode]]
+name = "d6"
+anode = "a6"
+cathode = "k6"
+[diode.model]
+is = "table(color, color_red, 5.953e-12, color_green, 1.345e-34, color_yellow, 6.38e-34, color_blue, 3.894e-14, color_white, 3.894e-14)"
+n = "table(color, color_red, 3.557, color_green, 1, color_yellow, 1, color_blue, 4.118, color_white, 4.118)"
+rs = "table(color, color_red, 4.57, color_green, 13.912, color_yellow, 10.526, color_blue, 20.247, color_white, 20.247)"
+cjo = "table(color, color_red, 15p, color_green, 15p, color_yellow, 15p, color_blue, 100p, color_white, 100p)"
+
+[[diode]]
+name = "d7"
+anode = "a7"
+cathode = "k7"
+[diode.model]
+is = "table(color, color_red, 5.953e-12, color_green, 1.345e-34, color_yellow, 6.38e-34, color_blue, 3.894e-14, color_white, 3.894e-14)"
+n = "table(color, color_red, 3.557, color_green, 1, color_yellow, 1, color_blue, 4.118, color_white, 4.118)"
+rs = "table(color, color_red, 4.57, color_green, 13.912, color_yellow, 10.526, color_blue, 20.247, color_white, 20.247)"
+cjo = "table(color, color_red, 15p, color_green, 15p, color_yellow, 15p, color_blue, 100p, color_white, 100p)"
+
+[[diode]]
+name = "d8"
+anode = "a8"
+cathode = "k8"
+[diode.model]
+is = "table(color, color_red, 5.953e-12, color_green, 1.345e-34, color_yellow, 6.38e-34, color_blue, 3.894e-14, color_white, 3.894e-14)"
+n = "table(color, color_red, 3.557, color_green, 1, color_yellow, 1, color_blue, 4.118, color_white, 4.118)"
+rs = "table(color, color_red, 4.57, color_green, 13.912, color_yellow, 10.526, color_blue, 20.247, color_white, 20.247)"
+cjo = "table(color, color_red, 15p, color_green, 15p, color_yellow, 15p, color_blue, 100p, color_white, 100p)"
+
+[[diode]]
+name = "d9"
+anode = "a9"
+cathode = "k9"
+[diode.model]
+is = "table(color, color_red, 5.953e-12, color_green, 1.345e-34, color_yellow, 6.38e-34, color_blue, 3.894e-14, color_white, 3.894e-14)"
+n = "table(color, color_red, 3.557, color_green, 1, color_yellow, 1, color_blue, 4.118, color_white, 4.118)"
+rs = "table(color, color_red, 4.57, color_green, 13.912, color_yellow, 10.526, color_blue, 20.247, color_white, 20.247)"
+cjo = "table(color, color_red, 15p, color_green, 15p, color_yellow, 15p, color_blue, 100p, color_white, 100p)"
+
+[[diode]]
+name = "d10"
+anode = "a10"
+cathode = "k10"
+[diode.model]
+is = "table(color, color_red, 5.953e-12, color_green, 1.345e-34, color_yellow, 6.38e-34, color_blue, 3.894e-14, color_white, 3.894e-14)"
+n = "table(color, color_red, 3.557, color_green, 1, color_yellow, 1, color_blue, 4.118, color_white, 4.118)"
+rs = "table(color, color_red, 4.57, color_green, 13.912, color_yellow, 10.526, color_blue, 20.247, color_white, 20.247)"
+cjo = "table(color, color_red, 15p, color_green, 15p, color_yellow, 15p, color_blue, 100p, color_white, 100p)"
+
+# They give a voltage to the pins that are not wired.
+[[resistor]]
+name = "open_a1"
+between = ["a1", "0"]
+value = "1T"
+
+[[resistor]]
+name = "open_k1"
+between = ["k1", "0"]
+value = "1T"
+
+[[resistor]]
+name = "open_a2"
+between = ["a2", "0"]
+value = "1T"
+
+[[resistor]]
+name = "open_k2"
+between = ["k2", "0"]
+value = "1T"
+
+[[resistor]]
+name = "open_a3"
+between = ["a3", "0"]
+value = "1T"
+
+[[resistor]]
+name = "open_k3"
+between = ["k3", "0"]
+value = "1T"
+
+[[resistor]]
+name = "open_a4"
+between = ["a4", "0"]
+value = "1T"
+
+[[resistor]]
+name = "open_k4"
+between = ["k4", "0"]
+value = "1T"
+
+[[resistor]]
+name = "open_a5"
+between = ["a5", "0"]
+value = "1T"
+
+[[resistor]]
+name = "open_k5"
+between = ["k5", "0"]
+value = "1T"
+
+[[resistor]]
+name = "open_a6"
+between = ["a6", "0"]
+value = "1T"
+
+[[resistor]]
+name = "open_k6"
+between = ["k6", "0"]
+value = "1T"
+
+[[resistor]]
+name = "open_a7"
+between = ["a7", "0"]
+value = "1T"
+
+[[resistor]]
+name = "open_k7"
+between = ["k7", "0"]
+value = "1T"
+
+[[resistor]]
+name = "open_a8"
+between = ["a8", "0"]
+value = "1T"
+
+[[resistor]]
+name = "open_k8"
+between = ["k8", "0"]
+value = "1T"
+
+[[resistor]]
+name = "open_a9"
+between = ["a9", "0"]
+value = "1T"
+
+[[resistor]]
+name = "open_k9"
+between = ["k9", "0"]
+value = "1T"
+
+[[resistor]]
+name = "open_a10"
+between = ["a10", "0"]
+value = "1T"
+
+[[resistor]]
+name = "open_k10"
+between = ["k10", "0"]
+value = "1T"
+
+[lights]
+full = "irated"
+color = { by = "color", red = "#ff2418", green = "#5cd62b", yellow = "#ffc814", blue = "#2f6bff", white = "#f4f7ff" }
+shapes = [
+  { name = "l1", diodes = ["d1"], points = [[2, -0.3], [5, -0.3], [5, 0.3], [2, 0.3]] },
+  { name = "l2", diodes = ["d2"], points = [[2, 0.7], [5, 0.7], [5, 1.3], [2, 1.3]] },
+  { name = "l3", diodes = ["d3"], points = [[2, 1.7], [5, 1.7], [5, 2.3], [2, 2.3]] },
+  { name = "l4", diodes = ["d4"], points = [[2, 2.7], [5, 2.7], [5, 3.3], [2, 3.3]] },
+  { name = "l5", diodes = ["d5"], points = [[2, 3.7], [5, 3.7], [5, 4.3], [2, 4.3]] },
+  { name = "l6", diodes = ["d6"], points = [[2, 4.7], [5, 4.7], [5, 5.3], [2, 5.3]] },
+  { name = "l7", diodes = ["d7"], points = [[2, 5.7], [5, 5.7], [5, 6.3], [2, 6.3]] },
+  { name = "l8", diodes = ["d8"], points = [[2, 6.7], [5, 6.7], [5, 7.3], [2, 7.3]] },
+  { name = "l9", diodes = ["d9"], points = [[2, 7.7], [5, 7.7], [5, 8.3], [2, 8.3]] },
+  { name = "l10", diodes = ["d10"], points = [[2, 8.7], [5, 8.7], [5, 9.3], [2, 9.3]] },
+]
+
+[symbol]
+pins = [
+  { name = "a1", at = [0, 0] },
+  { name = "a2", at = [0, 1] },
+  { name = "a3", at = [0, 2] },
+  { name = "a4", at = [0, 3] },
+  { name = "a5", at = [0, 4] },
+  { name = "a6", at = [0, 5] },
+  { name = "a7", at = [0, 6] },
+  { name = "a8", at = [0, 7] },
+  { name = "a9", at = [0, 8] },
+  { name = "a10", at = [0, 9] },
+  { name = "k1", at = [7, 0] },
+  { name = "k2", at = [7, 1] },
+  { name = "k3", at = [7, 2] },
+  { name = "k4", at = [7, 3] },
+  { name = "k5", at = [7, 4] },
+  { name = "k6", at = [7, 5] },
+  { name = "k7", at = [7, 6] },
+  { name = "k8", at = [7, 7] },
+  { name = "k9", at = [7, 8] },
+  { name = "k10", at = [7, 9] },
+]
+lines = [
+  [[1.6, -0.7], [6, -0.7], [6, 9.7], [1, 9.7], [1, -0.1], [1.6, -0.7]],
+  [[0, 0], [1, 0]],
+  [[0, 1], [1, 1]],
+  [[0, 2], [1, 2]],
+  [[0, 3], [1, 3]],
+  [[0, 4], [1, 4]],
+  [[0, 5], [1, 5]],
+  [[0, 6], [1, 6]],
+  [[0, 7], [1, 7]],
+  [[0, 8], [1, 8]],
+  [[0, 9], [1, 9]],
+  [[6, 0], [7, 0]],
+  [[6, 1], [7, 1]],
+  [[6, 2], [7, 2]],
+  [[6, 3], [7, 3]],
+  [[6, 4], [7, 4]],
+  [[6, 5], [7, 5]],
+  [[6, 6], [7, 6]],
+  [[6, 7], [7, 7]],
+  [[6, 8], [7, 8]],
+  [[6, 9], [7, 9]],
+]
+name = { at = [1, -2.3] }
+value = { at = [1, -1.3] }

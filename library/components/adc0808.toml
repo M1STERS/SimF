@@ -1,0 +1,399 @@
+# ADC0808: 8-bit A/D converter with 8 inputs, by successive approximation.
+#
+# Source: Texas Instruments, "ADC0808/ADC0809 8-Bit uP Compatible A/D Converters with
+# 8-Channel Multiplexer", SNAS535H, revised March 2013:
+#
+#   the address is latched when ALE rises                              p. 5
+#   START's rising edge resets it, its falling edge begins a           p. 5
+#   conversion; a new START interrupts one under way
+#   a conversion takes 100 us at 640 kHz (typical; 90 to 116)          p. 4
+#   EOC goes low 0 to 8 clocks after START rises: here at the next     p. 5
+#   the outputs change one clock before EOC rises                      p. 4, note 1
+#   the first code starts at 1/2 LSB, then one each LSB                p. 5
+#   VREF+ to VREF- 2.5 kOhm; supply 0.3 mA (typical); outputs 10 pF    p. 3 and 4
+#
+# From them: 100 us at 640 kHz are 64 clocks, here 8 for each bit. The input must be steady
+# during a conversion (Figure 7, p. 7): each bit is compared with the input at that bit's moment.
+#
+# OUT1 is the most significant bit: the sheet writes 2^-1 (p. 2), and 2^-8 for OUT8.
+#
+# The outputs are as weak as the sheet allows (p. 3): 2.4 V while giving 0.36 mA from 4.75 V is
+# 6.5 kOhm, and 0.45 V while taking 1.6 mA is 280 Ohm; EOC takes 1.2 mA, so it has 4/3 of that. They read well at a logic input and
+# hardly light an LED: that needs a buffer, as on the bench.
+#
+# Assumptions: the logic inputs switch at half the supply (the sheet: low below 1.5 V, high
+# above 3.5 V); EOC starts high and has the outputs' 10 pF; each input has 1 GOhm
+# to ground.
+
+format = 1
+
+[component]
+name = "adc0808"
+description = "ADC0808 8-bit A/D converter with 8 inputs"
+title = "ADC0808"
+category = "Integrated circuits"
+prefix = "U"
+pins = ["in0", "in1", "in2", "in3", "in4", "in5", "in6", "in7", "add_a", "add_b", "add_c", "ale", "vrefp", "vrefn", "clock", "start", "eoc", "out1", "out2", "out3", "out4", "out5", "out6", "out7", "out8", "oe", "vcc", "gnd"]
+
+[parameters]
+rout_high = { default = "6.5k", unit = "ohm", min = 1, description = "Resistance of an output that is high" }
+rout_low = { default = 280, unit = "ohm", min = 1, description = "Resistance of an output that is low (EOC: 4/3 of it)" }
+
+[state]
+addr = 0      # the input chosen
+armed = 0     # START is high
+busy = 0      # converting
+n = 0         # clocks since the conversion began
+code = 0      # the bits found so far
+out = 0       # what the outputs show
+eoc_high = 1
+enabled = 0
+
+[[when]]
+name = "latch_address"
+if = "V(ale, gnd) > V(vcc, gnd)/2"
+set = { addr = "if(V(add_a, gnd) > V(vcc, gnd)/2, 1, 0) + if(V(add_b, gnd) > V(vcc, gnd)/2, 2, 0) + if(V(add_c, gnd) > V(vcc, gnd)/2, 4, 0)" }
+
+[[when]]
+name = "start_rises"
+if = "V(start, gnd) > V(vcc, gnd)/2"
+set = { armed = 1, busy = 0, n = 0, code = 0 }
+
+[[when]]
+name = "start_falls"
+if = "V(start, gnd) < V(vcc, gnd)/2"
+while = ["armed > 0.5"]
+set = { armed = 0, busy = 1, n = 0, code = 0 }
+
+[[when]]
+name = "reset_clock"
+if = "V(clock, gnd) > V(vcc, gnd)/2"
+while = ["armed > 0.5"]
+set = { eoc_high = 0 }
+
+# The clocks 7, 15... 63 each settle a bit, from the most significant down; the 64th ends it.
+[[when]]
+name = "clock_rises"
+if = "V(clock, gnd) > V(vcc, gnd)/2"
+while = ["busy > 0.5"]
+
+[when.set]
+n = "n + 1"
+eoc_high = "if((n + 1) > 63.5, 1, 0)"
+busy = "if((n + 1) > 63.5, 0, 1)"
+code = "if((n + 1) - 8*floor((n + 1)/8) > 6.5, code + if(if(addr < 0.5, V(in0, vrefn), if(addr < 1.5, V(in1, vrefn), if(addr < 2.5, V(in2, vrefn), if(addr < 3.5, V(in3, vrefn), if(addr < 4.5, V(in4, vrefn), if(addr < 5.5, V(in5, vrefn), if(addr < 6.5, V(in6, vrefn), V(in7, vrefn)))))))) >= (code + 2**(8 - ((n + 1) + 1)/8) - 0.5)/256*V(vrefp, vrefn), 2**(8 - ((n + 1) + 1)/8), 0), code)"
+out = "if((n + 1) > 62.5, if((n + 1) - 8*floor((n + 1)/8) > 6.5, code + if(if(addr < 0.5, V(in0, vrefn), if(addr < 1.5, V(in1, vrefn), if(addr < 2.5, V(in2, vrefn), if(addr < 3.5, V(in3, vrefn), if(addr < 4.5, V(in4, vrefn), if(addr < 5.5, V(in5, vrefn), if(addr < 6.5, V(in6, vrefn), V(in7, vrefn)))))))) >= (code + 2**(8 - ((n + 1) + 1)/8) - 0.5)/256*V(vrefp, vrefn), 2**(8 - ((n + 1) + 1)/8), 0), code), out)"
+
+[[when]]
+name = "outputs_on"
+if = "V(oe, gnd) > V(vcc, gnd)/2"
+set = { enabled = 1 }
+
+[[when]]
+name = "outputs_off"
+if = "V(oe, gnd) < V(vcc, gnd)/2"
+set = { enabled = 0 }
+
+[[switch]]
+name = "eoc_high"
+between = ["vcc", "eoc"]
+closed = "eoc_high"
+ron = "rout_high"
+
+[[switch]]
+name = "eoc_low"
+between = ["eoc", "gnd"]
+closed = "1 - eoc_high"
+ron = "rout_low*4/3"
+
+[[capacitor]]
+name = "eoc_c"
+between = ["eoc", "gnd"]
+value = "10p"
+
+[[switch]]
+name = "out1_high"
+between = ["vcc", "out1"]
+closed = "enabled*(floor(out/128) - 2*floor(out/256))"
+ron = "rout_high"
+
+[[switch]]
+name = "out1_low"
+between = ["out1", "gnd"]
+closed = "enabled*(1 - (floor(out/128) - 2*floor(out/256)))"
+ron = "rout_low"
+
+[[capacitor]]
+name = "out1_c"
+between = ["out1", "gnd"]
+value = "10p"
+
+[[switch]]
+name = "out2_high"
+between = ["vcc", "out2"]
+closed = "enabled*(floor(out/64) - 2*floor(out/128))"
+ron = "rout_high"
+
+[[switch]]
+name = "out2_low"
+between = ["out2", "gnd"]
+closed = "enabled*(1 - (floor(out/64) - 2*floor(out/128)))"
+ron = "rout_low"
+
+[[capacitor]]
+name = "out2_c"
+between = ["out2", "gnd"]
+value = "10p"
+
+[[switch]]
+name = "out3_high"
+between = ["vcc", "out3"]
+closed = "enabled*(floor(out/32) - 2*floor(out/64))"
+ron = "rout_high"
+
+[[switch]]
+name = "out3_low"
+between = ["out3", "gnd"]
+closed = "enabled*(1 - (floor(out/32) - 2*floor(out/64)))"
+ron = "rout_low"
+
+[[capacitor]]
+name = "out3_c"
+between = ["out3", "gnd"]
+value = "10p"
+
+[[switch]]
+name = "out4_high"
+between = ["vcc", "out4"]
+closed = "enabled*(floor(out/16) - 2*floor(out/32))"
+ron = "rout_high"
+
+[[switch]]
+name = "out4_low"
+between = ["out4", "gnd"]
+closed = "enabled*(1 - (floor(out/16) - 2*floor(out/32)))"
+ron = "rout_low"
+
+[[capacitor]]
+name = "out4_c"
+between = ["out4", "gnd"]
+value = "10p"
+
+[[switch]]
+name = "out5_high"
+between = ["vcc", "out5"]
+closed = "enabled*(floor(out/8) - 2*floor(out/16))"
+ron = "rout_high"
+
+[[switch]]
+name = "out5_low"
+between = ["out5", "gnd"]
+closed = "enabled*(1 - (floor(out/8) - 2*floor(out/16)))"
+ron = "rout_low"
+
+[[capacitor]]
+name = "out5_c"
+between = ["out5", "gnd"]
+value = "10p"
+
+[[switch]]
+name = "out6_high"
+between = ["vcc", "out6"]
+closed = "enabled*(floor(out/4) - 2*floor(out/8))"
+ron = "rout_high"
+
+[[switch]]
+name = "out6_low"
+between = ["out6", "gnd"]
+closed = "enabled*(1 - (floor(out/4) - 2*floor(out/8)))"
+ron = "rout_low"
+
+[[capacitor]]
+name = "out6_c"
+between = ["out6", "gnd"]
+value = "10p"
+
+[[switch]]
+name = "out7_high"
+between = ["vcc", "out7"]
+closed = "enabled*(floor(out/2) - 2*floor(out/4))"
+ron = "rout_high"
+
+[[switch]]
+name = "out7_low"
+between = ["out7", "gnd"]
+closed = "enabled*(1 - (floor(out/2) - 2*floor(out/4)))"
+ron = "rout_low"
+
+[[capacitor]]
+name = "out7_c"
+between = ["out7", "gnd"]
+value = "10p"
+
+[[switch]]
+name = "out8_high"
+between = ["vcc", "out8"]
+closed = "enabled*(floor(out/1) - 2*floor(out/2))"
+ron = "rout_high"
+
+[[switch]]
+name = "out8_low"
+between = ["out8", "gnd"]
+closed = "enabled*(1 - (floor(out/1) - 2*floor(out/2)))"
+ron = "rout_low"
+
+[[capacitor]]
+name = "out8_c"
+between = ["out8", "gnd"]
+value = "10p"
+
+[[resistor]]
+name = "ladder"
+between = ["vrefp", "vrefn"]
+value = "2.5k"
+
+[[current_source]]
+name = "supply"
+between = ["vcc", "gnd"]
+value = "0.3m * min(1, max(0, V(vcc, gnd)))"
+
+[[resistor]]
+name = "in0_r"
+between = ["in0", "gnd"]
+value = "1g"
+
+[[resistor]]
+name = "in1_r"
+between = ["in1", "gnd"]
+value = "1g"
+
+[[resistor]]
+name = "in2_r"
+between = ["in2", "gnd"]
+value = "1g"
+
+[[resistor]]
+name = "in3_r"
+between = ["in3", "gnd"]
+value = "1g"
+
+[[resistor]]
+name = "in4_r"
+between = ["in4", "gnd"]
+value = "1g"
+
+[[resistor]]
+name = "in5_r"
+between = ["in5", "gnd"]
+value = "1g"
+
+[[resistor]]
+name = "in6_r"
+between = ["in6", "gnd"]
+value = "1g"
+
+[[resistor]]
+name = "in7_r"
+between = ["in7", "gnd"]
+value = "1g"
+
+[[resistor]]
+name = "add_a_r"
+between = ["add_a", "gnd"]
+value = "1g"
+
+[[resistor]]
+name = "add_b_r"
+between = ["add_b", "gnd"]
+value = "1g"
+
+[[resistor]]
+name = "add_c_r"
+between = ["add_c", "gnd"]
+value = "1g"
+
+[[resistor]]
+name = "ale_r"
+between = ["ale", "gnd"]
+value = "1g"
+
+[[resistor]]
+name = "start_r"
+between = ["start", "gnd"]
+value = "1g"
+
+[[resistor]]
+name = "clock_r"
+between = ["clock", "gnd"]
+value = "1g"
+
+[[resistor]]
+name = "oe_r"
+between = ["oe", "gnd"]
+value = "1g"
+
+[symbol]
+pin_labels = true
+pins = [
+  { name = "in0", at = [0, 0], label = "IN0" },
+  { name = "in1", at = [0, 1], label = "IN1" },
+  { name = "in2", at = [0, 2], label = "IN2" },
+  { name = "in3", at = [0, 3], label = "IN3" },
+  { name = "in4", at = [0, 4], label = "IN4" },
+  { name = "in5", at = [0, 5], label = "IN5" },
+  { name = "in6", at = [0, 6], label = "IN6" },
+  { name = "in7", at = [0, 7], label = "IN7" },
+  { name = "add_a", at = [0, 9], label = "ADD A" },
+  { name = "add_b", at = [0, 10], label = "ADD B" },
+  { name = "add_c", at = [0, 11], label = "ADD C" },
+  { name = "ale", at = [0, 12], label = "ALE" },
+  { name = "vrefp", at = [0, 14], label = "VREF+" },
+  { name = "vrefn", at = [0, 15], label = "VREF-" },
+  { name = "clock", at = [12, 0], label = "CLOCK" },
+  { name = "start", at = [12, 1], label = "START" },
+  { name = "eoc", at = [12, 3], label = "EOC" },
+  { name = "out1", at = [12, 5], label = "OUT1" },
+  { name = "out2", at = [12, 6], label = "OUT2" },
+  { name = "out3", at = [12, 7], label = "OUT3" },
+  { name = "out4", at = [12, 8], label = "OUT4" },
+  { name = "out5", at = [12, 9], label = "OUT5" },
+  { name = "out6", at = [12, 10], label = "OUT6" },
+  { name = "out7", at = [12, 11], label = "OUT7" },
+  { name = "out8", at = [12, 12], label = "OUT8" },
+  { name = "oe", at = [12, 14], label = "OE" },
+  { name = "vcc", at = [12, 15], label = "VCC" },
+  { name = "gnd", at = [12, 16], label = "GND" },
+]
+lines = [
+  [[1, -1], [11, -1], [11, 17], [1, 17], [1, -1]],
+  [[0, 0], [1, 0]],
+  [[0, 1], [1, 1]],
+  [[0, 2], [1, 2]],
+  [[0, 3], [1, 3]],
+  [[0, 4], [1, 4]],
+  [[0, 5], [1, 5]],
+  [[0, 6], [1, 6]],
+  [[0, 7], [1, 7]],
+  [[0, 9], [1, 9]],
+  [[0, 10], [1, 10]],
+  [[0, 11], [1, 11]],
+  [[0, 12], [1, 12]],
+  [[0, 14], [1, 14]],
+  [[0, 15], [1, 15]],
+  [[12, 0], [11, 0]],
+  [[12, 1], [11, 1]],
+  [[12, 3], [11, 3]],
+  [[12, 5], [11, 5]],
+  [[12, 6], [11, 6]],
+  [[12, 7], [11, 7]],
+  [[12, 8], [11, 8]],
+  [[12, 9], [11, 9]],
+  [[12, 10], [11, 10]],
+  [[12, 11], [11, 11]],
+  [[12, 12], [11, 12]],
+  [[12, 14], [11, 14]],
+  [[12, 15], [11, 15]],
+  [[12, 16], [11, 16]],
+]
+name = { at = [1, -2.6] }
+value = { at = [1, -1.6] }

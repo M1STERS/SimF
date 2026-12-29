@@ -38,13 +38,8 @@ impl Link {
     /// Windows it gives way to what else runs: reading the code at each letter typed must
     /// not slow a live run.
     pub fn start(mut command: Command) -> io::Result<Self> {
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x4000;
-            command.creation_flags(BELOW_NORMAL_PRIORITY_CLASS);
-        }
-        let mut child = command
+        const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x4000;
+        let mut child = simf_mcu::host::background(&mut command, BELOW_NORMAL_PRIORITY_CLASS)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())

@@ -1,0 +1,186 @@
+format = 1
+title = "Arduino Uno: traffic lights with a button for the walkers"
+
+[simulation]
+command = ".tran 0 1"
+
+[[part]]
+name = "Uno1"
+component = "arduino_uno"
+at = [0, 0]
+parameters = { firmware = "traffic_lights/traffic_lights.ino" }
+
+[[part]]
+name = "R1"
+element = "R"
+at = [18, 0]
+value = "220"
+
+[[part]]
+name = "LED1"
+component = "led"
+at = [18, 4]
+parameters = { color = "red" }
+
+[[part]]
+name = "R2"
+element = "R"
+at = [24, 0]
+value = "220"
+
+[[part]]
+name = "LED2"
+component = "led"
+at = [24, 4]
+parameters = { color = "yellow" }
+
+[[part]]
+name = "R3"
+element = "R"
+at = [30, 0]
+value = "220"
+
+[[part]]
+name = "LED3"
+component = "led"
+at = [30, 4]
+parameters = { color = "green" }
+
+[[part]]
+name = "R4"
+element = "R"
+at = [40, 0]
+value = "220"
+
+[[part]]
+name = "LED4"
+component = "led"
+at = [40, 4]
+parameters = { color = "red" }
+
+[[part]]
+name = "R5"
+element = "R"
+at = [46, 0]
+value = "220"
+
+[[part]]
+name = "LED5"
+component = "led"
+at = [46, 4]
+parameters = { color = "green" }
+
+[[part]]
+name = "SW1"
+component = "push_button"
+at = [-10, 1]
+
+[[part]]
+name = "R6"
+element = "R"
+at = [56, 0]
+value = "150"
+
+[[part]]
+name = "BZ1"
+component = "buzzer_passive"
+at = [56, 4]
+
+[[label]]
+name = "BUTTON"
+at = [0, 2]
+rotation = 180
+
+[[label]]
+name = "WALK"
+at = [0, 5]
+rotation = 180
+
+[[label]]
+name = "WAIT"
+at = [0, 6]
+rotation = 180
+
+[[label]]
+name = "BEEP"
+at = [0, 8]
+rotation = 180
+
+[[label]]
+name = "GREEN"
+at = [0, 10]
+rotation = 180
+
+[[label]]
+name = "YELLOW"
+at = [0, 11]
+rotation = 180
+
+[[label]]
+name = "RED"
+at = [0, 12]
+rotation = 180
+
+[[label]]
+name = "+5V"
+at = [10, 11]
+rotation = 0
+
+[[label]]
+name = "RED"
+at = [18, 0]
+rotation = 270
+
+[[label]]
+name = "YELLOW"
+at = [24, 0]
+rotation = 270
+
+[[label]]
+name = "GREEN"
+at = [30, 0]
+rotation = 270
+
+[[label]]
+name = "WAIT"
+at = [40, 0]
+rotation = 270
+
+[[label]]
+name = "WALK"
+at = [46, 0]
+rotation = 270
+
+[[label]]
+name = "BUTTON"
+at = [-10, 1]
+rotation = 270
+
+[[label]]
+name = "BEEP"
+at = [56, 0]
+rotation = 270
+
+[[ground]]
+at = [10, 13]
+
+[[ground]]
+at = [18, 8]
+
+[[ground]]
+at = [24, 8]
+
+[[ground]]
+at = [30, 8]
+
+[[ground]]
+at = [40, 8]
+
+[[ground]]
+at = [46, 8]
+
+[[ground]]
+at = [-10, 5]
+
+[[ground]]
+at = [56, 8]

@@ -1,0 +1,64 @@
+# Zener diode of 1 W, 3.3 V to 24 V: the 1N4728A to 1N4749A.
+#
+# Source: Vishay, "1N4728A to 1N4761A", document 85816, Rev. 2.7, 07-Nov-2024 (see datasheets.md).
+# From the table of p. 2, for each voltage of the series: the current IZT at which the diode has
+# it, and its typical resistance ZZT there; for a `voltage` between two of them, a value between
+# theirs. Forward, the typical curve at 25 degC. It is SimF's own fit, no maker's model.
+#
+#   IF (mA)             0.001  0.01   0.1    1      10     99
+#   VF (V), Fig. 2      0.484  0.554  0.621  0.695  0.778  0.875
+#           model       0.481  0.554  0.626  0.698  0.773  0.875
+#
+# At other currents than IZT the voltage follows ZZT in a straight line down to a few mA, and then
+# the breakdown's own curve. A real one below 6 V bends more softly: at 1 mA and less its voltage
+# is lower than here. The tolerance (5 %), the capacitance (not in the document) and the heat are
+# not modeled.
+#
+#   X1 a k zener voltage=5.1
+
+format = 1
+
+[component]
+name = "zener"
+description = "Zener diode, 3.3 V to 24 V, 1 W (1N4728A to 1N4749A)"
+title = "Zener diode"
+category = "Semiconductors"
+prefix = "D"
+pins = ["a", "k"]
+nodes = ["m"]
+
+[parameters]
+voltage = { default = 5.1, unit = "V", min = 3.3, max = 24, description = "Its Zener voltage" }
+
+[[diode]]
+name = "forward"
+anode = "a"
+cathode = "k"
+
+[diode.model]
+is = 2.072e-13
+n = 1.21
+rs = 0.3447
+
+# The breakdown, with its resistance. (Forward, this one takes nothing.)
+[[resistor]]
+name = "rz"
+between = ["k", "m"]
+value = "table(voltage, 3.3, 10, 3.6, 10, 3.9, 9, 4.3, 9, 4.7, 8, 5.1, 7, 5.6, 5, 6.2, 2, 6.8, 3.5, 7.5, 4, 8.2, 4.5, 9.1, 5, 10, 7, 11, 8, 12, 9, 13, 10, 15, 14, 16, 16, 18, 20, 20, 22, 22, 23, 24, 25) - 25.86m/table(voltage, 3.3, 76m, 3.6, 69m, 3.9, 64m, 4.3, 58m, 4.7, 53m, 5.1, 49m, 5.6, 45m, 6.2, 41m, 6.8, 37m, 7.5, 34m, 8.2, 31m, 9.1, 28m, 10, 25m, 11, 23m, 12, 21m, 13, 19m, 15, 17m, 16, 15.5m, 18, 14m, 20, 12.5m, 22, 11.5m, 24, 10.5m)"
+
+[[diode]]
+name = "breakdown"
+anode = "a"
+cathode = "m"
+
+[diode.model]
+is = 1e-30
+bv = "voltage - (table(voltage, 3.3, 10, 3.6, 10, 3.9, 9, 4.3, 9, 4.7, 8, 5.1, 7, 5.6, 5, 6.2, 2, 6.8, 3.5, 7.5, 4, 8.2, 4.5, 9.1, 5, 10, 7, 11, 8, 12, 9, 13, 10, 15, 14, 16, 16, 18, 20, 20, 22, 22, 23, 24, 25) - 25.86m/table(voltage, 3.3, 76m, 3.6, 69m, 3.9, 64m, 4.3, 58m, 4.7, 53m, 5.1, 49m, 5.6, 45m, 6.2, 41m, 6.8, 37m, 7.5, 34m, 8.2, 31m, 9.1, 28m, 10, 25m, 11, 23m, 12, 21m, 13, 19m, 15, 17m, 16, 15.5m, 18, 14m, 20, 12.5m, 22, 11.5m, 24, 10.5m))*table(voltage, 3.3, 76m, 3.6, 69m, 3.9, 64m, 4.3, 58m, 4.7, 53m, 5.1, 49m, 5.6, 45m, 6.2, 41m, 6.8, 37m, 7.5, 34m, 8.2, 31m, 9.1, 28m, 10, 25m, 11, 23m, 12, 21m, 13, 19m, 15, 17m, 16, 15.5m, 18, 14m, 20, 12.5m, 22, 11.5m, 24, 10.5m)"
+ibv = "table(voltage, 3.3, 76m, 3.6, 69m, 3.9, 64m, 4.3, 58m, 4.7, 53m, 5.1, 49m, 5.6, 45m, 6.2, 41m, 6.8, 37m, 7.5, 34m, 8.2, 31m, 9.1, 28m, 10, 25m, 11, 23m, 12, 21m, 13, 19m, 15, 17m, 16, 15.5m, 18, 14m, 20, 12.5m, 22, 11.5m, 24, 10.5m)"
+
+[symbol]
+pins = [{ name = "a", at = [0, 0] }, { name = "k", at = [0, 4] }]
+lines = [[[0, 0], [0, 1.5]], [[-1, 2.9], [-0.7, 2.5], [0.7, 2.5], [1, 2.1]], [[0, 2.5], [0, 4]]]
+polygons = [{ points = [[-0.7, 1.5], [0.7, 1.5], [0, 2.5]], fill = true }]
+name = { at = [1.2, 1.5] }
+value = { at = [1.2, 2.5] }

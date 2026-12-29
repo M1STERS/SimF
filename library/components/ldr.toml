@@ -1,0 +1,58 @@
+# LDR (light-dependent resistor, photoresistor), by default a GL5528:
+#
+#   R = r10 * (10/lux)^gamma, and never more than `dark`
+#
+# Source: Senba, "CdS Photoresistor Manual" (GL55 series, no date or revision), p. 2:
+#
+#   10 to 20 kOhm at 10 lux: `r10` is 14 kOhm, their geometric middle
+#   gamma 0.6 = lg(R at 10 lux / R at 100 lux)
+#   dark resistance 1 MOhm, 10 s after the light is gone
+#
+# The table there has no names: the GL5528 is its second row by the order of p. 1. The
+# figure that reads 10 to 20 kOhm at 10 lux (Fig. 2, p. 4, 1 to 100 lux; the table names Fig. 3, whose
+# values are higher) is a wide band, steeper in the middle: about 0.7. Real
+# parts spread that much, so measure yours and give its `r10` and `gamma`.
+# Above 100 lux the sheet gives nothing: the same line goes on.
+#
+# Not modeled: its slowness (20 ms to follow more light, 30 ms less), heat, temperature.
+#
+#   X1 a b ldr lux=300
+
+format = 1
+
+[component]
+name = "ldr"
+description = "LDR: a resistor that falls with the light (GL5528)"
+title = "LDR (photoresistor)"
+category = "Sensors"
+prefix = "LDR"
+pins = ["a", "b"]
+
+[parameters]
+lux = { default = 100, unit = "lx", min = 0, max = 1000, live = true, control = "knob", description = "Light on it" }
+r10 = { default = "14k", unit = "ohm", min = 1, description = "Resistance at 10 lux" }
+gamma = { default = 0.6, min = 0, max = 2, description = "How steeply it falls: lg(R at 10 lux / R at 100 lux)" }
+dark = { default = "1Meg", unit = "ohm", min = 1, description = "Resistance in the dark" }
+
+# (A thousandth of a lux is dark enough, and is not 0.)
+[[resistor]]
+name = "r"
+between = ["a", "b"]
+value = "min(dark, r10 * (10/max(lux, 1m))**gamma)"
+
+[symbol]
+pins = [{ name = "a", at = [0, 0] }, { name = "b", at = [0, 4] }]
+lines = [
+  [[0, 0], [0, 0.9]],
+  [[0, 3.1], [0, 4]],
+  [[2.6, 0.2], [1.5, 1.1]],
+  [[2.6, 1.2], [1.5, 2.1]],
+]
+polygons = [
+  { points = [[-0.4, 0.9], [0.4, 0.9], [0.4, 3.1], [-0.4, 3.1]] },
+  { points = [[1.3, 1.26], [1.55, 0.8], [1.8, 1.1]], fill = true },
+  { points = [[1.3, 2.26], [1.55, 1.8], [1.8, 2.1]], fill = true },
+]
+circles = [{ center = [0, 2], radius = 1.3 }]
+name = { at = [-1.6, 1.6], align = "right" }
+value = { at = [-1.6, 2.6], align = "right" }

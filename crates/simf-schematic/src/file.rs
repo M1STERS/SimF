@@ -14,6 +14,7 @@ use toml::Spanned;
 
 use crate::document::{Element, Part, PartKind, ProbeKind, Schematic};
 use crate::geometry::{MAX_COORDINATE, Point, Rotation};
+use crate::text::TextSize;
 
 /// The version of the format this crate reads and writes.
 pub const FORMAT: i64 = 1;
@@ -87,6 +88,8 @@ struct RawFile {
     ground: Vec<Spanned<RawAt>>,
     #[serde(default)]
     probe: Vec<Spanned<RawProbe>>,
+    #[serde(default)]
+    text: Vec<Spanned<RawText>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -142,6 +145,14 @@ struct RawLabel {
     name: String,
     at: [i32; 2],
     rotation: Option<Spanned<i64>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawText {
+    at: [i32; 2],
+    text: String,
+    size: Option<Spanned<String>>,
 }
 
 /// The point `[x, y]` of the item that starts at byte `start` of `text`, within
@@ -386,6 +397,26 @@ impl Schematic {
                 }
             }
         }
+        for spanned in raw.text {
+            let span = spanned.span();
+            let t = spanned.into_inner();
+            if t.text.trim().is_empty() {
+                return Err(error(Some(span), "a text has no words".into()));
+            }
+            let size = match t.size {
+                None => TextSize::default(),
+                Some(size) => TextSize::from_word(size.get_ref()).ok_or_else(|| {
+                    error(
+                        Some(size.span()),
+                        format!(
+                            "`size = \"{}\"` of a text must be normal, heading or title",
+                            size.get_ref()
+                        ),
+                    )
+                })?,
+            };
+            schematic.add_text(t.text, point(text, span.start, t.at)?, size);
+        }
         Ok(schematic)
     }
 
@@ -497,6 +528,16 @@ impl Schematic {
                         ));
                     }
                 }
+            }
+        }
+        for t in &self.texts {
+            out.push_str(&format!(
+                "\n[[text]]\nat = {}\ntext = {}\n",
+                array(t.at),
+                quoted(&t.text)
+            ));
+            if t.size != TextSize::default() {
+                out.push_str(&format!("size = \"{}\"\n", t.size.word()));
             }
         }
         out

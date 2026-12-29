@@ -104,6 +104,33 @@ pub fn screen_dot([r, g, b]: [u8; 3], contrast: f32) -> Color32 {
     Color32::from_rgb(r, g, b).gamma_multiply(contrast)
 }
 
+/// The glass of a display that makes its own light, and what is around the dots of a light of
+/// any colour: dark on every sheet, or its light would not be seen.
+pub const GLASS: Color32 = Color32::from_rgb(12, 14, 18);
+
+/// The light of a dot of a display that makes its own, `brightness` from 0 to 1 of its
+/// strongest. (Even its weakest is plainly seen in a room: this is how it looks, not a
+/// measure.)
+pub fn screen_light([r, g, b]: [u8; 3], brightness: f32) -> Color32 {
+    let seen = 0.35 + 0.65 * brightness.clamp(0.0, 1.0).sqrt();
+    color::mix(GLASS, Color32::from_rgb(r, g, b), seen)
+}
+
+/// A light of one colour, driven with `level` of 255, as an eye sees it. (Its colour is already
+/// that of a picture.)
+pub fn one_color_light([r, g, b]: [u8; 3], level: u8) -> Color32 {
+    let seen = (f32::from(level) / 255.0).powf(1.0 / 2.2);
+    color::mix(GLASS, Color32::from_rgb(r, g, b), seen)
+}
+
+/// A light driven with this much red, green and blue, as an eye sees it: the driver's numbers
+/// are in proportion to the light, and a picture's are not.
+pub fn pixel_light(color: [u8; 3]) -> Color32 {
+    let [r, g, b] = color.map(|c| (f32::from(c) / 255.0).powf(1.0 / 2.2));
+    let on = |glass: u8, light: f32| glass.max((255.0 * light).round() as u8);
+    Color32::from_rgb(on(GLASS.r(), r), on(GLASS.g(), g), on(GLASS.b(), b))
+}
+
 /// `color` as a text on a key lit in it: `color` itself, or as much darker or lighter as
 /// it takes to read there.
 pub fn on_lit(colors: &Palette, color: Color32, fill: f32) -> Color32 {

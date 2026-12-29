@@ -19,6 +19,7 @@ use super::meters::{LiveMeter, live_meters};
 use super::scope::{LiveScope, live_scopes};
 use super::screens::{LiveScreen, live_screens};
 use super::shafts::{LiveShaft, live_shafts};
+use super::sounds::{LiveSound, live_sounds};
 use super::values::{Picked, Points};
 use super::{Drawer, Ran, SimfApp};
 use crate::canvas::{ControlState, Gesture, GlowState, LiveAction};
@@ -58,6 +59,7 @@ pub(super) struct LiveRun {
     pub(super) lights: Vec<LiveLight>,
     /// The turning parts of the symbols on the sheet.
     pub(super) shafts: Vec<LiveShaft>,
+    pub(super) sounds: Vec<LiveSound>,
     /// The screens of the parts on the sheet.
     pub(super) screens: Vec<LiveScreen>,
     /// The oscilloscopes on the sheet, each with its newest points.
@@ -286,6 +288,8 @@ impl SimfApp {
         if self.running.is_some() || self.live.is_some() || self.waves_only {
             return;
         }
+        // A text being typed is part of the sheet, which a run locks.
+        self.editor.place_text(&mut self.document);
         if self.text.is_none() && !self.save_before_run() {
             return;
         }
@@ -320,6 +324,7 @@ impl SimfApp {
                 lamps: Vec::new(),
                 lights: Vec::new(),
                 shafts: Vec::new(),
+                sounds: Vec::new(),
                 screens: Vec::new(),
                 scopes: Vec::new(),
                 generators: Vec::new(),
@@ -372,6 +377,7 @@ impl SimfApp {
         );
         let lights = live_lights(self.document.schematic(), &self.catalog);
         let shafts = live_shafts(self.document.schematic(), &self.catalog);
+        let sounds = live_sounds(self.document.schematic(), &self.catalog);
         let screens = live_screens(self.document.schematic(), &self.catalog);
         let lamps = live_lamps(
             self.document.schematic(),
@@ -409,6 +415,7 @@ impl SimfApp {
             lamps,
             lights,
             shafts,
+            sounds,
             screens,
             scopes,
             generators,
@@ -521,8 +528,24 @@ impl SimfApp {
             .iter()
             .position(|(r, _)| r.eq_ignore_ascii_case(&request))
             .ok_or_else(|| format!("`{request}` is not worked in this run"))?;
+        let control = live.controls[index].1.control;
+        // (Half a step more is the same date or time, set once more.)
+        if let Some(wanted) = control.problem(value.floor()) {
+            return Err(format!("`{request}` must be {wanted}, got {value}"));
+        }
         self.set_control(index, value);
         Ok(())
+    }
+
+    /// The sheet is not shown: a date or a time that was being typed on it is set.
+    pub(super) fn leave_live_entry(&mut self) {
+        let Some(live) = self.live.as_mut().filter(|l| l.gesture.is_typing()) else {
+            return;
+        };
+        let controls: Vec<_> = live.controls.iter().map(|(_, c)| c.clone()).collect();
+        if let Some((index, value)) = live.gesture.leave_entry(&controls) {
+            self.set_control(index, value);
+        }
     }
 
     /// What the pointer did to the live run's parts.
@@ -649,6 +672,9 @@ impl SimfApp {
             }
             for shaft in &mut live.shafts {
                 shaft.push(&Picked::new(points, shaft.signals()));
+            }
+            for sound in &mut live.sounds {
+                sound.push(&Picked::new(points, sound.signals()));
             }
             for lamp in &mut live.lamps {
                 lamp.push(&Picked::new(points, lamp.signals()));
@@ -780,6 +806,7 @@ impl SimfApp {
         self.problems = crate::runner::listed(problem);
         self.status = Some(format!("Error: {}", self.problems[0].message));
         self.problems_revision = Some(revision);
+        self.set_up_what_is_missing(super::setup_pane::Wanted::Play);
     }
 
     /// The live run's controls in the toolbar, laid out right to left: Pause or Resume,
@@ -831,17 +858,38 @@ pub(super) fn live_hint(controls: &[ControlState]) -> (String, String) {
     let (switches, buttons) = (any(Control::Toggle), any(Control::Press));
     let mut short: Vec<&str> = Vec::new();
     let mut full: Vec<&str> = Vec::new();
-    match (knobs, switches) {
-        (true, true) => short.push("Click knobs and switches"),
-        (true, false) => short.push("Click knobs"),
-        (false, true) => short.push("Click switches"),
-        (false, false) => {}
+    let clocks = any(Control::Date) || any(Control::Time);
+    let clicked = match (knobs, switches, clocks) {
+        (true, true, true) => "Click knobs, switches and dates",
+        (true, true, false) => "Click knobs and switches",
+        (true, false, true) => "Click knobs and dates",
+        (true, false, false) => "Click knobs",
+        (false, true, true) => "Click switches and dates",
+        (false, true, false) => "Click switches",
+        (false, false, true) => "Click dates and times",
+        (false, false, false) => "",
+    };
+    if !clicked.is_empty() {
+        short.push(clicked);
     }
     if knobs {
         full.push("Click a knob for its slider, or turn the wheel over it");
     }
     if switches {
         full.push("Click a switch to flip it");
+    }
+    if clocks {
+        full.push("Click a date or a time to type another");
+    }
+    if any(Control::Stick) {
+        short.push(if short.is_empty() {
+            "Drag sticks"
+        } else {
+            "drag sticks"
+        });
+        full.push(
+            "Drag a stick to push it: it springs back when it is let go, and stays with Shift held",
+        );
     }
     if buttons {
         short.push(if short.is_empty() {
@@ -979,6 +1027,14 @@ mod tests {
         assert_eq!(
             short(&[press, toggle, knob]),
             "Click knobs and switches, hold buttons; Alt+click plots"
+        );
+        assert_eq!(
+            short(&[Control::Date, Control::Time]),
+            "Click dates and times; Alt+click plots"
+        );
+        assert_eq!(
+            short(&[Control::Stick, press]),
+            "Drag sticks, hold buttons; Alt+click plots"
         );
         // An instrument's knobs are on its panel.
         let (short, full) = live_hint(&[control(knob, false)]);

@@ -1,0 +1,100 @@
+# RGB LED: a red, a green and a blue light in one case, whose colours mix.
+#
+# Source: a seller's sheet for LEDs of 5 mm (no number or date, Farnell 3182756, see datasheets.md),
+# its page of the RGB one: 2.0 V for the red, 3.2 V for the green and 3.1 V for the blue, typical at
+# 20 mA, the most they take. That one has a common anode; one with a common cathode is taken as alike. The curves' shape is that of the `led` component's red and blue, moved to go through
+# those points: an assumption, as are their capacitances.
+#
+# `common` says what the three share: their cathodes (`com` to ground, a light lit by a high level)
+# or their anodes (`com` to the supply, lit by a low level). Give each light its own resistor.
+#
+# The window shows one light, in the mix of the three by their average currents, each full at
+# `irated`.
+#
+#   X1 r g b 0 rgb_led common=cathode
+
+format = 1
+
+[component]
+name = "rgb_led"
+description = "RGB LED: red, green and blue in one, common cathode or anode"
+title = "RGB LED"
+category = "Lights and switches"
+prefix = "LED"
+pins = ["r", "g", "b", "com"]
+
+[parameters]
+common = { default = "cathode", choices = ["cathode", "anode"], description = "What its three lights share" }
+irated = { default = "20m", unit = "A", min = 0, description = "Average current at which a light is full (for the schematic editor; the simulation does not read it)" }
+
+[[diode]]
+name = "r_cathode"
+anode = "r"
+cathode = "com"
+model = { is = 6.608e-20, n = 1.747, rs = 9.06, cjo = "50p" }
+when = "common == common_cathode"
+
+[[diode]]
+name = "r_anode"
+anode = "com"
+cathode = "r"
+model = { is = 6.608e-20, n = 1.747, rs = 9.06, cjo = "50p" }
+when = "common == common_anode"
+
+[[diode]]
+name = "g_cathode"
+anode = "g"
+cathode = "com"
+model = { is = 8.023e-14, n = 4.118, rs = 20.247, cjo = "100p" }
+when = "common == common_cathode"
+
+[[diode]]
+name = "g_anode"
+anode = "com"
+cathode = "g"
+model = { is = 8.023e-14, n = 4.118, rs = 20.247, cjo = "100p" }
+when = "common == common_anode"
+
+[[diode]]
+name = "b_cathode"
+anode = "b"
+cathode = "com"
+model = { is = 2.052e-13, n = 4.118, rs = 20.247, cjo = "100p" }
+when = "common == common_cathode"
+
+[[diode]]
+name = "b_anode"
+anode = "com"
+cathode = "b"
+model = { is = 2.052e-13, n = 4.118, rs = 20.247, cjo = "100p" }
+when = "common == common_anode"
+
+[lights]
+full = "irated"
+color = "#ffffff"
+shapes = [
+  { name = "light", center = [4, 1], radius = 1, diodes = ["r_cathode", "g_cathode", "b_cathode", "r_anode", "g_anode", "b_anode"], colors = ["#ff0000", "#00ff00", "#0000ff", "#ff0000", "#00ff00", "#0000ff"] },
+]
+
+[symbol]
+pins = [
+  { name = "r", at = [0, 0], label = "R" },
+  { name = "g", at = [0, 1], label = "G" },
+  { name = "b", at = [0, 2], label = "B" },
+  { name = "com", at = [7, 1], label = "COM" },
+]
+lines = [
+  [[0, 0], [2.268, 0]],
+  [[0, 1], [2, 1]],
+  [[0, 2], [2.268, 2]],
+  [[6, 1], [7, 1]],
+]
+circles = [{ center = [4, 1], radius = 2 }]
+texts = [
+  { at = [1, -0.4], text = "R", size = 0.6, align = "center" },
+  { at = [1, 0.6], text = "G", size = 0.6, align = "center" },
+  { at = [1, 1.6], text = "B", size = 0.6, align = "center" },
+  { at = [7.1, 0.4], text = "COM", size = 0.6, align = "center" },
+]
+name = { at = [1, -2.6] }
+value = { at = [1, -1.6] }

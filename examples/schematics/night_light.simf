@@ -1,0 +1,169 @@
+format = 1
+title = "Night light: a photoresistor, a comparator and a MOSFET"
+
+[simulation]
+command = ".tran 0 1"
+
+[[part]]
+name = "V1"
+element = "V"
+at = [-22, 2]
+value = "9"
+
+[[part]]
+name = "U1"
+component = "lm7805"
+at = [-14, 1]
+
+[[part]]
+name = "LDR1"
+component = "ldr"
+at = [8, 0]
+
+[[part]]
+name = "R1"
+element = "R"
+at = [8, 4]
+value = "10k"
+
+[[part]]
+name = "POT1"
+component = "potentiometer"
+at = [20, 0]
+
+[[part]]
+name = "U2"
+component = "lm393"
+at = [31, 1]
+
+[[part]]
+name = "R2"
+element = "R"
+at = [32, 11]
+value = "1Meg"
+
+[[part]]
+name = "R3"
+element = "R"
+at = [45, -2]
+value = "10k"
+
+[[part]]
+name = "R4"
+element = "R"
+at = [57, -4]
+value = "220"
+
+[[part]]
+name = "LED1"
+component = "led"
+at = [57, 0]
+parameters = { color = "white" }
+
+[[part]]
+name = "Q1"
+component = "2n7000"
+at = [55, 4]
+
+[[label]]
+name = "+9V"
+at = [-22, 2]
+rotation = 270
+
+[[label]]
+name = "+9V"
+at = [-14, 2]
+rotation = 180
+
+[[label]]
+name = "+5V"
+at = [-6, 2]
+rotation = 0
+
+[[label]]
+name = "+5V"
+at = [8, 0]
+rotation = 270
+
+[[label]]
+name = "light"
+at = [8, 4]
+rotation = 180
+
+[[label]]
+name = "+5V"
+at = [20, 0]
+rotation = 180
+
+[[label]]
+name = "level"
+at = [22, 2]
+rotation = 0
+
+[[label]]
+name = "level"
+at = [31, 1]
+rotation = 180
+
+[[label]]
+name = "light"
+at = [31, 3]
+rotation = 180
+
+[[label]]
+name = "+5V"
+at = [34, -1]
+rotation = 0
+
+[[label]]
+name = "dark"
+at = [37, 2]
+rotation = 0
+
+[[label]]
+name = "dark"
+at = [32, 11]
+rotation = 270
+
+[[label]]
+name = "level"
+at = [32, 15]
+rotation = 90
+
+[[label]]
+name = "+5V"
+at = [45, -2]
+rotation = 270
+
+[[label]]
+name = "dark"
+at = [45, 2]
+rotation = 90
+
+[[label]]
+name = "+5V"
+at = [57, -4]
+rotation = 270
+
+[[label]]
+name = "dark"
+at = [55, 6]
+rotation = 180
+
+[[ground]]
+at = [-22, 6]
+
+[[ground]]
+at = [-10, 6]
+
+[[ground]]
+at = [8, 8]
+
+[[ground]]
+at = [20, 4]
+
+[[ground]]
+at = [34, 5]
+
+[[ground]]
+at = [57, 8]

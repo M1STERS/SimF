@@ -69,6 +69,14 @@ impl<'a> Buttons<'a> {
         }
     }
 
+    /// No Cancel: the main button is the way out.
+    pub fn no_cancel(self) -> Self {
+        Self {
+            cancel: None,
+            ..self
+        }
+    }
+
     /// A third choice, with its tooltip (none if empty).
     pub fn other(self, name: &'a str, hint: String) -> Self {
         Self {

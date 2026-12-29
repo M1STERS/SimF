@@ -386,3 +386,29 @@ fn an_edge_during_an_io_mux_store_is_seen_with_the_input_as_it_was() {
     // Nothing after its end.
     assert_eq!(interrupted_at(&ops, 5, false, &[(true, 600)]), None);
 }
+
+#[test]
+fn an_edge_long_before_the_type_is_set_is_none_in_batches_either() {
+    // GPIO5 rises in the middle of 400 instructions that run as one batch.
+    let ops = [
+        Op::Nop(400),
+        Op::Write(pin(5), int_type(RISING)),
+        Op::Nop(50),
+    ];
+    let (code, _, _) = ops_code(&ops, End::Spin);
+    for batches in [false, true] {
+        let mut chip = chip(&code, Boot::Bare);
+        chip.set_fast(batches);
+        chip.set_initial_input(5, false);
+        chip.set_input(5, true, 200 * 24);
+        while chip.now() < 20_000 {
+            chip.run(20_000).unwrap();
+        }
+        // The core reads the register.
+        chip.poke(CODE, &asm::lw(7, 5, 0).to_le_bytes());
+        chip.hart_mut().set_pc(CODE);
+        chip.hart_mut().set_x(5, STATUS);
+        chip.step().unwrap();
+        assert_eq!(chip.hart().x(7), 0, "batches {batches}");
+    }
+}

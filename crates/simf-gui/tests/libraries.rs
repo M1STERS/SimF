@@ -3,7 +3,7 @@
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -25,6 +25,8 @@ struct Stand {
     /// What a compile answers, and whether commands wait.
     compile: Mutex<String>,
     held: AtomicBool,
+    /// How many builds there were.
+    builds: AtomicUsize,
     offline: AtomicBool,
     /// Whether it cannot list what is installed.
     broken: AtomicBool,
@@ -38,6 +40,7 @@ impl Stand {
             lines: Mutex::default(),
             compile: Mutex::new(MISSING.into()),
             held: AtomicBool::new(false),
+            builds: AtomicUsize::new(0),
             offline: AtomicBool::new(false),
             broken: AtomicBool::new(false),
         })
@@ -126,6 +129,7 @@ impl Runner for Stand {
             return answer(true, r#"{"VersionString": "1.5.1"}"#.into(), "");
         }
         if words[0] == "compile" {
+            self.builds.fetch_add(1, Ordering::SeqCst);
             let sketch = Path::new(&about).join("blink.ino");
             let ino = format!("\"{}\"", sketch.display()).replace('\\', "\\\\");
             let said = self.compile.lock().unwrap().replace("\"INO\"", &ino);
@@ -635,6 +639,8 @@ fn a_question_leaves_what_is_asked_of_the_one_chosen() {
 fn a_save_says_that_its_build_waits_for_the_command() {
     let (mut h, stand, _) = libraries("waits");
     h.state_mut().check_firmware();
+    let builds = || stand.builds.load(Ordering::SeqCst);
+    let before = builds();
     stand.held.store(true, Ordering::SeqCst);
     click(&mut h, "Remove Servo");
     click(&mut h, "Remove");
@@ -651,11 +657,13 @@ fn a_save_says_that_its_build_waits_for_the_command() {
         Some("Saved blink.ino: it is built when the Libraries tab's command ends")
     );
     assert!(!h.state().is_building());
+    assert_eq!(builds(), before);
     stand.held.store(false, Ordering::SeqCst);
     settled(&mut h);
+    // The window's own look, each second, may have come first: built once in any case.
     h.state_mut().check_firmware();
-    assert!(h.state().is_building());
     until(&mut h, "it is built", |app| !app.is_building());
+    assert_eq!(builds(), before + 1);
 }
 
 #[test]

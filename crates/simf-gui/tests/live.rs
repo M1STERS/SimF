@@ -1743,3 +1743,294 @@ fn a_knob_named_pot1_is_turned_by_that_name() {
     h.state_mut().waves_mut().unwrap().add("V(out)").unwrap();
     assert!((newest(&h, "V(out)") - out(0.8)).abs() < 1e-6);
 }
+
+/// A part with several knobs: each has its area on the symbol, where its value stands and where
+/// a click opens its own slider; a click on the rest of the part opens none.
+#[test]
+fn each_knob_of_a_sensor_has_its_own_slider() {
+    let text = "format = 1\n[simulation]\ncommand = \".tran 0 10m\"\n\
+         [[part]]\nname = \"V1\"\nelement = \"V\"\nat = [-8, 0]\nvalue = \"5\"\n\
+         [[part]]\nname = \"U1\"\ncomponent = \"bme280\"\nat = [0, 0]\n\
+         [[wire]]\nfrom = [-8, 0]\nto = [0, 0]\n[[ground]]\nat = [-8, 4]\n[[ground]]\nat = [0, 1]\n";
+    let (mut h, clock) = schematic("bme280-knobs", text);
+    start(&mut h);
+    to(&mut h, &clock, 1e-3);
+    h.key_press(Key::F);
+    h.step();
+    h.step();
+    let names = ["temperature", "pressure", "humidity"];
+    // The middles of the areas in the component's file.
+    let areas = [[7.8, 0.6], [7.8, 2.0], [7.8, 3.4]];
+    let open = |h: &mut Harness<'_, SimfApp>| {
+        h.step();
+        names.map(|name| h.query_by_label(&format!("U1 {name}")).is_some())
+    };
+    let value = |h: &Harness<'_, SimfApp>, name: &str| {
+        let controls = h.state().live_controls();
+        controls.iter().find(|c| c.name == name).unwrap().value
+    };
+    let before = names.map(|name| value(&h, name));
+    for (k, area) in areas.into_iter().enumerate() {
+        let at = screen(&h, area);
+        click_at(&mut h, at);
+        let mut only = [false; 3];
+        only[k] = true;
+        assert_eq!(open(&mut h), only);
+        // It works its own value, and no other.
+        let end = on_slider(&h, &format!("U1 {}", names[k]), 1.0);
+        click_at(&mut h, end);
+        h.step();
+        for (n, name) in names.iter().enumerate() {
+            assert_eq!(value(&h, name) == before[n], n > k, "{name} after {k}");
+        }
+    }
+    // Between the areas there is no knob.
+    let edge = screen(&h, [1.2, -0.8]);
+    click_at(&mut h, edge);
+    assert_eq!(open(&mut h), [false; 3]);
+}
+
+/// A clock is set during a run by typing in the fields of its symbol; nobody turns the
+/// temperature of a clock.
+#[test]
+fn a_clock_is_set_by_typing_a_date_and_a_time() {
+    let text = "format = 1\n[simulation]\ncommand = \".tran 0 10m\"\n\
+         [[part]]\nname = \"V1\"\nelement = \"V\"\nat = [-8, 0]\nvalue = \"5\"\n\
+         [[part]]\nname = \"U1\"\ncomponent = \"ds3231\"\nat = [0, 0]\n\
+         [[wire]]\nfrom = [-8, 0]\nto = [0, 0]\n[[ground]]\nat = [-8, 4]\n[[ground]]\nat = [0, 1]\n";
+    let (mut h, clock) = schematic("clock-set", text);
+    start(&mut h);
+    to(&mut h, &clock, 1e-3);
+    h.key_press(Key::F);
+    h.step();
+    h.step();
+    let values = |h: &Harness<'_, SimfApp>| {
+        let controls = h.state().live_controls();
+        let values = controls.iter().map(|c| (c.name.clone(), c.value));
+        values.collect::<Vec<_>>()
+    };
+    let are = |h: &Harness<'_, SimfApp>, date: f64, clock: f64| {
+        assert_eq!(values(h), [("date".into(), date), ("clock".into(), clock)]);
+    };
+    let shown = |h: &Harness<'_, SimfApp>, text: &str| {
+        let shapes = &h.output().shapes;
+        shapes
+            .iter()
+            .any(|s| matches!(&s.shape, eframe::egui::Shape::Text(t) if t.galley.text() == text))
+    };
+    are(&h, 20_260_101.0, 120_000.0);
+    assert!(shown(&h, "2026-01-01") && shown(&h, "12:00:00"));
+    // The middles of the areas in the component's file.
+    let (date, time) = ([9.0, 1.0], [9.0, 3.0]);
+    let open = |h: &mut Harness<'_, SimfApp>, area: [f32; 2], text: &str| {
+        let at = screen(h, area);
+        click_at(h, at);
+        h.step();
+        h.step();
+        // (All of the old text is selected.)
+        h.event(Event::Text(text.into()));
+        h.step();
+    };
+    let is_open = |h: &Harness<'_, SimfApp>, what: &str| {
+        h.query_by_label(&format!("Set the {what} of U1:"))
+            .is_some()
+    };
+    open(&mut h, date, "2028-02-29");
+    assert!(is_open(&h, "date"));
+    h.key_press(Key::Enter);
+    h.step();
+    h.step();
+    are(&h, 20_280_229.0, 120_000.0);
+    assert!(!is_open(&h, "date") && shown(&h, "2028-02-29"));
+
+    // What is no time is not taken, and says why.
+    open(&mut h, time, "25:00");
+    h.key_press(Key::Enter);
+    h.step();
+    h.step();
+    assert!(is_open(&h, "time"));
+    assert!(shown(&h, "Write a time such as 18:30:00"));
+    are(&h, 20_280_229.0, 120_000.0);
+    // Escape leaves the box, whatever is in it, and not the run.
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.event(Event::Text("18:30".into()));
+    h.step();
+    assert!(!shown(&h, "Write a time such as 18:30:00"));
+    h.key_press(Key::Escape);
+    h.step();
+    h.step();
+    assert!(!is_open(&h, "time") && h.state().is_live());
+    are(&h, 20_280_229.0, 120_000.0);
+
+    // A click elsewhere sets what was typed.
+    open(&mut h, time, "18:30");
+    let away = screen(&h, [2.0, -0.6]);
+    click_at(&mut h, away);
+    h.step();
+    assert!(!is_open(&h, "time"));
+    are(&h, 20_280_229.0, 183_000.0);
+    // The same again tells the clock again, and reads the same.
+    for again in [183_000.5, 183_000.0] {
+        open(&mut h, time, "183000");
+        h.key_press(Key::Enter);
+        h.step();
+        h.step();
+        are(&h, 20_280_229.0, again);
+        assert!(shown(&h, "18:30:00"));
+    }
+    // A box that was opened and left sets nothing; from it, a click opens the other's.
+    let (first, second) = (screen(&h, time), screen(&h, date));
+    click_at(&mut h, first);
+    h.step();
+    click_at(&mut h, second);
+    h.step();
+    assert!(is_open(&h, "date") && !is_open(&h, "time"));
+    are(&h, 20_280_229.0, 183_000.0);
+
+    // What was typed stays when its own field is clicked again.
+    open(&mut h, time, "08:05:09");
+    for _ in 0..2 {
+        click_at(&mut h, first);
+        h.step();
+        h.step();
+        assert!(is_open(&h, "time"));
+        are(&h, 20_280_229.0, 80_509.0);
+    }
+    click_at(&mut h, away);
+    h.step();
+    are(&h, 20_280_229.0, 80_509.0);
+
+    // The sheet gives its place to the Code tab: what was typed is set, and Escape is the run's.
+    open(&mut h, time, "21:00");
+    h.state_mut().show_code(true);
+    h.step();
+    h.step();
+    are(&h, 20_280_229.0, 210_000.0);
+    h.state_mut().show_code(false);
+    h.step();
+    h.step();
+    assert!(!is_open(&h, "time"));
+
+    // A click may be slow: the button is held for more than a second.
+    let hold = |h: &mut Harness<'_, SimfApp>, at: Pos2| {
+        h.hover_at(at);
+        h.step();
+        button(h, at, true);
+        for _ in 0..80 {
+            h.step();
+        }
+        button(h, at, false);
+        h.step();
+        h.step();
+    };
+    hold(&mut h, first);
+    assert!(is_open(&h, "time"));
+    // The box keeps the keyboard, though something takes it that is no click and no key.
+    h.ctx.memory_mut(|m| m.stop_text_input());
+    for _ in 0..3 {
+        h.step();
+        assert!(is_open(&h, "time"));
+    }
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.event(Event::Text("20:15".into()));
+    h.step();
+    // What is typed is set by a slow click on the other field too.
+    hold(&mut h, second);
+    assert!(is_open(&h, "date") && !is_open(&h, "time"));
+    are(&h, 20_280_229.0, 201_500.0);
+    // Pressed on one field and let go on another, none opens.
+    h.key_press(Key::Escape);
+    h.step();
+    h.step();
+    button(&h, second, true);
+    h.step();
+    h.hover_at(first);
+    h.step();
+    button(&h, first, false);
+    h.step();
+    h.step();
+    assert!(!is_open(&h, "date") && !is_open(&h, "time"));
+    h.state_mut()
+        .set_live_value("U1", "clock", 210_000.0)
+        .unwrap();
+
+    // The buttons of the box step each number, and Set sets it: nothing has to be typed.
+    let work = |h: &mut Harness<'_, SimfApp>, name: &str| {
+        let at = h.get_by_label(name).rect().center();
+        click_at(h, at);
+        h.step();
+        h.step();
+    };
+    click_at(&mut h, first);
+    h.step();
+    h.step();
+    for name in ["One hour more", "One minute less", "One second more"] {
+        work(&mut h, name);
+        assert!(is_open(&h, "time"), "{name}");
+    }
+    assert!(shown(&h, "22:59:01"));
+    are(&h, 20_280_229.0, 210_000.0);
+    // The box still has the keyboard.
+    h.key_press(Key::Backspace);
+    h.step();
+    h.key_press(Key::Backspace);
+    h.step();
+    // What is half written is no mistake yet: it is one when it is to be set.
+    assert!(shown(&h, "22:59:") && !shown(&h, "Write a time such as 18:30:00"));
+    work(&mut h, "Set");
+    assert!(is_open(&h, "time") && shown(&h, "Write a time such as 18:30:00"));
+    are(&h, 20_280_229.0, 210_000.0);
+    // From what is no time, the steps start at the one that is set.
+    work(&mut h, "One hour less");
+    assert!(shown(&h, "20:00:00") && !shown(&h, "Write a time such as 18:30:00"));
+    work(&mut h, "Set");
+    assert!(!is_open(&h, "time"));
+    are(&h, 20_280_229.0, 200_000.0);
+    // Held down, a button goes on; Cancel drops it all.
+    click_at(&mut h, second);
+    h.step();
+    h.step();
+    let year = h.get_by_label("One year more").rect().center();
+    hold(&mut h, year);
+    assert!(is_open(&h, "date") && !shown(&h, "2029-02-28"));
+    work(&mut h, "Cancel");
+    assert!(!is_open(&h, "date"));
+    are(&h, 20_280_229.0, 200_000.0);
+    // By the keyboard alone: Tab goes to the first button, and Enter works it.
+    click_at(&mut h, second);
+    h.step();
+    h.step();
+    for key in [Key::Tab, Key::Enter] {
+        h.key_press(key);
+        h.step();
+        h.step();
+        h.step();
+        assert!(is_open(&h, "date"));
+    }
+    assert!(shown(&h, "2029-02-28"));
+    // A click in the box, beside its buttons, does not leave it.
+    let beside = h.get_by_label("Set the date of U1:").rect().center();
+    click_at(&mut h, beside);
+    h.step();
+    assert!(is_open(&h, "date"));
+    h.key_press(Key::Escape);
+    h.step();
+    h.step();
+    assert!(!is_open(&h, "date") && h.state().is_live());
+    are(&h, 20_280_229.0, 200_000.0);
+    h.state_mut()
+        .set_live_value("U1", "clock", 210_000.0)
+        .unwrap();
+
+    // A program that works the window is told what is no date.
+    let refused = h.state_mut().set_live_value("U1", "date", 20_280_230.0);
+    assert!(refused.unwrap_err().contains("must be a day from 20000101"));
+    are(&h, 20_280_229.0, 210_000.0);
+
+    open(&mut h, time, "22:00");
+    h.state_mut().show_code(true);
+    h.step();
+    h.key_press(Key::Escape);
+    h.step();
+    until(&mut h, "stopped", |app| !app.is_live());
+}

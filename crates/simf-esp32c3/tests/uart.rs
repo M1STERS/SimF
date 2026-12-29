@@ -7,7 +7,7 @@ mod common;
 
 use common::*;
 use simf_esp32c3::{Boot, Serial};
-use simf_mcu::Ticks;
+use simf_mcu::{Mcu, Ticks};
 
 const UART0: u32 = 0x6000_0000;
 const UART1: u32 = 0x6001_0000;
@@ -56,6 +56,7 @@ const fn stop_bit_num(n: u32) -> u32 {
 }
 const TXD_BRK: u32 = 1 << 8;
 const RXFIFO_RST: u32 = 1 << 17;
+const RXD_INV: u32 = 1 << 19;
 const TXD_INV: u32 = 1 << 22;
 const ERR_WR_MASK: u32 = 1 << 26;
 const MEM_CLK_EN: u32 = 1 << 28;
@@ -586,6 +587,34 @@ fn the_receiver_reads_a_byte_from_gpio20() {
 }
 
 #[test]
+fn a_start_bit_given_at_the_tick_the_chip_has_run_to_is_seen() {
+    // The scheduler may give the chip an input at the tick it has stopped at: such an edge
+    // is not behind it (`earliest_input`). Lost, the receiver would start at a later edge.
+    // (A waiting chip has run everything of that tick; a running one, of the tick before.)
+    for end in [End::Spin, End::Wfi] {
+        let mut chip = run_program(&fast(UART0), &[], end, 10_000).chip;
+        for byte in [0x85, 0xA5] {
+            let start = chip.now();
+            assert_eq!(chip.earliest_input(), start);
+            for (pin, high, at) in line(20, start, &frame(byte, 8, None), FAST_BIT) {
+                chip.set_input(pin, high, at);
+            }
+            while chip.now() < start + 12 * FAST_BIT {
+                chip.run(start + 12 * FAST_BIT).unwrap();
+            }
+            // Stored at the stop bit's middle, 19 half-bits from the start bit's edge.
+            assert_eq!(
+                events(&mut chip),
+                [(
+                    start + 19 * FAST_BIT / 2,
+                    format!("UART0 received 0x{byte:02x}")
+                )]
+            );
+        }
+    }
+}
+
+#[test]
 fn uart1_receives_through_the_matrix() {
     // Input signal 9 (U1RXD_in) from GPIO5 through the matrix.
     let start = 10_000;
@@ -1048,4 +1077,59 @@ fn uart1_says_which_pin_it_receives_on() {
         Some(("XU1:chip", Some(21)))
     );
     assert_eq!(simf_esp32c3::uart1_receives("X1 UART1 received 0x05"), None);
+}
+
+#[test]
+fn a_fall_before_the_line_was_routed_is_no_start_bit() {
+    // GPIO5 falls while UART1 is not on it yet, and is low for 5 bits: an 0xF0, had it been.
+    // The store comes in the middle of the low; whether instructions run one by one or in
+    // batches, no start bit follows it.
+    let mut ops = fast(UART1).to_vec();
+    ops.extend([Op::Nop(400), Op::Write(in_sel(9), 1 << 6 | 5), Op::Nop(400)]);
+    let (code, _, _) = ops_code(&ops, End::Spin);
+    for batches in [false, true] {
+        let mut chip = chip(&code, Boot::Bare);
+        chip.set_fast(batches);
+        for pin in 0..simf_esp32c3::GPIOS {
+            chip.set_initial_input(pin, pin == 20 || pin == 5);
+        }
+        let fall = 400 * CYCLE;
+        chip.set_input(5, false, fall);
+        chip.set_input(5, true, fall + 5 * FAST_BIT);
+        while chip.now() < 40_000 {
+            chip.run(40_000).unwrap();
+        }
+        let events = events(&mut chip);
+        let routed = events[0].0;
+        assert!(
+            (fall + 1..fall + 5 * FAST_BIT).contains(&routed),
+            "{routed}"
+        );
+        assert_eq!(events.len(), 1, "batches {batches}: {events:?}");
+    }
+}
+
+#[test]
+fn a_rise_before_rxd_inv_is_set_is_no_start_bit() {
+    // GPIO20 rises, no start bit; RXD_INV then makes the line low, and it is high again after
+    // 5 bits. As above, in batches or not.
+    let mut ops = fast(UART0).to_vec();
+    ops.extend([
+        Op::Nop(400),
+        Op::Write(r(UART0, CONF0), CONF0_RESET | RXD_INV),
+        Op::Nop(400),
+    ]);
+    let (code, _, _) = ops_code(&ops, End::Spin);
+    for batches in [false, true] {
+        let mut chip = chip(&code, Boot::Bare);
+        chip.set_fast(batches);
+        chip.set_initial_input(20, false);
+        let rise = 400 * CYCLE;
+        chip.set_input(20, true, rise);
+        chip.set_input(20, false, rise + 5 * FAST_BIT);
+        while chip.now() < 40_000 {
+            chip.run(40_000).unwrap();
+        }
+        assert_eq!(events(&mut chip), [], "batches {batches}");
+    }
 }

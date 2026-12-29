@@ -1,0 +1,106 @@
+# TIP120 NPN Darlington transistor (TO-220): motors and lamps from a logic pin, 5 A, 60 V.
+#
+# Source: onsemi, "TIP120, TIP121, TIP122, TIP125, TIP126, TIP127", TIP120/D, Rev. 10, June 2024
+# (see datasheets.md), typical curves at 25 degC. It is SimF's own fit, no maker's model. Inside,
+# as in Fig. 1: two transistors, 8 kOhm and 120 Ohm from their bases to their emitters, and a diode
+# from the emitter to the collector.
+#
+#   IC (A)                      0.1    0.3    0.5    1      3      5
+#   hFE, VCE 4 V      Fig. 9    520    1320   2010   3340   4070   2580
+#                     model     498    1356   2077   3351   3917   2640
+#   VBE(on), 4 V      Fig. 11   1.25   1.32   1.36   1.43   1.70   2.01
+#                     model     1.28   1.33   1.36   1.44   1.72   2.06
+#   VCE(sat), 250:1   Fig. 11   0.72   0.74   0.77   0.85   1.14   1.42
+#                     model     0.71   -      0.75   0.82   1.12   1.48
+#
+# The capacitances follow Fig. 8, the collector's shared evenly by both transistors. Assumptions:
+# the diode is a 1N4007's, of which the document says nothing, and the switching times come from
+# the capacitances alone. No breakdown is modeled, nor the heat.
+#
+# On the TO-220 case the pins are 1 base, 2 collector (and the tab), 3 emitter.
+#
+#   X1 collector base emitter tip120
+
+format = 1
+
+[component]
+name = "tip120"
+description = "TIP120 NPN Darlington transistor, 5 A and 60 V"
+title = "TIP120"
+category = "Semiconductors"
+prefix = "Q"
+pins = ["c", "b", "e"]
+nodes = ["m", "ci"]
+
+[[npn]]
+name = "q1"
+collector = "ci"
+base = "b"
+emitter = "m"
+
+[npn.model]
+is = 4.81e-14
+bf = 49.56
+ikf = 0.03305
+vaf = 200
+cje = "108.1p"
+vje = 0.7408
+mje = 0.4605
+cjc = "78.9p"
+vjc = 0.6586
+mjc = 0.2099
+
+[[npn]]
+name = "q2"
+collector = "ci"
+base = "m"
+emitter = "e"
+
+[npn.model]
+is = 6.221e-12
+bf = 658.9
+ikf = 1.515
+vaf = 200
+rb = 9.445
+re = 0.05751
+cjc = "78.9p"
+vjc = 0.6586
+mjc = 0.2099
+
+[[resistor]]
+name = "rc"
+between = ["c", "ci"]
+value = 0.01735
+
+[[resistor]]
+name = "r1"
+between = ["b", "m"]
+value = "8k"
+
+[[resistor]]
+name = "r2"
+between = ["m", "e"]
+value = 120
+
+[[diode]]
+name = "back"
+anode = "e"
+cathode = "c"
+
+[diode.model]
+is = 7.734e-8
+n = 2.041
+rs = 0.0368
+
+[symbol]
+pins = [{ name = "c", at = [2, 0] }, { name = "b", at = [0, 2] }, { name = "e", at = [2, 4] }]
+lines = [
+  [[0, 2], [1, 2]],
+  [[1, 1.3], [1, 2.7]],
+  [[1, 1.6], [2, 1], [2, 0]],
+  [[1, 2.4], [2, 3], [2, 4]],
+]
+circles = [{ center = [1.4, 2], radius = 1.3 }]
+polygons = [{ points = [[1.85, 2.91], [1.47, 2.86], [1.63, 2.6]], fill = true }]
+name = { at = [3, 1.5] }
+value = { at = [3, 2.5] }

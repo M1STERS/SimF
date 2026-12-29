@@ -60,6 +60,7 @@ chip does is for you to check against the datasheet.
 In your models folder, which **Place → Open the models folder** opens:
 
 - Windows: `%APPDATA%\SimF\models`
+- a portable SimF: `SimF-data\models`, beside the program
 - elsewhere: `SimF/models` in `$XDG_DATA_HOME`, or in `~/.local/share`
 - or the folder that the environment variable `SIMF_MODELS_DIR` names.
 

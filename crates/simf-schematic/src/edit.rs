@@ -136,7 +136,7 @@ fn distance_to_segment_f(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
 /// `tolerance` grid units, if any. Probes come first (their tags and stems are drawn
 /// over everything), then the small things (junctions, labels, grounds), then a part
 /// whose body holds the point, then a wire, then a part whose body is within
-/// `tolerance`. Among items of one kind, the one drawn last (on top) wins. A probe's
+/// `tolerance`, and last a text. Among items of one kind, the one drawn last (on top) wins. A probe's
 /// tag counts as [`PROBE_TAG_WIDTH`](crate::PROBE_TAG_WIDTH) wide: [`hit_drawn`] takes
 /// the boxes tags were drawn in.
 pub fn hit(
@@ -214,12 +214,21 @@ pub fn hit_drawn(
     {
         return Some(w.id);
     }
-    schematic
+    if let Some(p) = schematic
         .parts
         .iter()
         .rev()
         .find(|p| part_area(catalog, p).grown(tolerance).contains(at))
-        .map(|p| p.id)
+    {
+        return Some(p.id);
+    }
+    // A text lies under everything: what is drawn over it is what is meant.
+    schematic
+        .texts
+        .iter()
+        .rev()
+        .find(|t| t.area().contains(at))
+        .map(|t| t.id)
 }
 
 /// The items lying entirely inside the box with corners `a` and `b` (grid units), in
@@ -275,12 +284,19 @@ pub fn items_in(schematic: &Schematic, catalog: &Catalog, a: [f32; 2], b: [f32; 
             })
             .map(|p| p.id),
     );
+    found.extend(
+        schematic
+            .texts
+            .iter()
+            .filter(|t| area.holds(t.area()))
+            .map(|t| t.id),
+    );
     found
 }
 
 /// The grid points of the item `id` that matter for its place: a part's position and
 /// its body's corners, a wire's ends, the point of a junction, label, ground or voltage
-/// probe (and a ground's body's corners). A current probe has none: it is where its
+/// probe (and a ground's body's corners), a text's corners. A current probe has none: it is where its
 /// part is.
 fn item_points(schematic: &Schematic, catalog: &Catalog, id: ItemId) -> Vec<Point> {
     use crate::document::Item;
@@ -308,6 +324,7 @@ fn item_points(schematic: &Schematic, catalog: &Catalog, id: ItemId) -> Vec<Poin
             ProbeKind::Voltage { at, .. } => vec![at],
             ProbeKind::Current { .. } => Vec::new(),
         },
+        Some(Item::Text(t)) => vec![t.at, t.end()],
         None => Vec::new(),
     }
 }
@@ -320,13 +337,14 @@ pub fn all_items(schematic: &Schematic) -> Vec<ItemId> {
     ids.extend(schematic.labels.iter().map(|l| l.id));
     ids.extend(schematic.grounds.iter().map(|g| g.id));
     ids.extend(schematic.probes.iter().map(|p| p.id));
+    ids.extend(schematic.texts.iter().map(|t| t.id));
     ids
 }
 
 /// The corners of the items `ids` (of every item when `None`), lowest and highest, of
 /// the grid points that matter for their place: each part's position and its body's
 /// corners, each wire's ends, the point of each junction, label or ground (and a
-/// ground's body's corners).
+/// ground's body's corners), and each text's corners, whose room is an estimate.
 pub fn bounds(
     schematic: &Schematic,
     catalog: &Catalog,
@@ -576,6 +594,10 @@ pub fn move_items(
     }) {
         return false;
     }
+    // A text connects nothing: it moves only when it is moved itself.
+    if (schematic.texts.iter()).any(|t| ids.contains(&t.id) && !fits(t.at + delta)) {
+        return false;
+    }
     // Every connection point before the move.
     let mut points: HashSet<Point> = HashSet::new();
     for part in &schematic.parts {
@@ -674,6 +696,11 @@ pub fn move_items(
     for p in &mut schematic.probes {
         if let ProbeKind::Voltage { at, .. } = &mut p.kind {
             shift(p.id, at);
+        }
+    }
+    for t in &mut schematic.texts {
+        if ids.contains(&t.id) {
+            t.at = t.at + delta;
         }
     }
 
@@ -843,13 +870,14 @@ pub fn turn_pivot(
 }
 
 /// Applies `point` to every point of the items `ids`, and `part` to each of their
-/// parts (after its position), `turn` to the side of each probe's tag and `face` to the way
+/// parts (after its position), `text` to every text's corner, by the room it takes, `turn` to the side of each probe's tag and `face` to the way
 /// each label goes, if set, unless a point would leave the sheet.
 fn transform(
     schematic: &mut Schematic,
     ids: &BTreeSet<ItemId>,
     point: impl Fn(Point) -> Option<Point>,
     part: impl Fn(&mut Part),
+    text: impl Fn(Point, Point) -> Option<Point>,
     turn: impl Fn(Rotation) -> Rotation,
     face: impl Fn(Rotation) -> Rotation,
 ) -> bool {
@@ -889,8 +917,22 @@ fn transform(
         ProbeKind::Voltage { at, .. } if ids.contains(&p.id) => Some(at),
         _ => None,
     }));
-    if points.is_empty() || points.iter().any(|&p| point(p).is_none_or(|q| !fits(q))) {
+    let mut texts = Vec::new();
+    for (index, t) in schematic.texts.iter().enumerate() {
+        if ids.contains(&t.id) {
+            let Some(to) = text(t.at, t.room()).filter(|&to| fits(to)) else {
+                return false;
+            };
+            texts.push((index, to));
+        }
+    }
+    if points.is_empty() && texts.is_empty()
+        || points.iter().any(|&p| point(p).is_none_or(|q| !fits(q)))
+    {
         return false;
+    }
+    for (index, to) in texts {
+        schematic.texts[index].at = to;
     }
     let point = |p: Point| point(p).expect("checked");
     for p in schematic.parts.iter_mut().filter(|p| ids.contains(&p.id)) {
@@ -981,6 +1023,12 @@ fn lone_label(schematic: &Schematic, ids: &BTreeSet<ItemId>) -> Option<ItemId> {
     lone(ids).filter(|&id| schematic.labels.iter().any(|l| l.id == id))
 }
 
+/// Whether `ids` is one text of `schematic`, alone: it is always level, so it neither turns
+/// nor is mirrored.
+fn is_lone_text(schematic: &Schematic, ids: &BTreeSet<ItemId>) -> bool {
+    lone(ids).is_some_and(|id| schematic.texts.iter().any(|t| t.id == id))
+}
+
 /// Sets the way the label `id` goes to `turn` of the way it is drawn.
 fn turn_label(
     schematic: &mut Schematic,
@@ -1026,16 +1074,22 @@ pub fn rotate_items_about(
         turn_label(schematic, catalog, id, Rotation::next);
         return true;
     }
+    if is_lone_text(schematic, ids) {
+        return false;
+    }
     let (cx, cy) = pivot.twice;
     // Right becomes down, as `place` turns: (x, y) - c → (-(y - c.y), x - c.x).
+    let turned = |p: Point| {
+        let (x, y) = (2 * i64::from(p.x), 2 * i64::from(p.y));
+        halved(cx - (y - cy), cy + (x - cx))
+    };
     transform(
         schematic,
         ids,
-        |p| {
-            let (x, y) = (2 * i64::from(p.x), 2 * i64::from(p.y));
-            halved(cx - (y - cy), cy + (x - cx))
-        },
+        turned,
         |part| part.rotation = part.rotation.next(),
+        // Its corner goes round and it stays level.
+        |at, _| turned(at),
         Rotation::next,
         Rotation::next,
     )
@@ -1062,15 +1116,21 @@ pub fn mirror_items(schematic: &mut Schematic, catalog: &Catalog, ids: &BTreeSet
         turn_label(schematic, catalog, id, mirrored);
         return true;
     }
+    if is_lone_text(schematic, ids) {
+        return false;
+    }
     let Some((lo, hi)) = bounds(schematic, catalog, Some(ids)) else {
         return false;
     };
     let twice = i64::from(lo.x) + i64::from(hi.x);
+    let across = |p: Point| Some(Point::new(i32::try_from(twice - i64::from(p.x)).ok()?, p.y));
     transform(
         schematic,
         ids,
-        |p| Some(Point::new(i32::try_from(twice - i64::from(p.x)).ok()?, p.y)),
+        across,
         flip,
+        // The room it takes is mirrored: what was its right side is its left one.
+        |at, room| across(Point::new(at.x.checked_add(room.x)?, at.y)),
         Rotation::reversed,
         mirrored,
     )
@@ -1123,6 +1183,9 @@ pub fn copy_items(schematic: &Schematic, ids: &BTreeSet<ItemId>) -> Option<Strin
             }
         }
     }
+    for t in schematic.texts.iter().filter(|t| ids.contains(&t.id)) {
+        fragment.add_text(t.text.clone(), t.at, t.size);
+    }
     (!fragment.is_empty()).then(|| fragment.to_file_text())
 }
 
@@ -1146,6 +1209,7 @@ pub fn paste(schematic: &mut Schematic, text: &str, at: Point) -> Result<Vec<Ite
         ProbeKind::Voltage { at, .. } => Some(at),
         ProbeKind::Current { .. } => None,
     }));
+    points.extend(fragment.texts.iter().map(|t| t.at));
     let Some(low) = points
         .iter()
         .copied()
@@ -1197,6 +1261,9 @@ pub fn paste(schematic: &mut Schematic, text: &str, at: Point) -> Result<Vec<Ite
                 }
             }
         }
+    }
+    for t in fragment.texts {
+        added.push(schematic.add_text(t.text, t.at + delta, t.size));
     }
     Ok(added)
 }

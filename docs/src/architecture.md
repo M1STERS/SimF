@@ -35,9 +35,12 @@
   and the event queue (see [Digital engine](#digital-engine)), and its bridges to the
   analog circuit (see [Analog–digital bridges](#analogdigital-bridges)).
 - **simf-parts**: chips with logic of their own that a component file names with `[[chip]]`: a
-  character display's controller and an I2C port expander. Each works at the edges of its
-  pins; `ChipSystem` is their subsystem. It needs no rollback, as `McuSystem` does: it never
-  runs ahead of the solver. What a display shows goes to the window as a `Screen`
+  character display's controller, an I2C port expander, an OLED's controller, lights of any
+  colour, drivers of digits and of a matrix, a remote control, sensors and clocks. Each works at the edges of its pins. `ChipSystem` is the subsystem of the first two and
+  `ModuleSystem` of the others: there a chip is only its logic, behind the trait `Chip`, or `Device`
+  for one with registers on an I2C bus. A sensor reads what it feels from voltages, which its
+  component file makes from the knobs, at the moments it measures; a clock looks every 0.1 s whether it was set. They need
+  no rollback, as `McuSystem` does: they never run ahead of the solver. What a display or a light shows goes to the window as a `Screen`
   (`Subsystem::take_screens`), beside the points.
 - **simf-mcu**: microcontrollers in a circuit, whatever their core: the `Mcu` trait,
   the wiring of a processor's pins and inputs, and `McuSystem`, the subsystem that runs
@@ -96,6 +99,14 @@
   Rust 1.95 (its own `rust-version`), for eframe 0.37;
   the other crates stay on 1.88.
 - **simf-cli**: the `simf` command.
+
+**The packages of a release** are made by `cargo xtask package` on Windows, and by the workflow
+`release.yml` on a clean computer of GitHub's, which also installs, opens, updates and uninstalls SimF
+(`tools/package/try.ps1`); it publishes nothing. The programs bring the C runtime with them
+(`.cargo/config.toml`), and a package is refused if a program needs it from outside, opens a console it should
+not, or names a folder of the computer that built it. The window has no console, so what it would write there on
+starting it shows in a box, as does a
+fault that ends SimF (`notice.rs`), and the programs it starts get no console window (`simf_mcu::host`).
 
 ## From netlist to circuit
 
@@ -570,7 +581,11 @@ windows or real time.
   mesh fading outwards, centred between the symbol's pins and drawn under the sheet. A
   knob's slider is a widget above the canvas while its part is the one last clicked
   (`Gesture::open`); `slider::place` puts it where it covers the
-  least of the drawing, at the size it has on the screen.
+  least of the drawing, at the size it has on the screen. A date or a time is typed, or stepped by
+  buttons, in a box of its own (`Gesture::entry`, `entry_field`). A stick (`Gesture::stick`) is two
+  parameters on one pad of the symbol (`Pad`), which turns and mirrors with its part.
+- **Sound** (`app/sounds.rs`): a component's `[sound]` names a node whose voltage is its frequency; the
+  last point of the run says what is written beside the part.
 - **Lamps** (`run/lamp.rs`, `app/lamps.rs`): a component's `[[lamp]]` reads
   V(a) − V(b) of its two pins' nets (from the run's connectivity, a lone pin's own net
   too; ground, or a net not recorded, is 0 V) point by point as a live run's pieces
@@ -807,6 +822,14 @@ The user's side is in [Themes and appearance](gui-appearance.md).
 - `app/menus.rs`: `KEYS`, the list of Help › Keyboard shortcuts. `tests/keys.rs` presses
   most of the keys in it (other tests press the rest), and reads the window's source for keys
   that are not in it.
+- **Updates** (`updates.rs`, and `app/updates_pane.rs` for its window): GitHub's list of releases
+  and the installer are fetched by the system's `curl`, on a thread of their own, over HTTPS only and
+  with a limit on their size. The list is data from outside: its notes are shown as plain text, and an
+  installer is offered only at the address of that release's own file, and only with the SHA-256 GitHub gives
+  for it, checked when it has come and again before it is started. That sum guards against a broken or changed download, not
+  against someone who can publish a release. The file `installed.txt` beside the program says that
+  the installer put it there. `tests/updates.rs` runs it against a small server of
+  its own, all but HTTPS and Windows' installer.
 - `app/appearance_panel.rs`: the panel, drawn in the base theme's colours
   (`theme::in_colors`).
 
@@ -1033,9 +1056,11 @@ An order chosen for one matrix may not suit another, so `FixedPivotLu` checks it
    `solver fallbacks`.
 4. Choosing an order takes as long as many eliminations. In DC and transient analyses, a
    circuit whose matrices keep refusing the order chosen last (some op-amp macromodels)
-   soon goes to `SparseLu` for good: a new order costs 40 of a credit of 400, and each
-   matrix that keeps the order gives 1 back. From then on `--stats` counts every matrix
-   as a fallback. The first 64 time points or sweep points solved this way are checked
+   soon runs out of credit: a new order costs 40 of 400, and each matrix that keeps the
+   order gives 1 back. `SparseLu` then solves the next 1000 matrices, which `--stats` counts
+   as fallbacks, and after them two new orders are tried. If they do not last, each rest
+   is twice as long as the one before, up to 64 000 matrices. So a circuit that was hard for a while is fast
+   again when it is over. The first 64 time points or sweep points solved this way are checked
    for bad scaling, as the operating point is.
 
 Every run of a `.step` chooses its own order, so the results do not depend on how the
@@ -2459,8 +2484,16 @@ the ESP32-C3's, is built with cargo instead (see
   is an error, without looking further (on Windows, a path given without `.exe` finds
   the `.exe`). The IDE's copy reads the IDE's settings
   (`~/.arduinoIDE/arduino-cli.yaml`, `--config-file`) when they exist, so it finds the
-  IDE's sketchbook and libraries. Finding nothing is an error that says how to install
-  it.
+  IDE's sketchbook and libraries. Then SimF's own copy, which the window
+  downloads (below). Finding nothing is an error that says how to install it.
+- **Setting up** (`arduino/setup.rs`; the window's `app/setup_pane.rs` and `arduino_cli.rs`):
+  `missing` reads from an error's text whether arduino-cli or a platform is missing. On Windows the
+  window then gets one fixed version of arduino-cli from Arduino's server, checks its size and
+  SHA-256, which are in SimF's source, and unpacks the program and its licence into
+  `%LOCALAPPDATA%\SimF\arduino-cli` (a portable SimF: `SimF-data\arduino-cli`). `Platforms` runs
+  `arduino-cli core update-index`, `core list` and `core install --skip-post-install <platform>`:
+  what is skipped installs the boards' USB drivers, which SimF does not need and Windows would ask
+  an administrator for. These go one at a time with the compiles.
 - **What it compiles** (`prepare`): a sketch folder (`blink/blink.ino` and its tabs),
   given as the folder or as its main `.ino`; any other file, a `.ino` whose folder has
   another name, a `.cpp` or a `.c`, in a sketch folder that SimF writes in its cache:
@@ -2471,7 +2504,8 @@ the ESP32-C3's, is built with cargo instead (see
   `compiler.cpp`'s), so its headers are found, and the compiler's messages name the
   file, not its copy. A `.cpp` with its own `main()` needs nothing more: the core's
   `main` is in its library (`core.a`), which the linker does not take it from.
-- **The cache** is `SIMF_CACHE_DIR`, else `%LOCALAPPDATA%\SimF\cache`,
+- **The cache** is `SIMF_CACHE_DIR`, else `cache` in a portable SimF's folder (`simf-mcu`'s `host.rs`),
+  else `%LOCALAPPDATA%\SimF\cache`,
   `~/Library/Caches/SimF` or `$XDG_CACHE_HOME/simf` (`~/.cache/simf`). Each source has
   a folder there per board, named after it and an FNV-1a hash of its absolute path and
   the board, with its build folder (`--build-path`) and, for a lone file, its sketch.
@@ -2486,7 +2520,8 @@ the ESP32-C3's, is built with cargo instead (see
   written, else as the file system resolves both paths (another spelling of the same
   file, `..` or resolved links), and the cache folder is made absolute first. Without
   diagnostics it prints what the compiler wrote, else arduino-cli's error (a platform
-  not installed, with arduino-cli's own hint to install it), and when that says only
+  not installed is an error of its own, known by the command in arduino-cli's hint, which is the
+  same in every language), and when that says only
   "exit status 1", how to see the step that failed. The `.hex` is `<build
   folder>/<project>.hex`, without the boot loader.
 - **One compile or library command at a time** in a process: arduino-cli 1.5.1 on

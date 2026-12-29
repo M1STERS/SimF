@@ -91,7 +91,7 @@ an edge, so that a pale light can be seen.
 ## Where they are kept
 
 In your settings folder, `%APPDATA%\SimF` on Windows, `$XDG_CONFIG_HOME/SimF` or
-`~/.config/SimF` elsewhere: the choices in `settings.toml`, each theme of yours in
+`~/.config/SimF` elsewhere (a portable SimF's is `SimF-data`, beside the program): the choices in `settings.toml`, each theme of yours in
 `themes`. The window's size and its panels are in `settings.toml` too, written when the
 window closes. A `settings.toml` that
 cannot be read gives SimF's own look, and is renamed to `settings.bad.toml` before another is

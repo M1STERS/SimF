@@ -1,0 +1,161 @@
+format = 1
+title = "ESP32: a spirit level on an 8x8 matrix"
+
+[simulation]
+command = ".tran 0 1"
+
+[[part]]
+name = "DevKit1"
+component = "esp32_devkit_v1"
+at = [0, 0]
+parameters = { firmware = "bubble_level/bubble_level.ino" }
+
+[[part]]
+name = "U1"
+component = "mpu6050"
+at = [-28, 3]
+
+[[part]]
+name = "LC1"
+component = "level_converter"
+at = [22, 2]
+
+[[part]]
+name = "LED1"
+component = "max7219_matrix"
+at = [42, 2]
+
+[[label]]
+name = "0"
+at = [0, 13]
+rotation = 180
+
+[[label]]
+name = "+5V"
+at = [0, 14]
+rotation = 180
+
+[[label]]
+name = "+3V3"
+at = [12, 14]
+rotation = 0
+
+[[label]]
+name = "SCL"
+at = [12, 1]
+rotation = 0
+
+[[label]]
+name = "SDA"
+at = [12, 4]
+rotation = 0
+
+[[label]]
+name = "DIN"
+at = [12, 0]
+rotation = 0
+
+[[label]]
+name = "CLK"
+at = [12, 6]
+rotation = 0
+
+[[label]]
+name = "CS"
+at = [12, 7]
+rotation = 0
+
+[[label]]
+name = "+3V3"
+at = [-28, 3]
+rotation = 180
+
+[[label]]
+name = "0"
+at = [-28, 4]
+rotation = 180
+
+[[label]]
+name = "SCL"
+at = [-28, 5]
+rotation = 180
+
+[[label]]
+name = "SDA"
+at = [-28, 6]
+rotation = 180
+
+[[label]]
+name = "0"
+at = [-28, 7]
+rotation = 180
+
+[[label]]
+name = "+3V3"
+at = [22, 2]
+rotation = 180
+
+[[label]]
+name = "DIN"
+at = [22, 4]
+rotation = 180
+
+[[label]]
+name = "CS"
+at = [22, 5]
+rotation = 180
+
+[[label]]
+name = "CLK"
+at = [22, 6]
+rotation = 180
+
+[[label]]
+name = "0"
+at = [22, 3]
+rotation = 180
+
+[[label]]
+name = "+5V"
+at = [30, 2]
+rotation = 0
+
+[[label]]
+name = "DIN5"
+at = [30, 4]
+rotation = 0
+
+[[label]]
+name = "CS5"
+at = [30, 5]
+rotation = 0
+
+[[label]]
+name = "CLK5"
+at = [30, 6]
+rotation = 0
+
+[[label]]
+name = "+5V"
+at = [42, 2]
+rotation = 180
+
+[[label]]
+name = "0"
+at = [42, 3]
+rotation = 180
+
+[[label]]
+name = "DIN5"
+at = [42, 4]
+rotation = 180
+
+[[label]]
+name = "CS5"
+at = [42, 5]
+rotation = 180
+
+[[label]]
+name = "CLK5"
+at = [42, 6]
+rotation = 180

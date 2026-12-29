@@ -1,0 +1,102 @@
+# Module with an HX711: a converter of 24 bits for a load cell.
+#
+# Source: AVIA Semiconductor, "HX711" (no number or date; see datasheets.md). What it leaves out is in
+# the chip's own notes: crates/simf-parts/src/hx711.rs.
+#
+# E+ and E- feed the cell (`load_cell`), and A+ and A- measure it. DT and SCK go to the program's
+# two pins. Channel B has a gain of 32.
+#
+# The module has no document. Its regulator gives E+ 4.3 V, from the sheet's formula (p. 4) with
+# the 20 kOhm and 8.2 kOhm that it usually has, or 0.1 V less than VCC when that is lower (p. 4):
+# an assumption. In power-down it is off, and so is the cell (p. 5). `rate` is how the pin RATE is wired: to ground, 10 readings a second.
+#
+#   X1 ep 0 an ap 0 0 0 dt sck vcc hx711
+
+format = 1
+
+[component]
+name = "hx711"
+description = "HX711 converter of 24 bits for a load cell"
+title = "HX711"
+category = "Sensors"
+prefix = "U"
+nodes = ["run"]
+pins = ["ep", "en", "an", "ap", "bn", "bp", "gnd", "dt", "sck", "vcc"]
+
+[parameters]
+rate = { default = 10, min = 10, max = 80, description = "Readings a second: 10 or 80" }
+
+[[chip]]
+name = "converter"
+model = "hx711"
+connect = { vdd = "vcc", dout = "dt", avdd = "ep" }
+parameters = { rate = "rate" }
+
+[[voltage_source]]
+name = "regulator"
+between = ["vcc", "ep"]
+value = "if(V(run, gnd) > V(vcc, gnd)/2, max(min(0.1, max(0, V(vcc, gnd))), V(vcc, gnd) - 4.3), V(vcc, gnd))"
+
+[[resistor]]
+name = "off"
+between = ["run", "gnd"]
+value = "100Meg"
+
+# (E- is the ground.)
+[[resistor]]
+name = "ground"
+between = ["en", "gnd"]
+value = "1m"
+
+[[resistor]]
+name = "leak_an"
+between = ["an", "gnd"]
+value = "100Meg"
+
+[[resistor]]
+name = "leak_ap"
+between = ["ap", "gnd"]
+value = "100Meg"
+
+[[resistor]]
+name = "leak_bn"
+between = ["bn", "gnd"]
+value = "100Meg"
+
+[[resistor]]
+name = "leak_bp"
+between = ["bp", "gnd"]
+value = "100Meg"
+
+[symbol]
+pin_labels = true
+pins = [
+  { name = "ep", at = [0, 0], label = "E+" },
+  { name = "en", at = [0, 1], label = "E-" },
+  { name = "an", at = [0, 2], label = "A-" },
+  { name = "ap", at = [0, 3], label = "A+" },
+  { name = "bn", at = [0, 4], label = "B-" },
+  { name = "bp", at = [0, 5], label = "B+" },
+  { name = "gnd", at = [10, 1], label = "GND" },
+  { name = "dt", at = [10, 2], label = "DT" },
+  { name = "sck", at = [10, 3], label = "SCK" },
+  { name = "vcc", at = [10, 4], label = "VCC" },
+]
+lines = [
+  [[1, -1], [9, -1], [9, 6], [1, 6], [1, -1]],
+  [[0, 0], [1, 0]],
+  [[0, 1], [1, 1]],
+  [[0, 2], [1, 2]],
+  [[0, 3], [1, 3]],
+  [[0, 4], [1, 4]],
+  [[0, 5], [1, 5]],
+  [[9, 1], [10, 1]],
+  [[9, 2], [10, 2]],
+  [[9, 3], [10, 3]],
+  [[9, 4], [10, 4]],
+]
+texts = [
+  { at = [5, 2.5], text = "HX711", size = 0.9, align = "center" },
+]
+name = { at = [1, -2.6] }
+value = { at = [1, -1.6] }

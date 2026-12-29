@@ -1,0 +1,188 @@
+format = 1
+title = "Arduino Uno: a parking sensor that beeps"
+
+[simulation]
+command = ".tran 0 1"
+
+[[part]]
+name = "Uno1"
+component = "arduino_uno"
+at = [0, 0]
+parameters = { firmware = "parking_sensor/parking_sensor.ino" }
+
+[[part]]
+name = "U1"
+component = "hc_sr04"
+at = [-24, 2]
+
+[[part]]
+name = "DS1"
+component = "tm1637_display"
+at = [22, -1]
+
+[[part]]
+name = "R1"
+element = "R"
+at = [46, 0]
+value = "220"
+
+[[part]]
+name = "LED1"
+component = "led"
+at = [46, 4]
+parameters = { color = "green" }
+
+[[part]]
+name = "R2"
+element = "R"
+at = [52, 0]
+value = "220"
+
+[[part]]
+name = "LED2"
+component = "led"
+at = [52, 4]
+parameters = { color = "yellow" }
+
+[[part]]
+name = "R3"
+element = "R"
+at = [58, 0]
+value = "220"
+
+[[part]]
+name = "LED3"
+component = "led"
+at = [58, 4]
+parameters = { color = "red" }
+
+[[part]]
+name = "R4"
+element = "R"
+at = [66, 0]
+value = "150"
+
+[[part]]
+name = "BZ1"
+component = "buzzer_passive"
+at = [66, 4]
+
+[[label]]
+name = "TRIG"
+at = [0, 3]
+rotation = 180
+
+[[label]]
+name = "ECHO"
+at = [0, 4]
+rotation = 180
+
+[[label]]
+name = "CLK"
+at = [0, 5]
+rotation = 180
+
+[[label]]
+name = "DIO"
+at = [0, 6]
+rotation = 180
+
+[[label]]
+name = "BEEP"
+at = [0, 8]
+rotation = 180
+
+[[label]]
+name = "GREEN"
+at = [0, 10]
+rotation = 180
+
+[[label]]
+name = "YELLOW"
+at = [0, 11]
+rotation = 180
+
+[[label]]
+name = "RED"
+at = [0, 12]
+rotation = 180
+
+[[label]]
+name = "+5V"
+at = [10, 11]
+rotation = 0
+
+[[label]]
+name = "+5V"
+at = [-24, 2]
+rotation = 180
+
+[[label]]
+name = "TRIG"
+at = [-24, 3]
+rotation = 180
+
+[[label]]
+name = "ECHO"
+at = [-24, 4]
+rotation = 180
+
+[[label]]
+name = "0"
+at = [-24, 5]
+rotation = 180
+
+[[label]]
+name = "CLK"
+at = [22, -1]
+rotation = 180
+
+[[label]]
+name = "DIO"
+at = [22, 0]
+rotation = 180
+
+[[label]]
+name = "+5V"
+at = [22, 1]
+rotation = 180
+
+[[label]]
+name = "0"
+at = [22, 2]
+rotation = 180
+
+[[label]]
+name = "GREEN"
+at = [46, 0]
+rotation = 270
+
+[[label]]
+name = "YELLOW"
+at = [52, 0]
+rotation = 270
+
+[[label]]
+name = "RED"
+at = [58, 0]
+rotation = 270
+
+[[label]]
+name = "BEEP"
+at = [66, 0]
+rotation = 270
+
+[[ground]]
+at = [10, 13]
+
+[[ground]]
+at = [46, 8]
+
+[[ground]]
+at = [52, 8]
+
+[[ground]]
+at = [58, 8]
+
+[[ground]]
+at = [66, 8]

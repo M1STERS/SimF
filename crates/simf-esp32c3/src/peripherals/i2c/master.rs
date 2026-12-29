@@ -236,7 +236,9 @@ impl I2c {
         match self.step {
             Step::Idle | Step::Suspended => None,
             Step::WaitHigh => {
-                let change = scl.next_change(self.at);
+                // A rise on the very tick of the last look, given after it, still counts.
+                let missed = scl.level(self.at).then_some(self.at);
+                let change = missed.or_else(|| scl.next_change(self.at));
                 [change, self.deadline.map(|d| d.0)]
                     .into_iter()
                     .flatten()

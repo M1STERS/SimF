@@ -1,0 +1,236 @@
+# DIP switch: eight small switches in one case, each a contact that stays on or off.
+#
+# Generic: a closed contact is `ron`, an open one `roff`, as in `toggle_switch`. `s1` to `s8` are
+# live: click one in a live run to move it. They do not bounce.
+#
+#   X1 a1 a2 a3 a4 a5 a6 a7 a8 b1 b2 b3 b4 b5 b6 b7 b8 dip_switch_8 s1=1
+
+format = 1
+
+[component]
+name = "dip_switch_8"
+description = "DIP switch: 8 contacts that stay on or off"
+title = "DIP switch, 8"
+category = "Lights and switches"
+prefix = "SW"
+pins = ["a1", "a2", "a3", "a4", "a5", "a6", "a7", "a8", "b1", "b2", "b3", "b4", "b5", "b6", "b7", "b8"]
+
+[parameters]
+s1 = { default = 0, min = 0, max = 1, live = true, control = "toggle", description = "Whether switch 1 is on (1, closed) or off (0, open)" }
+s2 = { default = 0, min = 0, max = 1, live = true, control = "toggle", description = "Whether switch 2 is on (1, closed) or off (0, open)" }
+s3 = { default = 0, min = 0, max = 1, live = true, control = "toggle", description = "Whether switch 3 is on (1, closed) or off (0, open)" }
+s4 = { default = 0, min = 0, max = 1, live = true, control = "toggle", description = "Whether switch 4 is on (1, closed) or off (0, open)" }
+s5 = { default = 0, min = 0, max = 1, live = true, control = "toggle", description = "Whether switch 5 is on (1, closed) or off (0, open)" }
+s6 = { default = 0, min = 0, max = 1, live = true, control = "toggle", description = "Whether switch 6 is on (1, closed) or off (0, open)" }
+s7 = { default = 0, min = 0, max = 1, live = true, control = "toggle", description = "Whether switch 7 is on (1, closed) or off (0, open)" }
+s8 = { default = 0, min = 0, max = 1, live = true, control = "toggle", description = "Whether switch 8 is on (1, closed) or off (0, open)" }
+ron = { default = "100m", unit = "ohm", min = 0, description = "Resistance of a closed contact" }
+roff = { default = "1T", unit = "ohm", min = 0, description = "Resistance of an open contact" }
+
+[[switch]]
+name = "c1"
+between = ["a1", "b1"]
+closed = "s1"
+ron = "ron"
+roff = "roff"
+
+[[switch]]
+name = "c2"
+between = ["a2", "b2"]
+closed = "s2"
+ron = "ron"
+roff = "roff"
+
+[[switch]]
+name = "c3"
+between = ["a3", "b3"]
+closed = "s3"
+ron = "ron"
+roff = "roff"
+
+[[switch]]
+name = "c4"
+between = ["a4", "b4"]
+closed = "s4"
+ron = "ron"
+roff = "roff"
+
+[[switch]]
+name = "c5"
+between = ["a5", "b5"]
+closed = "s5"
+ron = "ron"
+roff = "roff"
+
+[[switch]]
+name = "c6"
+between = ["a6", "b6"]
+closed = "s6"
+ron = "ron"
+roff = "roff"
+
+[[switch]]
+name = "c7"
+between = ["a7", "b7"]
+closed = "s7"
+ron = "ron"
+roff = "roff"
+
+[[switch]]
+name = "c8"
+between = ["a8", "b8"]
+closed = "s8"
+ron = "ron"
+roff = "roff"
+
+# They give a voltage to the pins that are not wired.
+[[resistor]]
+name = "open_a1"
+between = ["a1", "0"]
+value = "1T"
+
+[[resistor]]
+name = "open_b1"
+between = ["b1", "0"]
+value = "1T"
+
+[[resistor]]
+name = "open_a2"
+between = ["a2", "0"]
+value = "1T"
+
+[[resistor]]
+name = "open_b2"
+between = ["b2", "0"]
+value = "1T"
+
+[[resistor]]
+name = "open_a3"
+between = ["a3", "0"]
+value = "1T"
+
+[[resistor]]
+name = "open_b3"
+between = ["b3", "0"]
+value = "1T"
+
+[[resistor]]
+name = "open_a4"
+between = ["a4", "0"]
+value = "1T"
+
+[[resistor]]
+name = "open_b4"
+between = ["b4", "0"]
+value = "1T"
+
+[[resistor]]
+name = "open_a5"
+between = ["a5", "0"]
+value = "1T"
+
+[[resistor]]
+name = "open_b5"
+between = ["b5", "0"]
+value = "1T"
+
+[[resistor]]
+name = "open_a6"
+between = ["a6", "0"]
+value = "1T"
+
+[[resistor]]
+name = "open_b6"
+between = ["b6", "0"]
+value = "1T"
+
+[[resistor]]
+name = "open_a7"
+between = ["a7", "0"]
+value = "1T"
+
+[[resistor]]
+name = "open_b7"
+between = ["b7", "0"]
+value = "1T"
+
+[[resistor]]
+name = "open_a8"
+between = ["a8", "0"]
+value = "1T"
+
+[[resistor]]
+name = "open_b8"
+between = ["b8", "0"]
+value = "1T"
+
+[symbol]
+pins = [
+  { name = "a1", at = [0, 0] },
+  { name = "a2", at = [0, 1] },
+  { name = "a3", at = [0, 2] },
+  { name = "a4", at = [0, 3] },
+  { name = "a5", at = [0, 4] },
+  { name = "a6", at = [0, 5] },
+  { name = "a7", at = [0, 6] },
+  { name = "a8", at = [0, 7] },
+  { name = "b1", at = [8, 0] },
+  { name = "b2", at = [8, 1] },
+  { name = "b3", at = [8, 2] },
+  { name = "b4", at = [8, 3] },
+  { name = "b5", at = [8, 4] },
+  { name = "b6", at = [8, 5] },
+  { name = "b7", at = [8, 6] },
+  { name = "b8", at = [8, 7] },
+]
+lines = [
+  [[1, -0.7], [7, -0.7], [7, 7.7], [1, 7.7], [1, -0.7]],
+  [[0, 0], [1, 0]],
+  [[0, 1], [1, 1]],
+  [[0, 2], [1, 2]],
+  [[0, 3], [1, 3]],
+  [[0, 4], [1, 4]],
+  [[0, 5], [1, 5]],
+  [[0, 6], [1, 6]],
+  [[0, 7], [1, 7]],
+  [[7, 0], [8, 0]],
+  [[7, 1], [8, 1]],
+  [[7, 2], [8, 2]],
+  [[7, 3], [8, 3]],
+  [[7, 4], [8, 4]],
+  [[7, 5], [8, 5]],
+  [[7, 6], [8, 6]],
+  [[7, 7], [8, 7]],
+]
+texts = [
+  { at = [1.7, 0], text = "1", size = 0.6, align = "center" },
+  { at = [1.7, 1], text = "2", size = 0.6, align = "center" },
+  { at = [1.7, 2], text = "3", size = 0.6, align = "center" },
+  { at = [1.7, 3], text = "4", size = 0.6, align = "center" },
+  { at = [1.7, 4], text = "5", size = 0.6, align = "center" },
+  { at = [1.7, 5], text = "6", size = 0.6, align = "center" },
+  { at = [1.7, 6], text = "7", size = 0.6, align = "center" },
+  { at = [1.7, 7], text = "8", size = 0.6, align = "center" },
+]
+moves = [
+  { parameter = "s1", by = [1.6, 0], polygons = [{ points = [[2.7, -0.22], [4.1, -0.22], [4.1, 0.22], [2.7, 0.22]], fill = true }] },
+  { parameter = "s2", by = [1.6, 0], polygons = [{ points = [[2.7, 0.78], [4.1, 0.78], [4.1, 1.22], [2.7, 1.22]], fill = true }] },
+  { parameter = "s3", by = [1.6, 0], polygons = [{ points = [[2.7, 1.78], [4.1, 1.78], [4.1, 2.22], [2.7, 2.22]], fill = true }] },
+  { parameter = "s4", by = [1.6, 0], polygons = [{ points = [[2.7, 2.78], [4.1, 2.78], [4.1, 3.22], [2.7, 3.22]], fill = true }] },
+  { parameter = "s5", by = [1.6, 0], polygons = [{ points = [[2.7, 3.78], [4.1, 3.78], [4.1, 4.22], [2.7, 4.22]], fill = true }] },
+  { parameter = "s6", by = [1.6, 0], polygons = [{ points = [[2.7, 4.78], [4.1, 4.78], [4.1, 5.22], [2.7, 5.22]], fill = true }] },
+  { parameter = "s7", by = [1.6, 0], polygons = [{ points = [[2.7, 5.78], [4.1, 5.78], [4.1, 6.22], [2.7, 6.22]], fill = true }] },
+  { parameter = "s8", by = [1.6, 0], polygons = [{ points = [[2.7, 6.78], [4.1, 6.78], [4.1, 7.22], [2.7, 7.22]], fill = true }] },
+]
+controls = [
+  { parameter = "s1", from = [2.6, -0.3], to = [5.8, 0.3] },
+  { parameter = "s2", from = [2.6, 0.7], to = [5.8, 1.3] },
+  { parameter = "s3", from = [2.6, 1.7], to = [5.8, 2.3] },
+  { parameter = "s4", from = [2.6, 2.7], to = [5.8, 3.3] },
+  { parameter = "s5", from = [2.6, 3.7], to = [5.8, 4.3] },
+  { parameter = "s6", from = [2.6, 4.7], to = [5.8, 5.3] },
+  { parameter = "s7", from = [2.6, 5.7], to = [5.8, 6.3] },
+  { parameter = "s8", from = [2.6, 6.7], to = [5.8, 7.3] },
+]
+name = { at = [1, -2.3] }
+value = { at = [1, -1.3] }

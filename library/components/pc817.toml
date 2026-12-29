@@ -1,0 +1,119 @@
+# PC817 optocoupler: a light and a transistor that sees it, to pass a signal between two circuits
+# that share no wire.
+#
+# Source: Sharp, "PC817X Series", D2-A03101EN, 30 September 2003 (see datasheets.md), typical
+# values at 25 degC:
+#
+#   VF at 1, 5, 10, 20 and 50 mA: 1.07, 1.13, 1.19, 1.27, 1.40 V    Fig. 7
+#     model 1.06, 1.14, 1.19, 1.26, 1.40 V
+#   collector current at 5 mA of light, VCE 5 V: `ctr` % of it      p. 5, by the letter:
+#     A 80 to 160 %, B 130 to 260 %, C 200 to 400 %, D 300 to 600 %
+#   VCE 0.1 V fully on (20 mA of light, 1 mA)                       p. 4
+#   rise and fall 4 and 3 us (VCE 2 V, 2 mA, 100 Ohm)               p. 4
+#     model 3.7 and 3.9 us
+#   rise 76 us with 10 kOhm                                         Fig. 13
+#   between its sides 100 GOhm and 0.6 pF                           p. 4
+#
+# The collector current is the same part of the light's at any current: the document's own curves
+# (Fig. 6 and Fig. 8) disagree on how it changes. Its 200 % is where the letters B and C meet. The
+# gain and the capacitances of the transistor are chosen for the two rises; the fall comes with them.
+#
+# Not modeled: the dark current (nanoamperes) and the breakdown (80 V). 1 TOhm from the emitter to
+# ground gives a voltage to a side that is not wired.
+#
+# On the DIP case the pins are 1 anode, 2 cathode, 3 emitter, 4 collector.
+#
+#   X1 a k c e pc817 ctr=300
+
+format = 1
+
+[component]
+name = "pc817"
+description = "PC817 optocoupler"
+title = "PC817 optocoupler"
+category = "Semiconductors"
+prefix = "U"
+pins = ["a", "k", "c", "e"]
+nodes = ["m", "b"]
+
+[parameters]
+ctr = { default = 200, unit = "%", min = 50, max = 600, description = "Collector current for each 100 of the light's, at 5 mA and 5 V" }
+
+[[diode]]
+name = "light"
+anode = "a"
+cathode = "m"
+
+[diode.model]
+is = 4.786e-15
+n = 1.573
+rs = 3.685
+cjo = "30p"
+
+[[voltage_source]]
+name = "sense"
+between = ["m", "k"]
+value = 0
+
+# The current that the light frees in the transistor's base.
+[[current_source]]
+name = "photo"
+between = ["c", "b"]
+value = "ctr/100 * max(0, I(sense)) / 201"
+
+[[npn]]
+name = "q"
+collector = "c"
+base = "b"
+emitter = "e"
+
+[npn.model]
+is = 1e-14
+bf = 200
+br = 0.13
+cjc = "27p"
+tf = "6n"
+
+# The insulation between the two sides.
+[[resistor]]
+name = "insulation"
+between = ["k", "e"]
+value = "100G"
+
+[[capacitor]]
+name = "coupling"
+between = ["k", "e"]
+value = "0.6p"
+
+# It gives a voltage to a side that is not wired.
+[[resistor]]
+name = "open_e"
+between = ["e", "0"]
+value = "1T"
+
+[symbol]
+pins = [
+  { name = "a", at = [0, 0] },
+  { name = "k", at = [0, 4] },
+  { name = "c", at = [8, 0] },
+  { name = "e", at = [8, 4] },
+]
+lines = [
+  [[0, 0], [2.2, 0], [2.2, 1.5]],
+  [[1.5, 2.5], [2.9, 2.5]],
+  [[2.2, 2.5], [2.2, 4], [0, 4]],
+  [[3.4, 1.7], [4.6, 1.7]],
+  [[3.4, 2.4], [4.6, 2.4]],
+  [[5.4, 1.2], [5.4, 2.8]],
+  [[5.4, 1.6], [6.6, 0.9], [6.6, 0], [8, 0]],
+  [[5.4, 2.4], [6.6, 3.1], [6.6, 4], [8, 4]],
+]
+polygons = [
+  { points = [[1, -0.8], [7, -0.8], [7, 4.8], [1, 4.8]] },
+  { points = [[1.5, 1.5], [2.9, 1.5], [2.2, 2.5]], fill = true },
+  { points = [[4.9, 1.7], [4.4, 1.5], [4.4, 1.9]], fill = true },
+  { points = [[4.9, 2.4], [4.4, 2.2], [4.4, 2.6]], fill = true },
+  { points = [[6.45, 3.01], [6.05, 2.98], [6.22, 2.68]], fill = true },
+]
+name = { at = [1, -2.5] }
+value = { at = [1, -1.5] }

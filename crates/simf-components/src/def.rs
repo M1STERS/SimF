@@ -58,6 +58,11 @@ pub struct ComponentDef {
     /// Where the screen of one of its chips is on its symbol (`[screen]`), for a schematic
     /// editor. The simulation ignores it.
     pub screen: Option<ScreenPlace>,
+    /// Where its symbol shows the lights of a chip.
+    pub pixels: Option<Pixels>,
+    /// Where its symbol shows that it sounds (`[sound]`), for a schematic editor. The
+    /// simulation ignores it.
+    pub sound: Option<Sound>,
     /// What it measures (`[instrument]`); `None` for a component that is not an
     /// instrument.
     pub instrument: Option<Instrument>,
@@ -286,6 +291,106 @@ pub enum Control {
     Press,
     /// Flipped between 0 and 1 by each click: a toggle switch.
     Toggle,
+    /// One of the two ways a stick is pushed, from its `min` to its `max`; let go, it springs back
+    /// to their middle: a joystick.
+    Stick,
+    /// Typed: a day of the years 2000 to 2099, as the number YYYYMMDD.
+    Date,
+    /// Typed: a time of the day, as the number HHMMSS.
+    Time,
+}
+
+/// The days of a month of the years 2000 to 2099; 0 if there is no such month.
+fn days(year: u32, month: u32) -> u32 {
+    match month {
+        2 if year.is_multiple_of(4) => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        1..=12 => 31,
+        _ => 0,
+    }
+}
+
+impl Control {
+    /// What a [`Date`](Self::Date) or a [`Time`](Self::Time) must be, when `value` is not one.
+    pub fn problem(self, value: f64) -> Option<&'static str> {
+        let whole = (value.fract() == 0.0 && (0.0..=1e8).contains(&value)).then_some(value as u32);
+        let [high, middle, low] = whole.map_or([99; 3], |v| [v / 10_000, v / 100 % 100, v % 100]);
+        match self {
+            Self::Date
+                if !(2000..=2099).contains(&high) || !(1..=days(high, middle)).contains(&low) =>
+            {
+                Some("a day from 20000101 to 20991231 (YYYYMMDD)")
+            }
+            Self::Time if high > 23 || middle > 59 || low > 59 => {
+                Some("a time from 0 to 235959 (HHMMSS)")
+            }
+            _ => None,
+        }
+    }
+
+    /// A date or a time as people write it: `2026-12-28`, `18:30:00`. `None` for the others.
+    pub fn text(self, value: f64) -> Option<String> {
+        let v = value as u32;
+        let (high, middle, low) = (v / 10_000, v / 100 % 100, v % 100);
+        match self {
+            Self::Date => Some(format!("{high:04}-{middle:02}-{low:02}")),
+            Self::Time => Some(format!("{high:02}:{middle:02}:{low:02}")),
+            _ => None,
+        }
+    }
+
+    /// The date or the time `value` with one of its numbers, `place` (0: the year or the hour,
+    /// 1, 2), one more or, if not `up`, one less. It goes round (after 59 seconds come 0) and
+    /// leaves the others alone, but for a day that the month does not have: that is its last.
+    pub fn step(self, value: f64, place: usize, up: bool) -> f64 {
+        let v = value as u32;
+        let mut n = [v / 10_000, v / 100 % 100, v % 100];
+        let (first, count) = match (self, place) {
+            (Self::Date, 0) => (2000, 100),
+            (Self::Date, 1) => (1, 12),
+            (Self::Date, 2) => (1, days(n[0], n[1])),
+            (Self::Time, 0) => (0, 24),
+            (Self::Time, 1 | 2) => (0, 60),
+            _ => return value,
+        };
+        // (An impossible number, from outside, starts from the first.)
+        let at = n[place].saturating_sub(first);
+        let by = if up { 1 } else { count.max(1) - 1 };
+        n[place] = first + (at + by) % count.max(1);
+        if self == Self::Date {
+            n[2] = n[2].min(days(n[0], n[1]));
+        }
+        f64::from(n[0] * 10_000 + n[1] * 100 + n[2])
+    }
+
+    /// The value of a date or a time that was typed: as [`text`](Self::text) writes it, with
+    /// other marks between its numbers or with none, and a time without its seconds.
+    pub fn read(self, text: &str) -> Option<f64> {
+        let mut parts = text.trim().split(|c: char| !c.is_ascii_digit());
+        let mut next = || {
+            parts
+                .next()
+                .map(|p| p.parse::<u32>().ok().filter(|_| p.len() <= 8))
+        };
+        let numbers = [next(), next(), next(), next()];
+        let v = match (self, numbers) {
+            (Self::Date | Self::Time, [Some(Some(a)), Some(Some(b)), Some(Some(c)), None])
+                if a <= 9999 && b <= 99 && c <= 99 =>
+            {
+                a * 10_000 + b * 100 + c
+            }
+            (Self::Time, [Some(Some(a)), Some(Some(b)), None, None]) if a <= 99 && b <= 99 => {
+                a * 10_000 + b * 100
+            }
+            (Self::Time, [Some(Some(v)), None, None, None]) if text.trim().len() == 4 => v * 100,
+            (Self::Time, [Some(Some(v)), None, None, None]) if text.trim().len() == 6 => v,
+            (Self::Date, [Some(Some(v)), None, None, None]) => v,
+            _ => return None,
+        };
+        let v = f64::from(v);
+        self.problem(v).is_none().then_some(v)
+    }
 }
 
 /// A lamp of a component (a `[[lamp]]` table), for a schematic editor: a small round
@@ -368,6 +473,9 @@ pub struct Light {
     /// The `[[diode]]`s whose currents, added, light it, in the component's spelling:
     /// those of them that the instance has (a diode may have a `when`).
     pub diodes: Vec<String>,
+    /// The colour of each of `diodes`, when they have their own: its light is then their mix.
+    /// Empty: that of the table.
+    pub colors: Vec<[u8; 3]>,
     /// Where it is on the symbol.
     pub shape: LightShape,
 }
@@ -402,6 +510,19 @@ pub struct Shaft {
     pub reading: SymbolPoint,
 }
 
+/// Where a component's symbol shows that it sounds, and at which frequency (its `[sound]` table),
+/// for a schematic editor. The simulation ignores it, and nothing is heard.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Sound {
+    /// The internal node whose voltage to ground is the frequency, 1 V for each hertz; 0 V while
+    /// it is silent.
+    pub frequency: String,
+    /// Where its waves are drawn from, to the right.
+    pub at: SymbolPoint,
+    /// Where the frequency is written, from there to the right.
+    pub reading: SymbolPoint,
+}
+
 /// Where a component's symbol shows what one of its chips displays (its `[screen]` table),
 /// for a schematic editor. The simulation ignores it.
 #[derive(Debug, Clone, PartialEq)]
@@ -413,6 +534,59 @@ pub struct ScreenPlace {
     pub area: [SymbolPoint; 2],
     /// The dots' colour.
     pub color: GlowColor,
+}
+
+/// Where a component's symbol shows the lights of one of its chips (its `[pixels]` table),
+/// for a schematic editor. The simulation ignores it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Pixels {
+    /// The chip, named as in [`ScreenPlace::chip`].
+    pub chip: String,
+    /// Each light, in the order of the data, or in that of `lights`.
+    pub places: Vec<PixelPlace>,
+    /// Which of the chip's lights, from 0, each place shows: a digit's point may have none, and
+    /// a colon two. `None`: each its own.
+    pub lights: Option<Vec<usize>>,
+    /// The colour of lights that have only one; `None` for those that have any.
+    pub color: Option<GlowColor>,
+}
+
+impl Pixels {
+    /// Each place with the light it shows, of `shown`.
+    pub fn lit<'a, T: Copy>(
+        &'a self,
+        shown: &'a [T],
+    ) -> impl Iterator<Item = (&'a PixelPlace, T)> + 'a {
+        let light = move |k| self.lights.as_ref().map_or(k, |lights| lights[k]);
+        let places = self.places.iter().enumerate();
+        places.filter_map(move |(k, place)| Some((place, *shown.get(light(k))?)))
+    }
+}
+
+/// Where a light of [`Pixels`] is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PixelPlace {
+    /// Its middle.
+    pub at: SymbolPoint,
+    /// How far it is turned, in degrees counter-clockwise.
+    pub turn: f32,
+    /// How wide and how high it is, in grid units, before it is turned.
+    pub size: [f32; 2],
+}
+
+impl PixelPlace {
+    /// Its corners, with `edge` of its shorter side taken from each side of it.
+    pub fn corners(&self, edge: f32) -> [SymbolPoint; 4] {
+        let inset = edge * self.size[0].min(self.size[1]);
+        let [w, h] = self.size.map(|s| s / 2.0 - inset);
+        let (sin, cos) = self.turn.to_radians().sin_cos();
+        [[-w, -h], [w, -h], [w, h], [-w, h]].map(|[x, y]| {
+            [
+                self.at[0] + x * cos + y * sin,
+                self.at[1] - x * sin + y * cos,
+            ]
+        })
+    }
 }
 
 /// What turns a [`Shaft`]: the voltage of an internal node of the component to ground.

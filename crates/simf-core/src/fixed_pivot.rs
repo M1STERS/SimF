@@ -53,10 +53,19 @@ const CORRECTIONS: usize = 2;
 const CHOICE: u32 = 40;
 
 /// The credit it starts with, and the most it saves up, one for each factorization with the
-/// order it had. A solver that cannot pay for a new order stops choosing: ten in a row, or
+/// order it had. A solver that cannot pay for a new order rests ([`REST`]): ten in a row, or
 /// more than one in [`CHOICE`] factorizations for long, cost more than the fixed order saves.
 /// TI's LMx58B model asks for one in nearly every factorization of its operating point.
 const CREDIT: u32 = 10 * CHOICE;
+
+/// How many matrices a solver out of credit leaves to [`SparseLu`] before it tries again, and
+/// the most, as it rests twice as long each time. A live run is long: what refuses the orders may
+/// be over in a millisecond, and the other solver takes several times as long.
+const REST: u32 = 1000;
+const LONGEST_REST: u32 = 64 * REST;
+
+/// The credit after a rest: for one order, and a second if the first does not hold.
+const AFTER_REST: u32 = 2 * CHOICE;
 
 /// The larger of two sizes; a NaN is ignored if it is `b`. (`f64::max` ignores either,
 /// and is slower.)
@@ -130,8 +139,10 @@ pub struct FixedPivotLu<T: Scalar> {
     /// What is left to spend on choosing orders ([`CREDIT`]); none counted for a solver
     /// that always chooses.
     credit: Option<u32>,
-    /// It could not pay for an order: every matrix goes to `other`.
-    stopped: bool,
+    /// It could not pay for an order: so many more matrices go to `other`.
+    resting: u32,
+    /// How long its next rest is.
+    rest: u32,
     /// [`RESIDUAL_LIMIT`], which a test lowers.
     residual_limit: f64,
 }
@@ -141,13 +152,14 @@ impl<T: Scalar> FixedPivotLu<T> {
     pub fn new() -> Self {
         Self {
             residual_limit: RESIDUAL_LIMIT,
+            rest: REST,
             ..Self::default()
         }
     }
 
     /// Creates a solver for the matrices of Newton's iterations. Where they keep refusing
-    /// the order chosen last, it leaves them all to [`SparseLu`] from then on (see
-    /// `CREDIT` in the source).
+    /// the order chosen last, it leaves them to [`SparseLu`] for a while (see `CREDIT` and
+    /// `REST` in the source).
     pub fn for_newton() -> Self {
         Self {
             credit: Some(CREDIT),
@@ -155,12 +167,15 @@ impl<T: Scalar> FixedPivotLu<T> {
         }
     }
 
-    /// Takes [`CHOICE`] from the credit, or stops for good if there is not as much left.
+    /// Takes [`CHOICE`] from the credit, or begins a rest if there is not as much left.
     fn spend(&mut self) {
         if let Some(credit) = &mut self.credit {
             match credit.checked_sub(CHOICE) {
                 Some(left) => *credit = left,
-                None => self.stopped = true,
+                None => {
+                    self.resting = self.rest;
+                    self.rest = LONGEST_REST.min(2 * self.rest);
+                }
             }
         }
     }
@@ -168,7 +183,7 @@ impl<T: Scalar> FixedPivotLu<T> {
     /// Chooses an order for the matrix, if there is credit for it.
     fn choose_again(&mut self) {
         self.spend();
-        if self.stopped {
+        if self.resting > 0 {
             return;
         }
         self.orders_chosen += 1;
@@ -314,6 +329,7 @@ impl<T: Scalar> LinearSolver<T> for FixedPivotLu<T> {
             row_ends: ends.collect(),
             by_row: places.iter().map(|&k| (k, pattern[k].1)).collect(),
             residual_limit: self.residual_limit,
+            rest: REST,
             credit: self.credit.map(|_| CREDIT),
             ..Self::default()
         };
@@ -328,7 +344,11 @@ impl<T: Scalar> LinearSolver<T> for FixedPivotLu<T> {
         );
         self.factored = false;
         self.given_up = false;
-        if self.stopped {
+        if self.resting > 0 {
+            self.resting -= 1;
+            if self.resting == 0 {
+                self.credit = Some(AFTER_REST);
+            }
             self.hand_over(values)?;
             self.factored = true;
             return Ok(());
@@ -342,10 +362,13 @@ impl<T: Scalar> LinearSolver<T> for FixedPivotLu<T> {
         }
         if self.eliminate() {
             self.credit = self.credit.map(|c| CREDIT.min(c + 1));
+            if self.credit == Some(CREDIT) {
+                self.rest = REST;
+            }
         } else {
             // The first matrix, or one that the order does not suit.
             self.choose_again();
-            if self.stopped || !self.eliminate() {
+            if self.resting > 0 || !self.eliminate() {
                 self.give_up()?;
             }
         }
@@ -679,7 +702,7 @@ mod tests {
     }
 
     #[test]
-    fn matrices_that_suit_no_order_go_to_the_sparse_solver_for_good() {
+    fn matrices_that_suit_no_order_go_to_the_sparse_solver() {
         // Two matrices by turns, each refusing the other's first pivot.
         let matrices = [[1.0, 1e-9, 1e-9, 1.0], [1e-9, 1.0, 1.0, 1e-9]];
         let chosen = |mut solver: FixedPivotLu<f64>| {
@@ -713,16 +736,34 @@ mod tests {
         solver.residual_limit = -1.0;
         solver.analyze(2, &FULL_2X2).unwrap();
         for _ in 0..20 {
-            assert!(!solver.stopped);
+            assert!(solver.resting == 0);
             solver.factor(&[2.0, 1.0, 1.0, 3.0]).unwrap();
             let mut x = [5.0, 10.0];
             solver.solve(&mut x).unwrap();
             assert!((x[0] - 1.0).abs() < 1e-12 && (x[1] - 3.0).abs() < 1e-12);
-            if solver.stopped {
+            if solver.resting > 0 {
                 return;
             }
         }
         panic!("it goes on");
+    }
+
+    /// A bad moment in a long run: what comes after it has the fixed order again.
+    #[test]
+    fn it_tries_again_after_matrices_that_suited_no_order() {
+        let matrices = [[1.0, 1e-9, 1e-9, 1.0], [1e-9, 1.0, 1.0, 1e-9]];
+        let mut solver = FixedPivotLu::<f64>::for_newton();
+        solver.analyze(2, &FULL_2X2).unwrap();
+        for k in 0..100 {
+            solver.factor(&matrices[k % 2]).unwrap();
+        }
+        assert!(solver.fallbacks() > 50, "{}", solver.fallbacks());
+        for _ in 0..100_000 {
+            solver.factor(&matrices[0]).unwrap();
+        }
+        assert!(solver.fallbacks() < 1_100, "{}", solver.fallbacks());
+        // And after so long in peace, a second bad moment costs no more than the first.
+        assert_eq!(solver.rest, REST);
     }
 
     #[test]

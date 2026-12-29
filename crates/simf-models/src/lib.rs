@@ -18,7 +18,7 @@ mod zip;
 use std::path::PathBuf;
 
 pub use add::{Added, Problem, add, add_known, component_text, pin_names, suggest_name};
-pub use file::{MAX_FILE, ModelFile, OpenError, Subcircuit, open, open_bytes};
+pub use file::{MAX_FILE, ModelFile, OpenError, Subcircuit, open, open_bytes, sha256};
 pub use installed::{Deletion, Installed, delete, deletion, installed};
 
 /// What a vendor allows, in our words.
@@ -86,7 +86,7 @@ pub fn known_component(name: &str) -> Option<&'static KnownModel> {
         .find(|k| k.component.eq_ignore_ascii_case(name))
 }
 
-/// The user's models folder: `$SIMF_MODELS_DIR` if set, else `SimF\models` in `%APPDATA%` on
+/// The user's models folder: `$SIMF_MODELS_DIR` if set, else a portable SimF's own, else `SimF\models` in `%APPDATA%` on
 /// Windows, and in `$XDG_DATA_HOME` or `~/.local/share` elsewhere. It may not exist.
 pub fn models_folder() -> Option<PathBuf> {
     let set = |name: &str| {
@@ -96,6 +96,9 @@ pub fn models_folder() -> Option<PathBuf> {
     };
     if let Some(folder) = set("SIMF_MODELS_DIR") {
         return Some(folder);
+    }
+    if let Some(folder) = simf_netlist::host::portable_folder() {
+        return Some(folder.join("models"));
     }
     let data = if cfg!(windows) {
         set("APPDATA")?

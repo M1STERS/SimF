@@ -1,0 +1,73 @@
+# Passive buzzer: a coil that moves a plate, so the program makes the tone (`tone()` on an Arduino).
+#
+# Source: Same Sky (CUI Devices), "CEM-1203(42)", 01/29/2025 (see datasheets.md), p. 1: a coil of
+# 42 Ω, 3.5 V rated, 5 V at most, at most 35 mA on average with a square wave of 2048 Hz.
+#
+# It is its coil's resistance: the sheet gives no inductance. That is more than a pin may give at
+# 5 V, so a real one goes with a transistor or some 100 Ω in series.
+#
+# `V(X1:hertz)` is the frequency of what it gets, from one rise of its voltage to the next, and
+# the window shows it. It counts what goes above 0.3 V and back below 0.15 V, and says 0 when 50 ms
+# pass without a rise (20 Hz, the lowest that is heard): assumptions. How loud it is at each
+# frequency is not there: the sheet's curve has its peak near 2 kHz.
+#
+#   X1 pin 0 buzzer_passive
+
+format = 1
+
+[component]
+name = "buzzer_passive"
+description = "Passive buzzer: sounds at the frequency it gets"
+title = "Buzzer, passive"
+category = "Motors"
+prefix = "BZ"
+pins = ["p", "n"]
+nodes = ["hertz"]
+
+[state]
+high = false
+last = -1
+tone = 0
+
+[[when]]
+name = "rises"
+if = "V(p, n) > 0.3"
+while = ["high < 0.5"]
+set = { high = true, tone = "if(time - last < 50m, 1/max(1u, time - last), 0)", last = "time" }
+
+[[when]]
+name = "falls"
+if = "V(p, n) < 0.15"
+set = { high = false }
+
+[[when]]
+name = "silent"
+if = "time > last + 50m"
+while = ["last >= 0"]
+set = { tone = 0 }
+
+[[resistor]]
+name = "coil"
+between = ["p", "n"]
+value = "42"
+
+[[voltage_source]]
+name = "sound"
+between = ["hertz", "0"]
+value = "tone"
+
+[sound]
+frequency = "hertz"
+at = [2.2, 2]
+reading = [4.4, 2]
+
+[symbol]
+pins = [{ name = "p", at = [0, 0] }, { name = "n", at = [0, 4] }]
+lines = [
+  [[0, 0], [0, 1.2], [1, 1.2]],
+  [[0, 4], [0, 2.8], [1, 2.8]],
+  [[1, 0.5], [1, 3.5]],
+]
+arcs = [{ center = [1, 2], radius = 1.5, from = 270, to = 90 }]
+name = { at = [-0.6, 1.5], align = "right" }
+value = { at = [-0.6, 2.5], align = "right" }

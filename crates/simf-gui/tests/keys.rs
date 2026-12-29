@@ -230,7 +230,9 @@ fn the_keys_of_a_run() {
                 press(&mut h, key);
                 assert!(h.state().is_live());
                 // Pause has something to stop once the run has started.
-                until(&mut h, "it starts", |app| app.live_status().is_some());
+                until(&mut h, "it starts", |app| {
+                    app.live_status().unwrap().state == State::Running
+                });
             }
             ("F6", "Pause and resume") => {
                 // (The run hears of it on its own thread.)

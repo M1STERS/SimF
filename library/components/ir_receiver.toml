@@ -1,0 +1,133 @@
+# Infrared receiver for 38 kHz, with the remote control that is pointed at it: press its keys in a
+# live run.
+#
+# Sources (see datasheets.md): Vishay, "TSOP382.., TSOP384..", document 82491, for the receiver,
+# and "Data Formats for IR Remote Control", document 80071, Rev. 2.3, for the NEC code. The keys
+# and what they send are those of the 17-key remote of the KEYES kits, as the Arduino library
+# IRremote lists them (IRCommandMapping.h); the kits have no document. The light is not simulated:
+# what it does to the receiver is, and only this remote reaches it.
+#
+# A held key sends NEC's short repeat every 108 ms. One key at a time: of several, the one with
+# the highest code.
+#
+# The output is high, and low during each burst. Works from 2.0 V.
+#
+#   X1 out 0 vcc ir_receiver
+
+format = 1
+
+[component]
+name = "ir_receiver"
+description = "Infrared receiver (38 kHz) and its 17-key remote control"
+title = "IR receiver"
+category = "Sensors"
+prefix = "IR"
+pins = ["out", "gnd", "vcc"]
+nodes = ["key"]
+
+[parameters]
+up = { default = 0, min = 0, max = 1, live = true, control = "press", description = "Whether the remote's key UP is pressed (1) or not (0); it sends 0x46" }
+left = { default = 0, min = 0, max = 1, live = true, control = "press", description = "Whether the remote's key LEFT is pressed (1) or not (0); it sends 0x44" }
+ok = { default = 0, min = 0, max = 1, live = true, control = "press", description = "Whether the remote's key OK is pressed (1) or not (0); it sends 0x40" }
+right = { default = 0, min = 0, max = 1, live = true, control = "press", description = "Whether the remote's key RIGHT is pressed (1) or not (0); it sends 0x43" }
+down = { default = 0, min = 0, max = 1, live = true, control = "press", description = "Whether the remote's key DOWN is pressed (1) or not (0); it sends 0x15" }
+k1 = { default = 0, min = 0, max = 1, live = true, control = "press", description = "Whether the remote's key 1 is pressed (1) or not (0); it sends 0x16" }
+k2 = { default = 0, min = 0, max = 1, live = true, control = "press", description = "Whether the remote's key 2 is pressed (1) or not (0); it sends 0x19" }
+k3 = { default = 0, min = 0, max = 1, live = true, control = "press", description = "Whether the remote's key 3 is pressed (1) or not (0); it sends 0x0D" }
+k4 = { default = 0, min = 0, max = 1, live = true, control = "press", description = "Whether the remote's key 4 is pressed (1) or not (0); it sends 0x0C" }
+k5 = { default = 0, min = 0, max = 1, live = true, control = "press", description = "Whether the remote's key 5 is pressed (1) or not (0); it sends 0x18" }
+k6 = { default = 0, min = 0, max = 1, live = true, control = "press", description = "Whether the remote's key 6 is pressed (1) or not (0); it sends 0x5E" }
+k7 = { default = 0, min = 0, max = 1, live = true, control = "press", description = "Whether the remote's key 7 is pressed (1) or not (0); it sends 0x08" }
+k8 = { default = 0, min = 0, max = 1, live = true, control = "press", description = "Whether the remote's key 8 is pressed (1) or not (0); it sends 0x1C" }
+k9 = { default = 0, min = 0, max = 1, live = true, control = "press", description = "Whether the remote's key 9 is pressed (1) or not (0); it sends 0x5A" }
+star = { default = 0, min = 0, max = 1, live = true, control = "press", description = "Whether the remote's key * is pressed (1) or not (0); it sends 0x42" }
+k0 = { default = 0, min = 0, max = 1, live = true, control = "press", description = "Whether the remote's key 0 is pressed (1) or not (0); it sends 0x52" }
+hash = { default = 0, min = 0, max = 1, live = true, control = "press", description = "Whether the remote's key # is pressed (1) or not (0); it sends 0x4A" }
+address = { default = 0, min = 0, max = 255, description = "The address the remote sends before each command" }
+
+[[chip]]
+name = "nec"
+model = "nec_remote"
+connect = { vdd = "vcc" }
+parameters = { address = "address" }
+
+# The code of the pressed key, and 1: 0 V when there is none.
+[[voltage_source]]
+name = "keys"
+between = ["key", "gnd"]
+value = "max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(71*up, 69*left), 65*ok), 68*right), 22*down), 23*k1), 26*k2), 14*k3), 13*k4), 25*k5), 95*k6), 9*k7), 29*k8), 91*k9), 67*star), 83*k0), 75*hash)"
+
+[symbol]
+pin_labels = true
+pins = [
+  { name = "out", at = [0, 0], label = "OUT" },
+  { name = "gnd", at = [0, 1], label = "GND" },
+  { name = "vcc", at = [0, 2], label = "VCC" },
+]
+lines = [
+  [[1, -1], [6, -1], [6, 3], [1, 3], [1, -1]],
+  [[0, 0], [1, 0]],
+  [[0, 1], [1, 1]],
+  [[0, 2], [1, 2]],
+  [[8.4, -3], [14.4, -3], [14.4, 9.8], [8.4, 9.8], [8.4, -3]],
+]
+circles = [{ center = [4.4, 1], radius = 1 }]
+polygons = [
+  { points = [[10.7, -2.4], [12.1, -2.4], [12.1, -1], [10.7, -1]] },
+  { points = [[9, -0.7], [10.4, -0.7], [10.4, 0.7], [9, 0.7]] },
+  { points = [[10.7, -0.7], [12.1, -0.7], [12.1, 0.7], [10.7, 0.7]] },
+  { points = [[12.4, -0.7], [13.8, -0.7], [13.8, 0.7], [12.4, 0.7]] },
+  { points = [[10.7, 1], [12.1, 1], [12.1, 2.4], [10.7, 2.4]] },
+  { points = [[9, 2.7], [10.4, 2.7], [10.4, 4.1], [9, 4.1]] },
+  { points = [[10.7, 2.7], [12.1, 2.7], [12.1, 4.1], [10.7, 4.1]] },
+  { points = [[12.4, 2.7], [13.8, 2.7], [13.8, 4.1], [12.4, 4.1]] },
+  { points = [[9, 4.4], [10.4, 4.4], [10.4, 5.8], [9, 5.8]] },
+  { points = [[10.7, 4.4], [12.1, 4.4], [12.1, 5.8], [10.7, 5.8]] },
+  { points = [[12.4, 4.4], [13.8, 4.4], [13.8, 5.8], [12.4, 5.8]] },
+  { points = [[9, 6.1], [10.4, 6.1], [10.4, 7.5], [9, 7.5]] },
+  { points = [[10.7, 6.1], [12.1, 6.1], [12.1, 7.5], [10.7, 7.5]] },
+  { points = [[12.4, 6.1], [13.8, 6.1], [13.8, 7.5], [12.4, 7.5]] },
+  { points = [[9, 7.8], [10.4, 7.8], [10.4, 9.2], [9, 9.2]] },
+  { points = [[10.7, 7.8], [12.1, 7.8], [12.1, 9.2], [10.7, 9.2]] },
+  { points = [[12.4, 7.8], [13.8, 7.8], [13.8, 9.2], [12.4, 9.2]] },
+  { points = [[11.05, -1.45], [11.75, -1.45], [11.4, -2]], fill = true },
+  { points = [[9.95, -0.35], [9.95, 0.35], [9.4, 0]], fill = true },
+  { points = [[12.85, -0.35], [12.85, 0.35], [13.4, 0]], fill = true },
+  { points = [[11.05, 1.45], [11.75, 1.45], [11.4, 2]], fill = true },
+]
+texts = [
+  { at = [11.4, 0], text = "OK", size = 0.6, align = "center" },
+  { at = [9.7, 3.4], text = "1", size = 0.9, align = "center" },
+  { at = [11.4, 3.4], text = "2", size = 0.9, align = "center" },
+  { at = [13.1, 3.4], text = "3", size = 0.9, align = "center" },
+  { at = [9.7, 5.1], text = "4", size = 0.9, align = "center" },
+  { at = [11.4, 5.1], text = "5", size = 0.9, align = "center" },
+  { at = [13.1, 5.1], text = "6", size = 0.9, align = "center" },
+  { at = [9.7, 6.8], text = "7", size = 0.9, align = "center" },
+  { at = [11.4, 6.8], text = "8", size = 0.9, align = "center" },
+  { at = [13.1, 6.8], text = "9", size = 0.9, align = "center" },
+  { at = [9.7, 8.5], text = "*", size = 0.9, align = "center" },
+  { at = [11.4, 8.5], text = "0", size = 0.9, align = "center" },
+  { at = [13.1, 8.5], text = "#", size = 0.9, align = "center" },
+]
+controls = [
+  { parameter = "up", from = [10.7, -2.4], to = [12.1, -1] },
+  { parameter = "left", from = [9, -0.7], to = [10.4, 0.7] },
+  { parameter = "ok", from = [10.7, -0.7], to = [12.1, 0.7] },
+  { parameter = "right", from = [12.4, -0.7], to = [13.8, 0.7] },
+  { parameter = "down", from = [10.7, 1], to = [12.1, 2.4] },
+  { parameter = "k1", from = [9, 2.7], to = [10.4, 4.1] },
+  { parameter = "k2", from = [10.7, 2.7], to = [12.1, 4.1] },
+  { parameter = "k3", from = [12.4, 2.7], to = [13.8, 4.1] },
+  { parameter = "k4", from = [9, 4.4], to = [10.4, 5.8] },
+  { parameter = "k5", from = [10.7, 4.4], to = [12.1, 5.8] },
+  { parameter = "k6", from = [12.4, 4.4], to = [13.8, 5.8] },
+  { parameter = "k7", from = [9, 6.1], to = [10.4, 7.5] },
+  { parameter = "k8", from = [10.7, 6.1], to = [12.1, 7.5] },
+  { parameter = "k9", from = [12.4, 6.1], to = [13.8, 7.5] },
+  { parameter = "star", from = [9, 7.8], to = [10.4, 9.2] },
+  { parameter = "k0", from = [10.7, 7.8], to = [12.1, 9.2] },
+  { parameter = "hash", from = [12.4, 7.8], to = [13.8, 9.2] },
+]
+name = { at = [1, -2.6] }
+value = { at = [1, -1.6] }

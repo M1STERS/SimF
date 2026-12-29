@@ -440,6 +440,33 @@ TI, *LM35 Precision Centigrade Temperature Sensors*, SNIS159H (revised December 
 value with its section. The document contradicts itself on the output resistance (0.1 Ω on
 p. 1, 0.5 Ω in §7.1): SimF takes the typical load regulation of the tables, 0.4 mV/mA.
 
+## The LDR and the infrared distance sensors
+
+- Shenzhen Senba Optical & Electronic, *CdS Photoresistor Manual* (GL55 series), without a date or
+  a revision; a [shop's copy](https://cdn.shopify.com/s/files/1/0699/1344/4452/files/GL55_Series_Photoresistor.pdf).
+  File: `ldr.toml`.
+- Sharp, *GP2D120*, SMA06008 (2006); a
+  [shop's copy](https://www.pololu.com/file/0J157/GP2D120-DATA-SHEETS.pdf). File: `sharp_ir.toml`.
+- Sharp, *GP2Y0A41SK0F*, OP13008EN, at
+  [global.sharp](https://global.sharp/products/device/lineup/data/pdf/datasheet/gp2y0a41sk_e.pdf).
+  File: `sharp_ir.toml`.
+- Sharp, *GP2Y0A21YK0F*, E4-A00201EN, at
+  [global.sharp](https://global.sharp/products/device/lineup/data/pdf/datasheet/gp2y0a21yk_e.pdf).
+  File: `sharp_ir.toml`.
+
+## The ADC0808
+
+TI, *ADC0808/ADC0809 8-Bit µP Compatible A/D Converters with 8-Channel Multiplexer*, SNAS535H
+(revised March 2013), at [ti.com](https://www.ti.com/lit/ds/symlink/adc0808-n.pdf). File:
+`adc0808.toml`, which lists each value with its page.
+
+## The simplified op amps
+
+- TI, *Industry-Standard Dual Operational Amplifiers* (LM358), SLOS068AB (revised October 2024),
+  at [ti.com](https://www.ti.com/lit/ds/symlink/lm358.pdf). File: `lm358_simple.toml`.
+- TI, *LM741 Operational Amplifier*, SNOSC25D (revised October 2015), at
+  [ti.com](https://www.ti.com/lit/ds/symlink/lm741.pdf). File: `lm741_simple.toml`.
+
 ## The motors, their drivers and the modules
 
 Each file lists its values with their tables, and says what is an estimate because the document
@@ -457,11 +484,71 @@ does not give it.
 | `hc_sr04.toml` | Elecfreaks, *Ultrasonic Ranging Module HC - SR04* (no date), at [sparkfun.com](https://cdn.sparkfun.com/datasheets/Sensors/Proximity/HCSR04.pdf) |
 | `lcd_16x2.toml`, `lcd_20x4.toml`, and in their `_i2c` versions | Hitachi, *HD44780U (LCD-II)*, ADE-207-272(Z), '99.9, at [sparkfun.com](https://www.sparkfun.com/datasheets/LCD/HD44780.pdf): the controller; the displays themselves have no document |
 | `pcf8574.toml`, and in the `_i2c` displays | TI, *PCF8574 Remote 8-Bit I/O Expander for I2C Bus*, SCPS068K (revised September 2024), at [ti.com](https://www.ti.com/lit/ds/symlink/pcf8574.pdf) |
+| `oled_128x64.toml` | Solomon Systech, *SSD1306*, Rev 1.1 (April 2008), and the *Application Note* Rev 0.4 (January 2009) bound with it, at [adafruit.com](https://cdn-shop.adafruit.com/datasheets/SSD1306.pdf); the module itself has no document |
+| `ws2812.toml`, `ws2812_strip_8.toml`, `ws2812_ring_16.toml`, `ws2812_matrix_8x8.toml` | Worldsemi, *WS2812B Intelligent control LED integrated light source* (no number or date), at [adafruit.com](https://cdn-shop.adafruit.com/datasheets/WS2812B.pdf) |
+| `dht11.toml` | Aosong, *Temperature and humidity module DHT11*, V1.3 (2017-03-31), at [akizukidenshi.com](https://akizukidenshi.com/goodsaffix/DHT11_20180119.pdf), and the older sheet in Chinese (no date), at [adafruit.com](https://cdn-shop.adafruit.com/datasheets/DHT11-chinese.pdf) |
+| `dht22.toml` | Aosong, *Digital relative humidity & temperature sensor AM2302/DHT22* (no number or date), at [adafruit.com](https://cdn-shop.adafruit.com/datasheets/Digital+humidity+and+temperature+sensor+AM2302.pdf) |
+| `ds18b20.toml` | Maxim, *DS18B20 Programmable Resolution 1-Wire Digital Thermometer*, REV 042208, at [adafruit.com](https://cdn-shop.adafruit.com/datasheets/DS18B20.pdf) |
+| `ds1307.toml` | Dallas Semiconductor, *DS1307 64 x 8 Serial Real-Time Clock* (footer 100101), at [sparkfun.com](https://www.sparkfun.com/datasheets/Components/DS1307.pdf); the module itself has no document |
+| `ds3231.toml` | Maxim, *DS3231 Extremely Accurate I2C-Integrated RTC/TCXO/Crystal*, 19-5170 Rev 10 (3/15), at [adafruit.com](https://cdn-shop.adafruit.com/product-files/3013/DS3231.pdf); the module itself has no document |
+| `bmp280.toml` | Bosch Sensortec, *BMP280 Data sheet*, BST-BMP280-DS001-26, revision 1.26, at [bosch-sensortec.com](https://www.bosch-sensortec.com/media/boschsensortec/downloads/datasheets/bst-bmp280-ds001.pdf); the module itself has no document |
+| `bme280.toml` | Bosch Sensortec, *BME280 Data sheet*, revision 1.24, at [bosch-sensortec.com](https://www.bosch-sensortec.com/media/boschsensortec/downloads/datasheets/bst-bme280-ds002.pdf); the module itself has no document |
+| `mpu6050.toml` | InvenSense, *MPU-6000 and MPU-6050 Register Map and Descriptions*, RM-MPU-6000A-00 Rev 4.0, at [sparkfun.com](https://cdn.sparkfun.com/datasheets/Sensors/Accelerometers/RM-MPU-6000A.pdf), and *Product Specification*, PS-MPU-6000A-00 Rev 3.3, at [haoyuelectronics.com](https://www.haoyuelectronics.com/Attachment/GY-521/mpu6050.pdf) (a reseller's copy); the module itself has no document |
+| `hx711.toml` | AVIA Semiconductor, *HX711 24-Bit Analog-to-Digital Converter for Weigh Scales* (no number or date), at [sparkfun.com](https://cdn.sparkfun.com/datasheets/Sensors/ForceFlex/hx711_english.pdf); the module itself has no document |
+| `load_cell.toml` | no document: the equation of a bridge of four gauges, with assumed defaults |
+| `ina219.toml` | TI, *INA219 Zero-Drift, Bidirectional Current/Power Monitor With I2C Interface*, SBOS448G (revised December 2015), at [ti.com](https://www.ti.com/lit/ds/symlink/ina219.pdf); the module itself has no document |
 | `level_converter.toml` | onsemi, *BSS138*, BSS138/D Rev. 7 (April 2024), at [onsemi.com](https://www.onsemi.com/pdf/datasheet/bss138-d.pdf); the board itself has no document |
+| `max7219_matrix.toml` | Maxim, *MAX7219/MAX7221 Serially Interfaced, 8-Digit LED Display Drivers*, 19-4452 Rev 4 (7/03), at [sparkfun.com](https://cdn.sparkfun.com/assets/0/1/7/c/a/MAX7219.pdf); the module itself has no document |
+| `tm1637_display.toml` | Titan Micro Electronics, *LED Drive Control Special Circuit TM1637*, V2.4, at [akizukidenshi.com](https://akizukidenshi.com/goodsaffix/TM1637_V2.4_EN.PDF); the module itself has no document |
+| `ir_receiver.toml` | Vishay, *TSOP382.., TSOP384..*, document 82491, Rev. 2.1 (27-May-2025), at [vishay.com](https://www.vishay.com/docs/82491/tsop382.pdf), and *Data Formats for IR Remote Control*, document 80071, Rev. 2.3 (26-Jun-2024), at [vishay.com](https://www.vishay.com/docs/80071/dataform.pdf); the remote's keys and the repeat's pause from the Arduino library [IRremote](https://github.com/Arduino-IRremote/Arduino-IRremote) |
+| `pir_sensor.toml` | *HC-SR501 Passive Infrared (PIR) Motion Sensor* (no maker, number or date), a seller's sheet at [cdn.shopify.com](https://cdn.shopify.com/s/files/1/0015/7571/4865/files/datasheet.pdf) |
+| `flame_sensor.toml`, `sound_sensor.toml`, `obstacle_sensor.toml`, `line_sensor.toml`, `soil_sensor.toml` | TI, *LM393B, LM2903B, LM193, LM293, LM393 and LM2903 Dual Comparators*, SLCS005AH (revised April 2025), at [ti.com](https://www.ti.com/lit/ds/symlink/lm393.pdf), for the comparator; the board itself has no document |
+| `joystick.toml` | Joy-IT, *KY-023 Joystick module* (no number or date), at [joy-it.net](https://joy-it.net/files/files/Produkte/COM-KY023JM/COM-KY023JM_Anleitung_2024-05-07.pdf), for its pins |
+| `rotary_encoder.toml` | Bourns, *PEC11 Series 12 mm Incremental Encoder*, at [adafruit.com](https://cdn-shop.adafruit.com/datasheets/pec11.pdf), and Joy-IT, *KY-040* (no number or date), at [joy-it.net](https://joy-it.net/files/files/Produkte/COM-KY040RE/COM-KY040RE_Anleitung_2024-05-07.pdf) |
+| `rgb_led.toml` | a seller's sheet for LEDs of 5 mm (no number or date), its page of the RGB one with a common anode, at [farnell.com](https://www.farnell.com/datasheets/3182756.pdf) |
+| `led_bar_10.toml` | Kingbright, *DC-10SEKWA*, DSAK2950 V.5A (July 2016), at [farnell.com](https://www.farnell.com/datasheets/2307804.pdf) |
+| `dip_switch_8.toml` | no document: a contact, as `toggle_switch` |
+| `buzzer_active.toml` | *TMB12A05* (no maker's number or date), at [electrokit.com](https://www.electrokit.com/upload/quick/0a/0c/a15b_41037353-tds.pdf) |
+| `buzzer_passive.toml` | Same Sky (CUI Devices), *CEM-1203(42)* (01/29/2025), at [cuidevices.com](https://www.cuidevices.com/product/resource/cem-1203-42-.pdf) |
+| `relay_module.toml` | Handson Technology, *1-Channel 5V Optical Isolated Relay Module*, MDU1150 (no date), at [handsontec.com](https://handsontec.com/dataspecs/module/Relay%20Module/1Ch-relay%20Opto.pdf), and Songle, *SRD series* (no date), at [circuitbasics.com](https://www.circuitbasics.com/wp-content/uploads/2015/11/SRD-05VDC-SL-C-Datasheet.pdf) |
+| `a4988.toml` | Allegro, *A4988 DMOS Microstepping Driver with Translator and Overcurrent Protection*, 4988-DS Rev. 8, at [allegromicro.com](https://www.allegromicro.com/-/media/files/datasheets/a4988-datasheet.pdf); the board itself has no document |
+| `l293d.toml` | TI, *L293x Quadruple Half-H Drivers*, SLRS008D (revised January 2016), at [ti.com](https://www.ti.com/lit/ds/symlink/l293d.pdf) |
 
 The SG90's sheets disagree: 0.10 or 0.12 s for 60 degrees, 1.8 or 1.2 kgf·cm, and pulses of 500
 to 2400 µs or of 1 to 2 ms. SimF takes the first times of each, those of the TowerPro SG90's own
 sheets; it does not model the torque.
+
+## Diodes, transistors, regulators and comparators
+
+Each file's header has the figures, their pages, what the model gives and what is an assumption. The
+curves of the diodes and the bipolar transistors were read from the drawings' own coordinates, the
+others by eye.
+
+| File | Source |
+| --- | --- |
+| `1n4007.toml` | Vishay, *1N4001 thru 1N4007*, 88503 (29-Apr-2020), at [vishay.com](https://www.vishay.com/docs/88503/1n4001.pdf) |
+| `1n4148.toml` | Vishay, *Small Signal Fast Switching Diodes*, 81857, Rev. 1.6 (07-Nov-2024), at [vishay.com](https://www.vishay.com/docs/81857/1n4148.pdf) |
+| `1n5819.toml` | Vishay, *1N5817 thru 1N5819*, 88525 (01-Jul-2020), at [vishay.com](https://www.vishay.com/docs/88525/1n5817.pdf) |
+| `zener.toml` | Vishay, *1N4728A to 1N4761A*, 85816, Rev. 2.7 (07-Nov-2024), at [vishay.com](https://www.vishay.com/docs/85816/1n4728a.pdf) |
+| `bc547.toml` | onsemi, *BC546 / BC547 / BC548 / BC549 / BC550*, BC550/D, Rev. 6 (February 2026), at [onsemi.com](https://www.onsemi.com/pdf/datasheet/bc550-d.pdf) |
+| `bc557.toml` | onsemi, *BC556B, BC557A, B, C, BC558B*, BC556B/D, Rev. 3 (March 2007), at [onsemi.com](https://www.onsemi.com/pdf/datasheet/bc556b-d.pdf) |
+| `2n3904.toml` | onsemi, *2N3903, 2N3904*, 2N3903/D, Rev. 9 (August 2021), at [onsemi.com](https://www.onsemi.com/pdf/datasheet/2n3903-d.pdf) |
+| `2n3906.toml` | onsemi, *2N3906*, 2N3906/D, Rev. 4 (February 2010), at [onsemi.com](https://www.onsemi.com/pdf/datasheet/2n3906-d.pdf) |
+| `tip120.toml` | onsemi, *TIP120, TIP121, TIP122, TIP125, TIP126, TIP127*, TIP120/D, Rev. 10 (June 2024), at [onsemi.com](https://www.onsemi.com/pdf/datasheet/tip120-d.pdf) |
+| `2n7000.toml` | onsemi, *2N7000, 2N7002, NDS7002A*, NDS7002A/D, Rev. 11 (March 2025), at [onsemi.com](https://www.onsemi.com/pdf/datasheet/nds7002a-d.pdf) |
+| `irlz44n.toml` | Infineon, *IRLZ44NPbF*, Rev. 2.1 (2026-08-12), at [infineon.com](https://www.infineon.com/dgdl/irlz44npbf.pdf?fileId=5546d462533600a40153567217c32725) |
+| `irf540n.toml` | Infineon, *IRF540NPbF*, Rev. 2.1 (2026-07-24), at [infineon.com](https://www.infineon.com/dgdl/irf540npbf.pdf?fileId=5546d462533600a4015355e396cb199f) |
+| `pc817.toml` | Sharp, *PC817X Series*, D2-A03101EN (30 September 2003), at [farnell.com](https://www.farnell.com/datasheets/73758.pdf) |
+| `lm7805.toml` | TI, *LM340, LM340A and LM7805 Family*, SNOSBT0L (revised September 2016), at [ti.com](https://www.ti.com/lit/ds/symlink/lm340.pdf) |
+| `ams1117_33.toml` | Advanced Monolithic Systems, *AMS1117* (no revision or date), at [advanced-monolithic.com](http://www.advanced-monolithic.com/pdf/ds1117.pdf) |
+| `lm317.toml` | TI, *LM317 3-Pin Adjustable Regulator*, SLVS044Z (revised April 2025), at [ti.com](https://www.ti.com/lit/ds/symlink/lm317.pdf) |
+| `lm393.toml` | TI, *LM393B, LM2903B, LM193, LM293, LM393 and LM2903 Dual Comparators*, SLCS005AH (revised April 2025), at [ti.com](https://www.ti.com/lit/ds/symlink/lm393.pdf) |
+| `lm339.toml` | TI, *LM339B, LM2901B, LM339, LM239, LM139, LM2901 Quad Differential Comparators*, SLCS006Z (revised May 2025), at [ti.com](https://www.ti.com/lit/ds/symlink/lm339.pdf) |
+
+Where a sheet disagrees with itself: the PC817's Figs. 6 and 8 give ratios four times apart (SimF
+takes the table's ranks); the BC547's table and curves give 3.5 and 2.1 pF for the collector at 10 V
+(the curve is taken), and so do the BC557's (3.0 and 2.4 pF); the 2N7000's Figs. 1 and 5 differ by up to 25 % (Fig. 5
+is taken).
 
 ## Not shipped yet
 

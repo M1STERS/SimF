@@ -1,0 +1,342 @@
+# A4988 stepper driver on its small board: each pulse on STEP turns a bipolar motor by one step or a
+# part of it, with the coils' current held at a limit.
+#
+# Source: Allegro, "A4988 DMOS Microstepping Driver with Translator and Overcurrent Protection",
+# 4988-DS, Rev. 8 (see datasheets.md):
+#
+#   MS1 MS2 MS3: 000 full steps, 100 half, 010 quarter, 110 eighth, 111 sixteenth   Table 1
+#   the currents of the 64 places of a cycle, and home at 45 degrees                 Table 2
+#   the limit VREF/(8 RS)                                                            p. 9
+#   a high above 0.7 VDD, a low below 0.3 VDD; 0.32 Ω in each output               p. 4
+#   it works from 2.8 V of VDD up, with 90 mV of hysteresis, and 8 to 35 V of VMOT    p. 4
+#   100 kΩ at MS1 and MS3 and 50 kΩ at MS2 to ground                             p. 4
+#   its own currents, 8 mA and 4 mA at most                                          p. 4
+#
+# Table 2's currents are the sine and the cosine of the place; those are used. The three settings
+# that Table 1 leaves out count without MS3. A change of MS1 to MS3 moves nothing until the next
+# step, which goes to the next place of the new setting.
+#
+# The current is not chopped: a coil gets the average, with no ripple. The limit is for the peaks
+# (p. 9), so the average is less by half of what the current falls in the 30 µs of each pause: 5 mA
+# for each volt across the coil, that of a coil of 3 mH. The current falls behind when VMOT, less
+# what the motor gives back, is too little, as a real one's. The two ends of a coil are at half of
+# VMOT on average.
+#
+# A motor with no load and little friction swings about each step, and in full steps some rates
+# (near 150 a second with `stepper_bipolar` as it comes) make it miss steps, as real ones do. Use
+# smaller steps, or a speed that grows slowly. There is no heat, no
+# short-circuit protection, and no pause of 1 ms after SLEEP.
+#
+# The board has no document. Assumptions, from how these boards are sold: RS is 0.1 Ω (some have
+# 0.068 or 0.05: give `rs`); `vref` is its trimmer, so 0.8 V is 1 A for each coil at most, and
+# 0.71 A in full steps; ENABLE is held low and SLEEP high by 100 kΩ; RESET is left open, and reads
+# low here, so join it to SLEEP. Both GND of the board are one pin.
+#
+# `V(X1:place)` is the place, 0 to 63.
+#
+#   X1 enable ms1 ms2 ms3 reset sleep step dir vmot gnd b2 b1 a1 a2 vdd a4988
+
+format = 1
+
+[component]
+name = "a4988"
+description = "A4988 stepper motor driver board: STEP and DIR, down to 1/16 of a step"
+title = "A4988 stepper driver"
+category = "Motors"
+prefix = "DRV"
+pins = ["enable", "ms1", "ms2", "ms3", "reset", "sleep", "step", "dir", "vmot", "gnd", "b2", "b1", "a1", "a2", "vdd"]
+nodes = ["xa", "xb", "half", "ref", "place"]
+
+[parameters]
+vref = { default = 0.8, unit = "V", min = 0, max = 1.6, live = true, control = "knob", description = "Its trimmer: the coils get at most vref/(8 rs)" }
+rs = { default = 0.1, unit = "ohm", min = 0.01, description = "The board's resistors that measure the current" }
+
+[state]
+pos = 8
+ok = false
+run = false
+up = false
+off = true
+dir = false
+m1 = false
+m2 = false
+m3 = false
+high = true
+
+[[when]]
+name = "supply_on"
+if = "V(vdd, gnd) > 2.8"
+set = { ok = true }
+
+[[when]]
+name = "supply_off"
+if = "V(vdd, gnd) < 2.71"
+set = { ok = false, pos = 8 }
+
+[[when]]
+name = "reset_high"
+if = "V(reset, gnd) - 0.7*V(vdd, gnd) > 0"
+set = { run = true }
+
+[[when]]
+name = "reset_low"
+if = "V(reset, gnd) - 0.3*V(vdd, gnd) < 0"
+set = { run = false, pos = 8 }
+
+[[when]]
+name = "sleep_high"
+if = "V(sleep, gnd) - 0.7*V(vdd, gnd) > 0"
+set = { up = true }
+
+[[when]]
+name = "sleep_low"
+if = "V(sleep, gnd) - 0.3*V(vdd, gnd) < 0"
+set = { up = false, pos = 8 }
+
+[[when]]
+name = "enable_high"
+if = "V(enable, gnd) - 0.7*V(vdd, gnd) > 0"
+set = { off = true }
+
+[[when]]
+name = "enable_low"
+if = "V(enable, gnd) - 0.3*V(vdd, gnd) < 0"
+set = { off = false }
+
+[[when]]
+name = "dir_high"
+if = "V(dir, gnd) - 0.7*V(vdd, gnd) > 0"
+set = { dir = true }
+
+[[when]]
+name = "dir_low"
+if = "V(dir, gnd) - 0.3*V(vdd, gnd) < 0"
+set = { dir = false }
+
+[[when]]
+name = "ms1_high"
+if = "V(ms1, gnd) - 0.7*V(vdd, gnd) > 0"
+set = { m1 = true }
+
+[[when]]
+name = "ms1_low"
+if = "V(ms1, gnd) - 0.3*V(vdd, gnd) < 0"
+set = { m1 = false }
+
+[[when]]
+name = "ms2_high"
+if = "V(ms2, gnd) - 0.7*V(vdd, gnd) > 0"
+set = { m2 = true }
+
+[[when]]
+name = "ms2_low"
+if = "V(ms2, gnd) - 0.3*V(vdd, gnd) < 0"
+set = { m2 = false }
+
+[[when]]
+name = "ms3_high"
+if = "V(ms3, gnd) - 0.7*V(vdd, gnd) > 0"
+set = { m3 = true }
+
+[[when]]
+name = "ms3_low"
+if = "V(ms3, gnd) - 0.3*V(vdd, gnd) < 0"
+set = { m3 = false }
+
+# To the next place of the setting: full steps are at 8, 24, 40 and 56.
+# STEP counts when it goes high after it was low; what it is at the start does not.
+[[when]]
+name = "step_low"
+if = "V(step, gnd) - 0.3*V(vdd, gnd) < 0"
+set = { high = false }
+
+[[when]]
+name = "step_ignored"
+if = "V(step, gnd) - 0.7*V(vdd, gnd) > 0"
+while = ["high < 0.5", "ok*run*up < 0.5"]
+set = { high = true }
+
+[[when]]
+name = "step_up"
+if = "V(step, gnd) - 0.7*V(vdd, gnd) > 0"
+while = ["high < 0.5", "ok*run*up > 0.5", "dir > 0.5"]
+set = { high = true, pos = "if(m1 + m2 < 0.5, 8, 0) + if(m1 + m2 + m3 > 2.5, 1, if(m1 + m2 > 1.5, 2, if(m2 > 0.5, 4, if(m1 > 0.5, 8, 16))))*(floor((pos - if(m1 + m2 < 0.5, 8, 0))/if(m1 + m2 + m3 > 2.5, 1, if(m1 + m2 > 1.5, 2, if(m2 > 0.5, 4, if(m1 > 0.5, 8, 16))))) + 1)" }
+
+[[when]]
+name = "step_down"
+if = "V(step, gnd) - 0.7*V(vdd, gnd) > 0"
+while = ["high < 0.5", "ok*run*up > 0.5", "dir < 0.5"]
+set = { high = true, pos = "if(m1 + m2 < 0.5, 8, 0) + if(m1 + m2 + m3 > 2.5, 1, if(m1 + m2 > 1.5, 2, if(m2 > 0.5, 4, if(m1 > 0.5, 8, 16))))*(ceil((pos - if(m1 + m2 < 0.5, 8, 0))/if(m1 + m2 + m3 > 2.5, 1, if(m1 + m2 > 1.5, 2, if(m2 > 0.5, 4, if(m1 > 0.5, 8, 16))))) - 1)" }
+
+[[when]]
+name = "past_the_end"
+if = "pos > 63.5"
+set = { pos = "pos - 64" }
+
+[[when]]
+name = "before_the_start"
+if = "pos < -0.5"
+set = { pos = "pos + 64" }
+
+# Each bridge gives the current of its place, as far as VMOT and its two transistors let it.
+[[voltage_source]]
+name = "middle"
+between = ["half", "gnd"]
+value = "V(vmot, gnd)/2"
+
+[[current_source]]
+name = "bridge_a"
+between = ["a2", "xa"]
+value = "max((-V(vmot, gnd) - V(a1, a2))/0.64, min((ok*run*up*(1 - off)) * min(1, max(0, V(vmot, gnd) - 7)) * (V(ref, gnd)/8/rs * cos(pos*pi/32) - 5m*V(a1, a2)), (V(vmot, gnd) - V(a1, a2))/0.64))"
+
+[[voltage_source]]
+name = "sense_a"
+between = ["xa", "a1"]
+value = "0"
+
+[[resistor]]
+name = "middle_a1"
+between = ["a1", "half"]
+value = "20k"
+
+[[resistor]]
+name = "middle_a2"
+between = ["a2", "half"]
+value = "20k"
+
+[[current_source]]
+name = "bridge_b"
+between = ["b2", "xb"]
+value = "max((-V(vmot, gnd) - V(b1, b2))/0.64, min((ok*run*up*(1 - off)) * min(1, max(0, V(vmot, gnd) - 7)) * (V(ref, gnd)/8/rs * sin(pos*pi/32) - 5m*V(b1, b2)), (V(vmot, gnd) - V(b1, b2))/0.64))"
+
+[[voltage_source]]
+name = "sense_b"
+between = ["xb", "b1"]
+value = "0"
+
+[[resistor]]
+name = "middle_b1"
+between = ["b1", "half"]
+value = "20k"
+
+[[resistor]]
+name = "middle_b2"
+between = ["b2", "half"]
+value = "20k"
+
+[[voltage_source]]
+name = "trimmer"
+between = ["ref", "gnd"]
+value = "vref"
+
+[[voltage_source]]
+name = "where"
+between = ["place", "0"]
+value = "pos"
+
+# What the motor gets comes from VMOT, and what it gives back goes there.
+[[current_source]]
+name = "motor_supply"
+between = ["vmot", "gnd"]
+value = "(V(a1, a2)*I(sense_a) + V(b1, b2)*I(sense_b) + 0.64*(I(sense_a)**2 + I(sense_b)**2))/max(1, V(vmot, gnd)) + min(1, max(0, V(vmot, gnd))) * (2m + 2m*(ok*run*up*(1 - off)))"
+
+[[current_source]]
+name = "logic_supply"
+between = ["vdd", "gnd"]
+value = "min(1, max(0, V(vdd, gnd))) * 8m * up"
+
+[[resistor]]
+name = "r_ms1"
+between = ["ms1", "gnd"]
+value = "100k"
+
+[[resistor]]
+name = "r_ms2"
+between = ["ms2", "gnd"]
+value = "50k"
+
+[[resistor]]
+name = "r_ms3"
+between = ["ms3", "gnd"]
+value = "100k"
+
+[[resistor]]
+name = "r_enable"
+between = ["enable", "gnd"]
+value = "100k"
+
+[[resistor]]
+name = "r_sleep"
+between = ["sleep", "vdd"]
+value = "100k"
+
+[[resistor]]
+name = "r_reset"
+between = ["reset", "gnd"]
+value = "1Meg"
+
+[[resistor]]
+name = "r_step"
+between = ["step", "gnd"]
+value = "1Meg"
+
+[[resistor]]
+name = "r_dir"
+between = ["dir", "gnd"]
+value = "1Meg"
+
+[[resistor]]
+name = "r_vmot"
+between = ["vmot", "gnd"]
+value = "1Meg"
+
+[[resistor]]
+name = "r_vdd"
+between = ["vdd", "gnd"]
+value = "1Meg"
+
+[symbol]
+pin_labels = true
+pins = [
+  { name = "enable", at = [0, 0], label = "EN" },
+  { name = "ms1", at = [0, 1], label = "MS1" },
+  { name = "ms2", at = [0, 2], label = "MS2" },
+  { name = "ms3", at = [0, 3], label = "MS3" },
+  { name = "reset", at = [0, 4], label = "RST" },
+  { name = "sleep", at = [0, 5], label = "SLP" },
+  { name = "step", at = [0, 6], label = "STEP" },
+  { name = "dir", at = [0, 7], label = "DIR" },
+  { name = "vmot", at = [12, 0], label = "VMOT" },
+  { name = "gnd", at = [12, 1], label = "GND" },
+  { name = "b2", at = [12, 2], label = "2B" },
+  { name = "b1", at = [12, 3], label = "2A" },
+  { name = "a1", at = [12, 4], label = "1A" },
+  { name = "a2", at = [12, 5], label = "1B" },
+  { name = "vdd", at = [12, 6], label = "VDD" },
+]
+lines = [
+  [[1, -1], [11, -1], [11, 8], [1, 8], [1, -1]],
+  [[0, 0], [1, 0]],
+  [[0, 1], [1, 1]],
+  [[0, 2], [1, 2]],
+  [[0, 3], [1, 3]],
+  [[0, 4], [1, 4]],
+  [[0, 5], [1, 5]],
+  [[0, 6], [1, 6]],
+  [[0, 7], [1, 7]],
+  [[11, 0], [12, 0]],
+  [[11, 1], [12, 1]],
+  [[11, 2], [12, 2]],
+  [[11, 3], [12, 3]],
+  [[11, 4], [12, 4]],
+  [[11, 5], [12, 5]],
+  [[11, 6], [12, 6]],
+]
+texts = [
+  { at = [6, -0.3], text = "VREF", size = 0.6, align = "center" },
+]
+controls = [
+  { parameter = "vref", from = [4, 0.2], to = [8, 1.2] },
+]
+name = { at = [1, -2.6] }
+value = { at = [1, -1.6] }

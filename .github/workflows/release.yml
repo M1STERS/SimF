@@ -1,0 +1,53 @@
+# The files of a release, built and tried on a clean Windows of GitHub's. Started by hand, on the
+# commit to release. It publishes nothing: a person downloads the files, tries them and makes the
+# release.
+name: Release files
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    name: Windows packages
+    runs-on: windows-2025
+    timeout-minutes: 90
+    steps:
+      # By commit, not by a tag that can be moved (v5 of each).
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --target x86_64-pc-windows-msvc
+      - run: rustup default stable
+      # Its terms (the Open Source Maintenance Fee) were accepted by the project's owner.
+      - name: Install WiX 7
+        run: |
+          dotnet tool install --global wix --version 7.0.1
+          "$HOME/.dotnet/tools" >> $env:GITHUB_PATH
+          & "$HOME/.dotnet/tools/wix.exe" eula accept wix7
+      - run: cargo xtask package --msi
+      - name: Install, run, update and uninstall
+        shell: pwsh
+        run: |
+          # The same files as another build of this version and as version 99, to try updates.
+          $own = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          foreach ($version in $own, '99.0.0') {
+            wix build -arch x64 -pdbtype none -d "Version=$version" -d "Files=$PWD/target/package/files" `
+              -d "Icon=$PWD/crates/simf-gui/assets/simf.ico" -o "target/package/again-$version.msi" tools/package/simf.wxs
+            if ($LASTEXITCODE -ne 0) { throw 'wix failed' }
+          }
+          tools/package/try.ps1 -Release target/package/release `
+            -Then "target/package/again-$own.msi", target/package/again-99.0.0.msi
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4
+        with:
+          name: SimF-release
+          path: |
+            target/package/release
+            target/package/notes.md
+          if-no-files-found: error
+          retention-days: 14

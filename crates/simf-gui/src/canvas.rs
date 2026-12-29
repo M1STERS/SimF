@@ -6,11 +6,12 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use eframe::egui::{
     self, Align2, Color32, FontId, Painter, PointerButton, Pos2, Rect, Sense, Stroke, Vec2,
 };
-use simf_components::{Control, LightShape, Shaft};
+use simf_components::{Control, LightShape, Move, Shaft};
+use simf_core::Screen;
 use simf_schematic::{
     Align, Catalog, Connectivity, Document, ItemId, LABEL_LEAD, LABEL_MARK, LabelPlace, LabelText,
     Part, PartKind, Point, ProbeKind, Rotation, Schematic, Shape, Symbol, SymbolPoint, TagBoxes,
-    TextPlace, bounds, caption_boxes, captions_beside, hit_drawn, label_places, place_f,
+    TextPlace, TextSize, bounds, caption_boxes, captions_beside, hit_drawn, label_places, place_f,
     probe_fallback, probe_place,
 };
 
@@ -153,6 +154,9 @@ impl View {
 /// How much of a knob's range one notch of the wheel, or an arrow key on its slider, turns it.
 pub const KNOB_NOTCH: f64 = 0.01;
 
+/// How long a switch's lever takes, in seconds.
+const MOVE_SECONDS: f32 = 0.08;
+
 /// A part worked during a live run: its live parameter, and the value last set.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ControlState {
@@ -207,21 +211,55 @@ pub enum LiveAction {
     Select(Option<ItemId>),
 }
 
+/// A date or a time being typed during a live run.
+#[derive(Debug, Clone, PartialEq)]
+struct Entry {
+    /// Its control.
+    index: usize,
+    text: String,
+    /// It takes the keyboard, with all its text selected, in the next frame.
+    fresh: bool,
+    /// When the button held down on one of its steps steps again, in egui's time.
+    held: Option<f64>,
+    /// It was to be set and is no date or time: the box says so until it is changed. (Not while
+    /// it is typed: what is half written is no date yet, and is no mistake.)
+    refused: bool,
+}
+
 /// A gesture on a live run's part that lasts several frames.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Gesture {
     /// The push button held down: its control.
     pressed: Option<usize>,
     /// The knob whose slider is being dragged: its control, and the drag.
     knob: Option<(usize, Drag)>,
-    /// The part whose sliders are open: the one last clicked, until a click elsewhere.
-    open: Option<ItemId>,
+    /// The stick that is held: its two controls, from left to right and upwards.
+    stick: Option<[usize; 2]>,
+    /// The knob whose slider is open: the one last clicked, until a click elsewhere.
+    open: Option<usize>,
+    /// The date or the time that is typed.
+    entry: Option<Entry>,
+    /// The date or the time on which the button went down.
+    entry_press: Option<usize>,
     /// The knob under the pointer, and the part of a notch the wheel has turned it by
     /// since the last whole one.
     wheel: (Option<usize>, f32),
 }
 
 impl Gesture {
+    /// Whether a date or a time is being typed: its box has the Escape key.
+    pub fn is_typing(&self) -> bool {
+        self.entry.is_some()
+    }
+
+    /// The sheet is not shown any more: closes the box, as a click elsewhere does. Gives back the
+    /// control and its value, if it was changed.
+    pub fn leave_entry(&mut self, controls: &[ControlState]) -> Option<(usize, f64)> {
+        let entry = self.entry.take()?;
+        let value = typed_value(&entry, controls.get(entry.index)?)?;
+        Some((entry.index, value))
+    }
+
     /// Takes the wheel's `turn` (in notches, [`wheel_turn`]) with the pointer over the
     /// knob `over` (`None`: over none), and gives the whole notches to turn it by: a
     /// touchpad's small scrolls add up to a notch, and what is left over is kept for
@@ -268,6 +306,8 @@ pub struct Scene<'a> {
     /// How each turning part of a symbol (a motor's shaft) stands, by part (one not here
     /// stands at 0 and says nothing).
     pub shafts: &'a HashMap<ItemId, ShaftFace>,
+    /// What is written beside each part that sounds now, by part.
+    pub sounds: &'a HashMap<ItemId, String>,
     /// What each part's screen shows, by part (one not here shows nothing).
     pub screens: &'a HashMap<ItemId, ScreenFace>,
     /// How the grid is drawn.
@@ -286,7 +326,7 @@ pub struct ShaftFace {
 /// What the screen of a part's symbol shows.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ScreenFace {
-    /// Its characters.
+    /// Its characters, its dots or its lights.
     pub screen: simf_core::Screen,
     /// The colour of its dots.
     pub color: [u8; 3],
@@ -497,7 +537,7 @@ pub fn show(
     view: &mut View,
     editor: &mut Editor,
     scene: &Scene<'_>,
-    live: Option<(LiveScene<'_>, &mut Gesture)>,
+    mut live: Option<(LiveScene<'_>, &mut Gesture)>,
 ) -> Shown {
     let colors = theme::of(ui.ctx());
     let (response, painter) = ui.allocate_painter(ui.available_size(), Sense::click_and_drag());
@@ -570,7 +610,8 @@ pub fn show(
     let fixed = *view;
     let mut actions = Vec::new();
     let live_scene = live.as_ref().map(|(l, _)| *l);
-    let overlay = match live {
+    let typing = live.as_mut().and_then(|(_, gesture)| gesture.entry.take());
+    let overlay = match &mut live {
         Some((live, gesture)) => {
             actions = live_pointer(
                 ui,
@@ -580,7 +621,7 @@ pub fn show(
                 &sliders,
                 document,
                 scene.catalog,
-                live,
+                *live,
                 gesture,
                 fixed.scale,
                 editor.tag_boxes(),
@@ -643,6 +684,7 @@ pub fn show(
         view: *view,
         rect,
         texts: true,
+        controls: live.as_ref().map_or(&[], |(l, _)| l.controls),
     };
     let schematic = overlay.moved.as_ref().unwrap_or(document.schematic());
     // While items move, the nets are those of the sheet before: no dots.
@@ -687,6 +729,9 @@ pub fn show(
     }
     if let Some((place, name)) = &overlay.label {
         sheet.draw_label(place, name, preview);
+    }
+    if let Some((at, text)) = &overlay.text {
+        sheet.draw_text(*at, text, TextSize::Normal, preview);
     }
     if let Some(at) = overlay.spot {
         painter.circle_stroke(
@@ -733,6 +778,14 @@ pub fn show(
         scene.catalog,
         scene.shafts,
     );
+    draw_sounds(
+        &painter,
+        *view,
+        rect,
+        schematic,
+        scene.catalog,
+        scene.sounds,
+    );
     draw_lamps(&painter, *view, rect, schematic, scene.catalog, scene.lamps);
     if overlay.moved.is_none() {
         draw_values(&painter, *view, rect, scene);
@@ -758,7 +811,7 @@ pub fn show(
         );
         for v in &values {
             let frame = slider::on_screen(v.place, rect.min + view.offset, view.scale);
-            slider::draw_value(&painter, frame, live.controls[v.index].value);
+            slider::draw_value(&painter, frame, control_text(&live.controls[v.index]));
         }
         for s in &sliders {
             let c = &live.controls[s.index];
@@ -771,9 +824,34 @@ pub fn show(
             slider.draw(&painter, &s.response);
         }
     }
+    if let (Some(entry), Some((live, gesture))) = (typing, live) {
+        let place = values.iter().find(|v| v.index == entry.index);
+        if let (Some(v), Some(c)) = (place, live.controls.get(entry.index)) {
+            let frame = slider::on_screen(v.place, rect.min + view.offset, view.scale);
+            let index = entry.index;
+            let (mut kept, mut value) =
+                entry_field(ui.ctx(), frame, entry, c, document.schematic());
+            // (A slow click on a field leaves the keyboard where it was.)
+            if gesture.entry.is_some()
+                && let Some(left) = kept.take()
+            {
+                value = typed_value(&left, c);
+            }
+            actions.extend(value.map(|value| LiveAction::Set { index, value }));
+            // (A click on another field has opened that one; on the same one, it starts from what
+            // was typed.)
+            if let (Some(next), Some(value)) = (&mut gesture.entry, value)
+                && next.index == index
+            {
+                next.text = c.control.text(value).unwrap_or_default();
+            }
+            gesture.entry = gesture.entry.take().or(kept);
+        }
+    }
     let ctx = ui.ctx().clone();
     if live_scene.is_none() {
         editor.label_field(&ctx, |p| fixed.to_screen(rect, p), document);
+        editor.text_field(&ctx, |p| fixed.to_screen(rect, p), document);
     }
     let hover = response.hover_pos().map(|pos| to_sheet(&fixed, pos));
     view.last = Some((rect, view.offset, view.scale));
@@ -782,6 +860,186 @@ pub fn show(
         hover,
         actions,
     }
+}
+
+/// Whether a control is typed in a field: a date or a time.
+fn is_typed(control: Control) -> bool {
+    matches!(control, Control::Date | Control::Time)
+}
+
+/// What `control`'s field says while it is not worked.
+fn control_text(control: &ControlState) -> String {
+    let typed = control.control.text(control.value);
+    typed.unwrap_or_else(|| knob_text(control.value))
+}
+
+/// The value typed in `entry`, if it is one and not the one `control` has.
+fn typed_value(entry: &Entry, control: &ControlState) -> Option<f64> {
+    let value = control.control.read(&entry.text)?;
+    (value != control.value.floor()).then_some(value)
+}
+
+/// The box in which `entry`, the date or the time `control`, is set, beside its field, `frame`:
+/// typed, or stepped by the buttons under it. Set or Enter sets it, and so does a click elsewhere
+/// if it was changed; Cancel and Escape do not. Gives back the entry while it goes on, and the
+/// value to set.
+fn entry_field(
+    ctx: &egui::Context,
+    frame: Rect,
+    mut entry: Entry,
+    control: &ControlState,
+    schematic: &Schematic,
+) -> (Option<Entry>, Option<f64>) {
+    let part = schematic.parts.iter().find(|p| p.id == control.part);
+    let name = part.map_or("", |p| p.name.as_str());
+    let (what, typed, example, numbers) = match control.control {
+        Control::Date => (
+            "date",
+            "2026-12-31",
+            "such as 2026-12-31, from 2000 to 2099",
+            ["Year", "Month", "Day"],
+        ),
+        _ => (
+            "time",
+            "18:30:00",
+            "such as 18:30:00",
+            ["Hour", "Minute", "Second"],
+        ),
+    };
+    // The same again sets it again: half a step more tells the chip.
+    let set = |v: f64| {
+        if v == control.value { v + 0.5 } else { v }
+    };
+    let mut out = (None, None);
+    let area = egui::Id::unique("live entry");
+    let place = ctx.memory(|m| m.area_rect(area));
+    egui::Area::new(area)
+        .fixed_pos(frame.right_top() + Vec2::new(16.0, -8.0))
+        .order(egui::Order::Foreground)
+        .show(ctx, |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                ui.set_width(ENTRY_WIDTH);
+                let label = ui.label(format!("Set the {what} of {name}:")).id;
+                let id = egui::Id::unique("live entry field");
+                let edit = egui::TextEdit::singleline(&mut entry.text).id(id);
+                let field = ui.add(edit.desired_width(f32::INFINITY)).labelled_by(label);
+                if std::mem::take(&mut entry.fresh) {
+                    field.request_focus();
+                    let mut state =
+                        egui::text_edit::TextEditState::load(ctx, id).unwrap_or_default();
+                    let all = egui::text::CCursorRange::select_all_str(&entry.text);
+                    state.cursor.set_char_range(Some(all));
+                    state.store(ctx, id);
+                }
+                entry.refused &= !field.changed();
+                let mut in_box = field.has_focus();
+                in_box |= entry_steps(ui, &mut entry, control, numbers);
+                let value = control.control.read(&entry.text);
+                if entry.refused {
+                    let problem = format!("Write a {what} {example}");
+                    ui.colored_label(ui.visuals().error_fg_color, problem);
+                } else {
+                    ui.weak(format!("Or type it as {typed}, then Enter"));
+                }
+                let (sets, cancels) = ui
+                    .horizontal(|ui| (ui.button("Set"), ui.button("Cancel")))
+                    .inner;
+                in_box |= sets.has_focus() || cancels.has_focus();
+                let pressed = |key| ui.input(|i| i.key_pressed(key));
+                if cancels.clicked() || pressed(egui::Key::Escape) {
+                    return;
+                }
+                let entered = field.lost_focus() && pressed(egui::Key::Enter);
+                if sets.clicked() || entered {
+                    out.1 = value.map(set);
+                    if value.is_none() {
+                        entry.refused = true;
+                        field.request_focus();
+                        out.0 = Some(entry);
+                    }
+                    return;
+                }
+                if in_box {
+                    out.0 = Some(entry);
+                    return;
+                }
+                let (clicked, at, keys) = ui.input(|i| {
+                    let key = |e: &egui::Event| matches!(e, egui::Event::Key { pressed: true, .. });
+                    let clicked = i.pointer.any_pressed() || i.pointer.any_released();
+                    (clicked, i.pointer.interact_pos(), i.events.iter().any(key))
+                });
+                if clicked && !place.zip(at).is_some_and(|(r, at)| r.contains(at)) {
+                    out.1 = typed_value(&entry, control);
+                    return;
+                }
+                // Nobody left it: a click in the box, or something else took the keyboard, such
+                // as the system. (A key may be moving it to a button of the box.)
+                if !keys {
+                    field.request_focus();
+                }
+                out.0 = Some(entry);
+            });
+        });
+    out
+}
+
+/// How wide the box of a date or a time is inside, in points.
+const ENTRY_WIDTH: f32 = 190.0;
+/// A button held down steps again after the first of these times, then each second one, in seconds.
+const STEP_AGAIN: [f64; 2] = [0.5, 0.08];
+
+/// The buttons that step each of the `numbers` of `entry`, one more above its name and one less
+/// under it; what is no date or time is stepped from the value `control` has. Gives back whether
+/// one of them has the keyboard.
+fn entry_steps(
+    ui: &mut egui::Ui,
+    entry: &mut Entry,
+    control: &ControlState,
+    numbers: [&str; 3],
+) -> bool {
+    let now = ui.input(|i| i.time);
+    let (mut focused, mut held, mut wanted) = (false, None, None);
+    ui.columns(3, |columns| {
+        for (place, (ui, number)) in columns.iter_mut().zip(numbers).enumerate() {
+            ui.vertical_centered_justified(|ui| {
+                for up in [true, false] {
+                    let button = ui.button(if up { "+" } else { "−" });
+                    let more = if up { "more" } else { "less" };
+                    let name = format!("One {} {more}", number.to_lowercase());
+                    button
+                        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
+                    focused |= button.has_focus();
+                    let next = entry.held;
+                    if button.is_pointer_button_down_on() {
+                        let due = next.is_none_or(|next| now >= next);
+                        let wait = STEP_AGAIN[usize::from(next.is_some())];
+                        held = if due { Some(now + wait) } else { next };
+                        wanted = wanted.or(due.then_some((place, up)));
+                    } else if button.clicked() && next.is_none() {
+                        // By the keyboard, or pressed and let go within a frame.
+                        wanted = Some((place, up));
+                    }
+                    if up {
+                        ui.label(number);
+                    }
+                }
+            });
+        }
+    });
+    entry.held = held;
+    if let Some(next) = held {
+        let wait = (next - now).max(0.0);
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_secs_f64(wait));
+    }
+    if let Some((place, up)) = wanted {
+        let from = control.control.read(&entry.text);
+        let from = from.unwrap_or(control.value.floor());
+        let to = control.control.step(from, place, up);
+        entry.text = control.control.text(to).unwrap_or_default();
+        entry.refused = false;
+    }
+    focused
 }
 
 /// A knob's slider on the sheet.
@@ -803,8 +1061,8 @@ struct KnobValue {
     place: Rect,
 }
 
-/// The sliders of the part `open`, and where `live`'s other knobs say their values, each
-/// beside its part where it covers the least.
+/// The slider of the knob `open`, and where `live`'s other knobs say their values: on the area
+/// that the part's symbol has for each, or beside the part, where it covers the least.
 fn sense_sliders(
     ui: &egui::Ui,
     rect: Rect,
@@ -812,9 +1070,9 @@ fn sense_sliders(
     schematic: &Schematic,
     catalog: &Catalog,
     live: &LiveScene<'_>,
-    open: Option<ItemId>,
+    open: Option<usize>,
 ) -> (Vec<KnobSlider>, Vec<KnobValue>) {
-    let knob = |c: &ControlState| c.on_sheet && c.control == Control::Knob;
+    let knob = |c: &ControlState| c.on_sheet && (c.control == Control::Knob || is_typed(c.control));
     let mut out = (Vec::new(), Vec::new());
     if !live.controls.iter().any(knob) {
         return out;
@@ -829,9 +1087,18 @@ fn sense_sliders(
         let Some(body) = bounds(schematic, catalog, Some(&BTreeSet::from([c.part]))) else {
             continue;
         };
-        let opened = open == Some(c.part);
+        let opened = open == Some(index);
+        let own = control_area(schematic, catalog, c);
+        if let Some(place) = own {
+            out.1.push(KnobValue { index, place });
+            if !opened {
+                continue;
+            }
+        }
         let size = if opened {
             slider::SIZE
+        } else if is_typed(c.control) {
+            slider::TYPED_SIZE
         } else {
             slider::VALUE_SIZE
         };
@@ -861,6 +1128,125 @@ fn sense_sliders(
         });
     }
     out
+}
+
+/// The area that the symbol of its part has for `control` (a board's button, one of several
+/// knobs), on the sheet, in grid units.
+fn control_area(schematic: &Schematic, catalog: &Catalog, control: &ControlState) -> Option<Rect> {
+    let part = schematic.parts.iter().find(|p| p.id == control.part)?;
+    let symbol = catalog.drawing(part, schematic).ok()?;
+    let areas = &symbol.controls;
+    let area = areas
+        .iter()
+        .find(|a| a.parameter.eq_ignore_ascii_case(&control.name))?;
+    let corner = |p: SymbolPoint| Pos2::from(place_f(p, part.at, part.rotation, part.mirror));
+    Some(Rect::from_two_pos(corner(area.from), corner(area.to)))
+}
+
+/// The pad on which a stick is pushed, on the symbol of its part.
+struct Pad<'a> {
+    part: &'a simf_schematic::Part,
+    /// Its middle on the symbol, and its radius.
+    center: SymbolPoint,
+    radius: f32,
+    /// Its controls, from left to right and upwards.
+    controls: [usize; 2],
+}
+
+impl Pad<'_> {
+    /// The stick's cap, in parts of the pad's radius; it goes as far as the pad's edge.
+    const CAP: f32 = 0.4;
+
+    /// The one of control `index` of `live`, if that is a stick's.
+    fn of<'a>(
+        schematic: &'a Schematic,
+        catalog: &Catalog,
+        live: &LiveScene<'_>,
+        index: usize,
+    ) -> Option<Pad<'a>> {
+        let control = &live.controls[index];
+        let part = schematic.parts.iter().find(|p| p.id == control.part)?;
+        let symbol = catalog.drawing(part, schematic).ok()?;
+        let area = (symbol.controls.iter()).find(|a| {
+            a.parameters()
+                .any(|p| p.eq_ignore_ascii_case(&control.name))
+        })?;
+        let named = |name: &str| {
+            let is = |c: &ControlState| c.part == part.id && c.name.eq_ignore_ascii_case(name);
+            live.controls.iter().position(is)
+        };
+        let (from, to) = (area.from, area.to);
+        Some(Pad {
+            part,
+            center: [(from[0] + to[0]) / 2.0, (from[1] + to[1]) / 2.0],
+            radius: (to[0] - from[0]).abs().min((to[1] - from[1]).abs()) / 2.0,
+            controls: [named(&area.parameter)?, named(area.vertical.as_ref()?)?],
+        })
+    }
+
+    /// Where a point of the pad is on the sheet: `x` to the right and `y` upwards on the symbol,
+    /// in parts of its radius.
+    fn place(&self, x: f32, y: f32) -> [f32; 2] {
+        let [cx, cy] = self.center;
+        let at = [cx + x * self.radius, cy - y * self.radius];
+        place_f(at, self.part.at, self.part.rotation, self.part.mirror)
+    }
+
+    /// How far the stick is pushed, -1 to 1 each way, by a pointer at `at` on the sheet: no
+    /// farther than the pad's edge.
+    fn pushed(&self, at: [f32; 2]) -> [f64; 2] {
+        // The pad's own directions on the sheet: a turned part's stick turns with it.
+        let middle = self.place(0.0, 0.0);
+        let from = |p: [f32; 2]| Vec2::new(p[0] - middle[0], p[1] - middle[1]);
+        let along = |axis: Vec2| from(at).dot(axis) / axis.length_sq() / (1.0 - Self::CAP);
+        let push = Vec2::new(
+            along(from(self.place(1.0, 0.0))),
+            along(from(self.place(0.0, 1.0))),
+        );
+        let push = push / push.length().max(1.0);
+        [push.x.into(), push.y.into()]
+    }
+}
+
+/// What a control is, `push` (-1 to 1) from its middle.
+fn pushed_value(control: &ControlState, push: f64) -> f64 {
+    let (middle, half) = (
+        (control.min + control.max) / 2.0,
+        (control.max - control.min) / 2.0,
+    );
+    middle + push * half
+}
+
+/// The stick of `pad` where it is pushed to, on its pad.
+fn draw_stick(painter: &Painter, view: View, rect: Rect, pad: &Pad<'_>, live: LiveScene<'_>) {
+    let colors = theme::of(painter.ctx());
+    let screen = |p: [f32; 2]| rect.min + view.offset + Vec2::from(p) * view.scale;
+    let [x, y] = pad.controls.map(|k| {
+        let c = &live.controls[k];
+        let half = (c.max - c.min) / 2.0;
+        ((c.value - (c.min + c.max) / 2.0) / half) as f32
+    });
+    // (Values given in the schematic may be in the pad's corners.)
+    let push = Vec2::new(x, y);
+    let push = push / push.length().max(1.0) * (1.0 - Pad::CAP);
+    let radius = pad.radius * view.scale;
+    let (middle, cap) = (
+        screen(pad.place(0.0, 0.0)),
+        screen(pad.place(push.x, push.y)),
+    );
+    painter.circle(middle, radius, colors.sheet, Stroke::new(2.0, colors.told));
+    let away = push != Vec2::ZERO;
+    let color = if away { colors.touch } else { colors.told };
+    painter.line_segment(
+        [middle, cap],
+        Stroke::new(radius * 0.2, color.gamma_multiply(0.6)),
+    );
+    painter.circle(
+        cap,
+        radius * Pad::CAP,
+        color.gamma_multiply(0.45),
+        Stroke::new(2.0, color),
+    );
 }
 
 /// Where a label is drawn, in grid units.
@@ -908,7 +1294,7 @@ fn grid_pos(p: Point) -> Pos2 {
 }
 
 /// What the drawing of `schematic` takes on the sheet, in grid units: its parts with their
-/// names and values, its wires, its labels, its grounds and its probes. A text's width is
+/// names and values, its wires, its labels, its grounds, its probes and its texts. A text's width is
 /// an estimate, a probe's tag has room for any reading: what a run shows moves no slider.
 pub(crate) fn drawn(schematic: &Schematic, catalog: &Catalog) -> Vec<Rect> {
     /// A probe's tag with a long reading.
@@ -937,6 +1323,7 @@ pub(crate) fn drawn(schematic: &Schematic, catalog: &Catalog) -> Vec<Rect> {
     );
     out.extend(schematic.grounds.iter().filter_map(|g| item(g.id)));
     out.extend(label_places(schematic, catalog).values().map(label_rect));
+    out.extend(schematic.texts.iter().map(|t| grid_rect(t.corners())));
     out.extend(schematic.probes.iter().filter_map(|p| {
         let place = probe_place(schematic, catalog, p).or_else(|| probe_fallback(schematic, p))?;
         let [x, y] = place.anchor();
@@ -1042,6 +1429,30 @@ fn live_pointer(
         set(&mut actions, k, 0.0);
     }
 
+    // A stick: it follows the pointer while the primary button is held, and springs back to its
+    // middle when it is let go; with Shift, it stays where it is.
+    if primary_pressed
+        && !alt
+        && let Some(k) = hovered.filter(|&k| kind(k) == Control::Stick)
+    {
+        gesture.stick = Pad::of(document.schematic(), catalog, &live, k).map(|p| p.controls);
+    }
+    if let Some(pair) = gesture.stick {
+        let (at, shift) = ui.input(|i| (i.pointer.latest_pos(), i.modifiers.shift));
+        let pad = Pad::of(document.schematic(), catalog, &live, pair[0]);
+        let push = match (primary_down, pad, at) {
+            (true, Some(pad), Some(at)) => Some(pad.pushed(to_sheet(at))),
+            (true, ..) => None,
+            (false, ..) => (!shift).then_some([0.0; 2]),
+        };
+        for (k, push) in pair.into_iter().zip(push.into_iter().flatten()) {
+            set(&mut actions, k, pushed_value(&controls[k], push));
+        }
+        if !primary_down {
+            gesture.stick = None;
+        }
+    }
+
     // A knob: its slider, by the pointer and the keyboard.
     for s in sliders {
         // Alt+click probes what is under it, as anywhere on the sheet.
@@ -1068,13 +1479,30 @@ fn live_pointer(
         && !alt
         && !sliders.iter().any(|s| s.response.clicked())
     {
-        let part = hovered
-            .filter(|&k| kind(k) == Control::Knob)
-            .map(|k| controls[k].part);
-        if gesture.open != part {
-            gesture.open = part;
+        let knob = hovered.filter(|&k| kind(k) == Control::Knob);
+        if gesture.open != knob {
+            gesture.open = knob;
             ui.ctx().request_repaint();
         }
+    }
+    // A click on a date or a time, however slow, opens the box where it is typed.
+    let typed = hovered.filter(|&k| is_typed(kind(k)));
+    if primary_pressed {
+        let on_slider = sliders.iter().any(|s| s.response.contains_pointer());
+        gesture.entry_press = typed.filter(|_| !alt && !on_slider);
+    }
+    if ui.input(|i| i.pointer.primary_released())
+        && let Some(index) = gesture.entry_press.take()
+        && typed == Some(index)
+    {
+        gesture.entry = Some(Entry {
+            index,
+            text: control_text(&controls[index]),
+            fresh: true,
+            held: None,
+            refused: false,
+        });
+        ui.ctx().request_repaint();
     }
     // Or the wheel over the slider or the part: a notch a step, a touchpad's small scrolls
     // adding up to one.
@@ -1257,31 +1685,29 @@ fn draw_live(
         Some((screen(body), frame))
     };
     let font = FontId::proportional((view.scale * 0.65).clamp(9.0, 15.0));
-    // A control area of the part's symbol (a board's button), if it has one for `c`.
-    let button = |c: &ControlState| {
-        let part = schematic.parts.iter().find(|p| p.id == c.part)?;
-        let symbol = catalog.drawing(part, schematic).ok()?;
-        let area = symbol
-            .controls
-            .iter()
-            .find(|a| a.parameter.eq_ignore_ascii_case(&c.name))?;
-        let screen = |p: SymbolPoint| {
-            let [x, y] = place_f(p, part.at, part.rotation, part.mirror);
-            rect.min + view.offset + Vec2::new(x, y) * view.scale
-        };
-        Some(Rect::from_two_pos(screen(area.from), screen(area.to)))
-    };
-    for c in live.controls.iter().filter(|c| c.on_sheet) {
-        // A button of the symbol's own: outlined in cyan where it is, filled while
+    for (index, c) in live.controls.iter().enumerate().filter(|(_, c)| c.on_sheet) {
+        // A stick's two controls have one pad.
+        if c.control == Control::Stick {
+            if let Some(pad) = Pad::of(schematic, catalog, &live, index)
+                && pad.controls[0] == index
+            {
+                draw_stick(painter, view, rect, &pad, live);
+            }
+            continue;
+        }
+        // An area of the symbol's own: outlined in cyan where it is, a button's filled while
         // pressed; the rest of the part (its pins) stays as drawn.
-        if let Some(at) = button(c) {
-            if c.value > 0.5 {
+        if let Some(at) = control_area(schematic, catalog, c) {
+            let screen = |p: Pos2| rect.min + view.offset + p.to_vec2() * view.scale;
+            let at = Rect::from_min_max(screen(at.min), screen(at.max));
+            let button = matches!(c.control, Control::Press | Control::Toggle);
+            if button && c.value > 0.5 {
                 painter.rect_filled(at, 2.0, colors.told.gamma_multiply(0.45));
             }
             painter.rect_stroke(
                 at,
                 2.0,
-                Stroke::new(2.0, colors.told),
+                Stroke::new(if button { 2.0 } else { 1.0 }, colors.told),
                 egui::StrokeKind::Outside,
             );
             continue;
@@ -1291,7 +1717,7 @@ fn draw_live(
         };
         let (text, on) = match c.control {
             // Its slider, or the text in its place, says the value.
-            Control::Knob => (String::new(), true),
+            Control::Knob | Control::Stick | Control::Date | Control::Time => (String::new(), true),
             Control::Press => {
                 let on = c.value > 0.5;
                 ((if on { "pressed" } else { "press" }).to_string(), on)
@@ -1438,8 +1864,9 @@ fn draw_lights(
     }
 }
 
-/// The dots of the character displays (`[screen]`), over their backlights: each a small
-/// square, with the gap of a dot between characters and between rows.
+/// What the displays (`[screen]`) and the lights of any colour (`[pixels]`) show: a character
+/// display's dots over its backlight, or on a dark glass the dots of one that makes its own
+/// light.
 fn draw_screens(
     painter: &Painter,
     view: View,
@@ -1455,33 +1882,117 @@ fn draw_screens(
         let Ok(def) = catalog.component(name) else {
             continue;
         };
-        let Some(place) = &def.screen else {
-            continue;
-        };
         let to = |p: SymbolPoint| {
             let [x, y] = place_f(p, part.at, part.rotation, part.mirror);
             rect.min + view.offset + Vec2::new(x, y) * view.scale
         };
-        let color = theme::screen_dot(face.color, face.screen.contrast as f32);
+        let mut mesh = egui::Mesh::default();
+        if let (Some(lights), Some(pixels)) = (face.screen.lights(), &def.pixels) {
+            for (place, light) in pixels.lit(lights) {
+                // Lights of one colour say only how bright they are.
+                let lit = match pixels.color {
+                    Some(_) => theme::one_color_light(face.color, light[0]),
+                    None => theme::pixel_light(light),
+                };
+                for (edge, color) in [(0.0, theme::GLASS), (0.1, lit)] {
+                    corners(&mut mesh, place.corners(edge), color, to);
+                }
+            }
+            painter.add(egui::Shape::mesh(mesh));
+            continue;
+        }
+        let Some(place) = &def.screen else {
+            continue;
+        };
         // The dots are whole pixels, from a centre moved to the nearest one.
         let pixels = painter.ctx().pixels_per_point();
         let [[left, top], [right, bottom]] = place.area;
         let center = to([(left + right) / 2.0, (top + bottom) / 2.0]);
         let shift = (center * pixels).round() / pixels - center;
-        let mut mesh = egui::Mesh::default();
-        for (square, light) in dots(&face.screen, place.area, view.scale * pixels) {
-            let [left, top, right, bottom] = square;
-            let first = mesh.vertices.len() as u32;
-            for corner in [[left, top], [right, top], [right, bottom], [left, bottom]] {
-                mesh.colored_vertex(to(corner) + shift, color.gamma_multiply(light));
+        let to = |p| to(p) + shift;
+        let pixels = view.scale * pixels;
+        match &face.screen {
+            Screen::Characters(shown) => {
+                let color = theme::screen_dot(face.color, shown.contrast as f32);
+                if color != Color32::TRANSPARENT {
+                    for (dot, light) in dots(shown, place.area, pixels) {
+                        square(&mut mesh, dot, color.gamma_multiply(light), to);
+                    }
+                }
             }
-            mesh.add_triangle(first, first + 1, first + 2);
-            mesh.add_triangle(first, first + 2, first + 3);
+            Screen::Dots(shown) => {
+                square(&mut mesh, [left, top, right, bottom], theme::GLASS, to);
+                let color = theme::screen_light(face.color, shown.brightness as f32);
+                for run in runs(shown, place.area, pixels) {
+                    square(&mut mesh, run, color, to);
+                }
+            }
+            Screen::Lights(_) => {}
         }
-        if color != Color32::TRANSPARENT {
-            painter.add(egui::Shape::mesh(mesh));
+        painter.add(egui::Shape::mesh(mesh));
+    }
+}
+
+/// Adds a rectangle of a symbol (left, top, right and bottom) to `mesh`.
+fn square(
+    mesh: &mut egui::Mesh,
+    [left, top, right, bottom]: [f32; 4],
+    color: Color32,
+    to: impl Fn(SymbolPoint) -> Pos2,
+) {
+    let four = [[left, top], [right, top], [right, bottom], [left, bottom]];
+    corners(mesh, four, color, to);
+}
+
+/// Adds the square of a symbol with these corners to `mesh`.
+fn corners(
+    mesh: &mut egui::Mesh,
+    four: [SymbolPoint; 4],
+    color: Color32,
+    to: impl Fn(SymbolPoint) -> Pos2,
+) {
+    let first = mesh.vertices.len() as u32;
+    for corner in four {
+        mesh.colored_vertex(to(corner), color);
+    }
+    mesh.add_triangle(first, first + 1, first + 2);
+    mesh.add_triangle(first, first + 2, first + 3);
+}
+
+/// The lit dots of `shown` in the middle of `area`, on a sheet of `pixels` to the grid unit:
+/// a rectangle (left, top, right and bottom) for each row of dots that touch. They are
+/// squares of whole pixels, all alike, where there is a pixel for each.
+fn runs(shown: &simf_core::Dots, area: [SymbolPoint; 2], pixels: f32) -> Vec<[f32; 4]> {
+    let [[left, top], [right, bottom]] = area;
+    let (across, down) = (shown.columns as f32, shown.rows as f32);
+    let side = ((right - left) * pixels / across).min((bottom - top) * pixels / down);
+    let side = if side >= 1.0 {
+        (side + 0.01).floor()
+    } else {
+        side
+    };
+    let start = |dots: f32| {
+        let start = -dots * side / 2.0;
+        if side >= 1.0 { start.floor() } else { start }
+    };
+    let x = |dot: usize| (left + right) / 2.0 + (start(across) + side * dot as f32) / pixels;
+    let y = |dot: usize| (top + bottom) / 2.0 + (start(down) + side * dot as f32) / pixels;
+    let mut runs = Vec::new();
+    for row in 0..shown.rows {
+        let mut from = None;
+        for column in 0..=shown.columns {
+            let lit = column < shown.columns && shown.is_lit(column, row);
+            match (from, lit) {
+                (None, true) => from = Some(column),
+                (Some(first), false) => {
+                    runs.push([x(first), y(row), x(column), y(row + 1)]);
+                    from = None;
+                }
+                _ => {}
+            }
         }
     }
+    runs
 }
 
 /// The lit dots of `screen` in the middle of `area`, on a sheet of `pixels` to the grid unit:
@@ -1491,7 +2002,11 @@ fn draw_screens(
 /// drawn a pixel wide and others not at all: lines across the text that no display has. So
 /// the text takes at most the area, with what is left around it. A gap thinner than a pixel is
 /// a pixel that is partly the dot's.
-fn dots(screen: &simf_core::Screen, area: [SymbolPoint; 2], pixels: f32) -> Vec<([f32; 4], f32)> {
+fn dots(
+    screen: &simf_core::Characters,
+    area: [SymbolPoint; 2],
+    pixels: f32,
+) -> Vec<([f32; 4], f32)> {
     /// The gap between two dots, as a part of the distance between them.
     const GAP: f32 = 0.12;
     let [[left, top], [right, bottom]] = area;
@@ -1607,6 +2122,49 @@ fn draw_shafts(
                 colors.told,
             );
         }
+    }
+}
+
+/// The parts that sound (`[sound]`): three waves that leave each, and its frequency.
+fn draw_sounds(
+    painter: &Painter,
+    view: View,
+    rect: Rect,
+    schematic: &Schematic,
+    catalog: &Catalog,
+    sounds: &HashMap<ItemId, String>,
+) {
+    let colors = theme::of(painter.ctx());
+    for part in &schematic.parts {
+        let (PartKind::Component(name), Some(text)) = (&part.kind, sounds.get(&part.id)) else {
+            continue;
+        };
+        let Ok(def) = catalog.component(name) else {
+            continue;
+        };
+        let Some(sound) = &def.sound else {
+            continue;
+        };
+        let to = |p: SymbolPoint| {
+            let [x, y] = place_f(p, part.at, part.rotation, part.mirror);
+            rect.min + view.offset + Vec2::new(x, y) * view.scale
+        };
+        let [x, y] = sound.at;
+        for radius in [0.6, 1.1, 1.6] {
+            let arc = (-4..=4).map(|step| {
+                let (sin, cos) = (step as f32 * 10.0).to_radians().sin_cos();
+                to([x + radius * cos, y + radius * sin])
+            });
+            let stroke = Stroke::new(1.5, colors.told);
+            painter.add(egui::Shape::line(arc.collect(), stroke));
+        }
+        painter.text(
+            to(sound.reading),
+            Align2::LEFT_CENTER,
+            text,
+            FontId::monospace((view.scale * 0.8).clamp(7.0, 24.0)),
+            colors.told,
+        );
     }
 }
 
@@ -1825,9 +2383,42 @@ struct Sheet<'a> {
     /// Whether names, values and the text inside symbols are written (not in a
     /// picture: too small to read).
     texts: bool,
+    /// What a live run's parts are set to, for what moves on them.
+    controls: &'a [ControlState],
 }
 
 impl Sheet<'_> {
+    /// How far what `moving` says has moved on `part`, 0 to 1: as a live run has it, or as the
+    /// part is set. It takes a moment to go there.
+    fn moved(&self, part: &Part, moving: &Move) -> f32 {
+        let named = |name: &str| name.eq_ignore_ascii_case(&moving.parameter);
+        let live = |c: &&ControlState| c.part == part.id && named(&c.name);
+        let to = match self.controls.iter().find(live) {
+            Some(c) => c.value as f32,
+            None => {
+                let set = part.parameters.iter().find(|(name, _)| named(name));
+                set.and_then(|(_, v)| v.trim().parse().ok())
+                    .unwrap_or(moving.rest)
+            }
+        };
+        let id = egui::Id::unique(("moves", part.id, &moving.parameter));
+        let context = self.painter.ctx();
+        context.animate_value_with_time(id, to.clamp(0.0, 1.0), MOVE_SECONDS)
+    }
+
+    /// Draws a title or a note from its upper left corner. Its size follows the zoom, so it
+    /// always takes the same room of the sheet.
+    fn draw_text(&self, at: Point, text: &str, size: TextSize, color: Color32) {
+        let pixels = size.font() * self.view.scale;
+        if !self.texts || pixels < 2.0 {
+            return;
+        }
+        let font = FontId::proportional(pixels);
+        let galley = self.painter.layout_no_wrap(text.into(), font, color);
+        let from = self.view.to_screen(self.rect, at);
+        self.painter.galley(from, galley, color);
+    }
+
     /// Draws a net label called `name`: its lead, its diamond and its name.
     fn draw_label(&self, label: &LabelPlace, name: &str, color: Color32) {
         let scale = self.view.scale;
@@ -1897,6 +2488,10 @@ impl Sheet<'_> {
             }
         };
 
+        // Under everything, as a click finds them.
+        for t in &schematic.texts {
+            self.draw_text(t.at, &t.text, t.size, color_of(t.id, ink));
+        }
         for w in &schematic.wires {
             painter.line_segment(
                 [view.to_screen(rect, w.from), view.to_screen(rect, w.to)],
@@ -1944,7 +2539,8 @@ impl Sheet<'_> {
                     ..(*symbol).clone()
                 })
             };
-            draw_symbol(painter, &placing, &symbol, color, &style);
+            let moves: Vec<f32> = (symbol.moves.iter()).map(|m| self.moved(part, m)).collect();
+            draw_symbol(painter, &placing, &symbol, &moves, color, &style);
             if !self.texts {
                 continue;
             }
@@ -1977,7 +2573,7 @@ impl Sheet<'_> {
                     rotation: Rotation::R0,
                     mirror: false,
                 };
-                draw_symbol(painter, &placing, &ground, color_of(g.id, ink), &style);
+                draw_symbol(painter, &placing, &ground, &[], color_of(g.id, ink), &style);
             }
         }
     }
@@ -2144,17 +2740,22 @@ fn arc_points(center: SymbolPoint, radius: f32, from: f32, to: f32) -> Vec<Symbo
 }
 
 /// Draws `symbol`'s shapes and its pins (a dot at each, and its label inside when the
-/// symbol shows them); names and values are the caller's.
+/// symbol shows them), each of its `moves` as far as `moved` says; names and values are the
+/// caller's.
 fn draw_symbol(
     painter: &Painter,
     placing: &Placing,
     symbol: &Symbol,
+    moved: &[f32],
     color: Color32,
     style: &Style,
 ) {
     let stroke = Stroke::new(style.width, color);
     let scale = placing.view.scale;
-    for shape in &symbol.shapes {
+    let moving: Vec<Shape> = (symbol.moves.iter().enumerate())
+        .flat_map(|(k, m)| m.at(moved.get(k).copied().unwrap_or(m.rest)))
+        .collect();
+    for shape in symbol.shapes.iter().chain(&moving) {
         match shape {
             Shape::Line { points } => {
                 let points = points.iter().map(|&p| placing.point(p)).collect();
@@ -2267,6 +2868,15 @@ fn draw_symbol(
     }
 }
 
+/// `schematic` without its titles and notes, which would only leave an empty place.
+fn without_texts(schematic: &Schematic) -> std::borrow::Cow<'_, Schematic> {
+    let mut bare = std::borrow::Cow::Borrowed(schematic);
+    if !schematic.texts.is_empty() {
+        bare.to_mut().texts.clear();
+    }
+    bare
+}
+
 /// Draws `schematic` fitted in `rect` on the sheet's colour, as the canvas draws it with
 /// nothing selected: a picture of a file.
 pub fn draw_picture(painter: &Painter, rect: Rect, schematic: &Schematic, catalog: &Catalog) {
@@ -2274,6 +2884,8 @@ pub fn draw_picture(painter: &Painter, rect: Rect, schematic: &Schematic, catalo
     painter.rect_filled(rect, 4.0, colors.sheet);
     let mut view = View::default();
     // (Without the texts, which it does not draw.)
+    let bare = without_texts(schematic);
+    let schematic = &*bare;
     let places = label_places(schematic, catalog);
     let marks = places.values().map(LabelPlace::mark);
     let marks = marks.map(|(low, high)| Rect::from_min_max(low.into(), high.into()));
@@ -2285,6 +2897,7 @@ pub fn draw_picture(painter: &Painter, rect: Rect, schematic: &Schematic, catalo
         view,
         rect,
         texts: false,
+        controls: &[],
     };
     sheet.draw(
         schematic,
@@ -2320,6 +2933,7 @@ pub(crate) fn draw_whole(
         view,
         rect,
         texts: true,
+        controls: &[],
     };
     let none = BTreeSet::new();
     sheet.draw(
@@ -2388,6 +3002,7 @@ pub fn draw_thumbnail(painter: &Painter, rect: Rect, symbol: &Symbol, color: Col
         &painter.with_clip_rect(rect),
         &placing,
         &drawing,
+        &[],
         color,
         &style,
     );
@@ -2426,8 +3041,8 @@ mod tests {
     }
 
     /// A display of 16 by 2 with every dot lit.
-    fn all_lit() -> simf_core::Screen {
-        simf_core::Screen {
+    fn all_lit() -> simf_core::Characters {
+        simf_core::Characters {
             columns: 16,
             rows: 2,
             cells: vec![[0x1F; 8]; 32],
@@ -2448,6 +3063,40 @@ mod tests {
         assert_eq!(squares.len(), 2);
         assert!(near(squares[0].0, [1.0, 2.0, 1.9, 2.9]), "{squares:?}");
         assert!(near(squares[1].0, [11.0, 18.0, 11.9, 18.9]), "{squares:?}");
+    }
+
+    /// Dots that touch are one rectangle, each of the same whole number of pixels, in the middle
+    /// of the area.
+    #[test]
+    fn an_oled_s_dots_are_runs_of_whole_pixels() {
+        let mut shown = simf_core::Dots {
+            columns: 16,
+            rows: 8,
+            lit: vec![0; 16],
+            brightness: 1.0,
+        };
+        shown.lit[0] = 0b1110_0000;
+        shown.lit[1] = 0b0000_0001;
+        shown.lit[15] = 0b1000_0001;
+        // 2.5 pixels for each dot: 2, so 32 by 16 pixels in 40 by 20.
+        let runs = runs(&shown, [[0.0, 0.0], [4.0, 2.0]], 10.0);
+        let dots: Vec<[i32; 4]> = runs
+            .iter()
+            .map(|run| {
+                let [l, t, r, b] = run.map(|v| 10.0 * v);
+                [l - 4.0, t - 2.0, r - 4.0, b - 2.0].map(|v| {
+                    assert!((v - v.round()).abs() < 1e-3, "{v}");
+                    v.round() as i32
+                })
+            })
+            .collect();
+        let expected = [
+            [0, 0, 6, 2],
+            [30, 0, 32, 2],
+            [16, 14, 18, 16],
+            [30, 14, 32, 16],
+        ];
+        assert_eq!(dots, expected);
     }
 
     /// At any zoom each column and each row of dots looks as the others do, and the text is in

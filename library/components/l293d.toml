@@ -1,0 +1,298 @@
+# L293D: four half H bridges with their diodes, for two motors or four coils of up to 0.6 A.
+#
+# Source: TI, "L293x Quadruple Half-H Drivers", SLRS008D, revised January 2016 (see datasheets.md),
+# p. 4 and 5, typical values:
+#
+#   inputs and enables: low up to 1.5 V, high from 2.3 V
+#   an open input reads high: it takes 3 µA out at 0 V
+#   upper transistor 1.4 V and lower 1.2 V at 0.6 A
+#   clamp diodes 1.3 V at 0.6 A
+#   ICC1 13 mA with the outputs high, 35 mA low, 8 mA disabled
+#   ICC2 14 mA, 2 mA, 2 mA
+#
+# The rest of the curves is an assumption: the transistors have 10 mA at 0.6 V less than 0.6 A, in
+# straight lines that get steeper above; the diodes, 0.5 Ω in series. There is no limit and no heat: a
+# real one takes peaks of 1.2 A at most. An input between
+# 1.5 and 2.3 V keeps what it had, and the outputs change at once (a real one, in 0.3 to 0.8 µs).
+# They work with VCC1 above 4 V and not below 3 V, an assumption: the sheet begins at 4.5 V.
+#
+# VCC1 is the logic's 5 V, VCC2 the motors' supply, from VCC1 to 36 V. The four GND are one pin.
+#
+#   X1 en12 in1 out1 gnd out2 in2 vcc2 en34 in3 out3 out4 in4 vcc1 l293d
+
+format = 1
+
+[component]
+name = "l293d"
+description = "L293D motor driver: four half H bridges with diodes"
+title = "L293D motor driver"
+category = "Motors"
+prefix = "U"
+pins = ["en12", "in1", "out1", "gnd", "out2", "in2", "vcc2", "en34", "in3", "out3", "out4", "in4", "vcc1"]
+
+[state]
+on1 = false
+on2 = false
+on3 = false
+on4 = false
+on_a = false
+on_b = false
+
+[[when]]
+name = "in1_high"
+if = "V(in1, gnd) > 2.3"
+set = { on1 = true }
+
+[[when]]
+name = "in1_low"
+if = "V(in1, gnd) < 1.5"
+set = { on1 = false }
+
+[[when]]
+name = "in2_high"
+if = "V(in2, gnd) > 2.3"
+set = { on2 = true }
+
+[[when]]
+name = "in2_low"
+if = "V(in2, gnd) < 1.5"
+set = { on2 = false }
+
+[[when]]
+name = "in3_high"
+if = "V(in3, gnd) > 2.3"
+set = { on3 = true }
+
+[[when]]
+name = "in3_low"
+if = "V(in3, gnd) < 1.5"
+set = { on3 = false }
+
+[[when]]
+name = "in4_high"
+if = "V(in4, gnd) > 2.3"
+set = { on4 = true }
+
+[[when]]
+name = "in4_low"
+if = "V(in4, gnd) < 1.5"
+set = { on4 = false }
+
+[[when]]
+name = "en12_high"
+if = "V(en12, gnd) > 2.3"
+set = { on_a = true }
+
+[[when]]
+name = "en12_low"
+if = "V(en12, gnd) < 1.5"
+set = { on_a = false }
+
+[[when]]
+name = "en34_high"
+if = "V(en34, gnd) > 2.3"
+set = { on_b = true }
+
+[[when]]
+name = "en34_low"
+if = "V(en34, gnd) < 1.5"
+set = { on_b = false }
+
+# An input takes 3 µA out at 0 V, so an open one reads high.
+[[resistor]]
+name = "r_in1"
+between = ["vcc1", "in1"]
+value = "1.5Meg"
+
+[[resistor]]
+name = "r_in2"
+between = ["vcc1", "in2"]
+value = "1.5Meg"
+
+[[resistor]]
+name = "r_in3"
+between = ["vcc1", "in3"]
+value = "1.5Meg"
+
+[[resistor]]
+name = "r_in4"
+between = ["vcc1", "in4"]
+value = "1.5Meg"
+
+[[resistor]]
+name = "r_en12"
+between = ["vcc1", "en12"]
+value = "1.5Meg"
+
+[[resistor]]
+name = "r_en34"
+between = ["vcc1", "en34"]
+value = "1.5Meg"
+
+[[current_source]]
+name = "upper1"
+between = ["vcc2", "out1"]
+value = "on_a * on1 * min(1, max(0, V(vcc1, gnd) - 3)) * table(V(vcc2, out1), 0, 0, 0.8, 10m, 1.4, 0.6, 1.6, 1, 100001.6, 200001)"
+
+[[current_source]]
+name = "lower1"
+between = ["out1", "gnd"]
+value = "on_a * (1 - on1) * min(1, max(0, V(vcc1, gnd) - 3)) * table(V(out1, gnd), 0, 0, 0.6, 10m, 1.2, 0.6, 1.4, 1, 100001.4, 200001)"
+
+[[diode]]
+name = "clamp_up1"
+anode = "out1"
+cathode = "vcc2"
+model = { is = 2.42e-9, n = 2, rs = 0.5 }
+
+[[diode]]
+name = "clamp_down1"
+anode = "gnd"
+cathode = "out1"
+model = { is = 2.42e-9, n = 2, rs = 0.5 }
+
+[[resistor]]
+name = "leak1"
+between = ["out1", "gnd"]
+value = "1Meg"
+
+[[current_source]]
+name = "upper2"
+between = ["vcc2", "out2"]
+value = "on_a * on2 * min(1, max(0, V(vcc1, gnd) - 3)) * table(V(vcc2, out2), 0, 0, 0.8, 10m, 1.4, 0.6, 1.6, 1, 100001.6, 200001)"
+
+[[current_source]]
+name = "lower2"
+between = ["out2", "gnd"]
+value = "on_a * (1 - on2) * min(1, max(0, V(vcc1, gnd) - 3)) * table(V(out2, gnd), 0, 0, 0.6, 10m, 1.2, 0.6, 1.4, 1, 100001.4, 200001)"
+
+[[diode]]
+name = "clamp_up2"
+anode = "out2"
+cathode = "vcc2"
+model = { is = 2.42e-9, n = 2, rs = 0.5 }
+
+[[diode]]
+name = "clamp_down2"
+anode = "gnd"
+cathode = "out2"
+model = { is = 2.42e-9, n = 2, rs = 0.5 }
+
+[[resistor]]
+name = "leak2"
+between = ["out2", "gnd"]
+value = "1Meg"
+
+[[current_source]]
+name = "upper3"
+between = ["vcc2", "out3"]
+value = "on_b * on3 * min(1, max(0, V(vcc1, gnd) - 3)) * table(V(vcc2, out3), 0, 0, 0.8, 10m, 1.4, 0.6, 1.6, 1, 100001.6, 200001)"
+
+[[current_source]]
+name = "lower3"
+between = ["out3", "gnd"]
+value = "on_b * (1 - on3) * min(1, max(0, V(vcc1, gnd) - 3)) * table(V(out3, gnd), 0, 0, 0.6, 10m, 1.2, 0.6, 1.4, 1, 100001.4, 200001)"
+
+[[diode]]
+name = "clamp_up3"
+anode = "out3"
+cathode = "vcc2"
+model = { is = 2.42e-9, n = 2, rs = 0.5 }
+
+[[diode]]
+name = "clamp_down3"
+anode = "gnd"
+cathode = "out3"
+model = { is = 2.42e-9, n = 2, rs = 0.5 }
+
+[[resistor]]
+name = "leak3"
+between = ["out3", "gnd"]
+value = "1Meg"
+
+[[current_source]]
+name = "upper4"
+between = ["vcc2", "out4"]
+value = "on_b * on4 * min(1, max(0, V(vcc1, gnd) - 3)) * table(V(vcc2, out4), 0, 0, 0.8, 10m, 1.4, 0.6, 1.6, 1, 100001.6, 200001)"
+
+[[current_source]]
+name = "lower4"
+between = ["out4", "gnd"]
+value = "on_b * (1 - on4) * min(1, max(0, V(vcc1, gnd) - 3)) * table(V(out4, gnd), 0, 0, 0.6, 10m, 1.2, 0.6, 1.4, 1, 100001.4, 200001)"
+
+[[diode]]
+name = "clamp_up4"
+anode = "out4"
+cathode = "vcc2"
+model = { is = 2.42e-9, n = 2, rs = 0.5 }
+
+[[diode]]
+name = "clamp_down4"
+anode = "gnd"
+cathode = "out4"
+model = { is = 2.42e-9, n = 2, rs = 0.5 }
+
+[[resistor]]
+name = "leak4"
+between = ["out4", "gnd"]
+value = "1Meg"
+
+# ICC1 is 8 mA disabled, 35 mA with the outputs low, 13 mA high; ICC2 2, 2 and 14 mA.
+[[current_source]]
+name = "logic_supply"
+between = ["vcc1", "gnd"]
+value = "min(1, max(0, V(vcc1, gnd))) * (8m + on_a*(13.5m - 11m*(on1 + on2)/2) + on_b*(13.5m - 11m*(on3 + on4)/2))"
+
+[[current_source]]
+name = "motor_supply"
+between = ["vcc2", "gnd"]
+value = "min(1, max(0, V(vcc2, gnd))) * (2m + on_a*6m*(on1 + on2)/2 + on_b*6m*(on3 + on4)/2)"
+
+[[resistor]]
+name = "leak_vcc1"
+between = ["vcc1", "gnd"]
+value = "1Meg"
+
+[[resistor]]
+name = "leak_vcc2"
+between = ["vcc2", "gnd"]
+value = "1Meg"
+
+[symbol]
+pin_labels = true
+pins = [
+  { name = "en12", at = [0, 0], label = "EN1,2" },
+  { name = "in1", at = [0, 1], label = "1A" },
+  { name = "in2", at = [0, 2], label = "2A" },
+  { name = "en34", at = [0, 3], label = "EN3,4" },
+  { name = "in3", at = [0, 4], label = "3A" },
+  { name = "in4", at = [0, 5], label = "4A" },
+  { name = "gnd", at = [0, 6], label = "GND" },
+  { name = "vcc1", at = [10, 0], label = "VCC1" },
+  { name = "out1", at = [10, 1], label = "1Y" },
+  { name = "out2", at = [10, 2], label = "2Y" },
+  { name = "vcc2", at = [10, 3], label = "VCC2" },
+  { name = "out3", at = [10, 4], label = "3Y" },
+  { name = "out4", at = [10, 5], label = "4Y" },
+]
+lines = [
+  [[1, -1], [9, -1], [9, 7], [1, 7], [1, -1]],
+  [[0, 0], [1, 0]],
+  [[0, 1], [1, 1]],
+  [[0, 2], [1, 2]],
+  [[0, 3], [1, 3]],
+  [[0, 4], [1, 4]],
+  [[0, 5], [1, 5]],
+  [[0, 6], [1, 6]],
+  [[9, 0], [10, 0]],
+  [[9, 1], [10, 1]],
+  [[9, 2], [10, 2]],
+  [[9, 3], [10, 3]],
+  [[9, 4], [10, 4]],
+  [[9, 5], [10, 5]],
+]
+texts = [
+  { at = [5, 6.3], text = "L293D", size = 0.8, align = "center" },
+]
+name = { at = [1, -2.6] }
+value = { at = [1, -1.6] }

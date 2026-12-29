@@ -81,12 +81,13 @@ mod symbol;
 pub use def::{
     BoolExpr, ComponentDef, Control, DigitalKind, GENERATOR_SHAPES, Generator, Glow, GlowColor,
     Instrument, InstrumentKind, Lamp, LampShows, Light, LightShape, Lights, LogicKeys, LogicTable,
-    Meter, MeterMode, Origin, Parameter, ParameterKind, Part, PartKind, Polarity, Rule,
-    ScreenPlace, SerialLine, Shaft, State, Subcircuit, Text, TurnedBy, check_generator_value,
+    Meter, MeterMode, Origin, Parameter, ParameterKind, Part, PartKind, PixelPlace, Pixels,
+    Polarity, Rule, ScreenPlace, SerialLine, Shaft, Sound, State, Subcircuit, Text, TurnedBy,
+    check_generator_value,
 };
 pub use error::ComponentError;
 pub use library::{Library, SHIPPED, SHIPPED_SYMBOLS, Shipped, shipped_symbol};
 pub use symbol::{
-    Align, ControlArea, MAX_SYMBOL_COORDINATE, Shape, SymbolDef, SymbolPinDef, SymbolPoint,
-    TextPlace, WordOf,
+    Align, ControlArea, MAX_PIXELS, MAX_SYMBOL_COORDINATE, Motion, Move, Shape, SymbolDef,
+    SymbolPinDef, SymbolPoint, TextPlace, WordOf,
 };

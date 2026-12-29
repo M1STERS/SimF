@@ -10,6 +10,7 @@ use simf_core::SolverKind;
 use super::{AfterTyping, Leave, SimfApp};
 use crate::dialog::Buttons;
 use crate::editor::Tool;
+use crate::examples::{EXAMPLES, Example, ON_START_PAGE};
 use crate::theme;
 
 /// How much larger Zoom in makes the sheet.
@@ -68,6 +69,7 @@ pub const KEYS: &[KeyGroup] = &[
             ("S", "Select"),
             ("W", "Wire"),
             ("L", "Label"),
+            ("T", "Text"),
             ("G", "Ground"),
             ("J", "Junction"),
             ("P", "Probe"),
@@ -180,6 +182,16 @@ impl SimfApp {
         self.text.is_none() && !self.waves_only && !self.start && !self.code_shown()
     }
 
+    /// The entry of the example `EXAMPLES[k]` in File › Examples.
+    fn example_item(&mut self, ui: &mut Ui, k: usize, example: &Example) {
+        if item(ui, true, example.name, "")
+            .on_hover_text(example.description)
+            .clicked()
+        {
+            self.ask_or(Leave::Example(k), &ui.ctx().clone());
+        }
+    }
+
     fn file_menu(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         if item(ui, true, "New", "Ctrl+N").clicked() {
@@ -205,6 +217,18 @@ impl SimfApp {
                     {
                         self.ask_or(Leave::OpenPath(path), &ctx);
                     }
+                }
+            });
+        });
+        ui.menu_button("Examples", |ui| {
+            let (first, more) = EXAMPLES.split_at(ON_START_PAGE);
+            for (k, example) in first.iter().enumerate() {
+                self.example_item(ui, k, example);
+            }
+            ui.separator();
+            ui.menu_button("More", |ui| {
+                for (k, example) in more.iter().enumerate() {
+                    self.example_item(ui, ON_START_PAGE + k, example);
                 }
             });
         });
@@ -376,6 +400,7 @@ impl SimfApp {
         for (tool, key) in [
             (Tool::Wire, "W"),
             (Tool::Label, "L"),
+            (Tool::Text, "T"),
             (Tool::Ground, "G"),
             (Tool::Junction, "J"),
             (Tool::Probe, "P"),
@@ -575,6 +600,21 @@ impl SimfApp {
             self.show_start_page();
         }
         ui.separator();
+        let idle = self.live.is_none() && self.running.is_none();
+        if item(ui, idle, "Set up Arduino boards…", "")
+            .on_hover_text(
+                "Downloads what compiles sketches: arduino-cli, and the boards' platforms",
+            )
+            .clicked()
+        {
+            self.set_up_boards();
+        }
+        if item(ui, true, "Check for updates…", "")
+            .on_hover_text("Whether there is a newer SimF, and what changed in it")
+            .clicked()
+        {
+            self.check_for_updates();
+        }
         if item(ui, true, "About SimF", "").clicked() {
             self.help = Some(HelpPage::About);
         }

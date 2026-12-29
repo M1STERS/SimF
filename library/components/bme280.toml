@@ -1,0 +1,100 @@
+# Module with a BME280: the air's pressure, temperature and humidity, on I2C.
+#
+# Source: Bosch Sensortec, "BME280 Data sheet", BST-BME280-DS001, revision 1.24 (see
+# datasheets.md). What it leaves out is in the chip's own notes: crates/simf-parts/src/bosch.rs.
+#
+# Its address is 0x76, or 0x77 with SDO high (3.3 V).
+#
+# The module has no document: a 3.3 V regulator, so that it works from 3.3 V and from 5 V, 10 kOhm
+# from SDA and SCL to those 3.3 V and from SDO to ground are assumptions. The regulator is ideal
+# here, and the pull-ups' current is not taken from VCC. The CSB pin, high on the board, is left
+# out: SPI is not modeled.
+#
+#   X1 vcc 0 scl sda sdo bme280 temperature=21 pressure=1000 humidity=60
+
+format = 1
+
+[component]
+name = "bme280"
+description = "BME280 sensor of the air's pressure, temperature and humidity, I2C"
+title = "BME280"
+category = "Sensors"
+prefix = "U"
+pins = ["vcc", "gnd", "scl", "sda", "sdo"]
+nodes = ["v33", "t", "p", "rh"]
+
+[parameters]
+temperature = { default = 25, unit = "degC", min = -40, max = 85, live = true, control = "knob", description = "Temperature of the air" }
+pressure = { default = 1013.25, unit = "hPa", min = 300, max = 1100, live = true, control = "knob", description = "Pressure of the air" }
+humidity = { default = 50, unit = "%", min = 0, max = 100, live = true, control = "knob", description = "Relative humidity of the air" }
+
+[[chip]]
+name = "sensor"
+model = "bme280"
+connect = { vdd = "vcc", temperature = "t", pressure = "p", humidity = "rh" }
+
+# (10 mV for each degree and each percent, 1 mV for each hPa.)
+[[voltage_source]]
+name = "warm"
+between = ["t", "gnd"]
+value = "temperature / 100"
+
+[[voltage_source]]
+name = "press"
+between = ["p", "gnd"]
+value = "pressure / 1000"
+
+[[voltage_source]]
+name = "humid"
+between = ["rh", "gnd"]
+value = "humidity / 100"
+
+[[voltage_source]]
+name = "regulator"
+between = ["v33", "gnd"]
+value = "min(3.3, max(0, V(vcc, gnd)))"
+
+[[resistor]]
+name = "pull_scl"
+between = ["v33", "scl"]
+value = "10k"
+
+[[resistor]]
+name = "pull_sda"
+between = ["v33", "sda"]
+value = "10k"
+
+[[resistor]]
+name = "pull_sdo"
+between = ["sdo", "gnd"]
+value = "10k"
+
+[symbol]
+pin_labels = true
+pins = [
+  { name = "vcc", at = [0, 0], label = "VCC" },
+  { name = "gnd", at = [0, 1], label = "GND" },
+  { name = "scl", at = [0, 2], label = "SCL" },
+  { name = "sda", at = [0, 3], label = "SDA" },
+  { name = "sdo", at = [0, 4], label = "SDO" },
+]
+lines = [
+  [[1, -1], [10, -1], [10, 5], [1, 5], [1, -1]],
+  [[0, 0], [1, 0]],
+  [[0, 1], [1, 1]],
+  [[0, 2], [1, 2]],
+  [[0, 3], [1, 3]],
+  [[0, 4], [1, 4]],
+]
+texts = [
+  { at = [6, 0.6], text = "°C", size = 0.6, align = "right" },
+  { at = [6, 2], text = "hPa", size = 0.6, align = "right" },
+  { at = [6, 3.4], text = "%RH", size = 0.6, align = "right" },
+]
+controls = [
+  { parameter = "temperature", from = [6.3, 0.1], to = [9.3, 1.1] },
+  { parameter = "pressure", from = [6.3, 1.5], to = [9.3, 2.5] },
+  { parameter = "humidity", from = [6.3, 2.9], to = [9.3, 3.9] },
+]
+name = { at = [1, -2.6] }
+value = { at = [1, -1.6] }

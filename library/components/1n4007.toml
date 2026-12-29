@@ -1,0 +1,48 @@
+# 1N4007 rectifier diode: 1 A, 1000 V.
+#
+# Source: Vishay, "1N4001 thru 1N4007", document 88503, 29-Apr-2020 (see datasheets.md), typical
+# curves at 25 degC. It is SimF's own fit, no maker's model.
+#
+#   IF (A)              0.01   0.02   0.05   0.1    0.3    1      3      10
+#   VF (V), Fig. 4      0.620  0.658  0.709  0.747  0.814  0.903  1.028  1.355
+#           model       0.622  0.659  0.708  0.746  0.812  0.901  1.033  1.354
+#   VR (V)              0.4    1      4      10     40     100
+#   CJ (pF), Fig. 6     22.9   19.3   14.1   10.9   7.0    5.05
+#           model       22.6   19.7   14.1   10.8   6.9    5.1
+#
+# It breaks down at 1000 V, the most it is rated for; a real one takes more. The leakage below that
+# (0.1 to 0.2 uA) is not modeled, and neither is its slow turn-off: the document does not give it.
+#
+#   X1 a k 1n4007
+
+format = 1
+
+[component]
+name = "1n4007"
+description = "1N4007 rectifier diode, 1 A and 1000 V"
+title = "1N4007"
+category = "Semiconductors"
+prefix = "D"
+pins = ["a", "k"]
+
+[[diode]]
+name = "d"
+anode = "a"
+cathode = "k"
+
+[diode.model]
+is = 7.734e-8
+n = 2.041
+rs = 0.0368
+cjo = "26.01p"
+vj = 0.7686
+m = 0.3336
+bv = 1000
+ibv = "5u"
+
+[symbol]
+pins = [{ name = "a", at = [0, 0] }, { name = "k", at = [0, 4] }]
+lines = [[[0, 0], [0, 1.5]], [[-0.7, 2.5], [0.7, 2.5]], [[0, 2.5], [0, 4]]]
+polygons = [{ points = [[-0.7, 1.5], [0.7, 1.5], [0, 2.5]], fill = true }]
+name = { at = [1.2, 1.5] }
+value = { at = [1.2, 2.5] }

@@ -1,0 +1,68 @@
+# Eight WS2812B ("NeoPixel") in a row, set by one wire.
+#
+# Source: Worldsemi, "WS2812B Intelligent control LED integrated light source", 5 pages with no
+# number or date (see datasheets.md). What it leaves out is in the chip's own notes:
+# crates/simf-parts/src/ws2812.rs. Its currents are not in the sheet: 20 mA for each colour at
+# its strongest and 1 mA for a dark light are assumptions.
+#
+# The first is the one next to DIN.
+# It works from 3.5 V, and reads DIN as high from 0.7 of its supply: 3.5 V at 5 V. So a 3.3 V
+# chip does not reach it by the sheet, though a real one often works: put a
+# `level_converter` before it.
+#
+#   X1 vcc din 0 dout ws2812_strip_8
+
+format = 1
+
+[component]
+name = "ws2812_strip_8"
+description = "Strip of 8 WS2812B lights (NeoPixel)"
+title = "WS2812 x8"
+category = "Displays"
+prefix = "LED"
+pins = ["vdd", "din", "gnd", "dout"]
+
+[[chip]]
+name = "leds"
+model = "ws2812"
+parameters = { count = 8 }
+
+[pixels]
+chip = "leds"
+size = 1.2
+places = [
+  [4, 1],
+  [5.6, 1],
+  [7.2, 1],
+  [8.8, 1],
+  [10.4, 1],
+  [12, 1],
+  [13.6, 1],
+  [15.2, 1],
+]
+
+[symbol]
+pin_labels = true
+pins = [
+  { name = "vdd", at = [0, 0], label = "5V" },
+  { name = "din", at = [0, 1], label = "DIN" },
+  { name = "gnd", at = [0, 2], label = "GND" },
+  { name = "dout", at = [19, 1], label = "DOUT" },
+]
+lines = [
+  [[1, -1], [18, -1], [18, 3], [1, 3], [1, -1]],
+  [[3.4, 0.4], [4.6, 0.4], [4.6, 1.6], [3.4, 1.6], [3.4, 0.4]],
+  [[5, 0.4], [6.2, 0.4], [6.2, 1.6], [5, 1.6], [5, 0.4]],
+  [[6.6, 0.4], [7.8, 0.4], [7.8, 1.6], [6.6, 1.6], [6.6, 0.4]],
+  [[8.2, 0.4], [9.4, 0.4], [9.4, 1.6], [8.2, 1.6], [8.2, 0.4]],
+  [[9.8, 0.4], [11, 0.4], [11, 1.6], [9.8, 1.6], [9.8, 0.4]],
+  [[11.4, 0.4], [12.6, 0.4], [12.6, 1.6], [11.4, 1.6], [11.4, 0.4]],
+  [[13, 0.4], [14.2, 0.4], [14.2, 1.6], [13, 1.6], [13, 0.4]],
+  [[14.6, 0.4], [15.8, 0.4], [15.8, 1.6], [14.6, 1.6], [14.6, 0.4]],
+  [[0, 0], [1, 0]],
+  [[0, 1], [1, 1]],
+  [[0, 2], [1, 2]],
+  [[18, 1], [19, 1]],
+]
+name = { at = [1, -2.4] }
+value = { at = [1, -1.4] }

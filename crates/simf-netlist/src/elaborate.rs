@@ -2158,6 +2158,12 @@ fn out_of_range(def: &ComponentDef, parameter: &Parameter, value: f64) -> Option
         return (!whole || value >= parameter.choices.len() as f64)
             .then(|| not_a_choice(def, parameter, &value.to_string()));
     }
+    if let Some(wanted) = parameter.control.and_then(|c| c.problem(value)) {
+        return Some(format!(
+            "the parameter `{}` of `{}` must be {wanted}, got {value}",
+            parameter.name, def.name
+        ));
+    }
     let bound = match (parameter.min, parameter.max) {
         (Some(min), _) if value < min => format!("at least {min}"),
         (_, Some(max)) if value > max => format!("at most {max}"),
@@ -2482,7 +2488,7 @@ fn expand_component(inst: &Instance<'_>, netlist: &mut Netlist) -> Result<(), Pa
         }
     };
 
-    crate::chip::check_screen(def)?;
+    crate::chip::check_shown(def)?;
     for part in &def.parts {
         // A part whose `when` is 0 is not built at all (it reads parameters only).
         if let Some(when) = &part.when

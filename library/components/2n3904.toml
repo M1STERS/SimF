@@ -1,0 +1,74 @@
+# 2N3904 NPN transistor (TO-92): small signals and switching, 200 mA, 40 V.
+#
+# Source: onsemi, "2N3903, 2N3904", 2N3903/D, Rev. 9, August 2021 (see datasheets.md), typical
+# curves at 25 degC (pp. 4 to 6). It is SimF's own fit, no maker's model. Fig. 15 gives the gain
+# relative to that at 10 mA, for which the table has only limits, 100 to 300: 200 is an assumption.
+#
+#   IC (mA)                     0.1    1      2      10     20     50     100
+#   hFE, VCE 1 V   Fig. 15      88     156    175    200    -      98     55
+#                  model        89     159    179    181    -      98     62
+#   VBE(on), 1 V   Fig. 17      -      0.652  0.661  0.708  0.738  0.790  0.866
+#                  model        -      0.648  0.667  0.719  0.748  0.799  0.857
+#   VBE(sat), 10:1 Fig. 17      -      0.655  -      0.746  -      0.849  0.925
+#                  model        -      0.652  -      0.730  -      0.841  0.931
+#   VCE(sat), 10:1 Fig. 17      -      0.100  -      0.102  0.118  0.198  0.356
+#                  model        -      0.085  -      0.110  0.137  0.210  0.320
+#
+# CJE and CJC follow Fig. 3. TF gives the least fT of the table, 300 MHz at 10 mA; there is no
+# typical one. TR is set by the storage time of Fig. 7 (127 ns at 10 mA, 10:1). The Early voltage
+# (80 V) is an assumption. No breakdown is modeled.
+#
+# The pins are in the netlist's order for a transistor, c b e; on the TO-92 case they are 1
+# emitter, 2 base, 3 collector.
+#
+#   X1 collector base emitter 2n3904
+
+format = 1
+
+[component]
+name = "2n3904"
+description = "2N3904 NPN transistor, 200 mA and 40 V"
+title = "2N3904"
+category = "Semiconductors"
+prefix = "Q"
+pins = ["c", "b", "e"]
+
+[[npn]]
+name = "q"
+collector = "c"
+base = "b"
+emitter = "e"
+
+[npn.model]
+is = 2.288e-15
+nf = 0.9325
+bf = 653.2
+ikf = 0.01407
+ise = 8.614e-14
+ne = 1.407
+vaf = 80
+br = 0.08442
+rb = 8.01
+re = 0.356
+rc = 1.525
+cje = "4.604p"
+vje = 0.3564
+mje = 0.2403
+cjc = "3.793p"
+vjc = 0.2888
+mjc = 0.22
+tf = "499p"
+tr = "2.4u"
+
+[symbol]
+pins = [{ name = "c", at = [2, 0] }, { name = "b", at = [0, 2] }, { name = "e", at = [2, 4] }]
+lines = [
+  [[0, 2], [1, 2]],
+  [[1, 1.3], [1, 2.7]],
+  [[1, 1.6], [2, 1], [2, 0]],
+  [[1, 2.4], [2, 3], [2, 4]],
+]
+circles = [{ center = [1.4, 2], radius = 1.3 }]
+polygons = [{ points = [[1.85, 2.91], [1.47, 2.86], [1.63, 2.6]], fill = true }]
+name = { at = [3, 1.5] }
+value = { at = [3, 2.5] }

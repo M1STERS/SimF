@@ -54,17 +54,19 @@ the sources it added.
 | In KiCad | In SimF |
 | --- | --- |
 | Resistors, capacitors, inductors, batteries | the same, with their values. `4k7`, `100nF 50V` and `1M` (mega) are read as people write them. A value that could be two, such as `5-20pF`, is not guessed: give it before Play. |
-| Diodes and bipolar transistors | SPICE's default model stands in, and the list says so. A 2N2222 is SimF's own part. |
-| Zener diodes | a diode that breaks down at the voltage in its value. Without one, its model must be given before Play. |
-| MOSFETs | the transistor, whose model must be given before Play |
-| LEDs, buttons, switches, potentiometers, NTCs, motors, 7-segment displays, character displays, relays | SimF's part of the same kind, where it has one. The colour of a light comes from the symbol's words; otherwise it is red, and the list says so. |
+| 1N4007, 1N4148, 1N5819, BC547, BC557, 2N2222, 2N3904, 2N3906, TIP120, 2N7000, IRLZ44N, IRF540N | SimF's part of that name, by the part's value |
+| Other diodes and bipolar transistors | SPICE's default model stands in, and the list says so. |
+| Zener diodes | SimF's `zener`, for a voltage in its value from 3.3 to 24 V or a name from 1N4728A to 1N4749A. At another voltage, a diode that breaks down there. Without one, its model must be given before Play. |
+| Other MOSFETs | the transistor, whose model must be given before Play |
+| LEDs of one or three colours, LED bars (HDSP-48xx), buttons, switches, potentiometers, NTCs, photoresistors, motors, buzzers, 7-segment displays, character displays, relays | SimF's part of the same kind, where it has one. The colour of a light comes from the symbol's words; otherwise it is red, and the list says so. |
 | The 74HC logic that SimF has | the same chip. Another family, such as 74LS, gets the HC one, and the list says so. |
-| 555, LM741, LM358 (each amplifier is a part), LM35, L298, ULN2003, PCF8574 | the same |
+| 555, LM741, LM358, LM393 and LM339 (each amplifier or comparator is a part), LM35, L298, L293D, ULN2003, PCF8574, PC817, L7805, AMS1117-3.3, LM317, WS2812B, DHT11, DS18B20, TSOP38238, Pololu's A4988 board | the same |
+| BME280, BMP280, MPU-6050, DS1307, DS3231M | the module that has the chip, with its pull-up resistors and, for a clock, its battery and crystal. The list says so. A BME280 or BMP280 wired for SPI is asked. |
 | Arduino Uno and Nano, ATmega328P, ESP32 and ESP32-C3 modules | the board or the chip. Give it its program after the import. |
 | Fields of KiCad's own simulator (`Sim.…`) | sources, passive parts, and `.model` cards of a file that is there: the card's text is copied. `Sim.Pins` says which pin is which. |
 | SPICE commands in a text on the sheet | the simulation command, the directives and the `K` lines that couple inductors |
 | Connectors, test points, mounting holes, parts and sheets marked "do not populate" or "exclude from simulation" | left out, and the list says so |
-| JFETs, IGBTs, Darlingtons and transistors with resistors inside | asked: SimF has no part for them |
+| JFETs, IGBTs, other Darlingtons and transistors with resistors inside | asked: SimF has no part for them |
 
 **Sheets inside sheets** are read too. SimF has one sheet, so they are drawn beside each other, and
 labels join them.

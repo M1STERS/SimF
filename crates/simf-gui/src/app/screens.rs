@@ -1,5 +1,5 @@
-//! The screens of the parts on the sheet (`[screen]`, a character display) during a live run:
-//! each shows what its chip last told of.
+//! The screens and the lights of the parts on the sheet (`[screen]`, a display; `[pixels]`,
+//! lights of any colour) during a live run: each shows what its chip last told of.
 
 use std::collections::HashMap;
 
@@ -32,13 +32,23 @@ pub(super) fn live_screens(
         let Ok(def) = catalog.component(name) else {
             continue;
         };
-        let Some(place) = &def.screen else {
-            continue;
+        let (chip, color) = match (&def.screen, &def.pixels) {
+            (Some(place), _) => (
+                &place.chip,
+                glow_color(&place.color, &part.parameters, &def),
+            ),
+            // (Lights of any colour bring their own.)
+            (None, Some(pixels)) => (
+                &pixels.chip,
+                (pixels.color.as_ref())
+                    .map_or([255; 3], |color| glow_color(color, &part.parameters, &def)),
+            ),
+            (None, None) => continue,
         };
         screens.push(LiveScreen {
             part: part.id,
-            chip: format!("{}:{}", part.netlist_name(), place.chip),
-            color: glow_color(&place.color, &part.parameters, &def),
+            chip: format!("{}:{chip}", part.netlist_name()),
+            color,
             shows: None,
         });
     }

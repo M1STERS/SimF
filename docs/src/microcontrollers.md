@@ -91,7 +91,9 @@ A file that is not valid Intel HEX is an error at its line.
 ### Installing arduino-cli
 
 SimF ships no compiler: it uses arduino-cli, which you install once with the core of
-your board. Either of:
+your board. The window does it for you: **Help → Set up Arduino boards…**, which also opens when
+Play finds that something is missing (see [The window](gui.md#setting-up-arduino-boards)). Or
+install either of:
 
 - **the Arduino IDE 2**, which has arduino-cli inside; install the board's core in its
   Boards Manager ("Arduino AVR Boards" for the Uno). SimF finds the IDE's copy and has
@@ -102,8 +104,8 @@ your board. Either of:
   `arduino-cli core update-index` and `arduino-cli core install arduino:avr`.
 
 SimF looks for it in this order: `--arduino-cli <path>` (on `simf run` and `simf
-build`), the variable `SIMF_ARDUINO_CLI`, the folders of `PATH`, and the Arduino IDE 2's
-install folders (on Windows and macOS). The libraries you install (in the IDE's
+build`), the variable `SIMF_ARDUINO_CLI`, the folders of `PATH`, the Arduino IDE 2's
+install folders (on Windows and macOS), and the copy that SimF's window downloaded (on Windows). The libraries you install (in the IDE's
 Library Manager, with `arduino-cli lib install`, or in the window's [Libraries
 tab](gui-code.md#libraries)) are available to your sketches, as in the IDE.
 
@@ -112,7 +114,7 @@ tab](gui-code.md#libraries)) are available to your sketches, as in the IDE.
 The window has [an editor of its own](gui-code.md). The sources are plain files, so any
 other will do (VS Code, say, with its C++
 extension): save, and `simf run` compiles what changed. arduino-cli builds in a folder
-of SimF's cache (`SIMF_CACHE_DIR`, or by default `%LOCALAPPDATA%\SimF\cache` on Windows,
+of SimF's cache (`SIMF_CACHE_DIR`, or by default `SimF-data\cache` beside a portable SimF, `%LOCALAPPDATA%\SimF\cache` on Windows,
 `~/Library/Caches/SimF` on macOS, `~/.cache/simf` elsewhere), one per source and board,
 so an unchanged program compiles again in a second or two. A `.step` compiles once for
 all its runs. SimF compiles one program at a time, but does not keep two SimF runs
@@ -957,9 +959,10 @@ holds it in reset until the power-on reset and the brown-out detector let go.
 | --- | --- |
 | `` `X1` needs `firmware=` `` | Give the program: its source code or its `.hex` file. |
 | `` cannot read the firmware `blink.hex` ``, `` cannot find the firmware `blink.ino` `` | The file is looked for next to the netlist (or the included file) that has the `X` line; the message gives the path. |
-| `` arduino-cli was not found, and SimF compiles source code with it `` | Install arduino-cli or the Arduino IDE 2 (see [Installing arduino-cli](#installing-arduino-cli)), or give its path with `--arduino-cli` or `SIMF_ARDUINO_CLI`. |
+| `` arduino-cli was not found, and SimF compiles source code with it `` | In the window, **Help → Set up Arduino boards…**; or install arduino-cli or the Arduino IDE 2 (see [Installing arduino-cli](#installing-arduino-cli)), or give its path with `--arduino-cli` or `SIMF_ARDUINO_CLI`. |
 | `` `--arduino-cli` names `…`, which does not exist `` (or `SIMF_ARDUINO_CLI`) | Fix the path: SimF does not look elsewhere when given one. |
-| `` arduino-cli could not compile `blink/blink.ino` for arduino:avr:uno (…): `` and the compiler's messages | Fix the program at the files and lines the messages give. `Platform 'arduino:avr' not found` means the board's core is not installed: arduino-cli says how to install it. |
+| `` arduino-cli could not compile `blink/blink.ino` for arduino:avr:uno (…): `` and the compiler's messages | Fix the program at the files and lines the messages give. |
+| `` `blink/blink.ino` is for the board arduino:avr:uno, whose platform `arduino:avr` is not installed `` | In the window, **Help → Set up Arduino boards…**; or the two commands the message gives. |
 | `` the folder `notes` is not an Arduino sketch: it has no `notes.ino` `` | A sketch folder holds a `.ino` of its own name; or name the file itself. |
 | `` … is compiled for F_CPU = 16 MHz (the board arduino:avr:uno), but the chip runs at 8 MHz `` | Give the chip the board's clock (`clock`, and CKDIV8 in `lfuse`), or a `board` compiled for the chip's. |
 | `` the board arduino:avr:mega has the atmega2560, but this chip is an ATmega328P `` | Give an ATmega328P board, such as `arduino:avr:uno`. |

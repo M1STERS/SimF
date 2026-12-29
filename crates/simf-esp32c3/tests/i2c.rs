@@ -659,3 +659,68 @@ fn a_repeated_start_releases_sda_while_scl_is_low_and_pulls_it_while_scl_is_high
     assert_eq!(bus.reads[0].1 & (TRANS_COMPLETE | NACK), TRANS_COMPLETE);
     assert_eq!(bus.reads[1].1, RSTART | CMD_DONE);
 }
+
+#[test]
+fn scl_rising_at_any_tick_the_chip_stops_at_ends_the_wait() {
+    // The slave holds SCL low from the START on; the waiting chip is stopped every few ticks,
+    // one of them the master's look at SCL, and SCL rises where it stopped. The master counts
+    // its high period (HIGH + 1 = 5 cycles) from there.
+    let mut ops = transfer(&[0x84], &[RSTART, write(1), STOP], 0, &[]);
+    // The look 4 cycles after the release, two of the CPU's: it can stop there.
+    let at = ops.len() - 2;
+    ops.insert(at, Op::Write(SCL_HIGH, 3 << 9 | 4));
+    ops.insert(at + 1, Op::Write(CTR, MASTER | CONF_UPGATE));
+    let mut looked = false;
+    for wait in (4 * T..40 * T).step_by(T as usize) {
+        let (code, _, end) = ops_code(&ops, End::Wfi);
+        let mut chip = Esp32c3::new(&firmware(&code), Boot::Bare).unwrap();
+        chip.hart_mut().set_csr(simf_riscv::csr::MTVEC, HANDLER | 1);
+        for p in 0..GPIOS {
+            chip.set_initial_input(p, p == 20 || p == SDA || p == SCL);
+        }
+        let mut scl = Vec::new();
+        let mut take = |chip: &mut Esp32c3| {
+            let mut changes = Vec::new();
+            chip.take_changes(&mut changes);
+            for c in changes {
+                if let Drive::Pad { out, .. } = c.drive
+                    && c.pin == SCL
+                    && scl.last().is_none_or(|&(_, l)| l != (out != Some(false)))
+                {
+                    scl.push((c.ticks, out != Some(false)));
+                }
+            }
+            scl.clone()
+        };
+        while chip.hart().pc() != end {
+            chip.step().unwrap();
+        }
+        // SCL's fall after the START, then its release.
+        let mut edges = take(&mut chip);
+        while edges.last().is_none_or(|e| e.1) {
+            assert!(chip.now() < 900_000, "the master starts");
+            chip.run(1_000_000).unwrap();
+            edges = take(&mut chip);
+        }
+        chip.set_input(SCL, false, chip.now());
+        while !edges.last().unwrap().1 {
+            assert!(chip.now() < 900_000, "the master lets SCL go");
+            chip.run(1_000_000).unwrap();
+            edges = take(&mut chip);
+        }
+        let released = edges.last().unwrap().0;
+        while chip.now() < released + wait {
+            chip.run(released + wait).unwrap();
+        }
+        let rise = chip.now();
+        looked |= rise == released + 4 * T;
+        chip.set_input(SCL, true, rise);
+        let count = edges.len();
+        while edges.len() == count && chip.now() < rise + 100 * T {
+            chip.run(rise + 100 * T).unwrap();
+            edges = take(&mut chip);
+        }
+        assert_eq!(edges.last(), Some(&(rise + 5 * T, false)), "{wait}");
+    }
+    assert!(looked);
+}

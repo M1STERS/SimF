@@ -1,0 +1,321 @@
+format = 1
+title = "Level meter: four comparators and their lamps"
+
+[simulation]
+command = ".tran 0 1"
+
+[[part]]
+name = "V1"
+element = "V"
+at = [-30, 0]
+value = "9"
+
+[[part]]
+name = "R5"
+element = "R"
+at = [-22, 0]
+value = "100"
+
+[[part]]
+name = "D1"
+component = "zener"
+at = [-22, 8]
+rotation = 180
+parameters = { voltage = "5.1" }
+
+[[part]]
+name = "POT1"
+component = "potentiometer"
+at = [-14, 2]
+
+[[part]]
+name = "R21"
+element = "R"
+at = [-2, 14]
+value = "1k"
+
+[[part]]
+name = "R22"
+element = "R"
+at = [-2, 10]
+value = "1k"
+
+[[part]]
+name = "R23"
+element = "R"
+at = [-2, 6]
+value = "1k"
+
+[[part]]
+name = "R24"
+element = "R"
+at = [-2, 2]
+value = "1k"
+
+[[part]]
+name = "R25"
+element = "R"
+at = [-2, -2]
+value = "1k"
+
+[[part]]
+name = "U1"
+component = "lm339"
+at = [8, 2]
+
+[[part]]
+name = "U2"
+component = "lm339"
+at = [8, 12]
+
+[[part]]
+name = "U3"
+component = "lm339"
+at = [22, 2]
+
+[[part]]
+name = "U4"
+component = "lm339"
+at = [22, 12]
+
+[[part]]
+name = "R11"
+element = "R"
+at = [37, 2]
+value = "330"
+
+[[part]]
+name = "LED1"
+component = "led"
+at = [37, 6]
+parameters = { color = "green" }
+
+[[part]]
+name = "R12"
+element = "R"
+at = [44, 2]
+value = "330"
+
+[[part]]
+name = "LED2"
+component = "led"
+at = [44, 6]
+parameters = { color = "green" }
+
+[[part]]
+name = "R13"
+element = "R"
+at = [51, 2]
+value = "330"
+
+[[part]]
+name = "LED3"
+component = "led"
+at = [51, 6]
+parameters = { color = "yellow" }
+
+[[part]]
+name = "R14"
+element = "R"
+at = [58, 2]
+value = "330"
+
+[[part]]
+name = "LED4"
+component = "led"
+at = [58, 6]
+parameters = { color = "red" }
+
+[[label]]
+name = "+9V"
+at = [-30, 0]
+rotation = 270
+
+[[label]]
+name = "+9V"
+at = [-22, 0]
+rotation = 270
+
+[[label]]
+name = "+5V"
+at = [-22, 4]
+rotation = 180
+
+[[label]]
+name = "+5V"
+at = [-14, 2]
+rotation = 180
+
+[[label]]
+name = "LEVEL"
+at = [-12, 4]
+rotation = 0
+
+[[label]]
+name = "T1"
+at = [-2, 14]
+rotation = 180
+
+[[label]]
+name = "T2"
+at = [-2, 10]
+rotation = 180
+
+[[label]]
+name = "T3"
+at = [-2, 6]
+rotation = 180
+
+[[label]]
+name = "T4"
+at = [-2, 2]
+rotation = 180
+
+[[label]]
+name = "+5V"
+at = [-2, -2]
+rotation = 270
+
+[[label]]
+name = "T1"
+at = [8, 2]
+rotation = 180
+
+[[label]]
+name = "LEVEL"
+at = [8, 4]
+rotation = 180
+
+[[label]]
+name = "+9V"
+at = [11, 0]
+rotation = 0
+
+[[label]]
+name = "O1"
+at = [14, 3]
+rotation = 0
+
+[[label]]
+name = "T2"
+at = [8, 12]
+rotation = 180
+
+[[label]]
+name = "LEVEL"
+at = [8, 14]
+rotation = 180
+
+[[label]]
+name = "+9V"
+at = [11, 10]
+rotation = 0
+
+[[label]]
+name = "O2"
+at = [14, 13]
+rotation = 0
+
+[[label]]
+name = "T3"
+at = [22, 2]
+rotation = 180
+
+[[label]]
+name = "LEVEL"
+at = [22, 4]
+rotation = 180
+
+[[label]]
+name = "+9V"
+at = [25, 0]
+rotation = 0
+
+[[label]]
+name = "O3"
+at = [28, 3]
+rotation = 0
+
+[[label]]
+name = "T4"
+at = [22, 12]
+rotation = 180
+
+[[label]]
+name = "LEVEL"
+at = [22, 14]
+rotation = 180
+
+[[label]]
+name = "+9V"
+at = [25, 10]
+rotation = 0
+
+[[label]]
+name = "O4"
+at = [28, 13]
+rotation = 0
+
+[[label]]
+name = "+5V"
+at = [37, 2]
+rotation = 270
+
+[[label]]
+name = "O1"
+at = [37, 10]
+rotation = 90
+
+[[label]]
+name = "+5V"
+at = [44, 2]
+rotation = 270
+
+[[label]]
+name = "O2"
+at = [44, 10]
+rotation = 90
+
+[[label]]
+name = "+5V"
+at = [51, 2]
+rotation = 270
+
+[[label]]
+name = "O3"
+at = [51, 10]
+rotation = 90
+
+[[label]]
+name = "+5V"
+at = [58, 2]
+rotation = 270
+
+[[label]]
+name = "O4"
+at = [58, 10]
+rotation = 90
+
+[[ground]]
+at = [-30, 4]
+
+[[ground]]
+at = [-22, 8]
+
+[[ground]]
+at = [-14, 6]
+
+[[ground]]
+at = [-2, 18]
+
+[[ground]]
+at = [11, 6]
+
+[[ground]]
+at = [11, 16]
+
+[[ground]]
+at = [25, 6]
+
+[[ground]]
+at = [25, 16]

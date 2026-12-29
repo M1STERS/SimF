@@ -1,0 +1,183 @@
+format = 1
+title = "Arduino Uno: a joystick turns a stepper motor"
+
+[simulation]
+command = ".tran 0 1"
+
+[[part]]
+name = "XUNO"
+component = "arduino_uno"
+at = [0, 0]
+parameters = { firmware = "joystick_stepper/joystick_stepper.ino" }
+
+[[part]]
+name = "JOY1"
+component = "joystick"
+at = [-24, 0]
+
+[[part]]
+name = "DRV1"
+component = "a4988"
+at = [20, 0]
+
+[[part]]
+name = "M1"
+component = "stepper_bipolar"
+at = [42, 0]
+
+[[part]]
+name = "V1"
+element = "V"
+at = [24, 14]
+value = "12"
+
+[[label]]
+name = "X"
+at = [10, 0]
+rotation = 0
+
+[[label]]
+name = "BUTTON"
+at = [0, 2]
+rotation = 180
+
+[[label]]
+name = "STEP"
+at = [0, 5]
+rotation = 180
+
+[[label]]
+name = "DIR"
+at = [0, 6]
+rotation = 180
+
+[[label]]
+name = "+5V"
+at = [10, 11]
+rotation = 0
+
+[[label]]
+name = "0"
+at = [-24, 0]
+rotation = 180
+
+[[label]]
+name = "+5V"
+at = [-24, 1]
+rotation = 180
+
+[[label]]
+name = "X"
+at = [-24, 2]
+rotation = 180
+
+[[label]]
+name = "BUTTON"
+at = [-24, 4]
+rotation = 180
+
+[[label]]
+name = "0"
+at = [20, 0]
+rotation = 180
+
+[[label]]
+name = "+5V"
+at = [20, 1]
+rotation = 180
+
+[[label]]
+name = "+5V"
+at = [20, 2]
+rotation = 180
+
+[[label]]
+name = "0"
+at = [20, 3]
+rotation = 180
+
+[[label]]
+name = "+5V"
+at = [20, 4]
+rotation = 180
+
+[[label]]
+name = "+5V"
+at = [20, 5]
+rotation = 180
+
+[[label]]
+name = "STEP"
+at = [20, 6]
+rotation = 180
+
+[[label]]
+name = "DIR"
+at = [20, 7]
+rotation = 180
+
+[[label]]
+name = "+12V"
+at = [32, 0]
+rotation = 0
+
+[[label]]
+name = "0"
+at = [32, 1]
+rotation = 0
+
+[[label]]
+name = "2B"
+at = [32, 2]
+rotation = 0
+
+[[label]]
+name = "2A"
+at = [32, 3]
+rotation = 0
+
+[[label]]
+name = "1A"
+at = [32, 4]
+rotation = 0
+
+[[label]]
+name = "1B"
+at = [32, 5]
+rotation = 0
+
+[[label]]
+name = "+5V"
+at = [32, 6]
+rotation = 0
+
+[[label]]
+name = "1A"
+at = [42, 1]
+rotation = 180
+
+[[label]]
+name = "1B"
+at = [42, 5]
+rotation = 180
+
+[[label]]
+name = "2A"
+at = [46, 8]
+rotation = 90
+
+[[label]]
+name = "2B"
+at = [50, 8]
+rotation = 90
+
+[[label]]
+name = "+12V"
+at = [24, 14]
+rotation = 270
+
+[[ground]]
+at = [10, 13]
+
+[[ground]]
+at = [24, 18]

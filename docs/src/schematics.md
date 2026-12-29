@@ -1,6 +1,6 @@
 # Schematics
 
-A schematic is a `.simf` file: parts, wires, junctions, net labels and grounds on a
+A schematic is a `.simf` file: parts, wires, junctions, net labels, grounds and texts on a
 grid, and the simulation to run, if any (without one it runs the default transient,
 `.tran 0 1`). SimF simulates it by writing its **netlist**, the same
 text you could write by hand, and reading that as it reads any netlist. So a schematic
@@ -23,8 +23,8 @@ with the same options (`--lib`, `--arduino-cli`, ...). Examples are in
 `simf-gui` opens a schematic, or without one the **start page**: New circuit, Open…, the
 last 8 files opened or saved (kept in `%APPDATA%\SimF\recent.toml` on Windows,
 `~/.config/SimF/recent.toml` elsewhere, never in a schematic), and the built-in examples,
-each opened as a copy saved in a folder you choose (**File → Start page** shows it
-again; see [The window](gui.md#start-here)). The **toolbar** across the
+each opened as a copy saved in a folder you choose (**File → Examples** has them too, and
+**File → Start page** shows the page again; see [The window](gui.md#start-here)). The **toolbar** across the
 top holds the tools on the left and, on the right, **Play**: a schematic needs no
 simulation command to run (see [Running simulations](gui-running.md)). The **parts
 list** on the left shows every part that can be placed, each with its symbol, in categories: Basic, Lights and switches, Semiconductors, Power (the
@@ -73,12 +73,12 @@ The menus show the key of each item that has one:
 
 | Menu | What is in it |
 | --- | --- |
-| **File** | new, open, the recent files, the start page; save, export the netlist, the circuit's title and directives; waveform files; quit |
+| **File** | new, open, the recent files, the examples, the start page; save, export the netlist, the circuit's title and directives; waveform files; quit |
 | **Edit** | undo and redo, the clipboard, delete, select all, rotate, mirror; on the Code tab, the code's own |
-| **Place** | **Part…** (goes to the search of the parts list) and the tools: wire, label, ground, junction, probe; reload the component library |
+| **Place** | **Part…** (goes to the search of the parts list) and the tools: wire, label, text, ground, junction, probe; reload the component library |
 | **Simulate** | Play, Pause, Stop, Run for…, Advanced analysis…, the solver (see [Running simulations](gui-running.md)) |
 | **View** | Circuit or Code; **Panels** hides or shows the parts list and the property pane, and opens a tab of the drawer; fit and zoom the sheet; operating point values; the interface's size, the theme and [Appearance](gui-appearance.md) |
-| **Help** | **Keyboard shortcuts** (F1: every key, by the place it works in), the examples, about SimF |
+| **Help** | **Keyboard shortcuts** (F1: every key, by the place it works in), the examples, [updates](gui.md#updates), about SimF |
 
 The next window opens as the last one closed: its size (or filling the screen), the panels
 hidden, and the size the parts list, the property pane, Appearance and the drawer's tabs were
@@ -99,9 +99,10 @@ a drag is one step, however far it goes.
 | Place | click a part in the list | The part follows the pointer; a click places it (named `R1`, `R2`, ...), and the next one follows. R turns it, M mirrors it, Esc or a right click stops. |
 | Wire | W | Click where it starts, then at each corner. Between clicks it runs horizontally, then vertically (Space flips that), or finds a way round what it would run into (below). A click on something that connects (a pin, a wire, a label, a ground, a junction) ends it there; so do a double click and Esc. A right click takes back its last segment. |
 | Label | L | Click where it goes and type the net's name; Enter places it. It turns to the side of its point that is free; R turns it before the click, M swaps left and right. |
+| Text | T | Click where it starts and type it; Enter places it, and so does a click elsewhere; Esc drops it. It is a title or a note: it connects nothing. The right pane changes its words (several lines too) and its size: normal, heading or title. It grows and shrinks with the zoom. |
 | Ground, Junction | G, J | Click where it goes. A junction joins wires that cross there. |
 | Probe | P | A click on a wire places a voltage probe, on the end of a pin a current probe; they show their values after a run (see [Probes](gui-running.md#probes)). |
-| Rotate, Mirror | R, M | One part turns a quarter turn clockwise, or mirrors left to right, about its position; several items about the middle of the selection. Four turns give the items back where they were. A voltage probe alone turns its tag, and a label alone turns about its point. A probe on the pin of a part turned alone stays where it was, as a label does. |
+| Rotate, Mirror | R, M | One part turns a quarter turn clockwise, or mirrors left to right, about its position; several items about the middle of the selection. Four turns give the items back where they were. A voltage probe alone turns its tag, and a label alone turns about its point. A text is always level: turned with other items it only changes its place, and alone it stays. A probe on the pin of a part turned alone stays where it was, as a label does. |
 | Delete | Del, Backspace | Removes the selection. The wires of a deleted part stay; its current probes go with it. |
 | Cut, Copy, Paste | Ctrl+X, Ctrl+C, Ctrl+V | The clipboard holds the items as a `.simf` file's text, so they paste into another window too. Paste puts their top left corner at the pointer (from the menu: where the pointer last was on the sheet), selected; a part whose name is taken gets the next free one (`R1` → `R2`, `XPOT` → `XPOT1`). Title, command and directives are not copied; a part's current probes go with it, and a current probe alone is not copied. |
 | Select all | Ctrl+A | |
@@ -240,6 +241,11 @@ rotation = 90                        # its tag's side: 0 above, 90 right, 180 be
 [[probe]]                            # a current probe: the current at a part's pin
 part = "R1"
 pin = "p"
+
+[[text]]                             # a title or a note
+at = [0, -4]                         # the upper left corner of its first letter
+text = "Light sensor"
+size = "heading"                     # normal (the default), heading or title
 ```
 
 - **Elements** are the SPICE elements with a fixed number of nodes, by their letter:
@@ -270,6 +276,9 @@ pin = "p"
   its point and where it covers the least, and moves when a wire comes that way; turning it
   (R, M) writes `rotation`. A name above or below its label runs upwards where there
   is no room for it level.
+- **Texts** are for the reader: they are not in the netlist, lie under everything else, and
+  move only when they are moved themselves. SimF 0.1.0 does not know them and refuses a file
+  that has one; a file without them is as it was.
 - **Probes** (see [Probes](gui-running.md#probes)) are for the window: they do not change
   the netlist, and `simf run` and `simf netlist` ignore them. A voltage probe has `at`
   and, if not 0, `rotation`; a current probe has `part` and `pin` (a pin's name: see

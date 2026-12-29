@@ -10,7 +10,8 @@ use eframe::egui::{self, RichText, Role, Sense, Vec2, WidgetInfo};
 
 use super::{Leave, SimfApp};
 use crate::canvas;
-use crate::examples::{EXAMPLES, suggested_folder};
+use crate::dialog::{Buttons, Pressed};
+use crate::examples::{EXAMPLES, ON_START_PAGE, suggested_folder};
 use crate::recent::RecentFiles;
 use crate::said;
 use crate::theme;
@@ -51,6 +52,17 @@ fn logo(ctx: &egui::Context) -> egui::TextureHandle {
     ctx.load_texture("SimF", half, egui::TextureOptions::LINEAR)
 }
 
+/// The question that opening an example asks: where its files go.
+#[derive(Debug)]
+pub(super) struct ExampleAsked {
+    /// Which of [`EXAMPLES`].
+    example: usize,
+    /// The folder shown, if there is one to propose.
+    folder: Option<PathBuf>,
+    /// Why the last try did not open it.
+    error: Option<String>,
+}
+
 impl SimfApp {
     /// Shows the start page in place of the sheet (what is open stays open behind it).
     pub fn show_start_page(&mut self) {
@@ -88,22 +100,115 @@ impl SimfApp {
         }
     }
 
-    /// Asks where to save a copy of the example `EXAMPLES[k]`, then opens the copy.
-    pub(super) fn example_dialog(&mut self, k: usize) {
-        let mut dialog = rfd::FileDialog::new().set_title(format!(
-            "Where to save a copy of the example \u{201c}{}\u{201d}",
-            EXAMPLES[k].name
-        ));
-        if let Some(folder) = suggested_folder() {
-            // Made, so that the dialog can open there.
-            if std::fs::create_dir_all(&folder).is_ok() {
-                dialog = dialog.set_directory(folder);
-            }
+    /// Asks where to save a copy of the example `EXAMPLES[k]`: the next frames show the
+    /// question.
+    pub(super) fn ask_example(&mut self, k: usize) {
+        self.example_asked = Some(ExampleAsked {
+            example: k,
+            folder: suggested_folder(),
+            error: None,
+        });
+    }
+
+    /// The folder that the question for an example's files shows, while it is open.
+    pub fn example_folder(&self) -> Option<&Path> {
+        self.example_asked.as_ref()?.folder.as_deref()
+    }
+
+    /// Shows `folder` in that question, as choosing it in the system's dialog does.
+    pub fn choose_example_folder(&mut self, folder: PathBuf) {
+        if let Some(asked) = &mut self.example_asked {
+            asked.folder = Some(folder);
+            asked.error = None;
         }
-        if let Some(folder) = dialog.pick_folder()
-            && let Err(e) = self.open_example_in(k, &folder)
-        {
-            self.status = Some(e);
+    }
+
+    /// The question for an example's files: what is about to happen and in which folder.
+    pub(super) fn example_dialog(&mut self, ctx: &egui::Context) {
+        let Some(asked) = &self.example_asked else {
+            return;
+        };
+        let k = asked.example;
+        let example = &EXAMPLES[k];
+        let there = (asked.folder.as_deref()).is_some_and(|folder| example.is_in(folder));
+        let mut pressed = None;
+        let modal = egui::Modal::new(egui::Id::unique("example")).show(ctx, |ui| {
+            let colors = theme::of(ui.ctx());
+            ui.set_width(480.0);
+            ui.heading(format!("Open \u{201c}{}\u{201d}", example.name));
+            ui.label(
+                "An example opens as a copy of your own, to change as you like. SimF saves its \
+                 files in this folder:",
+            );
+            ui.add_space(4.0);
+            let folder = (asked.folder.as_ref())
+                .map_or("No folder chosen yet".into(), |f| f.display().to_string());
+            ui.label(RichText::new(folder).strong());
+            ui.add_space(4.0);
+            if there {
+                ui.label("Your copy is there already: it opens as you left it.");
+            }
+            if let Some(error) = &asked.error {
+                let font = egui::TextStyle::Body.resolve(ui.style());
+                ui.label(said::job(error, &font, colors.warn));
+            }
+            let main = if there {
+                "Open my copy"
+            } else {
+                "Save and open"
+            };
+            pressed = Buttons::new(main)
+                .can(asked.folder.is_some())
+                .other("Choose another folder…", String::new())
+                .show(ui);
+        });
+        match pressed {
+            Some(Pressed::Main) => self.open_asked_example(k, there),
+            Some(Pressed::Other) => {
+                let mut dialog = rfd::FileDialog::new().set_title(format!(
+                    "A folder for the files of \u{201c}{}\u{201d}",
+                    example.name
+                ));
+                // (The nearest folder above it that exists: the dialog opens there.)
+                if let Some(near) = (self.example_folder())
+                    .and_then(|folder| folder.ancestors().find(|f| f.is_dir()))
+                {
+                    dialog = dialog.set_directory(near);
+                }
+                if let Some(folder) = dialog.pick_folder() {
+                    self.choose_example_folder(folder);
+                }
+            }
+            Some(Pressed::Cancel) => self.example_asked = None,
+            None if modal.should_close() => self.example_asked = None,
+            None => {}
+        }
+    }
+
+    /// Opens the example `EXAMPLES[k]` in the folder chosen: a new copy, or the one that is
+    /// `there`. If it cannot, the question stays and says why.
+    fn open_asked_example(&mut self, k: usize, there: bool) {
+        let Some(folder) = self.example_folder().map(Path::to_path_buf) else {
+            return;
+        };
+        let done = if there {
+            let path = folder.join(EXAMPLES[k].file());
+            self.open(&path);
+            if self.document.path() == Some(path.as_path()) {
+                Ok(path)
+            } else {
+                Err(self.status.clone().unwrap_or_default())
+            }
+        } else {
+            self.open_example_in(k, &folder)
+        };
+        match done {
+            Ok(_) => self.example_asked = None,
+            Err(error) => {
+                if let Some(asked) = &mut self.example_asked {
+                    asked.error = Some(error);
+                }
+            }
         }
     }
 
@@ -119,6 +224,7 @@ impl SimfApp {
                     ui.set_width(width);
                     ui.add_space(24.0);
                     self.start_top(ui, &ctx);
+                    self.ask_to_look(ui);
                     ui.add_space(24.0);
                     self.start_recent(ui, &ctx);
                     ui.add_space(24.0);
@@ -240,12 +346,21 @@ impl SimfApp {
         let colors = theme::of(ui.ctx());
         ui.label(RichText::new("Examples").size(18.0).strong());
         ui.label(
-            RichText::new("Each opens as a copy, saved in a folder you choose.").color(colors.weak),
+            RichText::new(
+                "Click one to open it: SimF asks for a folder, and saves a copy of its files there. \
+                 More are in File › Examples.",
+            )
+            .color(colors.weak),
         );
         ui.add_space(8.0);
         let pictures = self
             .pictures
-            .get_or_insert_with(|| EXAMPLES.iter().map(|e| e.schematic()).collect())
+            .get_or_insert_with(|| {
+                EXAMPLES[..ON_START_PAGE]
+                    .iter()
+                    .map(|e| e.schematic())
+                    .collect()
+            })
             .clone();
         let mut chosen = None;
         // As many cards in a row as fit; those of a row as high as its highest.
@@ -262,7 +377,7 @@ impl SimfApp {
             let font = egui::TextStyle::Body.resolve(ui.style());
             ui.painter().layout(text.into(), font, color, PICTURE.x)
         };
-        for (row, examples) in EXAMPLES.chunks(across).enumerate() {
+        for (row, examples) in EXAMPLES[..ON_START_PAGE].chunks(across).enumerate() {
             if row > 0 {
                 ui.add_space(gap);
             }

@@ -603,7 +603,7 @@ impl Planner<'_> {
                 entry.component
             ));
         }
-        if entry.component == "lm358" && !pins.iter().any(|(_, p)| p == "out") {
+        if table::is_one_of_several(&entry.component) && !pins.iter().any(|(_, p)| p == "out") {
             return Becomes::Unknown("none of its pins is known to be an output".into());
         }
         let missing: Vec<&str> = own
@@ -628,9 +628,15 @@ impl Planner<'_> {
             .iter()
             .map(|(n, v)| (n.to_string(), v.clone()))
             .collect();
-        if entry.component.starts_with("seven_segment") {
+        if entry.component.starts_with("seven_segment") || entry.component == "led_bar_10" {
             let colour = self.colour(whole);
             parameters.push(("color".into(), colour.into()));
+        }
+        if entry.component == "ldr" && value_in(&shown, value::OHMS).is_some() {
+            self.note(format!(
+                "{r}: `{shown}` does not say in what light, so it keeps SimF's 14k at 10 lx: give it \
+                 your part's `r10`"
+            ));
         }
         let ohms = match entry.component.as_str() {
             "potentiometer" => Some("r"),
@@ -653,7 +659,7 @@ impl Planner<'_> {
             pins,
         };
         // Two amplifiers in one package: SimF's part is one of them.
-        if entry.component == "lm358" {
+        if table::is_one_of_several(&entry.component) {
             let nets = self.nets;
             let unit = |k: usize| (nets.pins[k].instance, nets.pins[k].symbol);
             let amplifiers: Vec<(usize, usize)> = pins
@@ -990,6 +996,27 @@ impl Planner<'_> {
         Some(Self::part(whole, element, model.to_string(), pins))
     }
 
+    /// SimF's own part for a diode or a transistor, by the names of its pins.
+    fn semiconductor(
+        &self,
+        whole: &Whole,
+        component: &str,
+        parameters: Vec<(String, String)>,
+    ) -> Option<Becomes> {
+        let wanted: &[(&str, &[&str])] = match self.own_pins(component).first()?.as_str() {
+            "a" => &[("a", &["a", "+"]), ("k", &["k", "-", "c"])],
+            "c" => &[("c", &["c"]), ("b", &["b"]), ("e", &["e"])],
+            _ => &[("d", &["d"]), ("g", &["g"]), ("s", &["s"])],
+        };
+        Some(Becomes::Parts(vec![Planned {
+            name: plain(&whole.reference),
+            kind: PartKind::Component(component.into()),
+            value: String::new(),
+            parameters,
+            pins: self.element_pins(whole, wanted)?,
+        }]))
+    }
+
     /// An element, by KiCad's symbol or by its reference and value.
     fn element(&mut self, whole: &Whole) -> Option<Becomes> {
         let (i, s) = whole.members[0];
@@ -1044,6 +1071,8 @@ impl Planner<'_> {
         }
         if (library == "LED" || starts(&["LED"]))
             && let Some(mut pins) = self.element_pins(whole, &[("a", &["a"]), ("k", &["k"])])
+            // A bar of LEDs has an anode for each.
+            && pins.iter().filter(|(_, p)| p == "a").count() == 1
         {
             pins.dedup();
             let colour = self.colour(whole);
@@ -1055,6 +1084,12 @@ impl Planner<'_> {
                 pins,
             }]));
         }
+        let named = if shown.is_empty() { name } else { shown };
+        if let Some((component, parameters)) = table::semiconductor(named)
+            && let Some(found) = self.semiconductor(whole, component, parameters)
+        {
+            return Some(found);
+        }
         if library == "Diode"
             || is(&["D", "D_Small", "DIODE"])
             || starts(&["D_Schottky", "D_Zener"])
@@ -1063,6 +1098,12 @@ impl Planner<'_> {
             let model = if zener {
                 let word = value_in(shown, value::VOLTS).filter(|_| shown.contains(['V', 'v']));
                 match word {
+                    Some(v) if v.parse::<f64>().is_ok_and(|v| (3.3..=24.0).contains(&v)) => {
+                        self.note(format!(
+                            "{r}: SimF's Zener diode of {v} V and 1 W (1N4728A series) stands in"
+                        ));
+                        return self.semiconductor(whole, "zener", vec![("voltage".into(), v)]);
+                    }
                     Some(v) => {
                         let model = format!("DZ_{}", plain(&v));
                         self.define(format!(".model {model} D(BV={v})"));
@@ -1097,15 +1138,7 @@ impl Planner<'_> {
             }
             let bare = shown.trim_start_matches(['Q', 'P', 'N', 'M', 'T']);
             if bare.starts_with("2N2222") || bare.starts_with("2222") {
-                let pins =
-                    self.element_pins(whole, &[("c", &["c"]), ("b", &["b"]), ("e", &["e"])])?;
-                return Some(Becomes::Parts(vec![Planned {
-                    name: plain(r),
-                    kind: PartKind::Component("2n2222".into()),
-                    value: String::new(),
-                    parameters: Vec::new(),
-                    pins,
-                }]));
+                return self.semiconductor(whole, "2n2222", Vec::new());
             }
             let kind = match (upper.contains("NPN"), upper.contains("PNP")) {
                 (true, false) => "npn",

@@ -10,7 +10,7 @@ use eframe::egui::{Key, Modifiers, Vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use simf_gui::SimfApp;
-use simf_gui::examples::EXAMPLES;
+use simf_gui::examples::{EXAMPLES, ON_START_PAGE};
 use simf_gui::recent::{KEPT, RecentFiles};
 use simf_schematic::{Catalog, Document, Schematic, generate};
 
@@ -62,7 +62,7 @@ fn the_window_opened_with_no_file_shows_the_start_page() {
     h.get_by_label("New circuit");
     h.get_by_label("Open…");
     h.get_by_label_contains("No recent files yet");
-    for example in EXAMPLES {
+    for example in &EXAMPLES[..ON_START_PAGE] {
         let card = h.get_by_label(example.name);
         let said = card.accesskit_node().description();
         assert_eq!(said.as_deref(), Some(example.description));
@@ -81,17 +81,26 @@ fn every_example_opens_as_a_copy_whose_netlist_is_the_command_line_s() {
     assert_eq!(
         EXAMPLES.iter().map(|e| e.file()).collect::<Vec<_>>(),
         [
+            "night_light.simf",
+            "level_meter.simf",
+            "traffic_lights.simf",
+            "weather_display.simf",
+            "light_ring.simf",
+            "remote_lamp.simf",
+            "parking_sensor.simf",
+            "motor_servo.simf",
+            "joystick_stepper.simf",
+            "bubble_level.simf",
+            "c3_devkit_blink.simf",
+            "c3_web.simf",
             "rc_filter.simf",
             "divider_pot.simf",
             "uno_pot_led.simf",
             "keypad_display.simf",
-            "motor_servo.simf",
             "pot_led.simf",
             "nano_knob.simf",
             "mega_uno.simf",
             "esp32_knob.simf",
-            "c3_devkit_blink.simf",
-            "c3_web.simf",
             "symbols.simf"
         ]
     );
@@ -198,7 +207,7 @@ fn an_example_copy_never_writes_over_a_changed_file() {
     // Changed since: left alone, and the window says why.
     std::fs::write(&path, "changed").unwrap();
     let error = app.open_example_in(0, &dir).unwrap_err();
-    assert!(error.contains("rc_filter.simf is already in"), "{error}");
+    assert!(error.contains("night_light.simf is already in"), "{error}");
     assert!(error.contains("pick another folder"), "{error}");
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "changed");
 }
@@ -461,7 +470,7 @@ fn an_example_s_whole_card_opens_it_by_the_mouse_and_by_the_keyboard() {
         h.get_by_label("Don't save");
     }
     let mut h = over_a_change(Vec2::new(1400.0, 600.0), 1.0);
-    let last = EXAMPLES.last().unwrap().name;
+    let last = EXAMPLES[ON_START_PAGE - 1].name;
     h.get_by_label(last).focus();
     h.run();
     // The page scrolls to what the keyboard reaches.
@@ -487,7 +496,7 @@ fn the_cards_of_a_row_are_as_high_as_each_other_and_none_overlaps() {
         .flat_map(|s| [0.8, 1.0, 2.0].map(|scale| (Vec2::new(s.0, s.1), scale)))
     {
         let h = over_a_change(size, scale);
-        let cards: Vec<_> = EXAMPLES
+        let cards: Vec<_> = EXAMPLES[..ON_START_PAGE]
             .iter()
             .map(|e| h.get_by_label(e.name).rect())
             .collect();
@@ -501,7 +510,7 @@ fn the_cards_of_a_row_are_as_high_as_each_other_and_none_overlaps() {
             }
         }
         // The description is inside its card, whole.
-        for example in EXAMPLES {
+        for example in &EXAMPLES[..ON_START_PAGE] {
             let text = h.output().shapes.iter().find_map(|s| match &s.shape {
                 eframe::egui::Shape::Text(t) if t.galley.text() == example.description => {
                     Some(t.galley.rect.translate(t.pos.to_vec2()))
@@ -522,7 +531,7 @@ fn the_cards_of_a_row_are_as_high_as_each_other_and_none_overlaps() {
 fn an_example_s_picture_is_centred() {
     use eframe::egui::{Rect, Shape};
     let h = over_a_change(Vec2::new(1400.0, 1000.0), 1.0);
-    let card = h.get_by_label("RC filter").rect();
+    let card = h.get_by_label(EXAMPLES[0].name).rect();
     let frame = Rect::from_min_size(card.min + Vec2::splat(11.0), Vec2::new(260.0, 150.0));
     let mut drawn = Rect::NOTHING;
     for s in &h.output().shapes {
@@ -535,4 +544,92 @@ fn an_example_s_picture_is_centred() {
     assert!(drawn.width() > 60.0, "{drawn}");
     let off = drawn.center() - frame.center();
     assert!(off.length() < 10.0, "{off} in {frame}: {drawn}");
+}
+
+/// A click on an example says that its files are saved in a folder, and which, before any
+/// window of the system's; what is open stays until the answer.
+#[test]
+fn an_example_asks_for_its_folder_and_says_why() {
+    let dir = folder("ask");
+    let mut h = start(&dir.join("recent.toml"));
+    h.get_by_label(EXAMPLES[2].name).click();
+    h.run();
+    h.get_by_label_contains("SimF saves its files in this folder");
+    assert!(h.state().document().path().is_none());
+    // Escape: nothing is opened.
+    h.key_press(Key::Escape);
+    h.run();
+    assert_eq!(h.state().example_folder(), None);
+    assert!(h.state().start_page_shown());
+
+    h.get_by_label(EXAMPLES[2].name).click();
+    h.run();
+    let chosen = dir.join("mine");
+    h.state_mut().choose_example_folder(chosen.clone());
+    h.run();
+    h.get_by_label(&chosen.display().to_string());
+    h.get_by_label("Save and open").click();
+    h.run();
+    let copy = chosen.join("traffic_lights.simf");
+    assert_eq!(h.state().document().path(), Some(copy.as_path()));
+    assert!(chosen.join("traffic_lights/traffic_lights.ino").is_file());
+    assert_eq!(h.state().example_folder(), None);
+    assert!(!h.state().start_page_shown());
+}
+
+/// A copy with changes is opened as it is, and never written over; other files of the same
+/// name stop it, and the question says which.
+#[test]
+fn an_example_s_question_keeps_what_is_in_the_folder() {
+    let dir = folder("there");
+    let mut h = start(&dir.join("recent.toml"));
+    let mine = EXAMPLES[2].files[0].1.replace("Arduino Uno: ", "Mine: ");
+    std::fs::write(dir.join("traffic_lights.simf"), &mine).unwrap();
+    std::fs::create_dir_all(dir.join("light_ring")).unwrap();
+    std::fs::write(dir.join("light_ring/light_ring.ino"), "// mine").unwrap();
+
+    h.get_by_label(EXAMPLES[4].name).click();
+    h.run();
+    h.state_mut().choose_example_folder(dir.clone());
+    h.run();
+    h.get_by_label("Save and open").click();
+    h.run();
+    h.get_by_label_contains("light_ring/light_ring.ino is already in");
+    assert_eq!(h.state().example_folder(), Some(dir.as_path()));
+    h.get_by_label("Cancel").click();
+    h.run();
+
+    h.get_by_label(EXAMPLES[2].name).click();
+    h.run();
+    h.state_mut().choose_example_folder(dir.clone());
+    h.run();
+    h.get_by_label("Open my copy").click();
+    h.run();
+    let copy = dir.join("traffic_lights.simf");
+    assert_eq!(h.state().document().path(), Some(copy.as_path()));
+    assert_eq!(std::fs::read_to_string(&copy).unwrap(), mine);
+}
+
+/// File › Examples opens each of them, those that the start page does not show too, and with
+/// a circuit open.
+#[test]
+fn the_file_menu_has_every_example() {
+    let (mut h, _) = rc_behind_the_start_page("examples-menu");
+    h.get_by_label("Back to rc_filter.simf").click();
+    h.run();
+    for menu in ["File", "Examples"] {
+        h.get_by_label(menu).click();
+        h.run();
+    }
+    for example in &EXAMPLES[..ON_START_PAGE] {
+        h.get_by_label(example.name);
+    }
+    h.get_by_label("More").click();
+    h.run();
+    for example in &EXAMPLES[ON_START_PAGE..] {
+        h.get_by_label(example.name);
+    }
+    h.get_by_label("Voltage divider").click();
+    h.run();
+    h.get_by_label("Open \u{201c}Voltage divider\u{201d}");
 }

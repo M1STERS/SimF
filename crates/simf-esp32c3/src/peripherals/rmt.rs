@@ -463,7 +463,7 @@ impl Rx {
         self.active = true;
         self.div = divider(self.used.conf0);
         self.fresh = true;
-        self.look = Some(now);
+        self.look_at(now);
         self.passes = None;
         self.first = None;
         self.last = 0;
@@ -472,6 +472,12 @@ impl Rx {
         self.received = 0;
         self.full = false;
         self.owner_error = false;
+    }
+
+    /// The line is looked at anew at `now`: what it did before does not count.
+    fn look_at(&mut self, now: Ticks) {
+        self.look = Some(now);
+        self.seen = now;
     }
 
     /// The tick the level has lasted more than IDLE_THRES at.
@@ -494,8 +500,10 @@ impl Rx {
         if !self.active || self.count.clock.is_none() {
             return None;
         }
+        // An edge on the very tick of the last look, given after it, still counts.
+        let missed = self.look.is_none() && line.level(self.seen) != self.raw;
         [
-            self.look,
+            self.look.or(missed.then_some(self.seen)),
             line.next_change(self.seen),
             self.passes,
             self.idle(),
@@ -697,11 +705,19 @@ impl Rmt {
             rx.count.change(now, clock);
             if rx.active {
                 // A filter at work starts again; the line may have changed meanwhile.
-                rx.look = Some(now);
+                rx.look_at(now);
                 if rx.passes.take().is_some() {
                     rx.raw = rx.level;
                 }
             }
+        }
+    }
+
+    /// A store at `now` may give the receivers another line, or their pad's signal another
+    /// delay: they look at it from there.
+    pub(crate) fn routed(&mut self, now: Ticks) {
+        for rx in self.rx.iter_mut().filter(|rx| rx.active) {
+            rx.look_at(now);
         }
     }
 
@@ -711,6 +727,9 @@ impl Rmt {
             self.apb = apb;
             if self.sys_conf >> 24 & 3 == 1 {
                 self.clock_changed(now);
+            } else {
+                // The pads' filters and synchronizers run on it.
+                self.routed(now);
             }
         }
     }

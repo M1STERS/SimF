@@ -12,8 +12,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use simf_components::{
-    Align, ComponentDef, ControlArea, Library, Shape, SymbolDef, SymbolPoint, TextPlace, WordOf,
-    shipped_symbol,
+    Align, ComponentDef, ControlArea, Library, Move, Shape, SymbolDef, SymbolPoint, TextPlace,
+    WordOf, shipped_symbol,
 };
 
 use crate::document::{Element, Part, PartKind, Schematic};
@@ -60,6 +60,8 @@ pub struct Symbol {
     /// Where some live parameters are worked during a run (a board's buttons): none
     /// for a part worked anywhere on it.
     pub controls: Vec<ControlArea>,
+    /// What moves with a parameter: a switch's lever.
+    pub moves: Vec<Move>,
 }
 
 impl Symbol {
@@ -100,12 +102,25 @@ impl Symbol {
             def.value,
             def.pin_labels,
         )
-        .with_controls(def.controls.clone()))
+        .with_controls(def.controls.clone())
+        .with_moves(def.moves.clone()))
     }
 
     /// The symbol with `controls` as its control areas.
     fn with_controls(mut self, controls: Vec<ControlArea>) -> Symbol {
         self.controls = controls;
+        self
+    }
+
+    /// The symbol with `moves` as what moves in it, which its body has room for.
+    fn with_moves(mut self, moves: Vec<Move>) -> Symbol {
+        let mut all = self.shapes.clone();
+        for m in &moves {
+            all.extend(m.at(0.0));
+            all.extend(m.at(1.0));
+        }
+        self.body = bounding_box(&self.pins, &all);
+        self.moves = moves;
         self
     }
 
@@ -137,6 +152,7 @@ impl Symbol {
             pin_labels,
             body,
             controls: Vec::new(),
+            moves: Vec::new(),
         }
     }
 }
@@ -616,11 +632,13 @@ mod tests {
             controls: vec![
                 simf_components::ControlArea {
                     parameter: "boot".into(),
+                    vertical: None,
                     from: [1.0, 1.0],
                     to: [3.0, 2.0],
                 },
                 simf_components::ControlArea {
                     parameter: "rst".into(),
+                    vertical: None,
                     from: [3.0, 4.0],
                     to: [1.0, 3.0],
                 },

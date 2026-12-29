@@ -19,9 +19,9 @@ use crate::ComponentError;
 use crate::def::{
     BoolExpr, ComponentDef, Control, DigitalKind, GENERATOR_SHAPES, Generator, Glow, GlowColor,
     Instrument, InstrumentKind, Lamp, LampShows, Light, LightShape, Lights, LogicKeys, LogicTable,
-    Meter, MeterMode, Origin, Parameter, ParameterKind, Part, PartKind, Polarity, Rule,
-    ScreenPlace, SerialLine, Shaft, State, Subcircuit, SubcomponentLines, Text, TurnedBy,
-    check_generator_value,
+    Meter, MeterMode, Origin, Parameter, ParameterKind, Part, PartKind, PixelPlace, Pixels,
+    Polarity, Rule, ScreenPlace, SerialLine, Shaft, Sound, State, Subcircuit, SubcomponentLines,
+    Text, TurnedBy, check_generator_value,
 };
 use crate::symbol::RawSymbol;
 
@@ -308,7 +308,9 @@ struct RawFile {
     glow: Option<Spanned<RawGlow>>,
     lights: Option<Spanned<RawLights>>,
     shaft: Option<Spanned<RawShaft>>,
+    sound: Option<Spanned<RawSound>>,
     screen: Option<Spanned<RawScreen>>,
+    pixels: Option<Spanned<RawPixels>>,
     serial: Option<Spanned<RawSerial>>,
     instrument: Option<Spanned<RawInstrument>>,
     #[serde(default)]
@@ -421,6 +423,7 @@ struct RawLights {
 struct RawLight {
     name: Spanned<String>,
     diodes: Vec<String>,
+    colors: Option<Vec<Spanned<String>>>,
     points: Option<Vec<Spanned<[f64; 2]>>>,
     center: Option<Spanned<[f64; 2]>>,
     radius: Option<f64>,
@@ -433,6 +436,26 @@ struct RawScreen {
     chip: Spanned<String>,
     area: Spanned<Vec<Spanned<[f64; 2]>>>,
     color: Spanned<RawColor>,
+}
+
+/// The `[pixels]` table.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawPixels {
+    chip: Spanned<String>,
+    places: Spanned<Vec<Spanned<Vec<f64>>>>,
+    size: Option<Spanned<f64>>,
+    lights: Option<Spanned<Vec<usize>>>,
+    color: Option<Spanned<RawColor>>,
+}
+
+/// The `[sound]` table.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSound {
+    frequency: Spanned<String>,
+    at: Spanned<[f64; 2]>,
+    reading: Spanned<[f64; 2]>,
 }
 
 /// The `[shaft]` table.
@@ -828,6 +851,18 @@ impl Reader<'_> {
         if let Some(symbol) = &raw.symbol {
             self.symbol_controls(symbol, &mut def)?;
         }
+        let stick = |p: &&Parameter| p.control == Some(Control::Stick);
+        if def.symbol.as_ref().is_none_or(|s| s.controls.is_empty())
+            && let Some(p) = def.parameters.iter().find(stick)
+        {
+            return Err(self.error(
+                1,
+                format!(
+                    "the live parameter `{}` is a stick, which is pushed on a pad: give it one in [symbol]'s `controls`",
+                    p.name
+                ),
+            ));
+        }
         def.glow = raw
             .glow
             .as_ref()
@@ -857,10 +892,23 @@ impl Reader<'_> {
             .as_ref()
             .map(|screen| self.screen(screen, &def))
             .transpose()?;
+        def.pixels = raw
+            .pixels
+            .as_ref()
+            .map(|pixels| self.pixels(pixels, &def))
+            .transpose()?;
+        if let (Some(_), Some(pixels)) = (&raw.screen, &raw.pixels) {
+            return Err(self.at(pixels, "a component has a [screen] or [pixels], not both"));
+        }
         def.shaft = raw
             .shaft
             .as_ref()
             .map(|shaft| self.shaft(shaft, &def))
+            .transpose()?;
+        def.sound = raw
+            .sound
+            .as_ref()
+            .map(|sound| self.sound(sound, &def))
             .transpose()?;
         def.rules = self.rules(&raw.when, &def)?;
         self.check_formulas(&def)?;
@@ -1095,6 +1143,8 @@ impl Reader<'_> {
             lights: None,
             shaft: None,
             screen: None,
+            pixels: None,
+            sound: None,
             instrument: None,
             file: self.file.to_string(),
             origin: Origin::Text,
@@ -1406,11 +1456,14 @@ impl Reader<'_> {
                 "knob" => Control::Knob,
                 "press" => Control::Press,
                 "toggle" => Control::Toggle,
+                "stick" => Control::Stick,
+                "date" => Control::Date,
+                "time" => Control::Time,
                 other => {
                     return Err(self.at(
                         control,
                         format!(
-                            "the parameter `{n}`: `control` is \"knob\", \"press\" or \"toggle\", not \"{other}\""
+                            "the parameter `{n}`: `control` is \"knob\", \"press\", \"toggle\", \"stick\", \"date\" or \"time\", not \"{other}\""
                         ),
                     ));
                 }
@@ -1421,11 +1474,21 @@ impl Reader<'_> {
             None => self.line(table.default.as_ref().map_or(0, |d| d.span().start)),
         };
         match control {
-            Control::Knob if table.min.is_none() || table.max.is_none() => Err(self.error(
+            Control::Knob | Control::Stick if table.min.is_none() || table.max.is_none() => {
+                let what = match control {
+                    Control::Knob => "a knob, which turns",
+                    _ => "a stick, which moves",
+                };
+                Err(self.error(
+                    line,
+                    format!(
+                        "the live parameter `{n}` is {what} between two ends: it needs `min` and `max`"
+                    ),
+                ))
+            }
+            Control::Stick if table.min == table.max => Err(self.error(
                 line,
-                format!(
-                    "the live parameter `{n}` is a knob, which turns between two ends: it needs `min` and `max`"
-                ),
+                format!("the live parameter `{n}` is a stick: its `min` and `max` cannot be the same"),
             )),
             Control::Press | Control::Toggle
                 if table.min.is_some_and(|min| min > 0.0)
@@ -1435,6 +1498,14 @@ impl Reader<'_> {
                     line,
                     format!(
                         "the live parameter `{n}` is a button or a switch, which is 0 or 1: its `min` and `max` must allow both 0 and 1"
+                    ),
+                ))
+            }
+            Control::Date | Control::Time if table.min.is_some() || table.max.is_some() => {
+                Err(self.error(
+                    line,
+                    format!(
+                        "the live parameter `{n}` is a date or a time, which has its own limits: leave `min` and `max` out"
                     ),
                 ))
             }
@@ -1964,6 +2035,21 @@ impl Reader<'_> {
                         .ok_or_else(|| fail(format!("the component has no [[diode]] `{given}`")))
                 })
                 .collect::<Result<_, _>>()?;
+            let colors = light.colors.as_deref().unwrap_or_default();
+            if light.colors.is_some() && colors.len() != light.diodes.len() {
+                return Err(fail("`colors` has one for each of `diodes`".into()));
+            }
+            let colors = colors
+                .iter()
+                .map(|c| {
+                    let given = c.get_ref();
+                    hex_color(given).ok_or_else(|| {
+                        fail(format!(
+                            "a colour is written \"#rrggbb\" (hexadecimal), not \"{given}\""
+                        ))
+                    })
+                })
+                .collect::<Result<_, _>>()?;
             let shape = match (&light.points, &light.center, light.radius) {
                 (Some(points), None, None) => {
                     let points = points
@@ -1996,6 +2082,7 @@ impl Reader<'_> {
             shapes.push(Light {
                 name,
                 diodes,
+                colors,
                 shape,
             });
         }
@@ -2003,6 +2090,154 @@ impl Reader<'_> {
             full,
             color,
             shapes,
+        })
+    }
+
+    /// The chip that a `[screen]` or a `[pixels]` names.
+    fn shown_chip(
+        &self,
+        table: &str,
+        chip: &Spanned<String>,
+        def: &ComponentDef,
+    ) -> Result<String, ComponentError> {
+        let name = chip.get_ref();
+        let (first, inside) = match name.split_once(':') {
+            Some((first, _)) => (first, true),
+            None => (name.as_str(), false),
+        };
+        // (Whether the subcomponent has the chip is not known before a library finds it.)
+        let known = def.parts.iter().any(|p| {
+            p.name.eq_ignore_ascii_case(first)
+                && match p.kind {
+                    PartKind::Chip { .. } => !inside,
+                    PartKind::Subcomponent { .. } => inside,
+                    _ => false,
+                }
+        });
+        if !known {
+            return Err(self.at(
+                chip,
+                format!("{table}: the component has no [[chip]] `{name}`; one of a subcomponent is `subcomponent:chip`"),
+            ));
+        }
+        Ok(name.clone())
+    }
+
+    /// The `[pixels]` table, read once the parts and the symbol are.
+    fn pixels(
+        &self,
+        raw: &Spanned<RawPixels>,
+        def: &ComponentDef,
+    ) -> Result<Pixels, ComponentError> {
+        if def.symbol.is_none() {
+            return Err(self.at(
+                raw,
+                "[pixels] is drawn on the component's [symbol], which it has not",
+            ));
+        }
+        let table = raw.get_ref();
+        let chip = self.shown_chip("[pixels]", &table.chip, def)?;
+        let places = table.places.get_ref();
+        if places.is_empty() || places.len() > crate::MAX_PIXELS {
+            let most = crate::MAX_PIXELS;
+            return Err(self.at(
+                &table.places,
+                format!("[pixels]: `places` is the middle of each light, from 1 to {most} of them"),
+            ));
+        }
+        let fits = |size: f64| size > 0.0 && size <= crate::MAX_SYMBOL_COORDINATE;
+        if let Some(size) = &table.size
+            && !fits(*size.get_ref())
+        {
+            let given = size.get_ref();
+            return Err(self.at(size, format!("[pixels]: `size` is above 0, not {given}")));
+        }
+        let size = table.size.as_ref().map(|size| *size.get_ref());
+        let lights = match &table.lights {
+            Some(lights) if lights.get_ref().len() != places.len() => {
+                return Err(self.at(
+                    lights,
+                    format!(
+                        "[pixels]: `lights` has {} numbers, and `places` has {} places; each place shows one light",
+                        lights.get_ref().len(),
+                        places.len()
+                    ),
+                ));
+            }
+            lights => lights.as_ref().map(|lights| lights.get_ref().clone()),
+        };
+        let color = (table.color.as_ref())
+            .map(|color| self.color("[pixels]", color, def))
+            .transpose()?;
+        // A light's place: `[x, y]`, `[x, y, degrees]`, or `[x, y, degrees, width, height]`.
+        let place = |raw: &Spanned<Vec<f64>>| {
+            let square = size.map(|size| [size; 2]);
+            let (at, turn, size) = match raw.get_ref()[..] {
+                [x, y] => ([x, y], 0.0, square),
+                [x, y, turn] => ([x, y], turn, square),
+                [x, y, turn, w, h] if fits(w) && fits(h) => ([x, y], turn, Some([w, h])),
+                _ => ([0.0; 2], f64::NAN, square),
+            };
+            if !(-360.0..=360.0).contains(&turn) {
+                return Err(self.at(
+                    raw,
+                    "[pixels]: a place is [x, y], or [x, y, degrees] for a light that is turned \
+                     (from -360 to 360), or [x, y, degrees, width, height]",
+                ));
+            }
+            let size = size.ok_or_else(|| {
+                self.at(
+                    raw,
+                    "[pixels]: this light has no size: give `size`, or the place as [x, y, degrees, width, height]",
+                )
+            })?;
+            Ok(PixelPlace {
+                at: self.point(&Spanned::new(raw.span(), at))?,
+                turn: turn as f32,
+                size: size.map(|s| s as f32),
+            })
+        };
+        Ok(Pixels {
+            chip,
+            places: places.iter().map(place).collect::<Result<_, _>>()?,
+            lights,
+            color,
+        })
+    }
+
+    /// The `[sound]` table, read once the nodes and the symbol are.
+    fn sound(&self, raw: &Spanned<RawSound>, def: &ComponentDef) -> Result<Sound, ComponentError> {
+        if def.symbol.is_none() {
+            return Err(self.at(
+                raw,
+                "[sound] is drawn on the component's [symbol], which it has not",
+            ));
+        }
+        let table = raw.get_ref();
+        Ok(Sound {
+            frequency: self.shown_node("[sound]", &table.frequency, def)?,
+            at: self.point(&table.at)?,
+            reading: self.point(&table.reading)?,
+        })
+    }
+
+    /// The internal node that a `[shaft]` or a `[sound]` names.
+    fn shown_node(
+        &self,
+        table: &str,
+        given: &Spanned<String>,
+        def: &ComponentDef,
+    ) -> Result<String, ComponentError> {
+        let node = def
+            .nodes
+            .iter()
+            .find(|n| n.eq_ignore_ascii_case(given.get_ref()));
+        node.cloned().ok_or_else(|| {
+            let what = format!(
+                "{table}: the component has no internal node `{}` (`nodes`)",
+                given.get_ref()
+            );
+            self.at(given, what)
         })
     }
 
@@ -2019,26 +2254,7 @@ impl Reader<'_> {
             ));
         }
         let table = raw.get_ref();
-        let chip = table.chip.get_ref();
-        let (first, inside) = match chip.split_once(':') {
-            Some((first, _)) => (first, true),
-            None => (chip.as_str(), false),
-        };
-        // (Whether the subcomponent has the chip is not known before a library finds it.)
-        let known = def.parts.iter().any(|p| {
-            p.name.eq_ignore_ascii_case(first)
-                && match p.kind {
-                    PartKind::Chip { .. } => !inside,
-                    PartKind::Subcomponent { .. } => inside,
-                    _ => false,
-                }
-        });
-        if !known {
-            return Err(self.at(
-                &table.chip,
-                format!("[screen]: the component has no [[chip]] `{chip}`; one of a subcomponent is `subcomponent:chip`"),
-            ));
-        }
+        let chip = self.shown_chip("[screen]", &table.chip, def)?;
         let corners = table
             .area
             .get_ref()
@@ -2055,7 +2271,7 @@ impl Reader<'_> {
             }
         };
         Ok(ScreenPlace {
-            chip: chip.clone(),
+            chip,
             area,
             color: self.color("[screen]", &table.color, def)?,
         })
@@ -2070,19 +2286,7 @@ impl Reader<'_> {
             ));
         }
         let table = raw.get_ref();
-        let node = |given: &Spanned<String>| {
-            def.nodes
-                .iter()
-                .find(|n| n.eq_ignore_ascii_case(given.get_ref()))
-                .cloned()
-                .ok_or_else(|| {
-                    let what = format!(
-                        "[shaft]: the component has no internal node `{}` (`nodes`)",
-                        given.get_ref()
-                    );
-                    self.at(given, what)
-                })
-        };
+        let node = |given| self.shown_node("[shaft]", given, def);
         let turned = match (&table.speed, &table.angle) {
             (Some(speed), None) => TurnedBy::Speed(node(speed)?),
             (None, Some(angle)) => TurnedBy::Angle(node(angle)?),

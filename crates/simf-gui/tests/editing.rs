@@ -855,3 +855,103 @@ fn the_names_of_a_chip_and_its_pins_are_clear_however_it_is_turned() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_text_is_typed_where_it_is_placed_and_changes_no_net() {
+    let mut h = harness(resistors(&[(0, 0)]));
+    let before = netlist(&mut h);
+    key(&mut h, Key::T);
+    assert_eq!(h.state().tool(), &Tool::Text);
+    click(&mut h, Point::new(0, 0));
+    // The letters of the tools are typed, not obeyed.
+    focused(&h).type_text("Sensor row");
+    h.run();
+    h.key_press(Key::W);
+    h.run();
+    assert_eq!(h.state().tool(), &Tool::Text);
+    key(&mut h, Key::Enter);
+    let texts = &h.state().document().schematic().texts;
+    assert_eq!(texts.len(), 1);
+    assert_eq!(
+        (texts[0].text.as_str(), texts[0].at),
+        ("Sensor row", Point::new(0, 0))
+    );
+    assert_eq!(netlist(&mut h), before);
+    // It is selected: the pane edits it.
+    let role = eframe::egui::accesskit::Role::MultilineTextInput;
+    assert_eq!(h.get_by_role(role).value().as_deref(), Some("Sensor row"));
+    h.get_by_role(role).focus();
+    h.run();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run();
+    h.get_by_role(role).type_text("Input");
+    h.run();
+    click(&mut h, Point::new(6, 2));
+    let said = |h: &Harness<'_, SimfApp>| h.state().document().schematic().texts[0].text.clone();
+    assert_eq!(said(&h), "Input");
+    // One undo takes back one change.
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run();
+    assert_eq!(said(&h), "Sensor row");
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run();
+    assert!(h.state().document().schematic().texts.is_empty());
+}
+
+/// Whatever ends the typing but Escape keeps what was typed.
+#[test]
+fn a_new_text_is_kept_by_a_click_elsewhere() {
+    type Click = fn(&mut Harness<'_, SimfApp>);
+    let clicks: [(&str, Click); 4] = [
+        ("the sheet", |h| click(h, Point::new(2, 6))),
+        ("another tool", |h| h.get_by_label("Wire").click()),
+        ("the right button", |h| right_click(h, Point::new(2, 6))),
+        ("Play", |h| h.get_by_label("Play").click()),
+    ];
+    for (what, clicked) in clicks {
+        let mut h = harness(resistors(&[(0, 0)]));
+        key(&mut h, Key::T);
+        click(&mut h, Point::new(6, 2));
+        focused(&h).type_text("Sensors");
+        h.run();
+        clicked(&mut h);
+        h.run_steps(4);
+        let texts = &h.state().document().schematic().texts;
+        assert_eq!(texts.len(), 1, "{what}");
+        assert_eq!(texts[0].text, "Sensors", "{what}");
+    }
+}
+
+#[test]
+fn a_new_text_is_dropped_by_escape_and_when_it_is_empty() {
+    let mut h = harness(resistors(&[(0, 0)]));
+    key(&mut h, Key::T);
+    click(&mut h, Point::new(6, 2));
+    focused(&h).type_text("no");
+    h.run();
+    key(&mut h, Key::Escape);
+    assert!(h.state().document().schematic().texts.is_empty());
+    assert_eq!(h.state().tool(), &Tool::Text);
+    click(&mut h, Point::new(6, 2));
+    key(&mut h, Key::Enter);
+    assert!(h.state().document().schematic().texts.is_empty());
+}
+
+#[test]
+fn a_text_s_size_is_chosen_in_the_pane() {
+    let mut document = resistors(&[(0, 0)]);
+    let mut id = None;
+    document.change("text", |s| {
+        id = Some(s.add_text("Power", Point::new(6, 2), simf_schematic::TextSize::Normal));
+    });
+    document.select(id);
+    let mut h = harness(document);
+    h.get_by_label("size").click();
+    h.run();
+    h.get_by_label("Title").click();
+    h.run();
+    assert_eq!(
+        h.state().document().schematic().texts[0].size,
+        simf_schematic::TextSize::Title
+    );
+}

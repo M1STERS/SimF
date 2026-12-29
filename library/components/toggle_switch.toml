@@ -28,10 +28,11 @@ closed = "on"
 ron = "ron"
 roff = "roff"
 
-# A blade hinged at `b`'s contact, drawn open.
+# A blade hinged at `b`'s contact, drawn open, that swings onto `a`'s.
 [symbol]
 pins = [{ name = "a", at = [0, 0] }, { name = "b", at = [0, 4] }]
-lines = [[[0, 0], [0, 1.3]], [[0, 2.7], [0, 4]], [[0, 2.7], [0.75, 1.45]]]
+lines = [[[0, 0], [0, 1.3]], [[0, 2.7], [0, 4]]]
+moves = [{ parameter = "on", turn = 31, around = [0, 2.7], lines = [[[0, 2.7], [0.75, 1.45]]] }]
 circles = [{ center = [0, 1.3], radius = 0.12 }, { center = [0, 2.7], radius = 0.12 }]
 name = { at = [-0.6, 1.5], align = "right" }
 value = { at = [-0.6, 2.5], align = "right" }

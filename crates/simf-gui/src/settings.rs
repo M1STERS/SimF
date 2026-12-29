@@ -84,10 +84,53 @@ impl Default for Place {
     }
 }
 
+/// What the user chose about new versions of SimF.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UpdateChoices {
+    /// Whether SimF looks for one once a day; none until the user says.
+    pub check: Option<bool>,
+    /// The version it says nothing more of by itself.
+    pub skipped: Option<String>,
+    /// The day of the last look, counted from 1970.
+    pub last: Option<i64>,
+}
+
+impl UpdateChoices {
+    /// The choices kept in `path`.
+    pub fn load(path: &Path) -> Self {
+        let all = table(path).unwrap_or_default();
+        let kept = |key: &str| all.get(UPDATES).and_then(|kept| kept.get(key));
+        Self {
+            check: kept("check").and_then(toml::Value::as_bool),
+            skipped: (kept("skipped").and_then(toml::Value::as_str)).map(str::to_string),
+            last: kept("last").and_then(toml::Value::as_integer),
+        }
+    }
+
+    /// Writes them to `path`, beside what else is there. A file that cannot be read is left as
+    /// it is.
+    pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        let mut all = table(path).map_err(std::io::Error::other)?;
+        let kept = table_in(&mut all, UPDATES);
+        for (key, value) in [
+            ("check", self.check.map(toml::Value::from)),
+            ("skipped", self.skipped.clone().map(toml::Value::from)),
+            ("last", self.last.map(toml::Value::from)),
+        ] {
+            if let Some(value) = value {
+                kept.insert(key.into(), value);
+            }
+        }
+        let text = toml::to_string(&all).map_err(std::io::Error::other)?;
+        write_whole(path, &text)
+    }
+}
+
 /// The tables of `settings.toml` these are in: each is written without the other, so that
 /// a window that closes does not undo what was chosen in another.
 const TABLE: &str = "appearance";
 const PLACE: &str = "window";
+const UPDATES: &str = "updates";
 const PANEL_SIZES: &str = "panels";
 
 /// The tables of the file at `path`: none if there is no file; why, if it cannot be read.

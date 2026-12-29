@@ -10,8 +10,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+
 use simf_mcu::arduino::{
-    ArduinoCli, Compiler, Lookup, Origin, PROGRAM, Ran, Runner, cache_folder, prepare,
+    ArduinoCli, Compiler, Lookup, Missing, Origin, PROGRAM, Platforms, Processes, Ran, Runner,
+    Settings, cache_folder, missing, prepare,
 };
 
 /// A fresh, empty folder for test `name`.
@@ -57,6 +60,7 @@ fn arduino_cli_is_looked_for_given_then_in_the_variable_then_in_path_then_in_the
     let variable = program_in(&dir.join("variable"));
     let on_path = program_in(&dir.join("bin"));
     let ide = program_in(&dir.join("ide"));
+    let own = program_in(&dir.join("own"));
     let config = dir.join("home/.arduinoIDE/arduino-cli.yaml");
     let mut lookup = Lookup {
         given: Some(given.clone()),
@@ -64,6 +68,7 @@ fn arduino_cli_is_looked_for_given_then_in_the_variable_then_in_path_then_in_the
         path: vec![dir.join("empty"), dir.join("bin")],
         ide: vec![dir.join("no-ide").join(PROGRAM), ide.clone()],
         ide_config: Some(config.clone()),
+        own: Some(own.clone()),
     };
     let found = |lookup: &Lookup| lookup.find().unwrap();
     assert_eq!(
@@ -93,6 +98,16 @@ fn arduino_cli_is_looked_for_given_then_in_the_variable_then_in_path_then_in_the
     // ...and with them once they do.
     write(&config, "board_manager:\n");
     assert_eq!(found(&lookup).config, Some(config));
+    // SimF's own copy is the last, with arduino-cli's own settings.
+    lookup.ide.clear();
+    assert_eq!(
+        found(&lookup),
+        ArduinoCli {
+            program: own,
+            origin: Origin::Own,
+            config: None
+        }
+    );
 }
 
 #[test]
@@ -157,7 +172,8 @@ fn when_arduino_cli_is_nowhere_the_error_says_how_to_install_it() {
     };
     assert_eq!(
         lookup.find().unwrap_err().to_string(),
-        "arduino-cli was not found, and SimF compiles source code with it: install \
+        "arduino-cli was not found, and SimF compiles source code with it: Help › Set up \
+         Arduino boards… in SimF's window gets it, or install \
          arduino-cli (https://arduino.github.io/arduino-cli/latest/installation/) or the \
          Arduino IDE 2, which has a copy of it, then the core of your board \
          (`arduino-cli core update-index`, then `arduino-cli core install arduino:avr`, or \
@@ -667,7 +683,7 @@ fn a_file_the_compiler_names_otherwise_is_still_ours() {
 }
 
 #[test]
-fn a_missing_platform_gives_arduino_clis_message() {
+fn a_missing_platform_says_how_to_install_it() {
     let dir = scratch("platform-missing");
     let sketch = dir.join("blink");
     write(&sketch.join("blink.ino"), "");
@@ -680,12 +696,14 @@ fn a_missing_platform_gives_arduino_clis_message() {
     assert_eq!(
         message,
         format!(
-            "arduino-cli could not compile `{}` for arduino:megaavr:uno2018 (arduino-cli \
-             1.5.1):\nError during build: Platform 'arduino:megaavr' not found: platform \
-             not installed\nTry running `arduino-cli core install arduino:megaavr`",
+            "`{}` is for the board arduino:megaavr:uno2018, whose platform `arduino:megaavr` is \
+             not installed: Help › Set up Arduino boards… in SimF's window installs it, or run \
+             `arduino-cli core update-index`, then `arduino-cli core install arduino:megaavr`",
             sketch.display()
         )
     );
+    let platform = Missing::Platform("arduino:megaavr".into());
+    assert_eq!(missing(&message), Some(platform));
 }
 
 #[test]
@@ -826,4 +844,139 @@ fn arduino_cli_reports_our_broken_sketchs_errors() {
     ] {
         assert!(message.contains(&line), "{line}\nnot in\n{message}");
     }
+}
+
+// --- Installing the boards' platforms ---
+
+/// An arduino-cli that says `said`, and keeps what it was run with.
+#[derive(Debug)]
+struct Says {
+    said: Ran,
+    calls: Mutex<Vec<String>>,
+}
+
+impl Says {
+    fn new(success: bool, stdout: &str, stderr: &str) -> Arc<Self> {
+        Arc::new(Self {
+            said: Ran {
+                success,
+                stdout: stdout.into(),
+                stderr: stderr.into(),
+            },
+            calls: Mutex::default(),
+        })
+    }
+}
+
+impl Runner for Says {
+    fn run(&self, _: &Path, args: &[OsString]) -> std::io::Result<Ran> {
+        let args: Vec<_> = args.iter().map(|a| a.to_string_lossy()).collect();
+        self.calls.lock().unwrap().push(args.join(" "));
+        Ok(self.said.clone())
+    }
+}
+
+/// The platforms by the IDE's arduino-cli, which has settings of its own, as `runner` says.
+fn platforms(test: &str, runner: Arc<Says>) -> (Platforms, PathBuf) {
+    let dir = scratch(test);
+    let config = dir.join("arduino-cli.yaml");
+    write(&config, "");
+    let lookup = Lookup {
+        ide: vec![program_in(&dir.join("ide"))],
+        ide_config: Some(config.clone()),
+        ..Lookup::default()
+    };
+    let settings = Settings {
+        lookup: Some(lookup),
+        runner: Some(runner),
+        ..Settings::default()
+    };
+    (Platforms::new(&settings).unwrap(), config)
+}
+
+#[test]
+fn the_platforms_installed_are_read() {
+    let stop = AtomicBool::new(false);
+    for (said, ids) in [
+        (
+            r#"{"platforms": [{"id": "arduino:avr", "installed_version": "1.8.8"}, {"id": "esp32:esp32"}]}"#,
+            vec!["arduino:avr", "esp32:esp32"],
+        ),
+        (r#"[{"id": "arduino:avr"}]"#, vec!["arduino:avr"]),
+        (r#"{"platforms": null}"#, vec![]),
+        (r#"{}"#, vec![]),
+        ("null", vec![]),
+    ] {
+        let (by, _) = platforms("core-list", Says::new(true, said, ""));
+        assert_eq!(by.installed(&stop).unwrap(), ids, "{said}");
+    }
+    let (by, _) = platforms("core-list", Says::new(true, "hello", ""));
+    let said = by.installed(&stop).unwrap_err().to_string();
+    assert!(said.contains("SimF cannot read: hello"), "{said}");
+}
+
+/// Where the IDE keeps them, and without the installer of USB drivers that asks for an
+/// administrator.
+#[test]
+fn a_platform_is_installed_as_the_ide_would() {
+    let stop = AtomicBool::new(false);
+    let runner = Says::new(true, "", "");
+    let (by, config) = platforms("core-install", runner.clone());
+    by.update_index(&stop).unwrap();
+    by.install("arduino:avr", &mut |_| {}, &stop).unwrap();
+    let config = config.display();
+    assert_eq!(
+        *runner.calls.lock().unwrap(),
+        [
+            format!("core update-index --config-file {config}"),
+            format!("core install --skip-post-install arduino:avr --config-file {config}"),
+        ]
+    );
+    let runner = Says::new(false, "Downloading", "Error: no space left\n");
+    let (by, _) = platforms("core-install", runner);
+    let said = by.install("arduino:avr", &mut |_| {}, &stop).unwrap_err();
+    assert_eq!(said.to_string(), "Error: no space left");
+}
+
+/// A real process: its lines come one by one, and Stop ends it long before it would.
+#[test]
+fn a_process_tells_its_lines_and_is_stopped() {
+    let (shell, flag) = if cfg!(windows) {
+        ("cmd", "/c")
+    } else {
+        ("sh", "-c")
+    };
+    let run = |script: &str, told: &mut dyn FnMut(&str), stop: &AtomicBool| {
+        // (Each word by itself: cmd reads a quoted script in its own way.)
+        let mut args: Vec<OsString> = vec![flag.into()];
+        if cfg!(windows) {
+            args.extend(script.split(' ').map(OsString::from));
+        } else {
+            args.push(script.into());
+        }
+        Processes.run_told(Path::new(shell), &args, told, stop)
+    };
+    let stop = AtomicBool::new(false);
+    let mut lines = Vec::new();
+    let mut told = |line: &str| lines.push(line.to_string());
+    let ran = run("echo one&& echo two&& exit 3", &mut told, &stop).unwrap();
+    assert!(!ran.success);
+    assert_eq!(lines, ["one", "two"]);
+    assert_eq!(
+        String::from_utf8_lossy(&ran.stdout)
+            .split_whitespace()
+            .count(),
+        2
+    );
+
+    let long = if cfg!(windows) {
+        "echo begun&& ping -n 60 127.0.0.1"
+    } else {
+        "echo begun&& exec sleep 60"
+    };
+    let start = std::time::Instant::now();
+    let mut told = |line: &str| stop.store(line == "begun" || stop.load(Relaxed), Relaxed);
+    let ended = run(long, &mut told, &stop).unwrap_err();
+    assert_eq!(ended.kind(), std::io::ErrorKind::Interrupted);
+    assert!(start.elapsed() < std::time::Duration::from_secs(20));
 }

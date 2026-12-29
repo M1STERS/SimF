@@ -67,6 +67,9 @@ const PIN0: u32 = 0x74;
 const STATUS_NEXT: u32 = 0x14C;
 const IN_SEL0: u32 = 0x154;
 const OUT_SEL0: u32 = 0x554;
+/// The registers that may change which pad an input signal comes from, or its delay: PINn
+/// (SYNC1 and SYNC2) and IN_SEL.
+pub(crate) const ROUTES: std::ops::Range<u32> = PIN0..OUT_SEL0;
 const CLOCK_GATE: u32 = 0x62C;
 const DATE: u32 = 0x6FC;
 /// GPIO_DATE_REG's value (Register 5.19).

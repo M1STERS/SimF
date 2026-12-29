@@ -29,6 +29,9 @@ use crate::read::Reader;
 /// The largest coordinate a symbol may use, in grid units, either way.
 pub const MAX_SYMBOL_COORDINATE: f64 = 1000.0;
 
+/// The most lights a symbol may show (`[pixels]`), and a chain of them may have.
+pub const MAX_PIXELS: usize = 256;
+
 /// The height of a text whose `size` is not given, in grid units.
 const DEFAULT_TEXT_SIZE: f32 = 0.8;
 
@@ -154,18 +157,85 @@ pub struct SymbolDef {
     /// (`controls`, a component's only): a board's buttons. A part whose symbol has
     /// none is worked anywhere on it.
     pub controls: Vec<ControlArea>,
+    /// What moves with a parameter (`moves`, a component's only): a switch's lever.
+    pub moves: Vec<Move>,
+}
+
+/// Shapes of a symbol that move with a parameter that goes from 0 to 1 (an entry of `moves`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Move {
+    /// The parameter, in the component's spelling.
+    pub parameter: String,
+    /// The parameter's default, for a part that does not give it.
+    pub rest: f32,
+    /// The shapes, where they are at 0.
+    pub shapes: Vec<Shape>,
+    /// How they move.
+    pub motion: Motion,
+}
+
+/// How a [`Move`]'s shapes go from where they are at 0 to where they are at 1.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Motion {
+    /// Straight, this far.
+    By(SymbolPoint),
+    /// Around a point, counter-clockwise as seen on the sheet.
+    Turn {
+        /// The point.
+        around: SymbolPoint,
+        /// How far.
+        degrees: f32,
+    },
+}
+
+impl Move {
+    /// The shapes where they are at `part` of the way, 0 to 1.
+    pub fn at(&self, part: f32) -> Vec<Shape> {
+        let to = |[x, y]: SymbolPoint| match self.motion {
+            Motion::By([dx, dy]) => [x + part * dx, y + part * dy],
+            Motion::Turn { around, degrees } => {
+                let (sin, cos) = (part * degrees).to_radians().sin_cos();
+                let (dx, dy) = (x - around[0], y - around[1]);
+                [
+                    around[0] + dx * cos + dy * sin,
+                    around[1] + dy * cos - dx * sin,
+                ]
+            }
+        };
+        let mut shapes = self.shapes.clone();
+        for shape in &mut shapes {
+            match shape {
+                Shape::Line { points } | Shape::Polygon { points, .. } => {
+                    points.iter_mut().for_each(|p| *p = to(*p));
+                }
+                Shape::Circle { center, .. } | Shape::Arc { center, .. } => *center = to(*center),
+                Shape::Text { at, .. } => *at = to(*at),
+            }
+        }
+        shapes
+    }
 }
 
 /// A live parameter's area on a symbol (an entry of `controls`): a rectangle by two
 /// opposite corners, worked as the parameter's `control` says.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ControlArea {
-    /// The live parameter, in the component's spelling.
+    /// The live parameter, in the component's spelling. On a stick's pad, the one that goes from
+    /// left to right.
     pub parameter: String,
+    /// On a stick's pad, the live parameter that goes from the bottom to the top.
+    pub vertical: Option<String>,
     /// One corner.
     pub from: SymbolPoint,
     /// The opposite corner.
     pub to: SymbolPoint,
+}
+
+impl ControlArea {
+    /// The parameters that are worked on it.
+    pub fn parameters(&self) -> impl Iterator<Item = &String> {
+        std::iter::once(&self.parameter).chain(&self.vertical)
+    }
 }
 
 impl SymbolDef {
@@ -215,12 +285,30 @@ pub(crate) struct RawSymbol {
     pin_labels: bool,
     #[serde(default)]
     controls: Vec<Spanned<RawControl>>,
+    #[serde(default)]
+    moves: Vec<Spanned<RawMove>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawMove {
+    parameter: Spanned<String>,
+    #[serde(default)]
+    lines: Vec<Spanned<Vec<RawPoint>>>,
+    #[serde(default)]
+    polygons: Vec<Spanned<RawPolygon>>,
+    #[serde(default)]
+    circles: Vec<Spanned<RawCircle>>,
+    by: Option<RawPoint>,
+    turn: Option<f64>,
+    around: Option<RawPoint>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawControl {
     parameter: Spanned<String>,
+    vertical: Option<Spanned<String>>,
     from: RawPoint,
     to: RawPoint,
 }
@@ -343,6 +431,87 @@ impl Reader<'_> {
         })
     }
 
+    /// Lines, polygons and circles, in that order.
+    fn outlines(
+        &self,
+        lines: &[Spanned<Vec<RawPoint>>],
+        polygons: &[Spanned<RawPolygon>],
+        circles: &[Spanned<RawCircle>],
+    ) -> Result<Vec<Shape>, ComponentError> {
+        let mut shapes = Vec::new();
+        for line in lines {
+            if line.get_ref().len() < 2 {
+                return Err(self.at(line, "a line needs at least 2 points"));
+            }
+            let points = line
+                .get_ref()
+                .iter()
+                .map(|p| self.point(p))
+                .collect::<Result<_, _>>()?;
+            shapes.push(Shape::Line { points });
+        }
+        for polygon in polygons {
+            let raw = polygon.get_ref();
+            if raw.points.len() < 3 {
+                return Err(self.at(polygon, "a polygon needs at least 3 points"));
+            }
+            let points: Vec<SymbolPoint> = raw
+                .points
+                .iter()
+                .map(|p| self.point(p))
+                .collect::<Result<_, _>>()?;
+            if raw.fill && !convex(&points) {
+                return Err(self.at(
+                    polygon,
+                    "a filled polygon must be convex: split it into convex ones",
+                ));
+            }
+            shapes.push(Shape::Polygon {
+                points,
+                fill: raw.fill,
+            });
+        }
+        for circle in circles {
+            let raw = circle.get_ref();
+            shapes.push(Shape::Circle {
+                center: self.point(&raw.center)?,
+                radius: self.length(raw.radius, "a circle's `radius`", &circle.span())?,
+                fill: raw.fill,
+            });
+        }
+        Ok(shapes)
+    }
+
+    /// Checks an entry of `moves`; its parameter is checked once they are read.
+    fn moving(&self, raw: &Spanned<RawMove>) -> Result<Move, ComponentError> {
+        let table = raw.get_ref();
+        let shapes = self.outlines(&table.lines, &table.polygons, &table.circles)?;
+        if shapes.is_empty() {
+            return Err(self.at(raw, "what moves needs `lines`, `polygons` or `circles`"));
+        }
+        let motion = match (&table.by, table.turn, &table.around) {
+            (Some(by), None, None) => Motion::By(self.point(by)?),
+            (None, Some(turn), Some(around)) if turn.is_finite() && turn.abs() <= 360.0 => {
+                Motion::Turn {
+                    around: self.point(around)?,
+                    degrees: turn as f32,
+                }
+            }
+            _ => {
+                return Err(self.at(
+                    raw,
+                    "what moves has `by` (how far, [x, y]), or `turn` (degrees, within ±360) and `around` (a point)",
+                ));
+            }
+        };
+        Ok(Move {
+            parameter: self.name(&table.parameter)?,
+            rest: 0.0,
+            shapes,
+            motion,
+        })
+    }
+
     /// Checks the `[symbol]` table `raw`. With `pins` (a component's), every pin must
     /// have exactly one place and no other pin may be named.
     pub(crate) fn symbol(
@@ -419,46 +588,7 @@ impl Reader<'_> {
             ));
         }
 
-        for line in &table.lines {
-            if line.get_ref().len() < 2 {
-                return Err(self.at(line, "a line needs at least 2 points"));
-            }
-            let points = line
-                .get_ref()
-                .iter()
-                .map(|p| self.point(p))
-                .collect::<Result<_, _>>()?;
-            symbol.shapes.push(Shape::Line { points });
-        }
-        for polygon in &table.polygons {
-            let raw = polygon.get_ref();
-            if raw.points.len() < 3 {
-                return Err(self.at(polygon, "a polygon needs at least 3 points"));
-            }
-            let points: Vec<SymbolPoint> = raw
-                .points
-                .iter()
-                .map(|p| self.point(p))
-                .collect::<Result<_, _>>()?;
-            if raw.fill && !convex(&points) {
-                return Err(self.at(
-                    polygon,
-                    "a filled polygon must be convex: split it into convex ones",
-                ));
-            }
-            symbol.shapes.push(Shape::Polygon {
-                points,
-                fill: raw.fill,
-            });
-        }
-        for circle in &table.circles {
-            let raw = circle.get_ref();
-            symbol.shapes.push(Shape::Circle {
-                center: self.point(&raw.center)?,
-                radius: self.length(raw.radius, "a circle's `radius`", &circle.span())?,
-                fill: raw.fill,
-            });
-        }
+        symbol.shapes = self.outlines(&table.lines, &table.polygons, &table.circles)?;
         for arc in &table.arcs {
             let raw = arc.get_ref();
             let angle = |v: f64| {
@@ -529,15 +659,20 @@ impl Reader<'_> {
             }
             let raw = control.get_ref();
             let parameter = self.name(&raw.parameter)?;
-            if symbol
+            let vertical = raw.vertical.as_ref().map(|v| self.name(v)).transpose()?;
+            let mut named: Vec<&String> = symbol
                 .controls
                 .iter()
-                .any(|c: &ControlArea| c.parameter.eq_ignore_ascii_case(&parameter))
-            {
-                return Err(self.at(
-                    control,
-                    format!("the parameter `{parameter}` has two areas in [symbol]"),
-                ));
+                .flat_map(|c: &ControlArea| c.parameters())
+                .collect();
+            for parameter in [Some(&parameter), vertical.as_ref()].into_iter().flatten() {
+                if named.iter().any(|n| n.eq_ignore_ascii_case(parameter)) {
+                    return Err(self.at(
+                        control,
+                        format!("the parameter `{parameter}` has two areas in [symbol]"),
+                    ));
+                }
+                named.push(parameter);
             }
             let (from, to) = (self.point(&raw.from)?, self.point(&raw.to)?);
             if from[0] == to[0] || from[1] == to[1] {
@@ -548,9 +683,19 @@ impl Reader<'_> {
             }
             symbol.controls.push(ControlArea {
                 parameter,
+                vertical,
                 from,
                 to,
             });
+        }
+        for moving in &table.moves {
+            if pins.is_none() {
+                return Err(self.at(
+                    moving,
+                    "only a component's symbol has `moves`: an element has no parameters of its own",
+                ));
+            }
+            symbol.moves.push(self.moving(moving)?);
         }
         Ok(symbol)
     }
@@ -588,27 +733,54 @@ impl Reader<'_> {
             from.parameter = parameter.name.clone();
             *text = from.of(&default.text).to_string();
         }
-        for (control, area) in raw.get_ref().controls.iter().zip(&mut symbol.controls) {
-            let Some(parameter) = def
-                .parameters
-                .iter()
-                .find(|p| p.name.eq_ignore_ascii_case(&area.parameter))
+        for (written, moving) in raw.get_ref().moves.iter().zip(&mut symbol.moves) {
+            let named = |p: &&crate::Parameter| p.name.eq_ignore_ascii_case(&moving.parameter);
+            let parameter = def.parameters.iter().find(named);
+            let Some(parameter) = parameter.filter(|p| p.min == Some(0.0) && p.max == Some(1.0))
             else {
                 return Err(self.at(
-                    control,
-                    format!("`{}` is not a parameter of the component", area.parameter),
-                ));
-            };
-            if !parameter.live {
-                return Err(self.at(
-                    control,
+                    written,
                     format!(
-                        "the parameter `{}` is not live: only a live parameter (`live = true`) is worked during a run",
-                        area.parameter
+                        "`{}` moves nothing: it must be a parameter with `min = 0` and `max = 1`",
+                        moving.parameter
                     ),
                 ));
+            };
+            moving.parameter = parameter.name.clone();
+            let rest = parameter.default.as_ref().and_then(|d| d.text.parse().ok());
+            moving.rest = rest.unwrap_or(0.0);
+        }
+        for (control, area) in raw.get_ref().controls.iter().zip(&mut symbol.controls) {
+            let pad = area.vertical.is_some();
+            for name in std::iter::once(&mut area.parameter).chain(&mut area.vertical) {
+                let Some(parameter) = def
+                    .parameters
+                    .iter()
+                    .find(|p| p.name.eq_ignore_ascii_case(name))
+                else {
+                    return Err(self.at(
+                        control,
+                        format!("`{name}` is not a parameter of the component"),
+                    ));
+                };
+                if !parameter.live {
+                    return Err(self.at(
+                        control,
+                        format!(
+                            "the parameter `{name}` is not live: only a live parameter (`live = true`) is worked during a run"
+                        ),
+                    ));
+                }
+                if pad != (parameter.control == Some(crate::Control::Stick)) {
+                    return Err(self.at(
+                        control,
+                        format!(
+                            "`{name}`: a stick's pad has two parameters with `control = \"stick\"`, `parameter` from left to right and `vertical` from the bottom to the top; any other area has one, of another kind"
+                        ),
+                    ));
+                }
+                *name = parameter.name.clone();
             }
-            area.parameter = parameter.name.clone();
         }
         // A part with areas is worked only on them: each live parameter needs one.
         if let Some(first) = raw.get_ref().controls.first() {
@@ -617,7 +789,8 @@ impl Reader<'_> {
                     && !symbol
                         .controls
                         .iter()
-                        .any(|c| c.parameter.eq_ignore_ascii_case(&p.name))
+                        .flat_map(ControlArea::parameters)
+                        .any(|n| n.eq_ignore_ascii_case(&p.name))
             });
             if let Some(p) = missing {
                 return Err(self.at(

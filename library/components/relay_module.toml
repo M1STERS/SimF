@@ -1,0 +1,171 @@
+# Relay board for one relay of 5 V, with an optocoupler: a pin of a microcontroller switches it.
+#
+# Sources (see datasheets.md): Handson Technology, "1-Channel 5V Optical Isolated Relay Module",
+# MDU1150 (no date), the circuit of p. 2: from VCC through 1 kΩ, the light of the optocoupler and
+# the board's own light to IN, so that a low IN works it; then its transistor, 510 Ω and an NPN
+# drive the coil, which has a diode across it. For the relay, "SRD series" (Songle, no date), coil
+# data for SRD-05VDC-SL-C: 70 Ω, pulls in at 75 % of 5 V at most and lets go at 10 % at least;
+# those limits are the ones here.
+#
+# `trigger=high` is the board's jumper for boards worked by a high IN: that side of the circuit is
+# not in the document, and is taken as the same parts from IN to ground.
+#
+# Assumptions: the optocoupler's transistor conducts from 0.5 mA in its light, the coil has 0.1 H,
+# and a contact 50 mΩ. Its contacts do not bounce and take no time (a real one, some 10 ms). VCC
+# is also the coil's supply, as with the board's jumper in place.
+#
+# With `trigger=low` a 3.3 V chip still switches it off with VCC at 5 V: 1.7 V does not light two
+# LEDs in series.
+#
+#   X1 vcc 0 in com no nc relay_module trigger=low
+
+format = 1
+
+[component]
+name = "relay_module"
+description = "Relay board, 5 V, one relay with an optocoupler"
+title = "Relay module"
+category = "Lights and switches"
+prefix = "RL"
+pins = ["vcc", "gnd", "in", "com", "no", "nc"]
+nodes = ["n1", "n2", "drive", "base", "coil"]
+
+[parameters]
+trigger = { default = "low", choices = ["low", "high"], description = "Which level of IN switches the relay on" }
+
+[state]
+lit = false
+
+# The input: 1 kΩ, the optocoupler's light and the board's.
+[[resistor]]
+name = "r_low"
+between = ["vcc", "n1"]
+value = "1k"
+when = "trigger == trigger_low"
+
+[[resistor]]
+name = "r_high"
+between = ["in", "n1"]
+value = "1k"
+when = "trigger == trigger_high"
+
+[[diode]]
+name = "opto_low"
+anode = "n1"
+cathode = "n2"
+model = { is = 1e-18, n = 1.27 }
+when = "trigger == trigger_low"
+
+[[diode]]
+name = "light_low"
+anode = "n2"
+cathode = "in"
+model = { is = 6.66e-19, n = 1.747, rs = 9.06 }
+when = "trigger == trigger_low"
+
+[[diode]]
+name = "opto_high"
+anode = "n1"
+cathode = "n2"
+model = { is = 1e-18, n = 1.27 }
+when = "trigger == trigger_high"
+
+[[diode]]
+name = "light_high"
+anode = "n2"
+cathode = "gnd"
+model = { is = 6.66e-19, n = 1.747, rs = 9.06 }
+when = "trigger == trigger_high"
+
+[[when]]
+name = "opto_on"
+if = "if(trigger == trigger_low, V(vcc, n1), V(in, n1)) > 0.5"
+set = { lit = true }
+
+[[when]]
+name = "opto_off"
+if = "if(trigger == trigger_low, V(vcc, n1), V(in, n1)) < 0.4"
+set = { lit = false }
+
+[[switch]]
+name = "opto"
+between = ["vcc", "drive"]
+closed = "lit"
+ron = "20"
+roff = "100Meg"
+
+[[resistor]]
+name = "r_base"
+between = ["drive", "base"]
+value = "510"
+
+[[resistor]]
+name = "r_off"
+between = ["base", "gnd"]
+value = "10k"
+
+[[npn]]
+name = "transistor"
+collector = "coil"
+base = "base"
+emitter = "gnd"
+model = { is = 1e-14, bf = 200 }
+
+[[diode]]
+name = "across"
+anode = "coil"
+cathode = "vcc"
+model = { is = 1e-9, n = 1.8, rs = 0.1 }
+
+[[subcomponent]]
+name = "relay"
+component = "relay"
+connect = { coil1 = "vcc", coil2 = "coil", com = "com", no = "no", nc = "nc" }
+parameters = { rcoil = 70, lcoil = 0.1, ipull = "3.75/70", idrop = "0.5/70" }
+
+# They give a voltage to the contacts that are not wired.
+[[resistor]]
+name = "open_com"
+between = ["com", "0"]
+value = "1T"
+
+[[resistor]]
+name = "open_no"
+between = ["no", "0"]
+value = "1T"
+
+[[resistor]]
+name = "open_nc"
+between = ["nc", "0"]
+value = "1T"
+
+[lights]
+full = "1m"
+color = "#e8231e"
+shapes = [{ name = "on", diodes = ["light_low", "light_high"], center = [3.4, 3.6], radius = 0.32 }]
+
+[symbol]
+pin_labels = true
+pins = [
+  { name = "vcc", at = [0, 0], label = "VCC" },
+  { name = "gnd", at = [0, 1], label = "GND" },
+  { name = "in", at = [0, 2], label = "IN" },
+  { name = "no", at = [11, 0], label = "NO" },
+  { name = "com", at = [11, 1], label = "COM" },
+  { name = "nc", at = [11, 2], label = "NC" },
+]
+lines = [
+  [[1, -1], [10, -1], [10, 5], [1, 5], [1, -1]],
+  [[0, 0], [1, 0]],
+  [[0, 1], [1, 1]],
+  [[0, 2], [1, 2]],
+  [[10, 0], [11, 0]],
+  [[10, 1], [11, 1]],
+  [[10, 2], [11, 2]],
+  [[4, -0.4], [7.6, -0.4], [7.6, 2.4], [4, 2.4], [4, -0.4]],
+]
+texts = [
+  { at = [5.8, 1], text = "5 V", size = 0.7, align = "center" },
+]
+name = { at = [1, -2.6] }
+value = { at = [1, -1.6] }

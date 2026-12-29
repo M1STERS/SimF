@@ -10,7 +10,8 @@ use simf_components::{Parameter, ParameterKind};
 use simf_netlist::arduino::{CompileError, check_folder, is_source};
 use simf_netlist::{ParameterProblem, check_parameters};
 use simf_schematic::{
-    Catalog, Document, Item, ItemId, Part, PartKind, Rotation, label_name_problem, name_problem,
+    Catalog, Document, Item, ItemId, Part, PartKind, Rotation, SheetText, TextSize,
+    label_name_problem, name_problem,
 };
 
 use crate::app::is_cargo;
@@ -375,6 +376,10 @@ impl Properties {
                             }
                         }
                     }
+                    Some(Item::Text(text)) => {
+                        let text = text.clone();
+                        self.text(ui, document, &text);
+                    }
                     Some(Item::Wire(w)) => {
                         ui.heading("Wire");
                         ui.label(format!("from {} to {}", w.from, w.to));
@@ -409,6 +414,49 @@ impl Properties {
                     });
                 }
             });
+    }
+
+    /// A title or a note: what it says, and how large.
+    fn text(&mut self, ui: &mut egui::Ui, document: &mut Document, text: &SheetText) {
+        let id = text.id;
+        ui.heading("Text");
+        let label = ui.label("What it says").id;
+        let field = self.field(ui, label, "text", &text.text, "", true);
+        let empty = field.text.trim().is_empty();
+        if empty {
+            ui.colored_label(ui.visuals().error_fg_color, "a text has no words");
+        }
+        let mut set = |label: &str, change: &dyn Fn(&mut SheetText)| {
+            document.change(label, |s| {
+                if let Some(t) = s.texts.iter_mut().find(|t| t.id == id) {
+                    change(t);
+                }
+            });
+        };
+        if let Some(new) = field.committed {
+            if empty {
+                self.keep("text", new);
+            } else {
+                set("Edit text", &|t| t.text.clone_from(&new));
+            }
+        }
+        let shown = |size: TextSize| match size {
+            TextSize::Normal => "Normal",
+            TextSize::Heading => "Heading",
+            TextSize::Title => "Title",
+        };
+        let mut size = text.size;
+        egui::ComboBox::from_label("size")
+            .selected_text(shown(size))
+            .show_ui(ui, |ui| {
+                for s in TextSize::ALL {
+                    ui.selectable_value(&mut size, s, shown(s));
+                }
+            });
+        if size != text.size {
+            set("Text size", &|t| t.size = size);
+        }
+        ui.label("It connects nothing and is not in the netlist.");
     }
 
     /// A probe: what it reads (or why nothing), Plot in Graphs, and for a voltage

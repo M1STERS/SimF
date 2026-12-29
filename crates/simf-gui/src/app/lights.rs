@@ -20,6 +20,8 @@ pub(super) struct LiveLight {
     diodes: Vec<(String, Glow)>,
     full: f64,
     color: [u8; 3],
+    /// The colour of each diode, when they have their own.
+    colors: Vec<[u8; 3]>,
 }
 
 impl LiveLight {
@@ -48,6 +50,22 @@ impl LiveLight {
             .sum();
         lit.min(1.0)
     }
+
+    /// Its colour: the mix of what its diodes shine, for diodes of several colours.
+    fn color(&self) -> [u8; 3] {
+        let mut mix = [0.0; 3];
+        for ((_, glow), color) in self.diodes.iter().zip(&self.colors) {
+            for (sum, &part) in mix.iter_mut().zip(color) {
+                *sum += glow.brightness(self.full) * f64::from(part);
+            }
+        }
+        // As strong as it can be, and as an eye sees it: `brightness` says how bright it is.
+        let most = mix.iter().copied().fold(0.0, f64::max);
+        match most > 0.0 {
+            true => mix.map(|part| (255.0 * (part / most).powf(1.0 / 2.2)).round() as u8),
+            false => self.color,
+        }
+    }
 }
 
 /// The lit shapes of the parts of `schematic`, ready for a live run.
@@ -74,6 +92,7 @@ pub(super) fn live_lights(
                 diodes: light.diodes.iter().map(diode).collect(),
                 full: full_current(&table.full, &part.parameters, &def),
                 color: glow_color(&table.color, &part.parameters, &def),
+                colors: light.colors.clone(),
             });
         }
     }
@@ -90,7 +109,7 @@ impl super::SimfApp {
         live.lights
             .iter()
             .find(|l| l.part == id && l.name.eq_ignore_ascii_case(light))
-            .map(|l| (l.brightness(), l.color))
+            .map(|l| (l.brightness(), l.color()))
     }
 }
 
@@ -100,6 +119,6 @@ pub(super) fn lit(lights: &[LiveLight]) -> HashMap<(ItemId, String), (f32, [u8; 
         .iter()
         .map(|l| (l, l.brightness() as f32))
         .filter(|(_, brightness)| *brightness > 0.0)
-        .map(|(l, brightness)| ((l.part, l.name.clone()), (brightness, l.color)))
+        .map(|(l, brightness)| ((l.part, l.name.clone()), (brightness, l.color())))
         .collect()
 }

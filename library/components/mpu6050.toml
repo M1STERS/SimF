@@ -1,0 +1,136 @@
+# Module with an MPU-6050 (GY-521): the acceleration and the rotation on three axes, on I2C.
+#
+# Sources: InvenSense, "MPU-6000 and MPU-6050 Register Map and Descriptions", RM-MPU-6000A-00,
+# Rev 4.0, and "Product Specification", PS-MPU-6000A-00, Rev 3.3 (see datasheets.md). What they
+# leave out is in the chip's own notes: crates/simf-parts/src/mpu6050.rs.
+#
+# At rest and flat, Z is 1 g: the knobs are what the accelerometer feels, and they do not follow
+# the gyroscope's. Its address is 0x68, or 0x69 with AD0 high.
+#
+# The module has no document: a 3.3 V regulator, so that it works from 3.3 V and from 5 V, 4.7 kOhm
+# from SDA and SCL to those 3.3 V and from AD0 to ground are assumptions. The regulator is ideal
+# here, and the pull-ups' current is not taken from VCC. The pins XDA and XCL, for another sensor,
+# are left out.
+#
+# Not modeled: the FIFO and the processor inside (DMP), motion detection, the self-test, noise.
+#
+#   X1 vcc 0 scl sda ad0 int mpu6050 accel_x=0.5 gyro_z=90
+
+format = 1
+
+[component]
+name = "mpu6050"
+description = "MPU6050 accelerometer and gyroscope of three axes, I2C"
+title = "MPU6050"
+category = "Sensors"
+prefix = "U"
+pins = ["vcc", "gnd", "scl", "sda", "ad0", "int"]
+nodes = ["v33", "ax", "ay", "az", "t", "gx", "gy", "gz"]
+
+[parameters]
+accel_x = { default = 0, unit = "g", min = -16, max = 16, live = true, control = "knob", description = "Acceleration along X" }
+accel_y = { default = 0, unit = "g", min = -16, max = 16, live = true, control = "knob", description = "Acceleration along Y" }
+accel_z = { default = 1, unit = "g", min = -16, max = 16, live = true, control = "knob", description = "Acceleration along Z" }
+temperature = { default = 25, unit = "degC", min = -40, max = 85, description = "Its temperature" }
+gyro_x = { default = 0, unit = "deg/s", min = -2000, max = 2000, live = true, control = "knob", description = "Rotation about X" }
+gyro_y = { default = 0, unit = "deg/s", min = -2000, max = 2000, live = true, control = "knob", description = "Rotation about Y" }
+gyro_z = { default = 0, unit = "deg/s", min = -2000, max = 2000, live = true, control = "knob", description = "Rotation about Z" }
+
+[[chip]]
+name = "sensor"
+model = "mpu6050"
+connect = { vdd = "vcc", temperature = "t" }
+
+# (1 V for each g, 10 mV for each degree, 1 mV for each degree a second.)
+[[voltage_source]]
+name = "accel_x_in"
+between = ["ax", "gnd"]
+value = "accel_x"
+
+[[voltage_source]]
+name = "accel_y_in"
+between = ["ay", "gnd"]
+value = "accel_y"
+
+[[voltage_source]]
+name = "accel_z_in"
+between = ["az", "gnd"]
+value = "accel_z"
+
+[[voltage_source]]
+name = "warm"
+between = ["t", "gnd"]
+value = "temperature / 100"
+
+[[voltage_source]]
+name = "gyro_x_in"
+between = ["gx", "gnd"]
+value = "gyro_x / 1000"
+
+[[voltage_source]]
+name = "gyro_y_in"
+between = ["gy", "gnd"]
+value = "gyro_y / 1000"
+
+[[voltage_source]]
+name = "gyro_z_in"
+between = ["gz", "gnd"]
+value = "gyro_z / 1000"
+
+[[voltage_source]]
+name = "regulator"
+between = ["v33", "gnd"]
+value = "min(3.3, max(0, V(vcc, gnd)))"
+
+[[resistor]]
+name = "pull_scl"
+between = ["v33", "scl"]
+value = "4.7k"
+
+[[resistor]]
+name = "pull_sda"
+between = ["v33", "sda"]
+value = "4.7k"
+
+[[resistor]]
+name = "pull_ad0"
+between = ["ad0", "gnd"]
+value = "4.7k"
+
+[symbol]
+pin_labels = true
+pins = [
+  { name = "vcc", at = [0, 0], label = "VCC" },
+  { name = "gnd", at = [0, 1], label = "GND" },
+  { name = "scl", at = [0, 2], label = "SCL" },
+  { name = "sda", at = [0, 3], label = "SDA" },
+  { name = "ad0", at = [0, 4], label = "AD0" },
+  { name = "int", at = [0, 5], label = "INT" },
+]
+lines = [
+  [[1, -1], [16, -1], [16, 6], [1, 6], [1, -1]],
+  [[0, 0], [1, 0]],
+  [[0, 1], [1, 1]],
+  [[0, 2], [1, 2]],
+  [[0, 3], [1, 3]],
+  [[0, 4], [1, 4]],
+  [[0, 5], [1, 5]],
+]
+texts = [
+  { at = [6.5, 0.9], text = "X g", size = 0.6, align = "right" },
+  { at = [6.5, 2.3], text = "Y g", size = 0.6, align = "right" },
+  { at = [6.5, 3.7], text = "Z g", size = 0.6, align = "right" },
+  { at = [12.1, 0.9], text = "X °/s", size = 0.6, align = "right" },
+  { at = [12.1, 2.3], text = "Y °/s", size = 0.6, align = "right" },
+  { at = [12.1, 3.7], text = "Z °/s", size = 0.6, align = "right" },
+]
+controls = [
+  { parameter = "accel_x", from = [6.8, 0.4], to = [9.8, 1.4] },
+  { parameter = "accel_y", from = [6.8, 1.8], to = [9.8, 2.8] },
+  { parameter = "accel_z", from = [6.8, 3.2], to = [9.8, 4.2] },
+  { parameter = "gyro_x", from = [12.4, 0.4], to = [15.4, 1.4] },
+  { parameter = "gyro_y", from = [12.4, 1.8], to = [15.4, 2.8] },
+  { parameter = "gyro_z", from = [12.4, 3.2], to = [15.4, 4.2] },
+]
+name = { at = [1, -2.6] }
+value = { at = [1, -1.6] }

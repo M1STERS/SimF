@@ -459,3 +459,100 @@ fn control_areas_name_live_parameters_once_and_have_room() {
         "{error}"
     );
 }
+
+/// `GOOD` for a component with a parameter `on`, with these `moves`.
+fn moving(moves: &str) -> Result<ComponentDef, String> {
+    component(&format!(
+        "{GOOD}moves = [{moves}]\n[parameters]\n\
+         on = {{ default = 1, min = 0, max = 1, live = true, control = \"toggle\" }}\n\
+         far = {{ default = 0, min = 0, max = 5 }}\n"
+    ))
+}
+
+#[test]
+fn a_symbol_moves_with_its_parameter() {
+    let line = "lines = [[[1, 0], [2, 0]]]";
+    let def = moving(&format!(
+        "{{ parameter = \"ON\", by = [0, 2], {line} }}, \
+         {{ parameter = \"on\", turn = 90, around = [1, 0], {line} }}"
+    ))
+    .unwrap();
+    let moves = def.symbol.unwrap().moves;
+    assert_eq!((&*moves[0].parameter, moves[0].rest), ("on", 1.0));
+    let ends = |k: usize, part: f32| match &moves[k].at(part)[..] {
+        [Shape::Line { points }] => [points[0], points[1]],
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(ends(0, 0.0), [[1.0, 0.0], [2.0, 0.0]]);
+    assert_eq!(ends(0, 0.5), [[1.0, 1.0], [2.0, 1.0]]);
+    // Counter-clockwise on the sheet, whose y goes down: what was right is above.
+    let [hinge, tip] = ends(1, 1.0);
+    assert_eq!(hinge, [1.0, 0.0]);
+    assert!((tip[0] - 1.0).abs() < 1e-6 && (tip[1] + 1.0).abs() < 1e-6);
+
+    for (moves, needle) in [
+        (
+            "{ parameter = \"on\", by = [1, 0] }".into(),
+            "needs `lines`",
+        ),
+        (format!("{{ parameter = \"on\", {line} }}"), "has `by`"),
+        (
+            format!("{{ parameter = \"on\", turn = 90, {line} }}"),
+            "has `by`",
+        ),
+        (
+            format!("{{ parameter = \"far\", by = [1, 0], {line} }}"),
+            "`far` moves nothing",
+        ),
+        (
+            format!("{{ parameter = \"none\", by = [1, 0], {line} }}"),
+            "`none` moves nothing",
+        ),
+    ] {
+        let error = moving(&moves).unwrap_err();
+        assert!(error.contains(needle), "{error}");
+    }
+}
+
+/// Closed, a button's bar and a switch's blade touch their contacts; open, they do not.
+#[test]
+fn levers_reach_their_contacts() {
+    // The contact at (0, 1.3), of radius 0.12.
+    let gap = |name: &str, part: f32| {
+        let text = SHIPPED.iter().find(|s| s.file == name).unwrap().text;
+        let symbol = ComponentDef::parse(text, name).unwrap().symbol.unwrap();
+        let shapes = symbol.moves[0].at(part);
+        let Shape::Line { points } = &shapes[0] else {
+            panic!("{shapes:?}");
+        };
+        let (a, b) = (points[0], points[1]);
+        let along = [b[0] - a[0], b[1] - a[1]];
+        let to = [-a[0], 1.3 - a[1]];
+        let length = along[0] * along[0] + along[1] * along[1];
+        let t = ((to[0] * along[0] + to[1] * along[1]) / length).clamp(0.0, 1.0);
+        (to[0] - t * along[0]).hypot(to[1] - t * along[1])
+    };
+    for name in ["push_button.toml", "toggle_switch.toml"] {
+        assert!(gap(name, 0.0) > 0.35, "{name} open: {}", gap(name, 0.0));
+        assert!(gap(name, 1.0) < 0.13, "{name} closed: {}", gap(name, 1.0));
+    }
+
+    // A slide switch's bar covers its middle contact and one of the others.
+    let slide = SHIPPED
+        .iter()
+        .find(|s| s.file == "slide_switch.toml")
+        .unwrap();
+    let symbol = ComponentDef::parse(slide.text, slide.file)
+        .unwrap()
+        .symbol
+        .unwrap();
+    for (part, covered, free) in [(0.0, [0.0, 2.0], 4.0), (1.0, [2.0, 4.0], 0.0)] {
+        let shapes = symbol.moves[0].at(part);
+        let Shape::Line { points } = &shapes[0] else {
+            panic!("{shapes:?}");
+        };
+        let bar = points[0][1].min(points[1][1])..=points[0][1].max(points[1][1]);
+        assert!(covered.iter().all(|y| bar.contains(y)), "{bar:?}");
+        assert!(!bar.contains(&free), "{bar:?}");
+    }
+}

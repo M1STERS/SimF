@@ -1,0 +1,48 @@
+# 1N5819 Schottky diode: 1 A, 40 V, with little forward voltage.
+#
+# Source: Vishay, "1N5817 thru 1N5819", document 88525, 01-Jul-2020 (see datasheets.md), typical
+# curves at 25 degC. It is SimF's own fit, no maker's model.
+#
+#   IF (A)              0.01   0.1    0.3    1      3      10
+#   VF (V), Fig. 3      0.170  0.250  0.303  0.389  0.524  0.797
+#           model       0.160  0.261  0.314  0.390  0.506  0.802
+#   VR (V)              0.4    1      4      10     20     40
+#   CJ (pF), Fig. 6     191    154    101    69     50     36
+#           model       189    158    100    68     50     36
+#
+# Its reverse current is 0.23 mA at any voltage: between the typical 3 to 20 uA of Fig. 4 and the 1
+# mA of the table's limit. It breaks down at 40 V, the most it is rated for; a real one takes more.
+#
+#   X1 a k 1n5819
+
+format = 1
+
+[component]
+name = "1n5819"
+description = "1N5819 Schottky diode, 1 A and 40 V"
+title = "1N5819"
+category = "Semiconductors"
+prefix = "D"
+pins = ["a", "k"]
+
+[[diode]]
+name = "d"
+anode = "a"
+cathode = "k"
+
+[diode.model]
+is = 0.0002339
+n = 1.642
+rs = 0.03489
+cjo = "224.2p"
+vj = 0.9257
+m = 0.4812
+bv = 40
+ibv = "1m"
+
+[symbol]
+pins = [{ name = "a", at = [0, 0] }, { name = "k", at = [0, 4] }]
+lines = [[[0, 0], [0, 1.5]], [[-0.4, 2.2], [-0.7, 2.2], [-0.7, 2.5], [0.7, 2.5], [0.7, 2.8], [0.4, 2.8]], [[0, 2.5], [0, 4]]]
+polygons = [{ points = [[-0.7, 1.5], [0.7, 1.5], [0, 2.5]], fill = true }]
+name = { at = [1.2, 1.5] }
+value = { at = [1.2, 2.5] }

@@ -3,8 +3,8 @@
 
 use simf_core::elements::DigitalDriver;
 use simf_core::{
-    AcSolution, Complex64, DriverOutput, NodeId, Screen, Segment, Settling, SimError, Solution,
-    Subsystem, Watch,
+    AcSolution, Characters, Complex64, DriverOutput, NodeId, Screen, Segment, Settling, SimError,
+    Solution, Subsystem, Watch,
 };
 
 use crate::font;
@@ -74,7 +74,7 @@ struct Display {
     columns: usize,
     rows: usize,
     /// What the window was last told, and whether the characters blinked then.
-    told: Option<Screen>,
+    told: Option<Characters>,
     lit: bool,
     /// How dark its dots are, and what makes them so.
     contrast: f64,
@@ -432,14 +432,15 @@ impl ChipSystem {
         };
         let (columns, rows) = (display.columns, display.rows);
         display.lit = is_lit(time);
-        let screen = Screen {
+        let screen = Characters {
             columns,
             rows,
             cells: display.lcd.dots(columns, rows, time),
             contrast: if powered { display.contrast } else { 0.0 },
         };
         if display.told.as_ref() != Some(&screen) {
-            self.screens.push((time, screen.clone()));
+            self.screens
+                .push((time, Screen::Characters(screen.clone())));
             display.told = Some(screen);
         }
         let codes = display.lcd.codes(columns, rows);

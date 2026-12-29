@@ -292,6 +292,35 @@ fn an_unknown_part_is_asked_and_never_dropped_in_silence() {
 }
 
 #[test]
+fn an_led_may_have_a_pad_that_is_not_wired() {
+    let mut f = File::new();
+    let pins = [("1", "K"), ("2", "A"), ("3", "PAD")];
+    f.symbol("LED:Mine", "LED with a pad", &pins);
+    f.unit("LED:Mine", "D1", "GREEN", 1, ((0, 0), UP), "");
+    for (k, net) in ["k", "a"].into_iter().enumerate() {
+        let k = k as i32;
+        f.label("label", net, 0, 4 * k);
+        f.part("Device:R", &format!("R{k}"), "1k", 40, 12 * k);
+        f.label("label", net, 40, 12 * k - 3)
+            .power("GND", 40, 12 * k + 3);
+    }
+    let lines = lines(&import(&f, &accepted(), "pad").schematic);
+    assert_eq!(lines["XD1"], ["a", "k", "led", "color=green"]);
+}
+
+#[test]
+fn a_photoresistors_value_is_said_to_be_left_out() {
+    let pins = [("1", ""), ("2", "")];
+    let done = import(
+        &alone("Device:R_Photo", "", "5k", &pins, &[]),
+        &accepted(),
+        "photo",
+    );
+    let said = done.notes.join("\n");
+    assert!(said.contains("`5k` does not say in what light"), "{said}");
+}
+
+#[test]
 fn two_nets_never_meet_in_one_pin() {
     let mut f = File::new();
     f.part("T:CHIP", "U1", "x", 20, 20);
@@ -309,6 +338,27 @@ fn two_nets_never_meet_in_one_pin() {
     let asked = questions(&f, &choices, "torn");
     let hint = &asked.unknown[0].hint;
     assert!(hint.contains("1 and 3") && hint.contains("`vs`"), "{hint}");
+}
+
+#[test]
+fn each_comparator_of_a_package_is_a_part() {
+    // KiCad's LM339: unit k's output, - and +, and the supplies in the fifth.
+    let id = "Comparator:LM339";
+    let pins: &[(&str, &str)] = &[("2", ""), ("4", "-"), ("5", "+"), ("3", "V+"), ("12", "V-")];
+    let done = import(&alone(id, "", "LM339", pins, &[]), &accepted(), "four");
+    let lines = lines(&done.schematic);
+    let (name, words) = lines.iter().find(|(n, _)| n.starts_with('X')).unwrap();
+    assert_eq!(words.join(" "), "n5 n4 n3 n12 n2 lm339");
+    assert!(name.ends_with('A'), "one of four: {name}");
+    let pins: &[(&str, &str)] = &[("7", ""), ("6", "-"), ("5", "+"), ("8", "V+"), ("4", "V-")];
+    let done = import(
+        &alone("Comparator:LM393", "", "x", pins, &[]),
+        &accepted(),
+        "two",
+    );
+    let lines = self::lines(&done.schematic);
+    let (_, words) = lines.iter().find(|(n, _)| n.starts_with('X')).unwrap();
+    assert_eq!(words.join(" "), "n5 n6 n8 n4 n7 lm393");
 }
 
 #[test]
@@ -483,35 +533,93 @@ fn diodes_and_transistors_keep_their_pins() {
             "100V 0.15A standard switching diode",
             "1N4148",
             diode,
-            "D? n2 n1 D_default",
+            "X? n2 n1 1n4148",
         ),
         (
             "Device:D_Zener",
             "Zener diode",
             "5V1",
             diode,
-            "D? n2 n1 DZ_5_1",
+            "X? n2 n1 zener voltage=5.1",
         ),
         (
             "Transistor_BJT:2N3904",
             "0.2A Ic, 40V Vce, Small Signal NPN Transistor",
             "2N3904",
             ebc,
-            "Q? n3 n2 n1 NPN_default",
+            "X? n3 n2 n1 2n3904",
         ),
         (
             "Transistor_BJT:BC557",
             "0.1A Ic, 45V Vce, PNP Small Signal Transistor",
             "BC557",
             cbe,
-            "Q? n1 n2 n3 PNP_default",
+            "X? n1 n2 n3 bc557",
         ),
         (
             "Transistor_FET:IRF540N",
             "33A Id, 100V Vds, HEXFET N-Channel MOSFET",
             "IRF540N",
             gds,
-            "M? n2 n1 n3 n3 IRF540N",
+            "X? n2 n1 n3 irf540n",
+        ),
+        // Those that SimF does not have, as SPICE's defaults; a value is only that part's name.
+        (
+            "Diode:BAT85",
+            "30V 0.2A Schottky barrier diode",
+            "BAT85",
+            diode,
+            "D? n2 n1 D_default",
+        ),
+        (
+            "Device:D_Zener",
+            "Zener diode",
+            "2V7",
+            diode,
+            "D? n2 n1 DZ_2_7",
+        ),
+        (
+            "Diode:1N47xxA",
+            "1300mW Silicon planar power Zener diodes, DO-41",
+            "1N4742A",
+            diode,
+            "X? n2 n1 zener voltage=12",
+        ),
+        (
+            "Transistor_BJT:BC847",
+            "0.1A Ic, 45V Vce, NPN Transistor, SOT-23",
+            "BC847",
+            &[("1", "B"), ("2", "E"), ("3", "C")],
+            "Q? n3 n1 n2 NPN_default",
+        ),
+        (
+            "Transistor_FET:IRLZ34N",
+            "30A Id, 55V Vds, N-Channel HEXFET Power MOSFET, TO-220AB",
+            "IRLZ34N",
+            gds,
+            "M? n2 n1 n3 n3 IRLZ34N",
+        ),
+        (
+            "Transistor_BJT:TIP120",
+            "5A Ic, 60V Vce, Silicon Darlington Power NPN Transistor, TO-220",
+            "TIP120",
+            &[("1", "B"), ("2", "C"), ("3", "E")],
+            "X? n2 n1 n3 tip120",
+        ),
+        // Another number that only begins like one of SimF's.
+        (
+            "Transistor_BJT:TIP1200",
+            "NPN Transistor, TO-220",
+            "TIP1200",
+            &[("1", "B"), ("2", "C"), ("3", "E")],
+            "Q? n2 n1 n3 NPN_default",
+        ),
+        (
+            "Transistor_FET:2N7000",
+            "0.2A Id, 200V Vds, N-Channel MOSFET, 2.6V Logic Level, TO-92",
+            "2N7000",
+            &[("1", "S"), ("2", "G"), ("3", "D")],
+            "X? n3 n2 n1 2n7000",
         ),
         (
             "Device:LED",
@@ -719,6 +827,202 @@ fn each_known_part_keeps_its_pins() {
                 ("16", "LED(-)", "k"),
             ],
         ),
+        ("Device:R_Photo", "ldr", &[("1", "", "a"), ("2", "", "b")]),
+        (
+            "Device:LED_ABGR",
+            "rgb_led",
+            &[
+                ("1", "A", "com"),
+                ("2", "BK", "b"),
+                ("3", "GK", "g"),
+                ("4", "RK", "r"),
+            ],
+        ),
+        (
+            "Device:LED_RGBK",
+            "rgb_led",
+            &[
+                ("1", "RA", "r"),
+                ("2", "GA", "g"),
+                ("3", "BA", "b"),
+                ("4", "K", "com"),
+            ],
+        ),
+        (
+            "LED:HDSP-4830",
+            "led_bar_10",
+            &[
+                ("1", "A", "a1"),
+                ("20", "K", "k1"),
+                ("2", "A", "a2"),
+                ("19", "K", "k2"),
+                ("10", "A", "a10"),
+                ("11", "K", "k10"),
+            ],
+        ),
+        (
+            "LED:WS2812B",
+            "ws2812",
+            &[
+                ("1", "VDD", "vdd"),
+                ("2", "DOUT", "dout"),
+                ("3", "VSS", "gnd"),
+                ("4", "DIN", "din"),
+            ],
+        ),
+        (
+            "Device:Buzzer",
+            "buzzer_active",
+            &[("1", "+", "p"), ("2", "-", "n")],
+        ),
+        (
+            "Sensor:DHT11",
+            "dht11",
+            &[
+                ("1", "VDD", "vcc"),
+                ("2", "DATA", "data"),
+                ("4", "GND", "gnd"),
+            ],
+        ),
+        (
+            "Sensor_Temperature:DS18B20",
+            "ds18b20",
+            &[
+                ("1", "GND", "gnd"),
+                ("2", "DQ", "dq"),
+                ("3", "V_{DD}", "vdd"),
+            ],
+        ),
+        (
+            "Interface_Optical:TSOP38238",
+            "ir_receiver",
+            &[("1", "OUT", "out"), ("2", "GND", "gnd"), ("3", "Vs", "vcc")],
+        ),
+        (
+            "Driver_Motor:L293D",
+            "l293d",
+            &[
+                ("1", "EN1,2", "en12"),
+                ("2", "1A", "in1"),
+                ("3", "1Y", "out1"),
+                ("4", "GND", "gnd"),
+                ("6", "2Y", "out2"),
+                ("7", "2A", "in2"),
+                ("8", "VCC2", "vcc2"),
+                ("9", "EN3,4", "en34"),
+                ("10", "3A", "in3"),
+                ("11", "3Y", "out3"),
+                ("14", "4Y", "out4"),
+                ("15", "4A", "in4"),
+                ("16", "VCC1", "vcc1"),
+            ],
+        ),
+        (
+            "Driver_Motor:Pololu_Breakout_A4988",
+            "a4988",
+            &[
+                ("2", "VDD", "vdd"),
+                ("3", "1B", "a2"),
+                ("4", "1A", "a1"),
+                ("5", "2A", "b1"),
+                ("6", "2B", "b2"),
+                ("7", "GND", "gnd"),
+                ("8", "VMOT", "vmot"),
+                ("9", "~{ENABLE}", "enable"),
+                ("10", "MS1", "ms1"),
+                ("11", "MS2", "ms2"),
+                ("12", "MS3", "ms3"),
+                ("13", "~{RESET}", "reset"),
+                ("14", "~{SLEEP}", "sleep"),
+                ("15", "STEP", "step"),
+                ("16", "DIR", "dir"),
+            ],
+        ),
+        (
+            "Switch:SW_DIP_x08",
+            "dip_switch_8",
+            &[
+                ("1", "", "a1"),
+                ("8", "", "a8"),
+                ("9", "", "b8"),
+                ("16", "", "b1"),
+            ],
+        ),
+        (
+            "Timer_RTC:DS1307+",
+            "ds1307",
+            &[
+                ("4", "GND", "gnd"),
+                ("5", "SDA", "sda"),
+                ("6", "SCL", "scl"),
+                ("7", "SQW/OUT", "sqw"),
+                ("8", "VCC", "vcc"),
+            ],
+        ),
+        (
+            "Timer_RTC:DS3231M",
+            "ds3231",
+            &[
+                ("2", "VCC", "vcc"),
+                ("3", "~{INT}/SQW", "sqw"),
+                ("5", "GND", "gnd"),
+                ("15", "SDA", "sda"),
+                ("16", "SCL", "scl"),
+            ],
+        ),
+        (
+            "Sensor_Motion:MPU-6050",
+            "mpu6050",
+            &[
+                ("9", "AD0", "ad0"),
+                ("12", "INT", "int"),
+                ("13", "VDD", "vcc"),
+                ("18", "GND", "gnd"),
+                ("23", "SCL", "scl"),
+                ("24", "SDA", "sda"),
+            ],
+        ),
+        (
+            "Sensor:BME280",
+            "bme280",
+            &[
+                ("1", "GND", "gnd"),
+                ("3", "SDI", "sda"),
+                ("4", "SCK", "scl"),
+                ("5", "SDO", "sdo"),
+                ("8", "VDD", "vcc"),
+            ],
+        ),
+        (
+            "Isolator:PC817",
+            "pc817",
+            &[
+                ("1", "", "a"),
+                ("2", "", "k"),
+                ("3", "", "e"),
+                ("4", "", "c"),
+            ],
+        ),
+        (
+            "Regulator_Linear:L7805",
+            "lm7805",
+            &[("1", "IN", "in"), ("2", "GND", "gnd"), ("3", "OUT", "out")],
+        ),
+        (
+            "Regulator_Linear:LM7805_TO220",
+            "lm7805",
+            &[("1", "VI", "in"), ("2", "GND", "gnd"), ("3", "VO", "out")],
+        ),
+        (
+            "Regulator_Linear:AMS1117-3.3",
+            "ams1117_33",
+            &[("1", "GND", "gnd"), ("2", "VO", "out"), ("3", "VI", "in")],
+        ),
+        (
+            "Regulator_Linear:LM317_TO3",
+            "lm317",
+            &[("1", "ADJ", "adj"), ("2", "VI", "in"), ("3", "VO", "out")],
+        ),
         // Texas Instruments' and others' pinout of the 74HC00: 1A 1B 1Y ... GND at 7, VCC at 14.
         (
             "74xx:74HC00",
@@ -746,6 +1050,44 @@ fn each_known_part_keeps_its_pins() {
             let k = def.pins.iter().position(|p| p == pin).unwrap();
             assert_eq!(words[k], format!("n{number}"), "{id}: {pin}");
         }
+    }
+}
+
+/// A module's part has what its chip needs beside it, and says so. What the chip alone chooses
+/// with a pin (its bus) must be what the module chose.
+#[test]
+fn a_chip_becomes_its_module() {
+    let pins: &[(&str, &str)] = &[("1", "X1"), ("4", "GND"), ("5", "SDA"), ("8", "VCC")];
+    let f = alone("Timer_RTC:DS1307+", "", "DS1307+", pins, &[]);
+    let notes = import(&f, &accepted(), "module").notes.join("\n");
+    assert!(notes.contains("is the module"), "{notes}");
+    assert!(
+        notes.contains("1 (`X1`), which stays unconnected"),
+        "{notes}"
+    );
+
+    // CSB on another net than the supply: the chip is on SPI, which the module does not have.
+    let pins: &[(&str, &str)] = &[("1", "GND"), ("2", "CSB"), ("8", "VDD")];
+    let f = alone("Sensor:BME280", "", "BME280", pins, &[]);
+    assert_eq!(questions(&f, &accepted(), "spi").unknown.len(), 1);
+}
+
+/// What a light's symbol says of it is in its parameters.
+#[test]
+fn a_light_keeps_what_its_leds_share_and_its_colour() {
+    let of = |id: &str, about: &str, pins: &[(&str, &str)]| {
+        let done = import(&alone(id, about, "x", pins, &[]), &accepted(), "lights");
+        let lines = lines(&done.schematic);
+        let light = lines.values().find(|w| w.len() > 4);
+        light.unwrap_or_else(|| panic!("{id}: {done:?}")).join(" ")
+    };
+    let anode = &[("1", "RK"), ("2", "A"), ("3", "GK"), ("4", "BK")];
+    let line = of("Device:LED_RAGB", "", anode);
+    assert!(line.contains("common=anode"), "{line}");
+    let bar = &[("1", "A"), ("20", "K"), ("2", "A"), ("19", "K")];
+    for id in ["LED:HDSP-4840", "LED:HDSP-4840_2"] {
+        let line = of(id, "BAR GRAPH 10 segment, yellow", bar);
+        assert!(line.contains("led_bar_10 color=yellow"), "{line}");
     }
 }
 

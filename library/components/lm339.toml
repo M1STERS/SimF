@@ -1,0 +1,98 @@
+# LM339 comparator: one of the four of the package. Its output only pulls down to the negative
+# supply: it needs a resistor up to the voltage that a high level must have.
+#
+# Source: Texas Instruments, "LM339B, LM2901B, LM339, LM239, LM139, LM2901 Quad Differential
+# Comparators", SLCS006Z, revised May 2025 (see datasheets.md), typical values of the original
+# LM339 (not the LM339B) with 5 V at 25 degC:
+#
+#   output 150 mV above the negative supply taking 4 mA; it takes 16 mA at 1.5 V
+#   the output changes 0.3 us after a large step, 1.3 us after one that goes 5 mV beyond
+#   gain 200 V/mV; here about 3000 V/mV, around 40 uV between the inputs; supply 0.8 mA for the four                                                      p. 10, 12
+#
+# The delay and the gain are for any supply; the output's curve is a smooth one through those two
+# points. With 1 V of supply or less the output stays open; a real one needs 2 V.
+#
+# Not modeled: bias currents (25 nA), the range of the inputs (up to 1.5 V below the supply). The
+# offset (2 mV typical, of either sign) is 0 unless given.
+#
+# In the package: out, - and + are 1, 6, 7; 2, 4, 5; 14, 8, 9; 13, 10, 11; 3 is the positive
+# supply, 12 the negative.
+#
+#   X1 inp inn vcc vee out lm339
+
+format = 1
+
+[component]
+name = "lm339"
+description = "LM339 comparator, one of the four in the package"
+title = "LM339 comparator"
+category = "Integrated circuits"
+prefix = "U"
+pins = ["inp", "inn", "vcc", "vee", "out"]
+nodes = ["x"]
+
+[parameters]
+offset = { default = 0, unit = "V", description = "Input offset voltage, added to the input +" }
+
+# The delay: `x` goes from -1 to 1, as fast as the difference of the inputs allows. The output changes as
+# it crosses 0.
+[[current_source]]
+name = "stage"
+between = ["0", "x"]
+value = "3.1m * tanh((V(inp, inn) + offset)/22m)"
+
+[[capacitor]]
+name = "delay"
+between = ["x", "0"]
+value = "1n"
+
+[[resistor]]
+name = "gain"
+between = ["x", "0"]
+value = "18k"
+
+[[current_source]]
+name = "limits"
+between = ["x", "0"]
+value = "3.1m/1m * (max(0, V(x) - 1) + min(0, V(x) + 1))"
+
+# The output only takes current, while the input - is the higher one.
+[[current_source]]
+name = "output"
+between = ["out", "vee"]
+value = "16m * tanh(max(0, V(out, vee))/0.588) * min(1, max(0, 0.5 - 5*V(x))) * min(1, max(0, V(vcc, vee) - 1))"
+
+[[current_source]]
+name = "supply"
+between = ["vcc", "vee"]
+value = "200u * min(1, max(0, V(vcc, vee)))"
+
+# It gives a voltage to an output that is not wired.
+[[resistor]]
+name = "open_out"
+between = ["out", "vee"]
+value = "1T"
+
+[symbol]
+pins = [
+  { name = "inp", at = [0, 0] },
+  { name = "inn", at = [0, 2] },
+  { name = "vcc", at = [3, -2] },
+  { name = "vee", at = [3, 4] },
+  { name = "out", at = [6, 1] },
+]
+lines = [
+  [[0, 0], [1, 0]],
+  [[0, 2], [1, 2]],
+  [[5, 1], [6, 1]],
+  [[3, -2], [3, 0]],
+  [[3, 4], [3, 2]],
+  [[1.4, 0], [2, 0]],
+  [[1.7, -0.3], [1.7, 0.3]],
+  [[1.4, 2], [2, 2]],
+  [[3, 0.6], [3.3, 1], [3, 1.4], [2.7, 1], [3, 0.6]],
+  [[2.7, 1.55], [3.3, 1.55]],
+]
+polygons = [{ points = [[1, -1], [5, 1], [1, 3]] }]
+name = { at = [3.6, -1.3] }
+value = { at = [3.6, 3.3] }

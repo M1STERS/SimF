@@ -880,8 +880,11 @@ impl Peripherals {
                 self.pins_dirty |= offset == USB_CONF0;
             }
             gpio::BASE => {
-                // A line this store moves, by its routing, moves now for the I2C slave.
-                self.timers.i2c.settle(now);
+                // A line this store moves, by its routing, moves now.
+                self.settle_lines(now);
+                if gpio::ROUTES.contains(&offset) {
+                    self.timers.rmt.routed(now);
+                }
                 let rx = self.timers.gpio.rx_pad(1);
                 for warning in self.timers.gpio.write(now, offset, value) {
                     self.tell(now, warning);
@@ -895,7 +898,7 @@ impl Peripherals {
                 self.pins_dirty = true;
             }
             io_mux::BASE => {
-                self.timers.i2c.settle(now);
+                self.settle_lines(now);
                 for warning in self.timers.gpio.write_mux(offset, value) {
                     self.tell(now, warning);
                 }
@@ -999,20 +1002,28 @@ impl Peripherals {
             }
         }
         if self.reset.is_none() {
-            self.timers.gpio.settle(now);
             self.timers.power.settle(now);
-            self.timers.i2c.settle(now);
-            for uart in &mut self.timers.uart {
-                uart.settle(now);
-            }
+            self.settle_lines(now);
         }
         None
+    }
+
+    /// What the pins' interrupts, the I2C controller and the UARTs' receivers did not see on
+    /// their lines before `now`, they do not look at any more.
+    fn settle_lines(&mut self, now: Ticks) {
+        self.timers.gpio.settle(now);
+        self.timers.i2c.settle(now);
+        for uart in &mut self.timers.uart {
+            uart.settle(now);
+        }
     }
 
     /// The instruction ends at `end`, the events before it run: what it wrote to the IO MUX
     /// changes what the pads read there.
     pub(crate) fn instruction_ended(&mut self, end: Ticks) {
         if self.timers.gpio.apply_mux(end) {
+            self.settle_lines(end);
+            self.timers.rmt.routed(end);
             self.refresh(end);
         }
     }

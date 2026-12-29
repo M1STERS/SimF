@@ -1,0 +1,130 @@
+format = 1
+title = "Arduino Uno: a lamp of any colour and its remote control"
+
+[simulation]
+command = ".tran 0 1"
+
+[[part]]
+name = "Uno1"
+component = "arduino_uno"
+at = [0, 0]
+parameters = { firmware = "remote_lamp/remote_lamp.ino" }
+
+[[part]]
+name = "IR1"
+component = "ir_receiver"
+at = [-28, 3]
+
+[[part]]
+name = "R1"
+element = "R"
+at = [18, 2]
+value = "180"
+
+[[part]]
+name = "R2"
+element = "R"
+at = [23, 2]
+value = "100"
+
+[[part]]
+name = "R3"
+element = "R"
+at = [28, 2]
+value = "100"
+
+[[part]]
+name = "LED1"
+component = "rgb_led"
+at = [36, 3]
+
+[[label]]
+name = "IR"
+at = [0, 2]
+rotation = 180
+
+[[label]]
+name = "RED"
+at = [0, 9]
+rotation = 180
+
+[[label]]
+name = "GREEN"
+at = [0, 10]
+rotation = 180
+
+[[label]]
+name = "BLUE"
+at = [0, 11]
+rotation = 180
+
+[[label]]
+name = "+5V"
+at = [10, 11]
+rotation = 0
+
+[[label]]
+name = "IR"
+at = [-28, 3]
+rotation = 180
+
+[[label]]
+name = "0"
+at = [-28, 4]
+rotation = 180
+
+[[label]]
+name = "+5V"
+at = [-28, 5]
+rotation = 180
+
+[[label]]
+name = "RED"
+at = [18, 2]
+rotation = 270
+
+[[label]]
+name = "R"
+at = [18, 6]
+rotation = 180
+
+[[label]]
+name = "GREEN"
+at = [23, 2]
+rotation = 270
+
+[[label]]
+name = "G"
+at = [23, 6]
+rotation = 180
+
+[[label]]
+name = "BLUE"
+at = [28, 2]
+rotation = 270
+
+[[label]]
+name = "B"
+at = [28, 6]
+rotation = 180
+
+[[label]]
+name = "R"
+at = [36, 3]
+rotation = 180
+
+[[label]]
+name = "G"
+at = [36, 4]
+rotation = 180
+
+[[label]]
+name = "B"
+at = [36, 5]
+rotation = 180
+
+[[ground]]
+at = [10, 13]
+
+[[ground]]
+at = [43, 4]

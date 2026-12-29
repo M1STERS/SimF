@@ -1,0 +1,106 @@
+# Obstacle sensor module (FC-51 and the like): it sends infrared light, and sees when something near
+# gives it back.
+#
+# `distance` is that of the object, in cm, live, and `reach` the trimmer: how near it must be,
+# from 2 to 30 cm as these boards are sold. A real one's reach depends on the object: white paper is
+# seen from farther than black cloth.
+#
+# The common part of these boards: an LM393 that works OUT and its light. Source for it: TI,
+# "LM393B", SLCS005AH, revised April 2025 (see datasheets.md): 0.15 V at 4 mA for its output and
+# 0.8 mA for its supply, typical. The board has no document. Assumptions: 10 kΩ from OUT to VCC,
+# 1 kΩ with each light, and 20 mA for its infrared LED.
+# `detects` is the level of OUT when it detects.
+#
+#   X1 vcc 0 out obstacle_sensor distance=10
+
+format = 1
+
+[component]
+name = "obstacle_sensor"
+description = "Obstacle sensor module: infrared light that comes back"
+title = "Obstacle sensor"
+category = "Sensors"
+prefix = "U"
+pins = ["vcc", "gnd", "do"]
+
+[parameters]
+distance = { default = 40, unit = "cm", min = 1, max = 40, live = true, control = "knob", description = "Distance to the object before it" }
+reach = { default = 15, unit = "cm", min = 2, max = 30, live = true, control = "knob", description = "Its trimmer: how near an object must be" }
+detects = { default = "low", choices = ["low", "high"], description = "The level of OUT when it detects" }
+
+[[current_source]]
+name = "lights_it"
+between = ["vcc", "gnd"]
+value = "20m * min(1, max(0, V(vcc, gnd) - 1.2))"
+
+[[switch]]
+name = "output"
+between = ["do", "gnd"]
+closed = "if(detects == detects_low, distance < reach, distance >= reach)"
+ron = "37.5"
+roff = "1T"
+
+[[resistor]]
+name = "pull_do"
+between = ["vcc", "do"]
+value = "10k"
+
+[[current_source]]
+name = "power_light"
+between = ["vcc", "gnd"]
+value = "max(0, V(vcc, gnd) - 1.8) / 1k"
+
+[[current_source]]
+name = "do_light"
+between = ["vcc", "do"]
+value = "max(0, V(vcc, do) - 1.8) / 1k"
+
+[[current_source]]
+name = "supply"
+between = ["vcc", "gnd"]
+value = "0.8m * min(1, max(0, V(vcc, gnd)))"
+
+[[resistor]]
+name = "leak"
+between = ["vcc", "gnd"]
+value = "1Meg"
+
+[[lamp]]
+name = "power"
+at = [4.5, 4]
+label = "PWR"
+between = ["vcc", "gnd"]
+above = 2.5
+color = "#e8231e"
+
+[[lamp]]
+name = "do"
+at = [8, 4]
+label = "DO"
+between = ["vcc", "do"]
+above = 2.5
+color = "#43e04a"
+
+[symbol]
+pin_labels = true
+pins = [
+  { name = "vcc", at = [0, 0], label = "VCC" },
+  { name = "gnd", at = [0, 1], label = "GND" },
+  { name = "do", at = [0, 2], label = "OUT" },
+]
+lines = [
+  [[1, -1], [12, -1], [12, 5], [1, 5], [1, -1]],
+  [[0, 0], [1, 0]],
+  [[0, 1], [1, 1]],
+  [[0, 2], [1, 2]],
+]
+texts = [
+  { at = [7, 0.4], text = "distance, cm", size = 0.6, align = "right" },
+  { at = [7, 2.2], text = "reach, cm", size = 0.6, align = "right" },
+]
+controls = [
+  { parameter = "distance", from = [7.3, -0.1], to = [11.7, 0.9] },
+  { parameter = "reach", from = [7.3, 1.7], to = [11.7, 2.7] },
+]
+name = { at = [1, -2.6] }
+value = { at = [1, -1.6] }

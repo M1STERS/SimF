@@ -1,0 +1,89 @@
+format = 1
+title = "Arduino Uno: a ring of 16 coloured lights"
+
+[simulation]
+command = ".tran 0 1"
+
+[[part]]
+name = "Uno1"
+component = "arduino_uno"
+at = [0, 0]
+parameters = { firmware = "light_ring/light_ring.ino" }
+
+[[part]]
+name = "ENC1"
+component = "rotary_encoder"
+at = [-24, 1]
+
+[[part]]
+name = "LED1"
+component = "ws2812_ring_16"
+at = [22, 1]
+
+[[label]]
+name = "CLK"
+at = [0, 2]
+rotation = 180
+
+[[label]]
+name = "DT"
+at = [0, 3]
+rotation = 180
+
+[[label]]
+name = "KNOB"
+at = [0, 4]
+rotation = 180
+
+[[label]]
+name = "LIGHTS"
+at = [0, 6]
+rotation = 180
+
+[[label]]
+name = "+5V"
+at = [10, 11]
+rotation = 0
+
+[[label]]
+name = "CLK"
+at = [-24, 1]
+rotation = 180
+
+[[label]]
+name = "DT"
+at = [-24, 2]
+rotation = 180
+
+[[label]]
+name = "KNOB"
+at = [-24, 3]
+rotation = 180
+
+[[label]]
+name = "+5V"
+at = [-24, 4]
+rotation = 180
+
+[[label]]
+name = "0"
+at = [-24, 5]
+rotation = 180
+
+[[label]]
+name = "+5V"
+at = [22, 5]
+rotation = 180
+
+[[label]]
+name = "LIGHTS"
+at = [22, 6]
+rotation = 180
+
+[[label]]
+name = "0"
+at = [22, 7]
+rotation = 180
+
+[[ground]]
+at = [10, 13]

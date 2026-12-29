@@ -1,0 +1,72 @@
+# BC547 NPN transistor (TO-92): small signals, 100 mA, 45 V.
+#
+# Source: onsemi, "BC546 / BC547 / BC548 / BC549 / BC550", BC550/D, Rev. 6, February 2026 (see
+# datasheets.md), typical curves at 25 degC (p. 3). It is SimF's own fit, no maker's model.
+#
+#   IC (mA)                     0.1    1      10     50     100    200
+#   hFE, VCE 5 V   Fig. 3       -      200    200    196    178    126
+#                  model        -      198    205    187    166    134
+#   VBE(on), 5 V   Fig. 2       0.580  0.653  0.727  0.778  0.800  -
+#                  model        0.592  0.654  0.718  0.771  0.803  -
+#   VBE(sat), 10:1 Fig. 4       -      0.691  0.736  0.829  0.895  0.965
+#                  model        -      0.684  0.753  0.826  0.881  0.972
+#   VCE(sat), 10:1 Fig. 4       -      0.037  0.046  0.093  0.149  0.272
+#                  model        -      0.035  0.047  0.094  0.151  0.262
+#
+# The gain is that curve's, about that of a BC547A or a low BC547B: real ones go from 110 to 800,
+# by their letter. CJC follows Fig. 5 (4.8 pF at 1 V, 2.1 pF at 10 V), TF the 358 MHz of Fig. 6 at
+# 30 mA. CJE (11 pF, for the 9 pF of the table at 0.5 V), TR, for which the document has no curve,
+# and the Early voltage (80 V) are assumptions. No breakdown is modeled.
+#
+# The pins are in the netlist's order for a transistor, c b e; on the TO-92 case they are 1
+# collector, 2 base, 3 emitter.
+#
+#   X1 collector base emitter bc547
+
+format = 1
+
+[component]
+name = "bc547"
+description = "BC547 NPN transistor, 100 mA and 45 V"
+title = "BC547"
+category = "Semiconductors"
+prefix = "Q"
+pins = ["c", "b", "e"]
+
+[[npn]]
+name = "q"
+collector = "c"
+base = "b"
+emitter = "e"
+
+[npn.model]
+is = 2.16e-14
+nf = 1.032
+bf = 219.2
+ikf = 0.2916
+ise = 6.223e-15
+ne = 1.363
+vaf = 80
+br = 20.58
+rb = 5.214
+re = 0.1532
+rc = 0.8983
+cje = "11p"
+cjc = "9.7p"
+vjc = 0.1373
+mjc = 0.3459
+tf = "425p"
+tr = "100n"
+
+[symbol]
+pins = [{ name = "c", at = [2, 0] }, { name = "b", at = [0, 2] }, { name = "e", at = [2, 4] }]
+lines = [
+  [[0, 2], [1, 2]],
+  [[1, 1.3], [1, 2.7]],
+  [[1, 1.6], [2, 1], [2, 0]],
+  [[1, 2.4], [2, 3], [2, 4]],
+]
+circles = [{ center = [1.4, 2], radius = 1.3 }]
+polygons = [{ points = [[1.85, 2.91], [1.47, 2.86], [1.63, 2.6]], fill = true }]
+name = { at = [3, 1.5] }
+value = { at = [3, 2.5] }

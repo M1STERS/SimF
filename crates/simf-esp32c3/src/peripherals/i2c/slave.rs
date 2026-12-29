@@ -229,6 +229,9 @@ impl I2c {
     pub(crate) fn settle(&mut self, now: Ticks) {
         if self.slave.slept.is_none() {
             self.slave.seen = self.slave.seen.max(now);
+            if self.step == Step::WaitHigh {
+                self.at = self.at.max(now);
+            }
         }
     }
 

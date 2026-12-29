@@ -4098,7 +4098,7 @@ checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
 
 [[package]]
 name = "simf-avr"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "simf-core",
  "simf-devices",
@@ -4107,7 +4107,7 @@ dependencies = [
 
 [[package]]
 name = "simf-bench"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "criterion",
  "simf-core",
@@ -4116,7 +4116,7 @@ dependencies = [
 
 [[package]]
 name = "simf-cli"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -4131,7 +4131,7 @@ dependencies = [
 
 [[package]]
 name = "simf-components"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "simf-expr",
@@ -4140,7 +4140,7 @@ dependencies = [
 
 [[package]]
 name = "simf-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "faer",
  "num-complex",
@@ -4150,21 +4150,21 @@ dependencies = [
 
 [[package]]
 name = "simf-devices"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "simf-core",
 ]
 
 [[package]]
 name = "simf-digital"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "simf-core",
 ]
 
 [[package]]
 name = "simf-esp32"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "simf-core",
  "simf-mcu",
@@ -4174,7 +4174,7 @@ dependencies = [
 
 [[package]]
 name = "simf-esp32c3"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "simf-core",
  "simf-mcu",
@@ -4183,11 +4183,11 @@ dependencies = [
 
 [[package]]
 name = "simf-expr"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "simf-gui"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "clap",
  "eframe",
@@ -4215,7 +4215,7 @@ dependencies = [
 
 [[package]]
 name = "simf-io"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "num-complex",
  "simf-core",
@@ -4224,7 +4224,7 @@ dependencies = [
 
 [[package]]
 name = "simf-kicad"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "simf-components",
  "simf-core",
@@ -4234,7 +4234,7 @@ dependencies = [
 
 [[package]]
 name = "simf-mcu"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde_json",
  "simf-core",
@@ -4242,7 +4242,7 @@ dependencies = [
 
 [[package]]
 name = "simf-models"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "flate2",
  "sha2",
@@ -4253,7 +4253,7 @@ dependencies = [
 
 [[package]]
 name = "simf-net"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "simf-core",
  "smoltcp",
@@ -4261,7 +4261,7 @@ dependencies = [
 
 [[package]]
 name = "simf-netlist"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "rayon",
  "simf-avr",
@@ -4281,21 +4281,21 @@ dependencies = [
 
 [[package]]
 name = "simf-parts"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "simf-core",
 ]
 
 [[package]]
 name = "simf-riscv"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "simf-riscv",
 ]
 
 [[package]]
 name = "simf-schematic"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "simf-components",
@@ -4306,7 +4306,7 @@ dependencies = [
 
 [[package]]
 name = "simf-xtensa"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "siphasher"
@@ -5933,7 +5933,7 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
 name = "xtask"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "serde_json",

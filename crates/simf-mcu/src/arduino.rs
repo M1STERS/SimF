@@ -3,7 +3,8 @@
 //!
 //! - **Finding arduino-cli** ([`Lookup`]): the path given (`--arduino-cli`), then the
 //!   variable `SIMF_ARDUINO_CLI`, then the folders of `PATH`, then the copy inside the
-//!   Arduino IDE 2. A path given that does not exist is an error; so is finding nothing,
+//!   Arduino IDE 2, then SimF's own, which its window downloads if the user says yes
+//!   ([`Platforms`] installs the boards' platforms with it). A path given that does not exist is an error; so is finding nothing,
 //!   with how to install it.
 //! - **What it compiles** ([`prepare`]): a sketch folder (`blink/blink.ino` with its
 //!   tabs), or a lone file (any other `.ino`, a `.cpp` or a `.c`) in a sketch folder of
@@ -21,18 +22,24 @@
 use std::ffi::OsString;
 use std::fmt;
 use std::fs;
-use std::io;
+use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 
+use crate::host::background;
 use serde_json::Value;
 
 mod flags;
 mod libraries;
+mod setup;
 
 pub use flags::Flags;
 pub use libraries::{Found, Installed, Libraries, Need, Used, runs_on};
+pub use setup::{Missing, Platforms, missing, platform_of};
 
 /// arduino-cli's program file.
 pub const PROGRAM: &str = if cfg!(windows) {
@@ -40,6 +47,9 @@ pub const PROGRAM: &str = if cfg!(windows) {
 } else {
     "arduino-cli"
 };
+
+/// How the error begins when arduino-cli is nowhere.
+const NOT_FOUND: &str = "arduino-cli was not found";
 
 /// The variable that names arduino-cli.
 const VARIABLE: &str = "SIMF_ARDUINO_CLI";
@@ -74,6 +84,8 @@ pub enum Origin {
     Path,
     /// Inside the Arduino IDE 2.
     Ide,
+    /// SimF's own copy, which it downloaded for the user (see `setup.rs`).
+    Own,
 }
 
 /// arduino-cli, found.
@@ -102,6 +114,8 @@ pub struct Lookup {
     pub ide: Vec<PathBuf>,
     /// The IDE's settings, which its copy reads if they exist.
     pub ide_config: Option<PathBuf>,
+    /// SimF's own copy: the last, so that one that the user has goes before it.
+    pub own: Option<PathBuf>,
 }
 
 impl Lookup {
@@ -157,6 +171,7 @@ impl Lookup {
                     .join(".arduinoIDE")
                     .join("arduino-cli.yaml")
             }),
+            own: setup::own_program(&var),
         }
     }
 
@@ -200,6 +215,9 @@ impl Lookup {
                 ..found(program, Origin::Ide)
             });
         }
+        if let Some(program) = self.own.as_ref().filter(|p| p.is_file()) {
+            return Ok(found(program, Origin::Own));
+        }
         Err(CompileError::NotFound {
             looked: self.ide.clone(),
         })
@@ -207,13 +225,16 @@ impl Lookup {
 }
 
 /// SimF's cache folder, from the environment's variables as `var` gives them:
-/// `SIMF_CACHE_DIR`, else the system's (`%LOCALAPPDATA%\SimF\cache` on Windows,
+/// `SIMF_CACHE_DIR`, else a portable SimF's own, else the system's (`%LOCALAPPDATA%\SimF\cache` on Windows,
 /// `~/Library/Caches/SimF` on macOS, `$XDG_CACHE_HOME/simf` or `~/.cache/simf`
 /// elsewhere). None if the variables give none.
 pub fn cache_folder(var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
     let set = |name: &str| var(name).filter(|v| !v.is_empty()).map(PathBuf::from);
     if let Some(dir) = set(CACHE_VARIABLE) {
         return Some(dir);
+    }
+    if let Some(folder) = crate::host::portable_folder() {
+        return Some(folder.join("cache"));
     }
     if cfg!(windows) {
         set("LOCALAPPDATA").map(|d| d.join("SimF").join("cache"))
@@ -396,6 +417,19 @@ pub trait Runner: fmt::Debug + Send + Sync {
         let _ = (folder, unset);
         self.run(program, args)
     }
+
+    /// Runs `program` with `args`, telling `told` each line of its standard output as it
+    /// comes, and ends it when `stop` is set. A stand-in may leave this to [`Runner::run`].
+    fn run_told(
+        &self,
+        program: &Path,
+        args: &[OsString],
+        told: &mut dyn FnMut(&str),
+        stop: &AtomicBool,
+    ) -> io::Result<Ran> {
+        let _ = (told, stop);
+        self.run(program, args)
+    }
 }
 
 /// Runs programs as processes.
@@ -404,7 +438,8 @@ pub struct Processes;
 
 impl Runner for Processes {
     fn run(&self, program: &Path, args: &[OsString]) -> io::Result<Ran> {
-        let output = Command::new(program).args(args).output()?;
+        let mut command = Command::new(program);
+        let output = background(&mut command, 0).args(args).output()?;
         Ok(Ran {
             success: output.status.success(),
             stdout: output.stdout,
@@ -424,13 +459,78 @@ impl Runner for Processes {
         for name in unset {
             command.env_remove(name);
         }
-        let output = command.output()?;
+        let output = background(&mut command, 0).output()?;
         Ok(Ran {
             success: output.status.success(),
             stdout: output.stdout,
             stderr: output.stderr,
         })
     }
+
+    fn run_told(
+        &self,
+        program: &Path,
+        args: &[OsString],
+        told: &mut dyn FnMut(&str),
+        stop: &AtomicBool,
+    ) -> io::Result<Ran> {
+        run_told(program, args, told, stop)
+    }
+}
+
+/// See [`Runner::run_told`].
+fn run_told(
+    program: &Path,
+    args: &[OsString],
+    told: &mut dyn FnMut(&str),
+    stop: &AtomicBool,
+) -> io::Result<Ran> {
+    let mut command = Command::new(program);
+    let mut child = background(&mut command, 0)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let (Some(out), Some(mut err)) = (child.stdout.take(), child.stderr.take()) else {
+        return Err(io::Error::other("it has no output"));
+    };
+    let (line, lines) = channel();
+    std::thread::spawn(move || {
+        let mut out = BufReader::new(out);
+        let mut part = Vec::new();
+        while out.read_until(b'\n', &mut part).is_ok_and(|n| n > 0) {
+            if line.send(std::mem::take(&mut part)).is_err() {
+                return;
+            }
+        }
+    });
+    let errors = std::thread::spawn(move || {
+        let mut said = Vec::new();
+        let _ = err.read_to_end(&mut said);
+        said
+    });
+    let mut stdout = Vec::new();
+    loop {
+        if stop.load(Ordering::Relaxed) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "stopped"));
+        }
+        match lines.recv_timeout(Duration::from_millis(50)) {
+            Ok(line) => {
+                told(String::from_utf8_lossy(&line).trim());
+                stdout.extend(line);
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    Ok(Ran {
+        success: child.wait()?.success(),
+        stdout,
+        stderr: errors.join().unwrap_or_default(),
+    })
 }
 
 /// How firmware is compiled: what is not part of a netlist.
@@ -455,6 +555,13 @@ impl Settings {
             lookup.given = self.cli.clone();
         }
         lookup.find()
+    }
+
+    /// Where these settings look for SimF's own copy of arduino-cli, which may not be there.
+    /// None on a system for which SimF gets none.
+    pub fn own_cli(&self) -> Option<PathBuf> {
+        let lookup = self.lookup.clone();
+        lookup.unwrap_or_else(|| Lookup::system(None)).own
     }
 }
 
@@ -686,6 +793,15 @@ impl Compiler {
             };
             let shown = |file: &str| shown(file, &prepared, source, folder);
             let mut details = report.failure(&shown, &prepared, source);
+            if report.diagnostics.is_empty()
+                && let Some(Missing::Platform(platform)) = missing(&details)
+            {
+                return Err(CompileError::NoPlatform {
+                    source: source.to_path_buf(),
+                    board: board.to_string(),
+                    platform,
+                });
+            }
             if report.diagnostics.is_empty()
                 && report.compiler_err.trim().is_empty()
                 && details.contains("exit status")
@@ -960,6 +1076,12 @@ pub enum CompileError {
     Unreadable { program: PathBuf, output: String },
     /// arduino-cli refused a library command, in its own words.
     Refused { said: String },
+    /// The platform of the board is not installed.
+    NoPlatform {
+        source: PathBuf,
+        board: String,
+        platform: String,
+    },
     /// The compile failed.
     Failed {
         source: PathBuf,
@@ -989,7 +1111,8 @@ impl fmt::Display for CompileError {
             CompileError::NotFound { looked } => {
                 write!(
                     f,
-                    "arduino-cli was not found, and SimF compiles source code with it: install \
+                    "{NOT_FOUND}, and SimF compiles source code with it: \
+                     Help › Set up Arduino boards… in SimF's window gets it, or install \
                      arduino-cli (https://arduino.github.io/arduino-cli/latest/installation/) or \
                      the Arduino IDE 2, which has a copy of it, then the core of your board \
                      (`arduino-cli core update-index`, then `arduino-cli core install arduino:avr`, or \
@@ -1038,6 +1161,17 @@ impl fmt::Display for CompileError {
                 program.display()
             ),
             CompileError::Refused { said } => f.write_str(said),
+            CompileError::NoPlatform {
+                source,
+                board,
+                platform,
+            } => write!(
+                f,
+                "`{}` is for the board {board}, whose platform `{platform}` is not installed: \
+                 Help › Set up Arduino boards… in SimF's window installs it, or run \
+                 `arduino-cli core update-index`, then `arduino-cli core install {platform}`",
+                source.display()
+            ),
             CompileError::Failed {
                 source,
                 board,

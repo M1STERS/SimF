@@ -5,6 +5,7 @@
 //!   it is committed.
 //! - `check-docs`: check that every relative link of the Markdown files leads to a
 //!   file and a heading that exist (also a test, so `cargo test` checks it).
+//! - `package [--msi]`: the files of a release, on Windows; nothing is published.
 //! - `regen-arduino`: record arduino-cli's outputs on our sketches, in the Docker image
 //!   of `tools/arduino`, for the tests that parse them (`crates/simf-mcu/tests/arduino`).
 //! - `test-arduino`: run the tests that need arduino-cli, in that image.
@@ -19,9 +20,10 @@ mod arduino;
 mod bench;
 mod check;
 mod docs;
+mod package;
 
 const USAGE: &str =
-    "usage: cargo xtask <bench [options] | check [options] | check-docs | regen-arduino | test-arduino>
+    "usage: cargo xtask <bench [options] | check [options] | check-docs | package [--msi] | regen-arduino | test-arduino>
 
   bench            run the benchmarks of simf-bench (criterion's output on stderr) and
                    print a Markdown table of the results on stdout; options go to
@@ -32,6 +34,9 @@ const USAGE: &str =
                    --reviewed    a person has read the files that a build executes
                    --base <ref>  compare with this branch or commit, not origin/main
   check-docs       check the links of the Markdown files: files and headings
+  package          the files of a release in target/package/release, on Windows; nothing is
+                   published
+                   --msi         the installer too: needs WiX 7 (`wix`)
   regen-arduino    record arduino-cli's outputs on the sketches of
                    crates/simf-mcu/tests/arduino, in tools/arduino's Docker image
   test-arduino     run the tests that need arduino-cli in that image (they fail there
@@ -43,6 +48,7 @@ fn main() -> ExitCode {
         Some("bench") => bench::run(&workspace_root(), &args[1..]),
         Some("check") => check::run(&workspace_root(), &args[1..]),
         Some("check-docs") => check_docs(),
+        Some("package") => package::run(&workspace_root(), &args[1..]),
         Some("regen-arduino") if args.len() == 1 => arduino::regen(&workspace_root()),
         Some("test-arduino") if args.len() == 1 => arduino::test(&workspace_root()),
         _ => {

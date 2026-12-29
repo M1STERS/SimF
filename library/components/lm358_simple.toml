@@ -1,0 +1,99 @@
+# LM358: one of the two operational amplifiers of the package, simplified: light enough for
+# live runs, and with no file to download. For TI's own model of it, see `lm358`.
+#
+# Source: Texas Instruments, "Industry-Standard Dual Operational Amplifiers", SLOS068AB, revised
+# October 2024, typical values of the original LM358 (not the LM358B) at 25 degC:
+#
+#   gain 100 V/mV; 0.7 MHz; slew rate 0.3 V/us; 350 uA for each amplifier    p. 10
+#   short circuit 40 mA giving; 20 mA taking; 30 uA taking near 0 V          p. 10
+#   output down to 5 mV with a load to the negative supply                   p. 10
+#   output high: 1.2 V below the supply, 1.55 V at 10 mA, 1.8 V at 20 mA      Figure 5-46
+#   output low: 0.75 V taking 1 mA, 0.95 V at 5 mA, 1.2 V at 10 mA            Figure 5-47
+#
+# So it reaches the negative supply only while it takes less than 30 uA: taking more, it stops
+# 0.7 V above it. The two resistances of the output fit the figures, which were read by eye.
+#
+# Not modeled: bias currents (20 nA), the range of the inputs (up to 1.5 V below the supply),
+# the small step of the output where it changes from giving to taking. The offset (3 mV
+# typical, of either sign) is 0 unless given.
+#
+#   X1 inp inn vcc vee out lm358_simple
+
+format = 1
+
+[component]
+name = "lm358_simple"
+description = "LM358 operational amplifier, one of the two in the package, simplified: no model to download"
+title = "LM358 (simplified)"
+category = "Integrated circuits"
+prefix = "U"
+pins = ["inp", "inn", "vcc", "vee", "out"]
+nodes = ["x"]
+
+[parameters]
+offset = { default = 0, unit = "V", description = "Input offset voltage, added to the input +" }
+
+# The gain: a current into 1 nF, never more than the slew rate allows.
+[[current_source]]
+name = "stage"
+between = ["0", "x"]
+value = "0.3m * tanh(2*pi*0.7e6/0.3e6 * (V(inp, inn) + offset))"
+
+[[capacitor]]
+name = "pole"
+between = ["x", "0"]
+value = "1n"
+
+[[resistor]]
+name = "dc"
+between = ["x", "0"]
+value = "1e5/(2*pi*0.7e6*1n)"
+
+# It holds `x` from 5 mV above the negative supply to 1.2 V below the positive one; with less
+# supply than that, both limits meet in the middle of it. (An input far beyond takes it 1 mV past
+# the limit: hence 6 mV here.)
+[[current_source]]
+name = "limits"
+between = ["x", "0"]
+value = "0.3m/1m * (max(0, V(x, vee) - max(max(0, V(vcc, vee))/2, V(vcc, vee) - 1.2)) + min(0, V(x, vee) - min(max(0, V(vcc, vee))/2, 6m)))"
+
+# What the output gives, and the 30 uA that it takes at any voltage.
+[[current_source]]
+name = "output"
+between = ["vee", "out"]
+value = "if(V(x, out) > 0, 40m*tanh(V(x, out)/(30*40m)), 30u*tanh(V(x, out)/(30*30u)))"
+
+# The rest of what it takes: only down to 0.7 V above the negative supply.
+[[current_source]]
+name = "pull"
+between = ["out", "vee"]
+value = "20m * tanh(max(0, V(out, vee) - max(V(x, vee), 0.7))/(45*20m))"
+
+# What the output gives comes from the positive supply, not from the negative one.
+[[current_source]]
+name = "supply"
+between = ["vcc", "vee"]
+value = "350u * min(1, max(0, V(vcc, vee))) + 40m*tanh(max(0, V(x, out))/(30*40m))"
+
+# The triangle: the input + above, the output at its tip, the supplies on its sides.
+[symbol]
+pins = [
+  { name = "inp", at = [0, 0] },
+  { name = "inn", at = [0, 2] },
+  { name = "vcc", at = [3, -2] },
+  { name = "vee", at = [3, 4] },
+  { name = "out", at = [6, 1] },
+]
+lines = [
+  [[0, 0], [1, 0]],
+  [[0, 2], [1, 2]],
+  [[5, 1], [6, 1]],
+  [[3, -2], [3, 0]],
+  [[3, 4], [3, 2]],
+  [[1.4, 0], [2, 0]],
+  [[1.7, -0.3], [1.7, 0.3]],
+  [[1.4, 2], [2, 2]],
+]
+polygons = [{ points = [[1, -1], [5, 1], [1, 3]] }]
+name = { at = [3.6, -1.3] }
+value = { at = [3.6, 3.3] }

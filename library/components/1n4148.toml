@@ -1,0 +1,45 @@
+# 1N4148 fast switching diode: 150 mA, 100 V.
+#
+# Source: Vishay, "Small Signal Fast Switching Diodes", document 81857, Rev. 1.6, 07-Nov-2024 (see
+# datasheets.md), typical curve at 25 degC. It is SimF's own fit, no maker's model.
+#
+#   IF (mA)             0.01   0.1    1      10     100
+#   VF (V), Fig. 2      0.380  0.497  0.609  0.729  0.873
+#           model       0.381  0.495  0.611  0.728  0.873
+#
+# The table gives only the most for the rest: 4 pF at 0 V, which the model has, and a turn-off of 8
+# ns from 10 mA to -10 mA, for which TT is chosen. Real ones are faster. It breaks down at 100 V,
+# the least of the table. The leakage (10 nA at 20 V) is about half as large here.
+#
+#   X1 a k 1n4148
+
+format = 1
+
+[component]
+name = "1n4148"
+description = "1N4148 fast switching diode, 100 V"
+title = "1N4148"
+category = "Semiconductors"
+prefix = "D"
+pins = ["a", "k"]
+
+[[diode]]
+name = "d"
+anode = "a"
+cathode = "k"
+
+[diode.model]
+is = 4.863e-9
+n = 1.929
+rs = 0.3308
+cjo = "4p"
+tt = "8n"
+bv = 100
+ibv = "100u"
+
+[symbol]
+pins = [{ name = "a", at = [0, 0] }, { name = "k", at = [0, 4] }]
+lines = [[[0, 0], [0, 1.5]], [[-0.7, 2.5], [0.7, 2.5]], [[0, 2.5], [0, 4]]]
+polygons = [{ points = [[-0.7, 1.5], [0.7, 1.5], [0, 2.5]], fill = true }]
+name = { at = [1.2, 1.5] }
+value = { at = [1.2, 2.5] }

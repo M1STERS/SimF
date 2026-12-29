@@ -1049,3 +1049,83 @@ fn the_cpus_new_clock_changes_a_frame_sent_by_apb_clk() {
     let fall = at + (100 - done) * 6;
     assert_eq!(changes(&mut p.chip, 4, t0), [(t0, true), (fall, false)]);
 }
+
+#[test]
+fn an_edge_given_at_the_tick_of_the_receivers_last_look_is_stored() {
+    // A transmitter's code ends every 960 ticks: the receiver looks at its line then too, and
+    // the waiting chip stops there. A pulse given from that very tick lasts 480 ticks, 4
+    // periods of 120, as any other.
+    let mut ops = send(
+        0,
+        sys(3, 0, 0, 0),
+        &[word(1, 80, 0, 80)],
+        div(1) | blocks(1) | CONTI,
+    );
+    ops.extend(receive(rx0(10, 50), 0, &[]));
+    let mut chip = run_program(&ops, &[], End::Wfi, 0).chip;
+    changes(&mut chip, 4, 0);
+    let mut stopped = 0;
+    while stopped < 3 {
+        assert!(chip.now() < 900_000, "the transmitter sends");
+        chip.run(1_000_000).unwrap();
+        stopped += usize::from(!changes(&mut chip, 4, 0).is_empty());
+    }
+    let start = chip.now();
+    chip.set_input(6, true, start);
+    chip.set_input(6, false, start + 480);
+    run_to(&mut chip, start + 12_000);
+    // The core reads the word: the pulse, then the end.
+    chip.poke(CODE, &asm::lw(7, 5, 0).to_le_bytes());
+    chip.hart_mut().set_pc(CODE);
+    chip.hart_mut().set_x(5, block(2));
+    chip.step().unwrap();
+    assert_eq!(chip.hart().x(7), word(1, 4, 0, 0));
+}
+
+#[test]
+fn a_receiver_routed_to_a_high_pad_sees_the_edge_at_the_store() {
+    // GPIO7 has been high since long before IN_SEL gives the receiver its line.
+    let route = [
+        pad(7),
+        Op::Nop(400),
+        in_sel(51, 7),
+        Op::Nop(600),
+        Op::Read(block(2)),
+    ];
+    let ops = receive(rx0(10, 50), 0, &route);
+    let routed = run_program(&ops, &[(7, true, 6_000)], End::Spin, 0).stores[6];
+    let inputs = [(7, true, 6_000), (7, false, routed + 1_260)];
+    let p = run_program(&ops, &inputs, End::Spin, 0);
+    assert_eq!(p.stores[6], routed);
+    // 1 260 ticks: 10 periods of 120, and a half.
+    assert_eq!(values(&p), [word(1, 10, 0, 0)]);
+}
+
+#[test]
+fn a_slower_apb_clock_adds_no_edge_to_a_reception() {
+    // The pad's synchronizer runs on APB_CLK, the receiver on the crystal. The CPU goes from
+    // 80 MHz to 20 MHz, and APB_CLK with it (6 to 24 ticks), 588 ticks into a pulse: between two of the
+    // slower clock's edges.
+    const SYSCLK_CONF: u32 = 0x600C_0058;
+    let mut ops = vec![
+        Op::Write(SYSCLK_CONF, 1 << 10 | 1),
+        Op::Write(GPIO + 0x74 + 4 * 6, 2),
+    ];
+    ops.extend(receive(
+        rx0(10, 50),
+        0,
+        &[
+            Op::Nop(1000),
+            Op::Write(SYSCLK_CONF, 1),
+            Op::Nop(500),
+            Op::Read(block(2)),
+        ],
+    ));
+    let slowed = started(&run_program(&ops, &[], End::Spin, 0));
+    // 2 430 ticks: 20 periods of 120 and 30 more, or up to 72 more with the synchronizer's
+    // cycles, longer at its end.
+    let inputs = pulses(slowed - 588, &[2_430]);
+    let p = run_program(&ops, &inputs, End::Spin, 0);
+    assert_eq!(started(&p), slowed);
+    assert_eq!(values(&p), [word(1, 20, 0, 0)]);
+}

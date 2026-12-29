@@ -20,6 +20,7 @@ mod netlist;
 mod probe;
 mod route;
 mod symbol;
+mod text;
 
 pub use connect::{
     Connection, Connectivity, Net, PinRef, Problem, connect, label_name_problem, valid_net_name,
@@ -51,6 +52,7 @@ pub use probe::{
 pub use route::{plain_way, route};
 pub use simf_components::{Align, Shape, SymbolPoint, TextPlace};
 pub use symbol::{Catalog, Symbol, SymbolPin, box_symbol, element_symbol_name, model_type};
+pub use text::{SheetText, TextSize};
 
 /// Whether `path` names a schematic file (its extension is `.simf`, in any case).
 pub fn is_schematic(path: &std::path::Path) -> bool {

@@ -30,16 +30,24 @@ Opened with no file, the window shows its start page:
 - **Open…** opens a schematic (`.simf`), or a netlist as text (Ctrl+O).
 - **Recent** lists the last 8 files you opened or saved; a click opens one. Files
   deleted since are left out.
-- **Examples** are built into the window. A click anywhere on one (or Tab to it and
-  Enter) asks for a folder (it suggests
-  `Documents\SimF\examples`), saves a copy of the example there, with its sketch if it
-  has one, and opens the copy: change it as you like, the original stays as it was.
-  A file of the same name that you changed is never written over; pick another folder.
+- **Examples** are built into the window: a night light, traffic lights, a weather display, a
+  parking sensor, a web page over Wi-Fi and more. Click one (or Tab to it and
+  Enter), and a question says where its files will be saved: `Documents\SimF\examples`
+  (a portable SimF's own `SimF-data\examples`), or
+  **Choose another folder…**. **Save and open** saves a copy there, with its sketch if it
+  has one, and opens the copy: change it as you like, the original stays as it was. If your
+  copy is there already, **Open my copy** opens it as you left it. A file of the same name that
+  you changed is never written over: SimF says which, and you choose another folder.
+
+**File → Examples** has the same ones at any time, and under **More** simpler circuits: a filter,
+a divider, and one for each board. None of the Arduino sketches needs a library installed.
 
 **Appearance…** changes the window's colours and size ([Themes and
 appearance](gui-appearance.md)).
 
 **File → Start page** shows the page again; **Back to …** returns to what is open.
+
+The page also asks once whether SimF may look for a new version of itself ([Updates](#updates)).
 
 ### A first circuit: an LED and its voltage
 
@@ -102,7 +110,7 @@ A key that does nothing? Keys go to the window that has the focus: click it firs
 
 ### An Arduino and the Serial monitor
 
-On the start page, open the example **Arduino Uno: knob and LED**: an Uno whose
+Choose **File → Examples → More → Arduino Uno: knob and LED**: an Uno whose
 sketch reads a potentiometer on A0 and dims an LED on D9. Press **Play**: the window
 builds the sketch with arduino-cli first (see [Microcontrollers](microcontrollers.md)
 to install it), then runs it. Click the potentiometer and drag its slider, or turn the wheel over it:
@@ -154,6 +162,7 @@ tab below the sheet, wait until it gives the chip's address, and press **Open in
 | use an op amp or any model a vendor publishes | [Vendors' models](vendor-models.md) |
 | simulate a schematic drawn in KiCad | [KiCad schematics](kicad.md) |
 | put a picture of the circuit in a document | [Exporting a picture](schematics.md#exporting-a-picture) |
+| get a newer SimF | [Updates](#updates) |
 | know what the microcontrollers model | [Microcontrollers](microcontrollers.md) |
 
 ## The pages of this part
@@ -167,6 +176,54 @@ tab below the sheet, wait until it gives the chip's address, and press **Open in
 | [The Code tab](gui-code.md) | the programs of the circuit's boards, written in the window: new programs, files, keys, saving, errors at their lines, completion, and libraries |
 | [Instruments](gui-instruments.md) | DC and AC voltmeters and ammeters: their faces on the sheet, what a reading is (the mean, or the RMS of the AC part, over a window of simulated time), ideal or with a resistance; the oscilloscope as a lab guide: its front panel, a first measurement, triggering, coupling, measurements, cursors; the signal generator: its panel, setting a value by knob or keypad, OUTPUT, what a change does during a run |
 | [Themes and appearance](gui-appearance.md) | the five themes, making your own and sharing it, the interface's size, the grid, the instruments' screens |
+
+## Setting up Arduino boards
+
+SimF compiles sketches with arduino-cli and a platform for each family of boards. They are not part
+of SimF. If Play or Run finds that one is missing, a window offers to download it; **Help → Set up
+Arduino boards…** opens the same window at any time. It shows what is installed and what is not, with
+the sizes, and marks what the circuit needs:
+
+- **arduino-cli**, 18 MB, from Arduino, on Windows. SimF checks that it is the file that was
+  published, and keeps it in a folder of its own (`%LOCALAPPDATA%\SimF\arduino-cli`; in a portable
+  SimF, `SimF-data`). If you have the Arduino IDE 2 or an arduino-cli in `PATH`, SimF uses that one.
+  On Linux and macOS the button opens arduino-cli's page: install it from there.
+- **The platforms**, which arduino-cli downloads: `arduino:avr` for the Uno, Nano and Mega (about
+  65 MB, 250 MB on the disk), and `esp32:esp32` for the ESP32 DevKit (about 2 GB, 7 GB on the disk).
+  They go to Arduino's own folder, which the Arduino IDE uses too.
+
+No program or platform is downloaded before you press **Download and install** (an arduino-cli that
+was never used may fetch its list of platforms when SimF asks it what is installed). Each is under its own licence, and
+the window has links to them. **Get the Arduino IDE instead** opens the IDE's page: it has a copy of
+arduino-cli, and its Boards Manager installs the platforms. SimF does not install the USB drivers of
+real boards; the Arduino IDE does.
+
+**Stop** ends a download. What was already installed stays. A sketch that has to be compiled meanwhile
+waits until the installation ends.
+
+## Updates
+
+**Help → Check for updates…** asks GitHub for the list of SimF's releases. If there is a newer one,
+SimF shows what changed in every version since yours, and you choose:
+
+- **Update** downloads the installer and checks that it is the file that was published. Then **Close
+  and install** asks about unsaved work, closes SimF and starts the installer. It
+  remembers whether you wanted a shortcut on the desktop.
+- **Keep my version** changes nothing.
+- **Skip this version** changes nothing either, and SimF says no more of that version by itself.
+
+Only a SimF that its Windows installer put there updates like this. For the portable one, one you
+built, or a version with no installer that SimF can check, the button is **Open its page**: the new
+version's page opens in your browser, with its files.
+
+SimF looks by itself, as it starts and once a day (again at the next start, if it was offline), only
+if you say yes: on the start page, or with the
+box in the window about updates. It says something only when there is a newer version, and waits until no circuit runs and no other
+question is open. SimF sends nothing about you or your circuits; GitHub sees
+your address on the network, as it does when you open its pages.
+
+A look and a download use `curl`, which Windows 10 and 11 and macOS have, and most Linux systems.
+Without it, SimF says so.
 
 ## The look
 

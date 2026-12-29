@@ -47,6 +47,9 @@ impl std::fmt::Debug for WebPageView {
 /// The folder WebView2 needs for its own files. (Without one it makes it beside the
 /// program.)
 fn folder() -> Option<PathBuf> {
+    if let Some(folder) = simf_mcu::host::portable_folder() {
+        return Some(folder.join("WebView2"));
+    }
     let folder = PathBuf::from(std::env::var_os("LOCALAPPDATA")?);
     Some(folder.join("SimF").join("WebView2"))
 }
