@@ -128,7 +128,7 @@ published, compare `Get-FileHash <file>` in PowerShell with its line in `SHA256S
 
 ### From source, on Windows, Linux and macOS
 
-On Linux and macOS SimF is built and tested automatically, but its window has had little use there. You need
+On Linux SimF is built and tested automatically, but its window has had little use there. On macOS it is not tested. You need
 [Rust](https://rustup.rs) 1.95 or newer (on Windows, also the Visual Studio C++ Build Tools):
 
 ```sh

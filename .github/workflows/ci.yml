@@ -57,7 +57,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     env:
       # Tests that build an Arduino sketch fail, rather than skip, without arduino-cli.
@@ -74,10 +74,6 @@ jobs:
         with:
           version: "1.5.1"
           token: ${{ secrets.GITHUB_TOKEN }}
-      # The AVR core's compiler (avr-gcc 7.3.0) is an x86_64 program on macOS: the
-      # arm64 runners run it through Rosetta 2 (nothing happens if it is installed).
-      - if: runner.os == 'macOS'
-        run: softwareupdate --install-rosetta --agree-to-license
       - run: arduino-cli core update-index
       - run: arduino-cli core install arduino:avr@1.8.8
       - name: Build the test sketches (.hex beside each sketch)

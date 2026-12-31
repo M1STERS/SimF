@@ -2458,8 +2458,8 @@ pub(crate) mod tests {
             assert_eq!(asked, [hex("043e0d0500000807060504030201cdab")]);
             room.ask(0, 0x201a, &format!("0000{answer}"));
             room.run(100);
-            for who in 0..2 {
-                let all = std::mem::take(&mut room.got[who]);
+            for (who, got) in room.got.iter_mut().enumerate() {
+                let all = std::mem::take(got);
                 let on = all
                     .iter()
                     .filter(|p| **p == hex("0408040000 0001".replace(' ', "").as_str()));

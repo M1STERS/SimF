@@ -215,7 +215,7 @@ impl<'f> Watched<'f> {
             objects: files(&folder, ".o", self.started),
         };
         let all = seen.dependencies.max(before);
-        (all > 0).then(|| seen.objects as f64 / all as f64)
+        (all > 0).then_some(seen.objects as f64 / all as f64)
     }
 
     /// The part done at `now`.
