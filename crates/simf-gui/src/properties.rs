@@ -801,7 +801,7 @@ impl Properties {
                         }
                         ui.horizontal_wrapped(|ui| {
                             if parameter.name.eq_ignore_ascii_case("firmware")
-                                && Kind::of(&def).is_some()
+                                && !Kind::of(&def).is_empty()
                                 && ui
                                     .button("New…")
                                     .on_hover_text("Make a new program beside the schematic")

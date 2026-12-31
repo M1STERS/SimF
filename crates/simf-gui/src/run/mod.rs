@@ -43,4 +43,5 @@ pub use serial::{
     shown, stamp, typed_line, typed_settings,
 };
 pub use sheet::{LabelKind, OpLabel, glow_pins, named_items, nearest, op_labels};
+pub(crate) use worker::building;
 pub use worker::{Finished, Job, Outcome, Progress, Request};

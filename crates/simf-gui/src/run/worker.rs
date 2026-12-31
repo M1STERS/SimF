@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use simf_core::RunControl;
 use simf_netlist::arduino::Used;
+use simf_netlist::progress::{Progress as Building, Step};
 use simf_netlist::{
     AnalysisCommand, ElementKind, Netlist, ParseError, ParseOptions, RunError, RunSettings,
     Simulation,
@@ -98,12 +99,15 @@ pub struct Job {
     simulating: Arc<AtomicBool>,
     handle: Option<JoinHandle<Outcome>>,
     started: Instant,
+    building: Building,
 }
 
 impl Job {
     /// Starts `request` on a new thread.
     pub fn start(request: Request) -> Self {
         let control = Arc::new(RunControl::new());
+        // (cargo tells its own at the same place: see `SimfApp::builders`.)
+        let building = request.options.firmware.progress.clone();
         let shape = Arc::new(OnceLock::new());
         let simulating = Arc::new(AtomicBool::new(false));
         let handle = {
@@ -119,6 +123,7 @@ impl Job {
             simulating,
             handle: Some(handle),
             started: Instant::now(),
+            building,
         }
     }
 
@@ -161,17 +166,29 @@ impl Job {
 
     /// How far it has gone.
     pub fn progress(&self) -> Progress {
-        let reading = Progress {
-            text: "reading the netlist".into(),
-            fraction: None,
-        };
-        if !self.simulating.load(Ordering::Relaxed) {
-            return reading;
+        match self.shape.get() {
+            Some(shape) if self.simulating.load(Ordering::Relaxed) => {
+                progress(shape, &self.control)
+            }
+            _ => match self.building.now() {
+                Some(step) => Progress {
+                    text: building(&step),
+                    fraction: step.fraction,
+                },
+                None => Progress {
+                    text: "reading the netlist".into(),
+                    fraction: None,
+                },
+            },
         }
-        let Some(shape) = self.shape.get() else {
-            return reading;
-        };
-        progress(shape, &self.control)
+    }
+}
+
+/// What is said of a build under way: "Building night_light… 45 %".
+pub(crate) fn building(step: &Step) -> String {
+    match step.percent() {
+        Some(percent) => format!("Building {}… {percent} %", step.name),
+        None => format!("Building {}…", step.name),
     }
 }
 

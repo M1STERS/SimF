@@ -79,12 +79,12 @@ struct Have {
 
 /// How an installation goes, told by its thread.
 #[derive(Debug, Default)]
-struct Told {
-    what: String,
-    /// The last line arduino-cli said.
-    line: String,
+pub(super) struct Told {
+    pub(super) what: String,
+    /// The last line the program that works said.
+    pub(super) line: String,
     /// A file on its way, and the size it will have.
-    file: Option<(PathBuf, u64)>,
+    pub(super) file: Option<(PathBuf, u64)>,
 }
 
 #[derive(Debug, Default)]
@@ -221,7 +221,7 @@ impl SimfApp {
         match self.problems.first().and_then(|p| missing(&p.message)) {
             Some(Missing::Cli) => self.open_setup(Some(wanted), None),
             Some(Missing::Platform(id)) => self.open_setup(Some(wanted), Some(id)),
-            None => {}
+            None => self.set_up_missing_rust(wanted),
         }
     }
 
@@ -331,7 +331,8 @@ impl SimfApp {
                 }
                 State::Working { told, since, .. } => {
                     ui.heading("Setting up Arduino boards");
-                    working_ui(ui, &told.lock().unwrap_or_else(|e| e.into_inner()), *since);
+                    let told = told.lock().unwrap_or_else(|e| e.into_inner());
+                    working_ui(ui, &told, *since, "Stop leaves what is already installed");
                     Buttons::new("Stop").no_cancel().without_enter()
                 }
                 State::Done => {
@@ -483,7 +484,7 @@ fn asking_ui(
 }
 
 /// How far it is.
-fn working_ui(ui: &mut egui::Ui, told: &Told, since: Instant) {
+pub(super) fn working_ui(ui: &mut egui::Ui, told: &Told, since: Instant, after_stop: &str) {
     let colors = theme::of(ui.ctx());
     if let Some((file, size)) = &told.file {
         ui.label(format!("{}…", told.what));
@@ -501,7 +502,7 @@ fn working_ui(ui: &mut egui::Ui, told: &Told, since: Instant) {
     }
     let seconds = since.elapsed().as_secs();
     ui.label(format!(
-        "{}:{:02} so far. SimF has to stay open; Stop leaves what is already installed.",
+        "{}:{:02} so far. SimF has to stay open; {after_stop}.",
         seconds / 60,
         seconds % 60
     ));

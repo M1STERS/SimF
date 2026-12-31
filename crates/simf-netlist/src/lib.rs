@@ -40,7 +40,7 @@ pub use elaborate::{
     ModelSubcircuit, ParameterProblem, check_model_component, check_parameters, model_subcircuits,
     model_text,
 };
-pub use mcu::{DEFAULT_BOARD, DEFAULT_ESP32_BOARD};
+pub use mcu::{DEFAULT_BOARD, DEFAULT_ESP32_BOARD, DEFAULT_ESP32C3_BOARD};
 pub use outputs::{FourierCommand, SaveEntry};
 pub use parser::{
     ParseError, ParseOptions, included_files, parse, parse_file, parse_file_with,
@@ -50,7 +50,7 @@ pub use results::{output_path, raw_plot};
 pub use simf_expr::parse_value;
 /// Compiling firmware from source code with arduino-cli, and building it with cargo, as
 /// [`ParseOptions`] set them up.
-pub use simf_mcu::{arduino, cargo, crates, host};
+pub use simf_mcu::{arduino, cargo, crates, host, progress};
 pub use step::{Step, StepTarget};
 pub use uart::Uart;
 pub use waveform::WaveformDefaults;

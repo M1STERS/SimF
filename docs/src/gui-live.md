@@ -16,8 +16,11 @@ The transient's stop time is the run's time scale (how much of the time the view
 shows), not its end: a live run goes on until it is stopped. An analysis among the
 directives, or a `.step`, is refused, with the reason in Messages. A netlist open as
 text plays too (paced and streamed, with no parts to work), when it has one `.tran`
-and no other analysis. The status line says "Starting the live run…" while the netlist
-is read and the firmware built, then "Live run started" once it runs.
+and no other analysis. While its programs are
+built, the toolbar shows a bar with the program's name and the percentage done. The
+percentage is cargo's own count for a Rust program. For a sketch SimF estimates it from the files
+that arduino-cli has written: it never goes back, but it may jump or pause. With nothing to build
+a turning circle says that the run is starting.
 
 The run keeps to real time. Its simulated time does not pass the time since it
 started (less the time it was paused) by more than one time step. A circuit too heavy
@@ -384,9 +387,9 @@ a file.
 
 ## A chip's page
 
-An ESP32-C3 whose program uses Wi-Fi often serves a web page. While the circuit plays, you
+An ESP32 or ESP32-C3 whose program uses Wi-Fi often serves a web page. While the circuit plays, you
 open that page and work the circuit with it. The **Network** tab, below the sheet when the
-schematic has an ESP32-C3, shows a pane for each:
+schematic has one of these boards or chips, shows a pane for each:
 
 - **How its Wi-Fi stands.** SimF joins the chip's access point as a device would, or is the
   router of the network the chip joins. The chip's address is found by itself. A program
@@ -416,7 +419,11 @@ is still free.
 
 **Links in the page should be relative** (`/state`, not `http://192.168.4.1/state`): the
 browser knows the page as `127.0.0.1`, and nothing on your computer is at the chip's own
-address.
+address. A program that *redirects* its visitor to its own address, as WiFiManager does, works: SimF
+puts the page's address there in its place.
+
+A program that uses Bluetooth meets SimF's phone, in the **Phone** tab: see
+[Wi-Fi and Bluetooth](radio.md#the-phone).
 
 ### What is safe, and what is not
 

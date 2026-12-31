@@ -8,14 +8,19 @@
 //!   the PLL's 240 MHz) divided by CLKM_DIV_NUM + CLKM_DIV_B/CLKM_DIV_A, then by
 //!   SAR_CLK_DIV. The input is sampled at the conversion's end, when ADCx_DONE comes
 //!   (the TRM gives no sampling instant: an assumption). A new START restarts it.
-//! - **The code** is Vdata · k · 4095 / 1100 mV rounded, clipped to 0–4095 (§34.2.3.2,
-//!   with k exactly 100, 75, 50 and 25 % for ATTEN 0–3: decision Q2 of 10e), in
-//!   1_DATA_STATUS or 2_DATA_STATUS[11:0] (the field is [16:0]; esp-hal reads 12
-//!   bits: E1). No noise, DNL or INL. The voltage is the pad's against the chip's GND.
+//! - **The code** for a voltage is the nearest that Espressif's calibration gives that
+//!   voltage for, clipped to 0–4095: the inverse of ESP-IDF v5.5.5's curve fitting
+//!   (`components/esp_adc/adc_cali_curve_fitting.c` and its `esp32c3/`), for the chip that
+//!   SimF's eFuse describes ([`super::efuse`]). So the codes end at 0.81, 1.11, 1.52 and
+//!   2.73 V for ATTEN 0–3, as in the real converters; the TRM's ideal formula
+//!   (§34.2.3.2) would have them go to 4.4 V. In 1_DATA_STATUS or 2_DATA_STATUS[11:0]
+//!   (the field is [16:0]; esp-hal reads 12 bits: E1). No noise and no error left after
+//!   the calibration. The voltage is the pad's against the chip's GND.
 //! - **Calibration**: the analog register esp-hal reaches through the ROM's
 //!   `rom_i2c_writeReg` (block 0x69, I2C_SAR_REG7) connects the ADC to ground with
 //!   ENCAL_GND (bit 5; ADC2's is 7): a conversion then reads 0 V (decision Q3); with
-//!   ENCAL_REF (bit 4; ADC2's is 6), the 1100 mV reference "by design". Their
+//!   ENCAL_REF (bit 4; ADC2's is 6), the 1100 mV reference "by design" (used for a chip
+//!   with no calibration in its eFuse only). Their
 //!   names come from esp-hal and ESP-IDF, not from the TRM. The other analog writes (DREF, INITIAL_CODE) have no
 //!   effect: SimF's ADC has no offset to correct.
 //! - **ADC2** converts as ADC1 does (the same code and length: an assumption), warned of
@@ -152,10 +157,69 @@ pub(crate) struct Adc {
     apb: Ticks,
 }
 
-/// The code of `volts` at attenuation `atten`.
+/// The voltage of the calibration's point, in millivolts, by attenuation
+/// (`esp_efuse_rtc_calib_get_cal_voltage`).
+const POINT: [f64; 4] = [400.0, 550.0, 750.0, 1370.0];
+/// The code there of a chip whose eFuse holds 0 for it.
+const POINT_CODE: f64 = 2000.0;
+/// What the straight line through the point gives too much, as a polynomial of it: the
+/// coefficients of 1, v, v² ... by attenuation (`curve_fitting_coefficients.c`).
+const EXCESS: [[f64; 5]; 4] = [
+    [
+        -0.225966470500043,
+        -0.0007265418501948,
+        0.0000109410402681,
+        0.0,
+        0.0,
+    ],
+    [
+        0.4229623392600516,
+        -0.0000731527490903,
+        0.0000088166562521,
+        0.0,
+        0.0,
+    ],
+    [
+        -1.017859239236435,
+        -0.0097159265299153,
+        0.0000149794028038,
+        0.0,
+        0.0,
+    ],
+    [
+        -1.4912262772850453,
+        -0.0228549975564099,
+        0.0000356391935717,
+        -0.0000000179964582,
+        0.0000000000042046,
+    ],
+];
+
+/// The voltage, in millivolts, that the calibration gives for `code` at `atten`; between
+/// codes too.
+fn millivolts(code: f64, atten: usize) -> f64 {
+    let line = code * POINT[atten] / POINT_CODE;
+    let excess = EXCESS[atten]
+        .iter()
+        .rev()
+        .fold(0.0, |sum, k| sum * line + k);
+    // Under 1 mV Espressif's code takes no excess off: it comes in evenly up to there.
+    line - excess * line.min(1.0)
+}
+
+/// The code of `volts` at attenuation `atten`: the nearest.
 fn code(volts: f64, atten: usize) -> u32 {
-    const K: [f64; 4] = [1.0, 0.75, 0.5, 0.25];
-    (volts * K[atten] * 4095.0 / 1.1).round().clamp(0.0, 4095.0) as u32
+    let (mut low, mut high) = (0, 4096);
+    // The last code that the voltage reaches from half a code below it on.
+    while high - low > 1 {
+        let middle = (low + high) / 2;
+        if millivolts(f64::from(middle) - 0.5, atten) <= volts * 1000.0 {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    low
 }
 
 impl Adc {
@@ -256,7 +320,8 @@ impl Adc {
             return;
         }
         let both = selected == [true; 2];
-        if selected[1] {
+        // (ESP-IDF's start-up calibrates ADC2 on the chip's own voltages, not on the pad.)
+        if selected[1] && cal & (ENCAL[1].0 | ENCAL[1].1) == 0 {
             warnings.push(
                 "the program converts with ADC2, whose controller does not work properly \
                  in the real chip (TRM §34.2 and Espressif's errata): SimF reads GPIO5 as \
@@ -362,12 +427,18 @@ mod tests {
 
     #[test]
     fn codes_round_and_clip() {
-        assert_eq!(code(0.0, 0), 0);
-        assert_eq!(code(1.1, 0), 4095);
-        assert_eq!(code(2.0, 0), 4095);
-        assert_eq!(code(-0.5, 3), 0);
-        assert_eq!(code(4.4, 3), 4095);
-        assert_eq!(code(1.1, 3), 1024);
-        assert_eq!(code(0.5, 0), 1861);
+        // Espressif's formula for code 4094.5, by hand: 812.38, 1114.47, 1516.06 and 2726.84 mV.
+        for (atten, end) in [0.8125, 1.1146, 1.5162, 2.727].into_iter().enumerate() {
+            assert_eq!(code(0.0, atten), 0);
+            assert_eq!(code(-0.5, atten), 0);
+            assert_eq!(code(end, atten), 4095);
+            assert_eq!(code(4.4, atten), 4095);
+            assert_eq!(code(end - 3e-4, atten), 4094);
+            // Each code has its voltages: none is missed, and none comes twice.
+            for c in 0..4096 {
+                let volts = millivolts(f64::from(c), atten) / 1000.0;
+                assert_eq!(code(volts, atten), c, "at {volts} V, attenuation {atten}");
+            }
+        }
     }
 }

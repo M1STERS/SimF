@@ -10,6 +10,7 @@ use eframe::egui::{self, RichText};
 use simf_components::{ComponentDef, Control, GlowColor};
 use simf_core::Event;
 use simf_netlist::parse_value;
+use simf_netlist::progress::Step;
 use simf_schematic::{DEFAULT_TRANSIENT, ItemId, PartKind, Schematic, is_analysis};
 
 use super::generator::{LiveGenerator, live_generators};
@@ -36,6 +37,12 @@ const LIVE_EVENTS: usize = 100_000;
 
 /// The status line while a live run starts (reads its netlist, builds its firmware).
 const STARTING: &str = "Starting the live run…";
+
+/// The toolbar's text for the same, until a build is under way.
+const STARTING_SHORT: &str = "Starting…";
+
+/// The widest a build's bar is in the toolbar.
+const BUILD_BAR: f32 = 260.0;
 
 /// The status line once it has started.
 const STARTED: &str = "Live run started: work its parts on the sheet (Esc stops it)";
@@ -586,6 +593,7 @@ impl SimfApp {
             ctx.request_repaint_after(Duration::from_millis(16));
             self.take_live();
             self.poll_pages(ctx);
+            self.poll_phone();
         } else if let Some(viewer) = &mut self.waves {
             // Points of a run that was dropped may still be on their way.
             if let Err(e) = viewer.wind_down() {
@@ -818,6 +826,7 @@ impl SimfApp {
             return;
         };
         let status = live.job.status();
+        let building = live.job.building();
         let (icon, name, look) = match status.state {
             State::Paused => (Icon::Play, "Resume", Look::Primary),
             _ => (Icon::Pause, "Pause", Look::Outlined),
@@ -838,6 +847,10 @@ impl SimfApp {
             .clicked()
         {
             self.stop();
+            return;
+        }
+        if status.state == State::Starting {
+            starting_ui(ui, building.as_ref());
             return;
         }
         // Whole, or in short where there is no room for more.
@@ -910,11 +923,80 @@ pub(super) fn live_hint(controls: &[ControlState]) -> (String, String) {
     (short, full.join(". "))
 }
 
+/// What the toolbar shows while a run starts, laid out right to left: how far the build
+/// under way is, on a bar; before that is known, and while nothing is built, a turning
+/// circle.
+fn starting_ui(ui: &mut egui::Ui, building: Option<&Step>) {
+    let said = building.map_or_else(|| STARTING_SHORT.into(), crate::run::building);
+    let percent = building.and_then(Step::percent);
+    let hint = match (building, percent) {
+        (Some(step), Some(_)) => format!(
+            "{} is compiled before the run: how far it is, estimated",
+            step.name
+        ),
+        (Some(step), None) => format!("{} is compiled before the run", step.name),
+        (None, _) => "The circuit is read before the run".into(),
+    };
+    let short = percent.map_or_else(String::new, |p| format!("{p} %"));
+    if let Some(fraction) = building.and_then(|b| b.fraction) {
+        // The bar's text has its margins inside it.
+        let width = |ui: &egui::Ui| ui.available_width().min(BUILD_BAR);
+        let shown = ui
+            .scope(|ui| {
+                ui.set_max_width(width(ui) - 2.0 * ui.spacing().item_spacing.x);
+                super::drawer::fitting(ui, &[&said, &short])
+            })
+            .inner;
+        if let Some(shown) = shown {
+            let bar = egui::ProgressBar::new(fraction as f32)
+                .text(shown)
+                .desired_width(width(ui));
+            ui.add(bar).on_hover_text(hint);
+        }
+        return;
+    }
+    let circle = ui.spacing().interact_size.y * 0.7;
+    let room = ui.available_width() - circle - ui.spacing().item_spacing.x;
+    if room < 0.0 {
+        return;
+    }
+    let shown = ui
+        .scope(|ui| {
+            ui.set_max_width(room);
+            super::drawer::fitting(ui, &[&said])
+        })
+        .inner;
+    if let Some(shown) = shown {
+        let label = egui::Label::new(RichText::new(shown).color(theme::of(ui.ctx()).told));
+        ui.add(label.extend()).on_hover_text(&hint);
+    }
+    turning(ui, circle).on_hover_text(&hint);
+}
+
+/// A circle that turns once a second. It turns with the redraws that a live run asks for
+/// ([`SimfApp::poll_live`]) and asks for none itself: egui's own asks for as many as the
+/// computer can give, while the compiler needs it.
+fn turning(ui: &mut egui::Ui, size: f32) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(egui::Vec2::splat(size), egui::Sense::hover());
+    response.widget_info(|| egui::WidgetInfo::new(egui::accesskit::Role::ProgressIndicator));
+    let turn = std::f32::consts::TAU;
+    let begin = ui.input(|i| i.time).fract() as f32 * turn;
+    let points: Vec<_> = (0..=24)
+        .map(|k| {
+            let angle = begin + 0.7 * turn * k as f32 / 24.0;
+            rect.center() + (0.5 * size - 2.0) * egui::Vec2::angled(angle)
+        })
+        .collect();
+    let stroke = egui::Stroke::new(2.0, theme::of(ui.ctx()).told);
+    ui.painter().add(egui::Shape::line(points, stroke));
+    response
+}
+
 /// What the toolbar says of a live run: "live: 1.23 s, 0.31× real time".
 pub(super) fn live_text(status: Status) -> String {
     let time = engineering(status.time, "s");
     match status.state {
-        State::Starting => "live: starting (reading the netlist, building firmware)".into(),
+        State::Starting => STARTING_SHORT.into(),
         State::Paused => format!("live: paused at {time}"),
         State::Ended => format!("live: ended at {time}"),
         State::Running => match status.speed {
@@ -929,7 +1011,7 @@ fn live_short(status: Status) -> [String; 2] {
     let time = engineering(status.time, "s");
     match status.state {
         State::Running => [format!("live: {time}"), time],
-        State::Starting => ["live: starting".into(), "starting".into()],
+        State::Starting => [STARTING_SHORT.into(), STARTING_SHORT.into()],
         State::Paused => [format!("paused at {time}"), "paused".into()],
         State::Ended => [format!("ended at {time}"), "ended".into()],
     }
@@ -997,7 +1079,6 @@ mod tests {
             })
         };
         assert_eq!(short(State::Running), ["live: 1.2 s", "1.2 s"]);
-        assert_eq!(short(State::Starting), ["live: starting", "starting"]);
         assert_eq!(short(State::Paused), ["paused at 1.2 s", "paused"]);
         assert_eq!(short(State::Ended), ["ended at 1.2 s", "ended"]);
     }

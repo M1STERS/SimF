@@ -160,10 +160,12 @@ impl Model {
             Model::Esp32 => &[
                 ("firmware", ParameterKind::Text),
                 ("board", ParameterKind::Text),
+                ("mac", ParameterKind::Text),
             ],
             Model::Esp32c3 => &[
                 ("firmware", ParameterKind::Text),
                 ("bin", ParameterKind::Text),
+                ("board", ParameterKind::Text),
                 ("usb", ParameterKind::Number),
                 ("mac", ParameterKind::Text),
             ],
@@ -192,6 +194,10 @@ pub const DEFAULT_BOARD: &str = "arduino:avr:uno";
 
 /// The board an ESP32's sketch is compiled for when none is given: a DOIT ESP32 DEVKIT V1.
 pub const DEFAULT_ESP32_BOARD: &str = "esp32:esp32:esp32doit-devkit-v1";
+
+/// The board an ESP32-C3's sketch is compiled for when none is given: Arduino's ESP32C3 Dev
+/// Module, whose Serial is UART0.
+pub const DEFAULT_ESP32C3_BOARD: &str = "esp32:esp32:esp32c3";
 
 /// A program compiled from source code: how, and the flash image.
 #[derive(Debug, Clone)]
@@ -227,6 +233,9 @@ type Elves = Mutex<HashMap<PathBuf, Cell<Result<Arc<simf_esp32c3::Firmware>, Str
 /// The sketches compiled for an ESP32, by absolute source and board.
 type Sketches = Mutex<HashMap<(PathBuf, String), Cell<Result<Arc<Build>, String>>>>;
 
+/// The ESP32-C3 flash images read, by absolute path.
+type C3Flashes = Mutex<HashMap<PathBuf, Cell<Result<Arc<simf_esp32c3::Firmware>, String>>>>;
+
 /// The ESP32 flash images read, by absolute path.
 type Flashes = Mutex<HashMap<PathBuf, Cell<Result<Arc<simf_esp32::Firmware>, String>>>>;
 
@@ -247,6 +256,7 @@ pub(crate) struct Firmwares {
     elves: Elves,
     sketches: Sketches,
     flashes: Flashes,
+    c3_flashes: C3Flashes,
 }
 
 impl PartialEq for Firmwares {
@@ -270,6 +280,7 @@ impl Firmwares {
             elves: Mutex::new(HashMap::new()),
             sketches: Mutex::new(HashMap::new()),
             flashes: Mutex::new(HashMap::new()),
+            c3_flashes: Mutex::new(HashMap::new()),
         }
     }
 
@@ -360,6 +371,18 @@ impl Firmwares {
             })
             .clone();
         (result, fresh)
+    }
+
+    /// The ESP32-C3 program of the flash image `path`, whose ELF is `elf`.
+    fn c3_flash(&self, path: &Path, elf: &Path) -> Result<Arc<simf_esp32c3::Firmware>, String> {
+        let key = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+        Self::cell(&self.c3_flashes, key)
+            .get_or_init(|| {
+                simf_esp32c3::Firmware::read_flash(path, elf)
+                    .map(Arc::new)
+                    .map_err(|e| e.reason)
+            })
+            .clone()
     }
 
     /// The ESP32 program of the flash image `path`, with the names of `elf`.
@@ -592,10 +615,15 @@ fn esp32(
         Some(Value::Text(text)) => Some(text),
         _ => None,
     };
+    let mac = match values.get("mac") {
+        Some(Value::Text(text)) if !text.text.trim().is_empty() => Some(mac_address(text)?),
+        _ => None,
+    };
     let (firmware, note) = load_esp32(firmware, board, mcu)?;
     let node = |pin: &str| nodes[pin].clone();
     let kind = ElementKind::Mcu(Box::new(McuSpec::Esp32 {
         firmware,
+        mac,
         gpio: simf_esp32::PADS
             .iter()
             .map(|k| node(&format!("gpio{k}")))
@@ -633,47 +661,75 @@ fn load_esp32(
             .flash(flash, elf)
             .map_err(|e| value.error(format!("the firmware `{name}`: {e}")))
     };
-    let is_bin = |e: &std::ffi::OsStr| e.eq_ignore_ascii_case("bin");
-    if path.is_file() && path.extension().is_some_and(is_bin) {
-        // `knob.ino.merged.bin` has its `knob.ino.elf`.
-        let mut elf = path.with_extension("");
-        if elf.extension().is_some_and(|e| e == "merged") {
-            elf.set_extension("");
-        }
-        elf.as_mut_os_string().push(".elf");
-        return Ok((
-            Esp32Firmware::new(path.clone(), read(&path, &elf)?, None),
-            None,
-        ));
+    if is_flash(&path) {
+        let program = read(&path, &elf_beside(&path))?;
+        return Ok((Esp32Firmware::new(path, program, None), None));
     }
     if !arduino::is_source(&path) {
         return Err(value.error(format!(
             "the firmware `{name}` must be an Arduino sketch (its folder, or a `.ino`, `.cpp` or `.c`) or a file with the whole flash (`.merged.bin`)"
         )));
     }
+    let (build, note) = sketch(value, &path, board, "esp32", mcu)?;
+    let program = read(&build.flash_image(), &build.elf())?;
+    Ok((Esp32Firmware::new(path, program, Some(build)), note))
+}
+
+/// Whether `path` is a file with a whole flash, by its name.
+fn is_flash(path: &Path) -> bool {
+    path.is_file()
+        && path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("bin"))
+}
+
+/// The ELF beside the flash image `path`: `knob.ino.merged.bin` has its `knob.ino.elf`.
+fn elf_beside(path: &Path) -> PathBuf {
+    let mut elf = path.with_extension("");
+    if elf.extension().is_some_and(|e| e == "merged") {
+        elf.set_extension("");
+    }
+    elf.as_mut_os_string().push(".elf");
+    elf
+}
+
+/// The Arduino sketch `path`, which `value` names, compiled for `board` (the usual one of
+/// `chip`, `esp32` or `esp32c3`, where not given); the note says what compiled it, the
+/// first time.
+fn sketch(
+    value: &TextValue,
+    path: &Path,
+    board: Option<&TextValue>,
+    chip: &str,
+    mcu: &McuPart<'_>,
+) -> Result<(Arc<Build>, Option<String>), ParseError> {
+    let name = value.text.trim();
+    let (default, called) = match chip {
+        "esp32c3" => (DEFAULT_ESP32C3_BOARD, "ESP32-C3"),
+        _ => (DEFAULT_ESP32_BOARD, "ESP32"),
+    };
     if path.is_dir() {
-        arduino::check_folder(&path)
+        arduino::check_folder(path)
             .map_err(|e| value.error(format!("the firmware `{name}`: {e}")))?;
     }
-    let board_name = board.map_or(DEFAULT_ESP32_BOARD, |b| b.text.trim());
+    let board_name = board.map_or(default, |b| b.text.trim());
     if let Some(board) = board.filter(|_| board_name.is_empty()) {
         return Err(board.error(format!(
-            "the board is empty: give its FQBN, such as {DEFAULT_ESP32_BOARD}"
+            "the board is empty: give its FQBN, such as {default}"
         )));
     }
-    let (build, fresh) = mcu.firmwares.sketch(&path, board_name);
+    let (build, fresh) = mcu.firmwares.sketch(path, board_name);
     let build = build.map_err(|e| value.error(format!("the firmware `{name}`: {e}")))?;
-    if let Some(chip) = build.mcu.as_deref().filter(|m| *m != "esp32") {
+    if let Some(other) = build.mcu.as_deref().filter(|m| *m != chip) {
         let message = format!(
-            "the board {board_name} has the {chip}, but this chip is an ESP32: give `board` an \
-             ESP32 board, such as {DEFAULT_ESP32_BOARD}"
+            "the board {board_name} has the {other}, but this chip is an {called}: give `board` \
+             an {called} board, such as {default}"
         );
         return Err(board.map_or_else(
             || value.error(message.clone()),
             |b| b.error(message.clone()),
         ));
     }
-    let program = read(&build.flash_image(), &build.elf())?;
     let note = fresh.then(|| {
         format!(
             "{}: compiled `{}` {}",
@@ -682,7 +738,7 @@ fn load_esp32(
             build.summary()
         )
     });
-    Ok((Esp32Firmware::new(path, program, Some(build)), note))
+    Ok((build, note))
 }
 
 /// An ESP32-C3: its program, whether a USB host is connected (yes where not given), its
@@ -715,17 +771,16 @@ fn esp32c3(
             }
         };
     }
-    if let Some(mac) = text("mac") {
-        options.mac = mac_address(mac)?;
-    }
+    let mac = text("mac").map(mac_address).transpose()?;
     let Some(Value::Text(firmware)) = values.get("firmware") else {
         unreachable!("`expand` requires the firmware, as a text");
     };
-    let (firmware, note) = load_c3(firmware, text("bin"), mcu)?;
+    let (firmware, note) = load_c3(firmware, text("bin"), text("board"), mcu)?;
     let node = |pin: &str| nodes[pin].clone();
     let kind = ElementKind::Mcu(Box::new(McuSpec::Esp32c3 {
         firmware,
         options,
+        mac,
         gpio: (0..simf_esp32c3::GPIOS)
             .map(|k| node(&format!("gpio{k}")))
             .collect(),
@@ -755,18 +810,21 @@ fn mac_address(value: &TextValue) -> Result<[u8; 6], ParseError> {
     }
 }
 
-/// The ESP32-C3 program that `value` names, next to the file that names it: an ELF file,
-/// or a Cargo project's folder, which cargo builds, and its program `bin` (which may be
-/// left out when it has one). The note says what built it, the first time.
+/// The ESP32-C3 program that `value` names, next to the file that names it: an ELF file;
+/// a Cargo project's folder, which cargo builds, and its program `bin` (which may be left
+/// out when it has one); an Arduino sketch, compiled for `board`; or a `.merged.bin` with
+/// the whole flash, its ELF beside it. The note says what built it, the first time.
 fn load_c3(
     value: &TextValue,
     bin: Option<&TextValue>,
+    board: Option<&TextValue>,
     mcu: &McuPart<'_>,
 ) -> Result<(Esp32c3Firmware, Option<String>), ParseError> {
     let name = value.text.trim();
     if name.is_empty() {
         return Err(value.error(
-            "the firmware's name is empty: give its ELF file, or its Cargo project's folder",
+            "the firmware's name is empty: give its Arduino sketch or its Rust project (the \
+             folder of either), or its ELF file",
         ));
     }
     let path = beside(value, name);
@@ -776,12 +834,41 @@ fn load_c3(
             path.display()
         )));
     }
-    let (elf, built, note) = if path.is_dir() {
-        if !path.join("Cargo.toml").is_file() {
-            return Err(value.error(format!(
-                "the firmware `{name}` is a folder but not a Cargo project: it has no Cargo.toml"
+    let project = path.join("Cargo.toml").is_file();
+    let source = !project && arduino::is_source(&path);
+    if source || is_flash(&path) {
+        if let Some(bin) = bin {
+            return Err(bin.error(format!(
+                "`bin` names a program of a Cargo project; the firmware `{name}` is {}",
+                if source {
+                    "an Arduino sketch"
+                } else {
+                    "a flash image"
+                }
             )));
         }
+        let read = |flash: &Path, elf: &Path| {
+            mcu.firmwares
+                .c3_flash(flash, elf)
+                .map_err(|e| value.error(format!("the firmware `{name}`: {e}")))
+        };
+        if !source {
+            let elf = elf_beside(&path);
+            let program = read(&path, &elf)?;
+            return Ok((Esp32c3Firmware::new(path, None, elf, program, None), None));
+        }
+        if path.is_dir() && arduino::check_folder(&path).is_err() {
+            return Err(value.error(format!(
+                "the firmware `{name}` is a folder with neither a Rust project (it has no \
+                 Cargo.toml) nor an Arduino sketch (it has no `.ino` with the folder's name)"
+            )));
+        }
+        let (build, note) = sketch(value, &path, board, "esp32c3", mcu)?;
+        let program = read(&build.flash_image(), &build.elf())?;
+        let firmware = Esp32c3Firmware::new(path, None, build.elf(), program, Some(build));
+        return Ok((firmware, note));
+    }
+    let (elf, built, note) = if project {
         let (programs, fresh) = mcu.firmwares.project(&path);
         let programs = programs.map_err(|e| value.error(format!("the firmware `{name}`: {e}")))?;
         let names: Vec<&str> = programs.iter().map(|p| p.name.as_str()).collect();
@@ -830,7 +917,7 @@ fn load_c3(
              `esp_bootloader_esp_idf::esp_app_desc!();` to it"
         )));
     }
-    Ok((Esp32c3Firmware::new(path, built, elf, program), note))
+    Ok((Esp32c3Firmware::new(path, built, elf, program, None), note))
 }
 
 /// An AVR chip: its program, its clock and fuses (its Arduino board's where none is
@@ -1135,6 +1222,19 @@ pub(crate) fn build(
     circuit: &mut Circuit,
     lockstep: bool,
 ) -> Result<(), BuildError> {
+    // How many ESP32s, and ESP32-C3s, without an address of their own came before.
+    let mut unnamed = [0; 2];
+    let given: Vec<[u8; 6]> = netlist
+        .elements
+        .iter()
+        .filter_map(|e| match &e.kind {
+            ElementKind::Mcu(spec) => match &**spec {
+                McuSpec::Esp32 { mac, .. } | McuSpec::Esp32c3 { mac, .. } => *mac,
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
     for element in &netlist.elements {
         let ElementKind::Mcu(spec) = &element.kind else {
             continue;
@@ -1200,12 +1300,15 @@ pub(crate) fn build(
             }
             McuSpec::Esp32 {
                 firmware,
+                mac,
                 gpio,
                 en,
                 vdd,
                 ground,
             } => {
-                let chip = Esp32::new(firmware.program()).map_err(|e| invalid(e.to_string()))?;
+                let mut chip =
+                    Esp32::new(firmware.program()).map_err(|e| invalid(e.to_string()))?;
+                chip.set_mac(address(*mac, simf_esp32::MAC, &given, &mut unnamed[0]));
                 let mut io = [simf_core::NodeId::GROUND; simf_esp32::PADS.len()];
                 for (slot, pin) in io.iter_mut().zip(gpio) {
                     *slot = circuit.node(pin);
@@ -1222,14 +1325,18 @@ pub(crate) fn build(
             McuSpec::Esp32c3 {
                 firmware,
                 options,
+                mac,
                 gpio,
                 en,
                 vdd,
                 ground,
             } => {
-                let mut chip =
-                    Esp32c3::with_options(firmware.program(), Boot::Bootloader, *options)
-                        .map_err(|e| invalid(e.to_string()))?;
+                let options = simf_esp32c3::Options {
+                    mac: address(*mac, options.mac, &given, &mut unnamed[1]),
+                    ..*options
+                };
+                let mut chip = Esp32c3::with_options(firmware.program(), Boot::Bootloader, options)
+                    .map_err(|e| invalid(e.to_string()))?;
                 chip.sample_from_circuit();
                 let mut io = [simf_core::NodeId::GROUND; simf_esp32c3::GPIOS];
                 for (slot, pin) in io.iter_mut().zip(gpio) {
@@ -1247,6 +1354,27 @@ pub(crate) fn build(
         }
     }
     Ok(())
+}
+
+/// The MAC address of a chip: `given`, or `first` for the first chip without one and four
+/// more for each after it, because a chip uses four in a row (its Wi-Fi station's, its
+/// access point's, its Bluetooth's and its Ethernet's). `before` counts them. Those that
+/// meet one `taken` by a chip with an address of its own are left out.
+fn address(given: Option<[u8; 6]>, first: [u8; 6], taken: &[[u8; 6]], before: &mut u16) -> [u8; 6] {
+    let number = |[a, b, c, d, e, f]: [u8; 6]| u64::from_be_bytes([0, 0, a, b, c, d, e, f]);
+    given.unwrap_or_else(|| {
+        loop {
+            let [a, b, c, d, e, f] = first;
+            let [e, f] = u16::from_be_bytes([e, f])
+                .wrapping_add(4 * *before)
+                .to_be_bytes();
+            *before += 1;
+            let own = [a, b, c, d, e, f];
+            if taken.iter().all(|t| number(*t).abs_diff(number(own)) >= 4) {
+                return own;
+            }
+        }
+    })
 }
 
 /// Adds `chip`, wired as `wiring` says, to `circuit`: an `McuSystem` with its pins'
@@ -1267,4 +1395,20 @@ where
     }
     circuit.add_subsystem(Box::new(system));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chips_without_an_address_get_one_that_no_other_has() {
+        let first = [2, 0, 0, 0, 0, 1];
+        let mut before = 0;
+        let taken = [first, [2, 0, 0, 0, 0, 12]];
+        let mut next = |given| address(given, first, &taken, &mut before)[5];
+        assert_eq!(next(Some(first)), 1);
+        // 1 is taken; 5 to 8 are free; 9 to 12 and 13 to 16 would meet 12 to 15.
+        assert_eq!([next(None), next(None)], [5, 17]);
+    }
 }

@@ -22,9 +22,11 @@ use simf_core::waveform::FunctionSettings;
 use simf_core::{Event, Progress, ScreenEvent, SimError, Simulator, Tape, TransientRun};
 use simf_net::{Network, Settings};
 use simf_netlist::arduino::Used;
+use simf_netlist::progress::{Progress as Building, Step};
 use simf_netlist::{
     AnalysisCommand, ElementKind, LiveParameter, Netlist, ParseError, RunError, prepare,
 };
+use simf_radio::phone::{Action, Phone, View};
 
 use super::gateway::{Gateway, Page};
 use super::worker::Request;
@@ -144,6 +146,8 @@ pub enum Command {
         /// What it makes from now on.
         settings: FunctionSettings,
     },
+    /// The user did something with SimF's phone.
+    Phone(Action),
     /// Sets what the user set of the network of the chip `chip`.
     SetNetwork {
         /// The chip (`XU1:chip`).
@@ -299,6 +303,10 @@ struct Shared {
     /// How many of them are the simulator's.
     from_simulator: usize,
     networks: Vec<ChipNetwork>,
+    /// What SimF's phone shows, once a chip has used Bluetooth, and what its serial line said
+    /// that the window has not taken.
+    phone: Option<View>,
+    phone_line: Vec<u8>,
     /// The `.tran` stop time, once the netlist is read.
     scale: Option<f64>,
 }
@@ -309,6 +317,7 @@ pub struct LiveJob {
     commands: Sender<Command>,
     shared: Arc<Mutex<Shared>>,
     handle: Option<JoinHandle<()>>,
+    building: Building,
 }
 
 impl LiveJob {
@@ -320,6 +329,7 @@ impl LiveJob {
 
     fn start_with(request: Request, clock: Arc<dyn Clock>, pending_limit: usize) -> Self {
         let (commands, inbox) = mpsc::channel();
+        let building = request.options.firmware.progress.clone();
         let shared = Arc::new(Mutex::new(Shared {
             state: State::Starting,
             time: 0.0,
@@ -334,6 +344,8 @@ impl LiveJob {
             warnings: Vec::new(),
             from_simulator: 0,
             networks: Vec::new(),
+            phone: None,
+            phone_line: Vec::new(),
             scale: None,
         }));
         let handle = {
@@ -346,6 +358,7 @@ impl LiveJob {
                         clock: &*clock,
                         inbox,
                         waiting: VecDeque::new(),
+                        phone: Phone::new(),
                         nets: Vec::new(),
                         pending_limit,
                     };
@@ -364,7 +377,13 @@ impl LiveJob {
             commands,
             shared,
             handle: Some(handle),
+            building,
         }
+    }
+
+    /// The program it builds now, while it starts.
+    pub fn building(&self) -> Option<Step> {
+        self.building.now()
     }
 
     fn send(&self, command: Command) -> Result<(), String> {
@@ -434,6 +453,21 @@ impl LiveJob {
         self.send(Command::ClosePage {
             chip: chip.to_string(),
         })
+    }
+
+    /// What SimF's phone shows: None until a chip's program has used Bluetooth.
+    pub fn phone(&self) -> Option<View> {
+        lock(&self.shared).phone.clone()
+    }
+
+    /// What the phone's serial line said since the last call.
+    pub fn take_phone_line(&self) -> Vec<u8> {
+        std::mem::take(&mut lock(&self.shared).phone_line)
+    }
+
+    /// Does `action` with the phone. What cannot be done comes back as a notice.
+    pub fn phone_act(&self, action: Action) -> Result<(), String> {
+        self.send(Command::Phone(action))
     }
 
     /// The chips whose programs use Wi-Fi, once the circuit is built, and how the network of
@@ -700,6 +734,8 @@ struct Worker<'a> {
     /// Commands taken while waiting, not yet applied.
     waiting: VecDeque<Command>,
     nets: Vec<Net>,
+    /// Near all of the circuit's chips.
+    phone: Phone,
     pending_limit: usize,
 }
 
@@ -791,7 +827,7 @@ impl Worker<'_> {
                 self.wait(IDLE);
                 continue;
             }
-            let busy = self.nets.iter().any(Net::is_busy);
+            let busy = self.nets.iter().any(Net::is_busy) || self.phone.is_busy();
             let longest = if busy { PAGE_PIECE } else { f64::INFINITY };
             let until = allowed.min(run.time() + longest);
             let began = Instant::now();
@@ -827,6 +863,7 @@ impl Worker<'_> {
             return;
         }
         for event in run.take_network() {
+            self.phone.hear(event.time, &event.what);
             let of = |n: &&mut Net| n.chip.eq_ignore_ascii_case(&event.part);
             if let Some(net) = self.nets.iter_mut().find(of) {
                 net.network.hear(event.what);
@@ -847,7 +884,25 @@ impl Worker<'_> {
                 lock(self.shared).warnings.push(words);
             }
         }
+        // Everything the phone sends reaches every chip: they are near each other.
+        for input in self.phone.poll(now) {
+            for net in &self.nets {
+                if let Err(error) = sim.send_network(run, &net.chip, input.clone(), now) {
+                    notices.push(error.to_string());
+                }
+            }
+        }
+        // (The window shows the last of them.)
+        self.phone.take_notices();
         self.share_networks();
+        if self.phone.awake() {
+            let line = self.phone.take_line();
+            let mut shared = lock(self.shared);
+            shared.phone_line.extend(line);
+            if shared.phone.as_ref() != Some(self.phone.view()) {
+                shared.phone = Some(self.phone.view().clone());
+            }
+        }
     }
 
     fn share_networks(&self) {
@@ -913,6 +968,11 @@ impl Worker<'_> {
                             return Next::Ended(error);
                         }
                         notices.push(error.to_string());
+                    }
+                }
+                Command::Phone(action) => {
+                    if let Err(why) = self.phone.act(run.time(), action) {
+                        notices.push(format!("The phone: {why}"));
                     }
                 }
                 Command::SetNetwork { chip, settings } => {

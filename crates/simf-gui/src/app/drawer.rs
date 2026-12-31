@@ -1,6 +1,6 @@
 //! The drawer below the sheet: what the last run said (Messages), the Serial monitor, the
-//! chips' Wi-Fi (Network),
-//! the waveforms (Graphs), the instruments' panels and the netlist, one tab at a time,
+//! chips' Wi-Fi (Network), SimF's phone (Phone), the waveforms (Graphs), the instruments'
+//! panels and the netlist, one tab at a time,
 //! with the status line beside the tabs.
 
 use eframe::egui::{self, RichText};
@@ -17,8 +17,10 @@ pub enum Drawer {
     Messages,
     /// The Serial monitor: what the chips send, and lines to type into them.
     Serial,
-    /// The Wi-Fi of the schematic's ESP32-C3s, and their pages.
+    /// The Wi-Fi of the schematic's ESP32s, and their pages.
     Network,
+    /// SimF's phone, for the chips' Bluetooth.
+    Phone,
     /// The waveform viewer.
     Graphs,
     /// The libraries of the sketch in the Code tab, or the crates of the project.
@@ -37,6 +39,7 @@ impl Drawer {
             Drawer::Messages => "Messages",
             Drawer::Serial => "Serial monitor",
             Drawer::Network => "Network",
+            Drawer::Phone => "Phone",
             Drawer::Graphs => "Graphs",
             Drawer::Libraries => "Libraries",
             Drawer::Netlist => "Netlist",
@@ -87,7 +90,8 @@ impl SimfApp {
 
     /// The tabs the window has now, in order: Messages; the Serial monitor while the
     /// schematic has a part with a microcontroller (a netlist open as text: a port), or
-    /// it is chosen; Network while it has an ESP32-C3; Graphs while there are waveforms; Libraries under a program;
+    /// it is chosen; Network while it has an ESP32; Phone once a program of the live run has
+    /// used Bluetooth; Graphs while there are waveforms; Libraries under a program;
     /// Instruments while the schematic has an oscilloscope or a signal generator; Netlist
     /// for a schematic.
     pub(super) fn drawer_tabs(&self) -> Vec<Drawer> {
@@ -97,6 +101,9 @@ impl SimfApp {
         }
         if self.has_network_tab() {
             tabs.push(Drawer::Network);
+        }
+        if self.phone().is_some() {
+            tabs.push(Drawer::Phone);
         }
         if self.waves.is_some() {
             tabs.push(Drawer::Graphs);
@@ -266,6 +273,7 @@ impl SimfApp {
             Drawer::Messages => self.messages_ui(ui),
             Drawer::Serial => self.serial_ui(ui),
             Drawer::Network => self.network_ui(ui),
+            Drawer::Phone => self.phone_ui(ui),
             Drawer::Graphs => {
                 if let Some(viewer) = &mut self.waves {
                     // Beside a schematic, the sheet can plot too: a probe, or Alt+click.

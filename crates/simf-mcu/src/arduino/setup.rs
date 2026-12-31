@@ -46,22 +46,9 @@ pub fn platform_of(fqbn: &str) -> Option<String> {
     Some(format!("{maker}:{architecture}"))
 }
 
-/// The folder of SimF's own copy of arduino-cli: in a portable SimF's folder, else
-/// `%LOCALAPPDATA%\SimF\arduino-cli`. None on a system for which SimF gets none.
-fn own_folder(var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
-    if !cfg!(windows) {
-        return None;
-    }
-    if let Some(folder) = crate::host::portable_folder() {
-        return Some(folder.join("arduino-cli"));
-    }
-    let local = var("LOCALAPPDATA").filter(|v| !v.is_empty())?;
-    Some(PathBuf::from(local).join("SimF").join("arduino-cli"))
-}
-
 /// SimF's own copy of arduino-cli, which may not be there.
 pub(super) fn own_program(var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
-    Some(own_folder(var)?.join(PROGRAM))
+    Some(crate::host::own_folder("arduino-cli", var)?.join(PROGRAM))
 }
 
 /// The boards' platforms, by arduino-cli.

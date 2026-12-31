@@ -139,6 +139,8 @@ impl SimfApp {
             || self.help.is_some()
             || self.import_dialog_open()
             || self.setup_open()
+            || self.rust_setup_open()
+            || self.report_open()
     }
 
     /// Takes what came from the network, if anything did.

@@ -235,7 +235,10 @@ impl Network {
                     device.joining = Joining::Refused(why);
                 }
             }
-            NetworkOutput::Joined { .. } | NetworkOutput::Refused { .. } => {}
+            // (What the chip sends to other radios is not for this network.)
+            NetworkOutput::Joined { .. }
+            | NetworkOutput::Refused { .. }
+            | NetworkOutput::Air(_) => {}
             NetworkOutput::Connected { name } => {
                 self.lose(Side::Station);
                 self.router = Some(Router::new(name, self.settings.address, self.now));

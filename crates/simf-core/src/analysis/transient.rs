@@ -58,6 +58,9 @@ const AFTER_DRIVEN: f64 = 0.5;
 /// step after the first is this part of the largest, unless the truncation error asks for
 /// less.
 const RESUMED: f64 = 1e-3;
+/// How long what a part sends by radio takes to the circuit's other parts, in seconds
+/// (assumed: a short packet's time).
+const ON_THE_AIR: f64 = 100e-6;
 
 /// A transient analysis: `.tran tstep tstop [tstart [tmax]] [uic]`.
 #[derive(Debug, Clone, PartialEq)]
@@ -1490,6 +1493,14 @@ impl Simulator {
         subsystem.take_warnings(&mut given);
         subsystem.take_events(&mut events);
         subsystem.take_network(&mut network);
+        // What it sent by radio reaches the circuit's other radios.
+        let sent: Vec<(f64, NetworkInput)> = network
+            .iter()
+            .filter_map(|(at, what)| match what {
+                NetworkOutput::Air(air) => Some((*at, NetworkInput::Air(air.clone()))),
+                _ => None,
+            })
+            .collect();
         if self.fresh_events.is_some() && !network.is_empty() {
             let part = subsystem.name();
             let named = |(time, what)| NetworkEvent {
@@ -1508,6 +1519,15 @@ impl Simulator {
                 screen,
             };
             self.fresh_screens.extend(screens.drain(..).map(named));
+        }
+        for (at, input) in sent {
+            // On its way for ON_THE_AIR; never before what is already simulated.
+            let at = (at + ON_THE_AIR).max(time);
+            for (j, other) in self.circuit.subsystems_mut().iter_mut().enumerate() {
+                if j != k && other.takes_network().is_ok() {
+                    let _ = other.send_network(input.clone(), at);
+                }
+            }
         }
         if jumped {
             driven = Driven::Jumped;

@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue" alt="License: GPL-3.0-or-later"></a>
-  <a href="https://github.com/M1STERS/SimF/releases/latest"><img src="https://img.shields.io/badge/version-0.1.1-informational" alt="Version 0.1.1"></a>
+  <a href="https://github.com/M1STERS/SimF/releases/latest"><img src="https://img.shields.io/badge/version-0.1.2-informational" alt="Version 0.1.2"></a>
   <img src="https://img.shields.io/badge/Rust-1.88%2B%20(window%201.95%2B)-orange?logo=rust&logoColor=white" alt="Rust 1.88 or newer, 1.95 for the window">
   <a href="#made-with-ai"><img src="https://img.shields.io/badge/made%20with-AI%20assistance-8a63d2" alt="Made with AI assistance"></a>
   <a href="https://github.com/sponsors/M1STERS"><img src="https://img.shields.io/badge/sponsor-GitHub%20Sponsors-ea4aaa?logo=githubsponsors&logoColor=white" alt="Sponsor on GitHub"></a>
@@ -31,7 +31,7 @@ SimF is a mixed-signal circuit simulator written in Rust, with its own engine. D
 your program and runs it instruction by instruction, wired to the analog circuit around it. It also
 reads SPICE netlists from the command line.
 
-> **SimF is young.** Version 0.1.1 works, but expect rough edges. The [roadmap](docs/src/roadmap.md)
+> **SimF is young.** Version 0.1.2 works, but expect rough edges. The [roadmap](docs/src/roadmap.md)
 > says what is done and what is known to be missing.
 
 ## Features
@@ -53,13 +53,14 @@ reads SPICE netlists from the command line.
   and sleep modes. They run your Arduino sketches, which SimF compiles with arduino-cli, or `.hex`
   files.
 - **ESP32** (the 30-pin DevKit V1): both Xtensa cores running your Arduino sketches with FreeRTOS,
-  with GPIO, UARTs, LED PWM, ADC, I2C, SPI, RMT, timers and Preferences. Its Wi-Fi and Bluetooth are
-  not simulated.
-- **ESP32-C3**: a RISC-V core that boots esp-hal programs built from a Cargo project, with GPIO,
-  UARTs, USB Serial/JTAG, LED PWM, RMT, ADC, I2C, SPI, DMA, timers, watchdogs and light sleep. Its
-  **Wi-Fi** programs run in a network SimF simulates, and you open the chip's web page in your
-  browser while the circuit plays. Bluetooth is not simulated.
+  with GPIO, UARTs, LED PWM, ADC, I2C, SPI, RMT, timers and Preferences.
+- **ESP32-C3**: a RISC-V core that runs Arduino sketches and esp-hal programs built from a Cargo project, with GPIO,
+  UARTs, USB Serial/JTAG, LED PWM, RMT, ADC, I2C, SPI, DMA, timers, watchdogs and light sleep.
+- **Wi-Fi and Bluetooth** on both, simulated: open the chip's web page in your browser while the circuit plays,
+  work its Bluetooth values or its serial line from SimF's own phone, or let two boards talk by ESP-NOW.
 - A **Serial monitor** for every chip, and pin levels taken from the datasheets.
+
+![An ESP32 with sensors, a servo and a ring of lights, and beside it the web page it serves, open in a browser](docs/src/images/smart-room.png)
 
 ### Write the program next to the circuit
 

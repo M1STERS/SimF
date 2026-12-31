@@ -6,12 +6,17 @@
 //! never calls.
 //!
 //! It carries HTTP, and a WebSocket once a request has asked for one. It looks at the head of
-//! each request and changes nothing in it. A request is refused unless its
+//! each request and changes nothing in it (but see the next paragraph). A request is refused unless its
 //! `Host` is this computer by its own name: a website that gives its name this computer's
 //! address, to be let in by the browser as the page's own site (DNS rebinding), is not. Nor is
 //! one that another site's page made and says so (its `Origin`), such as a WebSocket. The
 //! browser keeps connections to different names apart, so the first request speaks for its
 //! connection.
+//!
+//! A program may send its visitor to its own address: the sign-in page of a device's network
+//! does it with each request that asks for it by another name. On this computer that address is
+//! nobody's, or another device's. So an answer that sends the browser there sends it back
+//! here, and from then on the program is asked for by its own address.
 
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
@@ -51,6 +56,29 @@ pub struct Gateway {
     pub chip_port: u16,
     links: Vec<Link>,
     bytes: u64,
+    /// Whether the program wants to be asked for by its own address.
+    own_name: bool,
+}
+
+/// What a gateway's connections need to know.
+#[derive(Debug)]
+struct Names {
+    /// The gateway's port on this computer, the chip's, and the chip's address.
+    port: u16,
+    chip_port: u16,
+    chip: Option<Ipv4Addr>,
+    own_name: bool,
+}
+
+impl Names {
+    /// The chip as a request's `Host`: without the port HTTP has (RFC 9110, section 7.2).
+    fn chip_host(&self) -> Option<String> {
+        let chip = self.chip?;
+        Some(match self.chip_port {
+            80 => chip.to_string(),
+            port => format!("{chip}:{port}"),
+        })
+    }
 }
 
 #[derive(Debug)]
@@ -79,6 +107,8 @@ struct Link {
     next: Next,
     to_chip: Vec<u8>,
     to_browser: Vec<u8>,
+    /// The beginning of the chip's first answer, until its head has all come.
+    answer: Option<Vec<u8>>,
 }
 
 /// What comes next from the browser.
@@ -188,6 +218,72 @@ fn head(bytes: &[u8]) -> Head {
     }
 }
 
+/// The head of a request with `host` as its `Host`, and as its `Origin`'s (which was this
+/// gateway: [`head`] refuses another).
+fn asked_for(head: &[u8], host: &str) -> Vec<u8> {
+    let text = String::from_utf8_lossy(head);
+    let lines = text.split("\r\n").map(|line| match line.split_once(':') {
+        Some((name, _)) if name.eq_ignore_ascii_case("host") => format!("{name}: {host}"),
+        Some((name, _)) if name.eq_ignore_ascii_case("origin") => {
+            format!("{name}: http://{host}")
+        }
+        _ => line.to_string(),
+    });
+    lines.collect::<Vec<_>>().join("\r\n").into_bytes()
+}
+
+/// An answer whose `Location` (RFC 9110, section 10.2.2) is on `chip`, with `here` in its
+/// place; None if it has none.
+fn sent_back(answer: &[u8], chip: &str, here: &str) -> Option<Vec<u8>> {
+    let end = answer.windows(4).position(|w| w == b"\r\n\r\n")?;
+    let head = std::str::from_utf8(&answer[..end]).ok()?;
+    let mut found = false;
+    let lines = head.split("\r\n").map(|line| {
+        let place = line.split_once(':').and_then(|(name, value)| {
+            let to = value.trim().strip_prefix("http://")?.strip_prefix(chip)?;
+            let same = to.is_empty() || to.starts_with(['/', '?', '#']);
+            (name.eq_ignore_ascii_case("location") && same).then_some((name, to))
+        });
+        match place {
+            Some((name, to)) => {
+                found = true;
+                format!("{name}: http://{here}{to}")
+            }
+            None => line.to_string(),
+        }
+    });
+    let mut whole = lines.collect::<Vec<_>>().join("\r\n").into_bytes();
+    whole.extend(&answer[end..]);
+    found.then_some(whole)
+}
+
+/// An answer that says that it is the connection's last (RFC 9112, section 9.6), so that the
+/// browser asks for the next page on another one, whose answer is looked at too: `answered`
+/// looks at the first of each. One that changes the protocol (101) stays as it is.
+fn the_last(answer: Vec<u8>) -> Vec<u8> {
+    let end = answer.windows(4).position(|w| w == b"\r\n\r\n");
+    let head = end.and_then(|end| std::str::from_utf8(&answer[..end]).ok());
+    let (Some(end), Some(head)) = (end, head) else {
+        return answer;
+    };
+    if !head.starts_with("HTTP/1.") || head.split(' ').nth(1) == Some("101") {
+        return answer;
+    }
+    // (HTTP/1.0's is the last unless it says otherwise.)
+    if head.starts_with("HTTP/1.0") && !head.to_ascii_lowercase().contains("\nconnection:") {
+        return answer;
+    }
+    let is_it = |line: &&str| {
+        let name = line.split_once(':').map_or("", |(name, _)| name);
+        !["connection", "keep-alive"].contains(&name.to_ascii_lowercase().as_str())
+    };
+    let mut lines: Vec<&str> = head.split("\r\n").filter(is_it).collect();
+    lines.push("Connection: close");
+    let mut whole = lines.join("\r\n").into_bytes();
+    whole.extend(&answer[end..]);
+    whole
+}
+
 /// Whether `host`, with or without a port, is this computer by its own name.
 fn is_here(host: &str) -> bool {
     let name = match host.split_once(':') {
@@ -214,6 +310,7 @@ impl Gateway {
             chip_port,
             links: Vec::new(),
             bytes: 0,
+            own_name: false,
         })
     }
 
@@ -254,6 +351,7 @@ impl Gateway {
                     next: Next::Head,
                     to_chip: Vec::new(),
                     to_browser: Vec::new(),
+                    answer: Some(Vec::new()),
                 });
             }
         }
@@ -263,16 +361,23 @@ impl Gateway {
     /// Carries what there is each way of the connections from the `first` on, and drops those
     /// that have ended.
     fn carry(&mut self, first: usize, network: &mut Network, now: f64) {
-        let (port, bytes) = (self.chip_port, &mut self.bytes);
+        let bytes = &mut self.bytes;
+        let mut names = Names {
+            port: self.port,
+            chip_port: self.chip_port,
+            chip: network.status().address,
+            own_name: self.own_name,
+        };
         let mut links = self.links.split_off(first);
         links.retain_mut(|link| {
-            let goes_on = link.poll(network, port, now, bytes);
+            let goes_on = link.poll(network, &mut names, now, bytes);
             if !goes_on && let Stage::Chip(connection, _) = link.stage {
                 network.close(connection);
             }
             goes_on
         });
         self.links.append(&mut links);
+        self.own_name = names.own_name;
     }
 
     /// Ends its connections; the port closes.
@@ -287,14 +392,20 @@ impl Gateway {
 
 impl Link {
     /// Whether it goes on.
-    fn poll(&mut self, network: &mut Network, port: u16, now: f64, bytes: &mut u64) -> bool {
+    fn poll(
+        &mut self,
+        network: &mut Network,
+        names: &mut Names,
+        now: f64,
+        bytes: &mut u64,
+    ) -> bool {
         if !self.read(bytes) {
             return false;
         }
         if let Stage::Head = self.stage {
-            match self.look() {
+            match self.look(names) {
                 Err((status, why)) => self.answer(status, why),
-                Ok(()) if !self.to_chip.is_empty() => match network.connect(port) {
+                Ok(()) if !self.to_chip.is_empty() => match network.connect(names.chip_port) {
                     Ok(connection) => self.stage = Stage::Chip(connection, None),
                     Err(why) => self.answer("503 Service Unavailable", why),
                 },
@@ -302,7 +413,7 @@ impl Link {
                 Ok(()) => {}
             }
         } else if let Stage::Chip(..) = self.stage
-            && self.look().is_err()
+            && self.look(names).is_err()
         {
             // The browser asks again on another connection, and is told why there.
             self.write(bytes);
@@ -322,9 +433,11 @@ impl Link {
                     quiet = Some(now);
                 }
             }
-            self.to_browser.extend(got);
             self.stage = Stage::Chip(connection, quiet);
-            match network.state(connection) {
+            let state = network.state(connection);
+            let ended = matches!(state, State::Finished | State::Lost);
+            self.answered(&got, ended, names);
+            match state {
                 State::Finished => {
                     network.close(connection);
                     self.stage = Stage::Last;
@@ -363,7 +476,7 @@ impl Link {
 
     /// Lets go to the chip what the browser has sent, each request once its head is looked
     /// at; or the answer's status and why it is refused.
-    fn look(&mut self) -> Result<(), (&'static str, &'static str)> {
+    fn look(&mut self, names: &Names) -> Result<(), (&'static str, &'static str)> {
         loop {
             let (length, next) = match self.next {
                 Next::Head => match head(&self.asked) {
@@ -379,9 +492,38 @@ impl Link {
                 }
                 Next::Other => (self.asked.len(), Next::Other),
             };
-            self.to_chip.extend(self.asked.drain(..length));
+            let part: Vec<u8> = self.asked.drain(..length).collect();
+            let own = names.chip_host().filter(|_| names.own_name);
+            match own.filter(|_| self.next == Next::Head) {
+                Some(host) => self.to_chip.extend(asked_for(&part, &host)),
+                None => self.to_chip.extend(part),
+            }
             self.next = next;
         }
+    }
+
+    /// Takes what the chip has answered. The head of its first answer waits here until it is
+    /// whole: one that sends the browser to the chip's own address sends it back here.
+    fn answered(&mut self, got: &[u8], ended: bool, names: &mut Names) {
+        let Some(mut head) = self.answer.take() else {
+            self.to_browser.extend(got);
+            return;
+        };
+        head.extend(got);
+        let whole = head.windows(4).any(|w| w == b"\r\n\r\n");
+        // (What begins otherwise is not HTTP.)
+        let start = b"HTTP/1.";
+        let http = head.iter().zip(start).all(|(a, b)| a == b);
+        if !whole && http && !ended && head.len() < BUFFER {
+            self.answer = Some(head);
+            return;
+        }
+        let back = names.chip_host().and_then(|chip| {
+            let here = format!("127.0.0.1:{}", names.port);
+            sent_back(&head, &chip, &here)
+        });
+        names.own_name |= back.is_some();
+        self.to_browser.extend(the_last(back.unwrap_or(head)));
     }
 
     /// Answers by itself, and nothing more.
@@ -687,6 +829,111 @@ mod tests {
             |g| g.bytes > 0 && g.links.is_empty(),
         );
         assert_eq!(heard, format!("{first}{second}"));
+    }
+
+    #[test]
+    fn a_program_that_sends_its_visitor_to_its_own_address_is_asked_by_it() {
+        // As a device's sign-in page does: to its address, whoever asks by another name.
+        let (mut network, mut gateway) = silent();
+        let port = gateway.port;
+        let ask = |browser: &mut TcpStream| {
+            write!(browser, "GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n").unwrap();
+        };
+        let mut heard = Vec::new();
+        let mut got = Vec::new();
+        for _ in 0..2 {
+            let mut browser = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+            ask(&mut browser);
+            heard.push(serve(
+                &mut network,
+                &mut gateway,
+                |frame, data| {
+                    let own = String::from_utf8_lossy(data).contains("Host: 192.168.4.1\r\n");
+                    // (The head in two pieces: it may be cut anywhere.)
+                    let (one, two): (&[u8], &[u8]) = if own {
+                        (b"HTTP/1.1 200 OK\r\n\r", b"\nthe page!")
+                    } else {
+                        let to = b"HTTP/1.1 302 Found\r\nLocation: http://192.168";
+                        (to, b".4.1/a?b=1\r\nA: b\r\n\r\n")
+                    };
+                    let next = 1 + one.len() as u32;
+                    let end = next + two.len() as u32;
+                    vec![
+                        tcp(frame, 1, ACK, one),
+                        tcp(frame, next, ACK, two),
+                        tcp(frame, end, RST | ACK, b""),
+                    ]
+                },
+                |g| !g.is_busy() && g.bytes > 0 && g.links.iter().all(|l| l.to_browser.is_empty()),
+            ));
+            browser
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut answer = String::new();
+            browser.read_to_string(&mut answer).unwrap();
+            got.push(answer);
+        }
+        assert!(heard[0].contains(&format!("Host: 127.0.0.1:{port}\r\n")));
+        let back = format!("HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{port}/a?b=1\r\n");
+        assert_eq!(got[0], back + "A: b\r\nConnection: close\r\n\r\n");
+        assert_eq!(heard[1], "GET / HTTP/1.1\r\nHost: 192.168.4.1\r\n\r\n");
+        assert_eq!(
+            got[1],
+            "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nthe page!"
+        );
+    }
+
+    #[test]
+    fn a_browser_is_told_to_ask_on_another_connection() {
+        let last = |head: &str| {
+            let whole = the_last(format!("{head}\r\n\r\nbody").into_bytes());
+            String::from_utf8(whole).unwrap()
+        };
+        let head = "HTTP/1.1 200 OK\r\nContent-Length: 4";
+        let closed = format!("{head}\r\nConnection: close\r\n\r\nbody");
+        for more in ["", "\r\nconnection: Keep-Alive\r\nKeep-Alive: timeout=5"] {
+            assert_eq!(last(&format!("{head}{more}")), closed);
+        }
+        assert_eq!(
+            last("HTTP/1.0 200 OK\r\nConnection: keep-alive"),
+            "HTTP/1.0 200 OK\r\nConnection: close\r\n\r\nbody"
+        );
+        // A WebSocket's (RFC 6455, section 4.2.2), and what is not HTTP.
+        let socket =
+            "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade";
+        for same in [socket, "HTTP/1.0 200 OK", "SSH-2.0-toy"] {
+            assert_eq!(last(same), format!("{same}\r\n\r\nbody"));
+        }
+    }
+
+    #[test]
+    fn a_request_says_that_it_is_from_the_page_the_program_knows() {
+        let asked = "POST /a HTTP/1.1\r\nHost: 127.0.0.1:5000\r\norigin: http://127.0.0.1:5000\r\nA: b\r\n\r\n";
+        assert_eq!(
+            String::from_utf8(asked_for(asked.as_bytes(), "192.168.4.1")).unwrap(),
+            "POST /a HTTP/1.1\r\nHost: 192.168.4.1\r\norigin: http://192.168.4.1\r\nA: b\r\n\r\n"
+        );
+    }
+
+    #[test]
+    fn only_the_chips_own_address_is_sent_back_here() {
+        let answer = |to: &str| format!("HTTP/1.1 302 Found\r\nLocation: {to}\r\n\r\nbody");
+        let back = |to: &str, chip: &str| {
+            let back = sent_back(answer(to).as_bytes(), chip, "127.0.0.1:5000")?;
+            Some(String::from_utf8(back).unwrap())
+        };
+        let here = Some(answer("http://127.0.0.1:5000/"));
+        assert_eq!(back("http://192.168.4.1/", "192.168.4.1"), here);
+        assert_eq!(back("http://192.168.4.1:81/", "192.168.4.1:81"), here);
+        for to in [
+            "/wifi",
+            "http://192.168.4.10/",
+            "http://192.168.4.1:81/",
+            "http://example.com/192.168.4.1",
+            "https://192.168.4.1/",
+        ] {
+            assert_eq!(back(to, "192.168.4.1"), None, "{to}");
+        }
     }
 
     #[test]

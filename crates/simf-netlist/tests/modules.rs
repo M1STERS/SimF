@@ -82,6 +82,9 @@ fn an_hc_sr04_s_echo_is_the_sound_s_way_there_and_back() {
             );
         }
     }
+    // The core's `delayMicroseconds(10)` on an ESP32 waits for the tenth change of a clock of whole
+    // microseconds (esp32-hal-misc.c, 3.3.12): 9 to 10 µs, in the usual sketch for this sensor.
+    assert_eq!(sensor("distance=50", 5.0, "9.05u", "50m").len(), 2);
     // Nothing in its reach.
     let edges = sensor("distance=450", 5.0, "10u", "50m");
     near("nothing", edges[1] - edges[0], 38e-3, 1e-3);
@@ -91,6 +94,7 @@ fn an_hc_sr04_s_echo_is_the_sound_s_way_there_and_back() {
 #[test]
 fn an_hc_sr04_ignores_what_is_no_trigger() {
     assert!(sensor("", 5.0, "5u", "50m").is_empty());
+    assert!(sensor("", 5.0, "8.7u", "50m").is_empty());
     assert!(sensor("", 3.3, "10u", "50m").is_empty());
     let data = run("u\nVCC vcc 0 5\nVT trig 0 PULSE(0 5 1m 10n 10n 20u 5m)\n\
          X1 vcc trig echo 0 hc_sr04 distance=200\n.tran 0 14m\n");

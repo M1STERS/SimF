@@ -407,6 +407,29 @@ fn a_huge_memset_faults_at_the_end_of_memory_without_filling_the_host() {
 }
 
 #[test]
+fn strncpy_fills_the_rest_with_zeros_and_faults_at_the_end_of_memory() {
+    // C17 7.24.2.4: "null characters are appended ... until n characters in all have been
+    // written". With n = -1, past the memory's end, and no 4 GiB buffer on the host.
+    let run = |n: u32| {
+        let args = [(A0, DATA), (A1, DATA + 0x100), (A2, n)];
+        let (mut chip, _) = calling(0x4000_0368, &args, Boot::Bare);
+        fill(&mut chip, DATA, &[0x55; 8]);
+        fill(&mut chip, DATA + 0x100, b"hey\0you");
+        let end = chip.step().map(|_| ());
+        (bytes(&chip, DATA, 8), end)
+    };
+    assert_eq!(run(6), (b"hey\0\0\0UU".to_vec(), Ok(())));
+    assert_eq!(run(2), (b"heUUUUUU".to_vec(), Ok(())));
+    let (_, end) = run(u32::MAX);
+    let fault = Esp32c3Error::RomFault {
+        function: "strncpy",
+        address: 0x3FCE_0000,
+        write: true,
+    };
+    assert_eq!(end, Err(fault));
+}
+
+#[test]
 fn rom_functions_reach_sram1_through_the_instruction_bus_too() {
     // memcpy into SRAM1's instruction-bus alias and back out of it: the ROM's own
     // accesses are not the program's data accesses the bus refuses below a word.

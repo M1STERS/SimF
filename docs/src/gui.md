@@ -30,8 +30,8 @@ Opened with no file, the window shows its start page:
 - **Open…** opens a schematic (`.simf`), or a netlist as text (Ctrl+O).
 - **Recent** lists the last 8 files you opened or saved; a click opens one. Files
   deleted since are left out.
-- **Examples** are built into the window: a night light, traffic lights, a weather display, a
-  parking sensor, a web page over Wi-Fi and more. Click one (or Tab to it and
+- **Examples** are built into the window: twelve on this page, among them a night light,
+  traffic lights, a weather display, a smart room on a web page and a car driven by Bluetooth. Click one (or Tab to it and
   Enter), and a question says where its files will be saved: `Documents\SimF\examples`
   (a portable SimF's own `SimF-data\examples`), or
   **Choose another folder…**. **Save and open** saves a copy there, with its sketch if it
@@ -39,8 +39,8 @@ Opened with no file, the window shows its start page:
   copy is there already, **Open my copy** opens it as you left it. A file of the same name that
   you changed is never written over: SimF says which, and you choose another folder.
 
-**File → Examples** has the same ones at any time, and under **More** simpler circuits: a filter,
-a divider, and one for each board. None of the Arduino sketches needs a library installed.
+**File → Examples** has the same ones at any time, and under **More** the rest: a ring
+of lights, a remote control, motors, a battery monitor, a filter, a divider, and one for each board. None of the Arduino sketches needs a library installed.
 
 **Appearance…** changes the window's colours and size ([Themes and
 appearance](gui-appearance.md)).
@@ -146,7 +146,8 @@ run.
 The example **ESP32-C3 DevKit: a web page over Wi-Fi** makes a Wi-Fi network and serves a
 page with a button for the LED and the knob's reading. Press **Play**, open the **Network**
 tab below the sheet, wait until it gives the chip's address, and press **Open in browser**
-(see [A chip's page](gui-live.md#a-chips-page)).
+(see [A chip's page](gui-live.md#a-chips-page)). The other examples with a radio, and what to try in
+each, are in [Wi-Fi and Bluetooth](radio.md).
 
 ### Where next
 
@@ -163,6 +164,7 @@ tab below the sheet, wait until it gives the chip's address, and press **Open in
 | simulate a schematic drawn in KiCad | [KiCad schematics](kicad.md) |
 | put a picture of the circuit in a document | [Exporting a picture](schematics.md#exporting-a-picture) |
 | get a newer SimF | [Updates](#updates) |
+| use a board's Wi-Fi, or a phone by Bluetooth | [Wi-Fi and Bluetooth](radio.md) |
 | know what the microcontrollers model | [Microcontrollers](microcontrollers.md) |
 
 ## The pages of this part
@@ -200,6 +202,29 @@ real boards; the Arduino IDE does.
 
 **Stop** ends a download. What was already installed stays. A sketch that has to be compiled meanwhile
 waits until the installation ends.
+
+## Setting up Rust for the ESP32-C3
+
+SimF builds the ESP32-C3's Rust programs with cargo, which comes with Rust. If a program cannot be
+built because Rust is missing, or lacks something, a window offers to install it; **Help → Set up Rust for the
+ESP32-C3…** opens the same window at any time. (Arduino sketches for the ESP32-C3 need `esp32:esp32`
+instead: see above.)
+
+- On Windows, **Download and install** gets Rust from its makers with their installer, rustup, which SimF
+  checks first. It downloads about 160 MB and takes about 770 MB on the disk, in a folder of SimF's own
+  (`%LOCALAPPDATA%\SimF\rust`; in a portable SimF, `SimF-data`). It does not need Microsoft's build tools, and it
+  leaves any other Rust of the computer, and `PATH`, as they are. To remove it, delete that folder.
+- If you have Rust, SimF uses yours, and offers its own copy only when yours lacks something.
+- On Linux and macOS the button opens Rust's page. After installing it, run
+  `rustup target add riscv32imc-unknown-none-elf`.
+
+The first build of each program downloads its crates.
+
+## Reporting a bug
+
+**Help → Report a bug…** shows the text of a new report, with SimF's version and your system's.
+**Open GitHub** opens it in your browser, where you write what happened and send it (you need a GitHub
+account), and **Copy** copies it. SimF sends nothing by itself, and puts nothing of your circuit in it.
 
 ## Updates
 
@@ -254,5 +279,5 @@ What the GPU draws is checked by eye, on screenshots.
 The pictures in this guide come from the same harness with its GPU renderer, drawn
 offscreen (no screen capture), so that they can be made again after a change to the
 look:
-`cargo run -p simf-gui --example guide_shots` writes them to `docs/src/images/` (the
-Serial monitor's needs arduino-cli).
+`cargo run -p simf-gui --example guide_shots` writes them to `docs/src/images/`. The top of
+`crates/simf-gui/examples/guide_shots.rs` says what each needs installed.

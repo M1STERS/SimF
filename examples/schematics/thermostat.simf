@@ -1,0 +1,151 @@
+format = 1
+title = "ESP32-C3 DevKit: a thermostat with a display and a web page"
+
+[simulation]
+command = ".tran 0 2"
+
+[[part]]
+name = "XDevKit1"
+component = "esp32c3_devkit"
+at = [0, 0]
+parameters = { firmware = "thermostat/thermostat.ino" }
+
+[[part]]
+name = "XROOM"
+component = "lm35"
+at = [-20, 0]
+parameters = { temp = "19" }
+
+[[part]]
+name = "SWCOLD"
+component = "push_button"
+at = [-20, 9]
+
+[[part]]
+name = "SWWARM"
+component = "push_button"
+at = [-12, 9]
+
+[[part]]
+name = "XSCREEN"
+component = "oled_128x64"
+at = [26, -1]
+
+[[part]]
+name = "XRELAY"
+component = "relay_module"
+at = [26, 13]
+
+[[part]]
+name = "R1"
+element = "R"
+at = [40, 13]
+rotation = 270
+value = "330"
+
+[[part]]
+name = "XHEATER"
+component = "led"
+at = [46, 13]
+rotation = 270
+
+[[wire]]
+from = [37, 13]
+to = [40, 13]
+
+[[wire]]
+from = [44, 13]
+to = [46, 13]
+
+[[label]]
+name = "v33"
+at = [0, 0]
+
+[[label]]
+name = "room"
+at = [0, 2]
+
+[[label]]
+name = "colder"
+at = [0, 4]
+
+[[label]]
+name = "warmer"
+at = [0, 5]
+
+[[label]]
+name = "heat"
+at = [0, 6]
+
+[[label]]
+name = "v5"
+at = [0, 7]
+
+[[label]]
+name = "scl"
+at = [12, 4]
+
+[[label]]
+name = "sda"
+at = [12, 5]
+
+[[label]]
+name = "v5"
+at = [-20, 0]
+
+[[label]]
+name = "room"
+at = [-14, 1]
+
+[[label]]
+name = "colder"
+at = [-20, 9]
+
+[[label]]
+name = "warmer"
+at = [-12, 9]
+
+[[label]]
+name = "v33"
+at = [26, 0]
+
+[[label]]
+name = "scl"
+at = [26, 1]
+
+[[label]]
+name = "sda"
+at = [26, 2]
+
+[[label]]
+name = "v5"
+at = [26, 13]
+
+[[label]]
+name = "heat"
+at = [26, 15]
+
+[[label]]
+name = "v5"
+at = [37, 14]
+
+[[ground]]
+at = [0, 8]
+
+[[ground]]
+at = [-20, 2]
+
+[[ground]]
+at = [-20, 13]
+
+[[ground]]
+at = [-12, 13]
+
+[[ground]]
+at = [26, -1]
+
+[[ground]]
+at = [26, 14]
+
+[[ground]]
+at = [50, 13]

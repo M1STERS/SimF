@@ -25,7 +25,11 @@ static PRESSES: Mutex<RefCell<u32>> = Mutex::new(RefCell::new(0));
 fn on_button() {
     let n = critical_section::with(|cs| {
         LED.borrow_ref_mut(cs).as_mut().unwrap().toggle();
-        BUTTON.borrow_ref_mut(cs).as_mut().unwrap().clear_interrupt();
+        BUTTON
+            .borrow_ref_mut(cs)
+            .as_mut()
+            .unwrap()
+            .clear_interrupt();
         let mut presses = PRESSES.borrow_ref_mut(cs);
         *presses += 1;
         *presses

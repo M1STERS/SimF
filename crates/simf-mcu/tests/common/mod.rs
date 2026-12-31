@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 
 use simf_core::elements::{Capacitor, Resistor, VoltageSource};
 use simf_core::waveform::SourceValue;
-use simf_core::{Circuit, NetworkInput, NetworkOutput, NodeId, SimOptions, Simulator};
+use simf_core::{Air, Circuit, NetworkInput, NetworkOutput, NodeId, SimOptions, Simulator};
 use simf_mcu::{
     Activity, Change, Domain, Drive, Electrical, Input, Mcu, McuSystem, Speculation, Ticks, Wiring,
 };
@@ -43,6 +43,8 @@ pub enum Op {
     /// Tells the network [`NetworkOutput::Connected`] if input `input` reads `high`, else
     /// [`NetworkOutput::Disconnected`], dated at the operation's start; one cycle.
     Say { input: usize },
+    /// Sends a packet to the other radios, dated at the operation's start; one cycle.
+    Call,
     /// Starts a conversion of analog input `analog`: its voltage is sampled `hold` cycles
     /// after the operation's start (before it, when negative, so that the sample's instant
     /// is learned after it); one cycle.
@@ -317,6 +319,12 @@ impl Mcu for Toy {
                     self.now += 2;
                     self.pc += 1;
                 }
+                Op::Call => {
+                    let air = Air::AccessPointOff { mac: [2; 6] };
+                    self.network.push((start, NetworkOutput::Air(air)));
+                    self.now += 2;
+                    self.pc += 1;
+                }
                 Op::Sample { analog, hold } => {
                     let at = start
                         .checked_add_signed(2 * hold)
@@ -394,7 +402,7 @@ impl Mcu for Toy {
         match input {
             NetworkInput::Join { .. } => self.set_input(0, true, at),
             NetworkInput::Leave { .. } => self.set_input(0, false, at),
-            NetworkInput::Around { .. } => {}
+            NetworkInput::Around { .. } | NetworkInput::Air(_) => {}
             NetworkInput::Frame { side, bytes } => {
                 let (side, bytes) = (*side, bytes.clone());
                 self.frames.push((at, NetworkOutput::Frame { side, bytes }));

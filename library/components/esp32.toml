@@ -27,7 +27,9 @@
 # - EN, the brown-out level of VDD (2.43 V), and GPIO0 at a reset: low starts the download
 #   mode, in which the program does not run.
 #
-# Not modeled: Wi-Fi and Bluetooth, I2S, the pulse counter, the motor PWM, TWAI, the analog
+# Wi-Fi and Bluetooth meet a simulated network and phone (docs/src/radio.md).
+#
+# Not modeled: I2S, the pulse counter, the motor PWM, TWAI, the analog
 # outputs (DAC), touch pads (they read as not touched), I2C and SPI as slaves, sleep modes,
 # the watchdogs, and the time the flash's cache takes. A program that uses one of the
 # peripherals is warned of once.
@@ -58,6 +60,7 @@ pins = ["gpio0", "gpio1", "gpio2", "gpio3", "gpio4", "gpio5", "gpio6", "gpio7", 
 [parameters]
 firmware = { type = "text", file = true, folder = true, description = "The program, relative to the file of the X line: an Arduino sketch (its folder, or a .ino, .cpp or .c file), which SimF compiles with arduino-cli, or a file with the whole flash (.merged.bin)" }
 board = { type = "text", default = "esp32:esp32:esp32doit-devkit-v1", description = "The board a sketch is compiled for (its FQBN)" }
+mac = { type = "text", default = "", description = "The MAC address in eFuse, six bytes in hexadecimal; left empty, SimF gives each board of the circuit its own, from 02:53:69:6D:32:00" }
 
 # The serial line, for a schematic editor's Serial monitor (the simulation ignores it): in
 # a live run, SimF's window types into UART0's RX (GPIO3, U0RXD) through 1 kΩ at 115200 Bd,
@@ -75,7 +78,7 @@ baud = 115200
 [[mcu]]
 name = "chip"
 model = "esp32"
-parameters = { firmware = "firmware", board = "board" }
+parameters = { firmware = "firmware", board = "board", mac = "mac" }
 
 # A labeled box, with each pin's usual use on a board.
 [symbol]

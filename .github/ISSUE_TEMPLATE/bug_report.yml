@@ -1,0 +1,38 @@
+name: Report a bug
+description: Something SimF does wrong, or a result that is not right
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: >
+        Thank you. Everyone can read this report: leave out what is private. In SimF, Help ›
+        Report a bug… shows the versions to write here.
+  - type: input
+    id: versions
+    attributes:
+      label: SimF and Windows
+      description: "Help › About SimF tells SimF's version."
+      placeholder: SimF 0.1.2 on Windows 11
+    validations:
+      required: true
+  - type: textarea
+    id: did
+    attributes:
+      label: What I did
+      description: The steps, one after another. A small circuit (.simf) or sketch that shows it helps a lot.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What I expected
+      description: For a wrong number, say where the right one comes from (a datasheet, a formula, a measurement).
+    validations:
+      required: true
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened
+      description: SimF's message, word for word, or a picture.
+    validations:
+      required: true

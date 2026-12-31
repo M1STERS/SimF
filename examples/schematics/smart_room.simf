@@ -1,0 +1,137 @@
+format = 1
+title = "ESP32 DevKit V1: a smart room with its own web page"
+
+[simulation]
+command = ".tran 0 2"
+
+[[part]]
+name = "XESP"
+component = "esp32_devkit_v1"
+at = [0, 0]
+parameters = { firmware = "smart_room/smart_room.ino" }
+
+[[part]]
+name = "XAIR"
+component = "dht22"
+at = [26, 1]
+
+[[part]]
+name = "XLDR"
+component = "ldr"
+at = [-16, 0]
+
+[[part]]
+name = "R1"
+element = "R"
+at = [-16, 4]
+value = "10k"
+
+[[part]]
+name = "SW1"
+component = "push_button"
+at = [-16, 13]
+
+[[part]]
+name = "D1"
+component = "1n4007"
+at = [42, 1]
+
+[[part]]
+name = "XRING"
+component = "ws2812_ring_16"
+at = [48, 1]
+
+[[part]]
+name = "XBLIND"
+component = "sg90"
+at = [26, 11]
+
+[[label]]
+name = "light"
+at = [0, 3]
+
+[[label]]
+name = "switch"
+at = [0, 5]
+
+[[label]]
+name = "ring"
+at = [0, 9]
+
+[[label]]
+name = "blind"
+at = [0, 12]
+
+[[label]]
+name = "v5"
+at = [0, 14]
+
+[[label]]
+name = "air"
+at = [12, 10]
+
+[[label]]
+name = "v33"
+at = [12, 14]
+
+[[label]]
+name = "v33"
+at = [26, 1]
+
+[[label]]
+name = "air"
+at = [26, 2]
+
+[[label]]
+name = "v33"
+at = [-16, 0]
+
+[[label]]
+name = "light"
+at = [-16, 4]
+
+[[label]]
+name = "switch"
+at = [-16, 13]
+
+[[label]]
+name = "v5"
+at = [42, 1]
+
+[[label]]
+name = "v43"
+at = [42, 5]
+
+[[label]]
+name = "v43"
+at = [48, 5]
+
+[[label]]
+name = "ring"
+at = [48, 6]
+
+[[label]]
+name = "blind"
+at = [26, 12]
+
+[[label]]
+name = "v5"
+at = [26, 13]
+
+[[ground]]
+at = [0, 13]
+
+[[ground]]
+at = [26, 3]
+
+[[ground]]
+at = [-16, 8]
+
+[[ground]]
+at = [-16, 17]
+
+[[ground]]
+at = [48, 7]
+
+[[ground]]
+at = [26, 14]

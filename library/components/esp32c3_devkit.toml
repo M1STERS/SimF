@@ -57,9 +57,10 @@ pins = ["v3v3", "io2", "io3", "rst", "io0", "io1", "io10", "v5", "gnd", "tx", "r
 nodes = ["io11", "io12", "io13", "io14", "io15", "io16", "io17"]
 
 [parameters]
-firmware = { type = "text", file = true, folder = true, description = "The program, relative to the file of the X line: an ELF file, or a Cargo project's folder, which SimF builds with cargo" }
+firmware = { type = "text", file = true, folder = true, description = "The program, relative to the file of the X line: an Arduino sketch (its folder, or a .ino, .cpp or .c file), which SimF compiles with arduino-cli; a Rust project's folder, which SimF builds with cargo; an ELF file; or a file with the whole flash (.merged.bin, its .elf beside it)" }
 bin = { type = "text", default = "", description = "The Cargo project's program (its bin target) to run; may be left out when it has one" }
-mac = { type = "text", default = "02:00:00:00:00:01", description = "The MAC address in eFuse, six bytes in hexadecimal" }
+board = { type = "text", default = "esp32:esp32:esp32c3", description = "The board a sketch is compiled for (its FQBN)" }
+mac = { type = "text", default = "", description = "The MAC address in eFuse, six bytes in hexadecimal; left empty, SimF gives each board of the circuit its own, from 02:00:00:00:00:01" }
 supply = { default = 5, unit = "V", min = 0, description = "The voltage on 5V, from USB (the power LED's; the chip's 3.3 V stays: the regulator is ideal)" }
 boot = { default = 0, min = 0, max = 1, live = true, control = "press", description = "Whether the BOOT button (GPIO9 to GND) is pressed (1) or not (0)" }
 rst = { default = 0, min = 0, max = 1, live = true, control = "press", description = "Whether the RST button (EN to GND) is pressed (1) or not (0)" }
@@ -108,7 +109,7 @@ roff = "1T"
 name = "c3"
 component = "esp32c3"
 connect = { gpio0 = "io0", gpio1 = "io1", gpio2 = "io2", gpio3 = "io3", gpio4 = "io4", gpio5 = "io5", gpio6 = "io6", gpio7 = "io7", gpio8 = "io8", gpio9 = "io9", gpio10 = "io10", gpio11 = "io11", gpio12 = "io12", gpio13 = "io13", gpio14 = "io14", gpio15 = "io15", gpio16 = "io16", gpio17 = "io17", gpio18 = "io18", gpio19 = "io19", gpio20 = "rx", gpio21 = "tx", en = "rst", vdd = "v3v3", gnd = "gnd" }
-parameters = { firmware = "firmware", bin = "bin", mac = "mac", usb = "0" }
+parameters = { firmware = "firmware", bin = "bin", board = "board", mac = "mac", usb = "0" }
 
 # The USB-to-UART bridge's line into RX, for a schematic editor's Serial monitor (the
 # simulation ignores it): in a live run, SimF's window types into it through 100 Ω at

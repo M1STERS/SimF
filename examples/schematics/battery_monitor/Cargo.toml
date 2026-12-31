@@ -1,0 +1,33 @@
+# The program of the example "ESP32-C3 DevKit: a battery monitor by Bluetooth" (SimF's start
+# page copies it beside the schematic): esp-hal and esp-radio on embassy, with trouble-host
+# as the Bluetooth host. SimF builds it with cargo when the run starts, for the target
+# rust-toolchain.toml names; the first build downloads the crates, Espressif's compiled
+# radio libraries among them. Cargo.lock pins every crate.
+[package]
+name = "battery_monitor"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "GPL-3.0-or-later"
+
+[workspace]
+
+[dependencies]
+embassy-executor = "=0.10.0"
+embassy-futures = "=0.1.2"
+embassy-time = "=0.5.2"
+esp-alloc = { version = "=0.11.0", features = ["esp32c3"] }
+esp-backtrace = { version = "=0.20.0", features = ["esp32c3", "panic-handler", "println"] }
+esp-bootloader-esp-idf = { version = "=0.6.0", features = ["esp32c3"] }
+esp-hal = { version = "=1.2.3", features = ["esp32c3", "unstable"] }
+esp-println = { version = "=0.18.0", features = ["esp32c3"] }
+esp-radio = { version = "=1.0.0-beta.1", features = ["esp32c3", "ble", "unstable"] }
+esp-rtos = { version = "=0.4.0", features = ["esp32c3", "esp-radio", "embassy"] }
+# (Used by the code that trouble-host's `gatt_server` writes.)
+static_cell = "=2.1.1"
+trouble-host = { version = "=0.7.0", default-features = false, features = ["peripheral", "gatt", "derive", "default-packet-pool"] }
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+opt-level = "s"

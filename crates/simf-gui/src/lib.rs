@@ -21,6 +21,7 @@ mod properties;
 pub mod recent;
 pub mod run;
 mod runner;
+pub mod rust_tools;
 mod said;
 pub mod settings;
 mod slider;

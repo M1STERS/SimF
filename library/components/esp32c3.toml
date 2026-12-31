@@ -23,8 +23,8 @@
 #   fades, the overflow counter and the interrupts;
 # - the RMT: two transmitters and two receivers on any pin, wrap and continuous modes,
 #   the carrier and the filter;
-# - one-shot conversions of ADC1 on GPIO0-GPIO4 and of ADC2 on GPIO5 (an ideal 12-bit
-#   converter on 1.1 V, with the four attenuations), with the calibration switches
+# - one-shot conversions of ADC1 on GPIO0-GPIO4 and of ADC2 on GPIO5 (12 bits, by the
+#   inverse of Espressif's calibration, with the four attenuations), with the calibration switches
 #   esp-hal uses. ADC2 does not work properly in the real chip: its use is warned of;
 # - the I2C controller as a master (its command list, FIFOs, timing registers, ACK
 #   check, clock stretching by slaves, timeouts) and as a slave with a 7-bit address
@@ -53,7 +53,7 @@
 #
 # Not modeled yet: the ADCs' scanning modes and filters, the SPI slave mode and SPI's
 # dual/quad modes, DMA for the ADC, I2S and the accelerators, the UARTs' flow
-# control, IrDA, RS485 and glitch filter, Bluetooth LE, deep sleep, the flash's traffic on
+# control, IrDA, RS485 and glitch filter, deep sleep, the flash's traffic on
 # GPIO12–17 (a program that takes one of those pins is warned of), and the crystal: the
 # clocks are ideal. A register not modeled keeps what the program writes, warned of
 # once.
@@ -64,23 +64,26 @@
 #
 # The firmware is an ELF file (with ESP-IDF's app descriptor, `esp_app_desc!()`), or a
 # Cargo project's folder, which SimF builds with cargo (`cargo build --release`) and
-# whose program `bin` it runs (`bin` may be left out when the project has one).
+# whose program `bin` it runs (`bin` may be left out when the project has one), or an
+# Arduino sketch, which SimF compiles with arduino-cli for `board`. Wi-Fi and Bluetooth LE
+# meet a simulated network and phone (docs/src/radio.md).
 
 format = 1
 
 [component]
 name = "esp32c3"
-description = "32-bit RISC-V microcontroller with Wi-Fi and Bluetooth LE, running its program (an ELF file, or a Cargo project SimF builds)"
+description = "32-bit RISC-V microcontroller with Wi-Fi and Bluetooth LE, running its program (an ELF file, or a Cargo project or an Arduino sketch SimF builds)"
 title = "ESP32-C3"
 category = "Boards and chips"
 prefix = "U"
 pins = ["gpio0", "gpio1", "gpio2", "gpio3", "gpio4", "gpio5", "gpio6", "gpio7", "gpio8", "gpio9", "gpio10", "gpio11", "gpio12", "gpio13", "gpio14", "gpio15", "gpio16", "gpio17", "gpio18", "gpio19", "gpio20", "gpio21", "en", "vdd", "gnd"]
 
 [parameters]
-firmware = { type = "text", file = true, folder = true, description = "The program, relative to the file of the X line: an ELF file, or a Cargo project's folder, which SimF builds with cargo" }
+firmware = { type = "text", file = true, folder = true, description = "The program, relative to the file of the X line: an Arduino sketch (its folder, or a .ino, .cpp or .c file), which SimF compiles with arduino-cli; a Rust project's folder, which SimF builds with cargo; an ELF file; or a file with the whole flash (.merged.bin, its .elf beside it)" }
 bin = { type = "text", default = "", description = "The Cargo project's program (its bin target) to run; may be left out when it has one" }
+board = { type = "text", default = "esp32:esp32:esp32c3", description = "The board a sketch is compiled for (its FQBN)" }
 usb = { default = "1", description = "1: a USB host is connected to the USB-Serial-JTAG (a DevKit plugged into a PC); 0: none" }
-mac = { type = "text", default = "02:00:00:00:00:01", description = "The MAC address in eFuse, six bytes in hexadecimal" }
+mac = { type = "text", default = "", description = "The MAC address in eFuse, six bytes in hexadecimal; left empty, SimF gives each board of the circuit its own, from 02:00:00:00:00:01" }
 
 # The serial line, for a schematic editor's Serial monitor (the simulation ignores it):
 # in a live run, SimF's window types into UART0's RX (GPIO20, U0RXD) through 1 kΩ at
@@ -98,7 +101,7 @@ baud = 115200
 [[mcu]]
 name = "chip"
 model = "esp32c3"
-parameters = { firmware = "firmware", bin = "bin", usb = "usb", mac = "mac" }
+parameters = { firmware = "firmware", bin = "bin", board = "board", usb = "usb", mac = "mac" }
 
 # A labeled box: EN and GPIO0–GPIO10 on the left, VDD, the USB and UART0 pins and the
 # flash's GPIO11–GPIO17 on the right, GND at the bottom left; each label gives the pin's

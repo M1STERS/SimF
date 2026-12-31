@@ -42,6 +42,7 @@ nodes = ["io0", "io6", "io7", "io8", "io9", "io10", "io11", "io37", "io38"]
 [parameters]
 firmware = { type = "text", file = true, folder = true, description = "The program, relative to the file of the X line: an Arduino sketch (its folder, or a .ino, .cpp or .c file), which SimF compiles with arduino-cli, or a file with the whole flash (.merged.bin)" }
 board = { type = "text", default = "esp32:esp32:esp32doit-devkit-v1", description = "The board a sketch is compiled for (its FQBN)" }
+mac = { type = "text", default = "", description = "The MAC address in eFuse, six bytes in hexadecimal; left empty, SimF gives each board of the circuit its own, from 02:53:69:6D:32:00" }
 supply = { default = 5, unit = "V", min = 0, description = "The voltage on VIN, from USB (the chip's 3.3 V stays: the regulator is ideal)" }
 boot = { default = 0, min = 0, max = 1, live = true, control = "press", description = "Whether the BOOT button (GPIO0 to GND) is pressed (1) or not (0)" }
 rst = { default = 0, min = 0, max = 1, live = true, control = "press", description = "Whether the EN button (EN to GND) is pressed (1) or not (0)" }
@@ -85,7 +86,7 @@ roff = "1T"
 name = "esp32"
 component = "esp32"
 connect = { gpio1 = "tx0", gpio2 = "d2", gpio3 = "rx0", gpio4 = "d4", gpio5 = "d5", gpio12 = "d12", gpio13 = "d13", gpio14 = "d14", gpio15 = "d15", gpio16 = "rx2", gpio17 = "tx2", gpio18 = "d18", gpio19 = "d19", gpio21 = "d21", gpio22 = "d22", gpio23 = "d23", gpio25 = "d25", gpio26 = "d26", gpio27 = "d27", gpio32 = "d32", gpio33 = "d33", gpio34 = "d34", gpio35 = "d35", gpio36 = "vp", gpio39 = "vn", gpio0 = "io0", gpio6 = "io6", gpio7 = "io7", gpio8 = "io8", gpio9 = "io9", gpio10 = "io10", gpio11 = "io11", gpio37 = "io37", gpio38 = "io38", en = "en", vdd = "v3v3", gnd = "gnd" }
-parameters = { firmware = "firmware", board = "board" }
+parameters = { firmware = "firmware", board = "board", mac = "mac" }
 
 # The USB chip's line into RX0, for a schematic editor's Serial monitor (the simulation
 # ignores it): in a live run, SimF's window types into it at 115200 Bd.

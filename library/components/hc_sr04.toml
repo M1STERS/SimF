@@ -14,7 +14,9 @@
 # `distance` is live: a knob moves the object. It is flat, large and straight ahead: there is
 # no angle, no second echo and no noise. The sensor is exact (the sheet: 3 mm).
 #
-# Assumptions, where the sheet says nothing: the click is sent when the trigger falls; a
+# Assumptions, where the sheet says nothing: a high of 9 µs is enough (the usual
+# `delayMicroseconds(10)` of a sketch lasts 9 to 10 µs on an ESP32, whose clock counts whole
+# microseconds) and a shorter one is not; the click is sent when the trigger falls; a
 # trigger is ignored until `echo` has fallen; with nothing nearer than 4 m, `echo` lasts 38 ms
 # (as other makers' sheets have it); below 4 V it does not answer; `echo` drives through
 # 200 Ω; `trig` has 100 kΩ to ground.
@@ -46,11 +48,11 @@ name = "trigger_high"
 if = "V(trig, gnd) > 2"
 set = { pressed = 1, since = "time" }
 
-# (A tenth of a microsecond less than 10, for the time the pulse's edges take.)
+# (A tenth of a microsecond less than 9, for the time the pulse's edges take.)
 [[when]]
 name = "send"
 if = "V(trig, gnd) < 0.8"
-while = ["pressed > 0.5", "time - since > 9.9u", "phase < 0.5", "V(vcc, gnd) > 4"]
+while = ["pressed > 0.5", "time - since > 8.9u", "phase < 0.5", "V(vcc, gnd) > 4"]
 set = { phase = 1, until = "time + 200u" }
 
 [[when]]

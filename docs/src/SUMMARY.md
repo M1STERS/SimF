@@ -14,6 +14,7 @@
 - [Vendors' models](vendor-models.md)
 - [KiCad schematics](kicad.md)
 - [Microcontrollers](microcontrollers.md)
+  - [Wi-Fi and Bluetooth](radio.md)
 - [Architecture](architecture.md)
 - [Differences from LTspice](ltspice-compat.md)
 - [Performance](performance.md)

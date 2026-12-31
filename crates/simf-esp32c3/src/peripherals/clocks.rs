@@ -15,10 +15,16 @@
 //! SYSTEM's PERIP_RST_EN0 and PERIP_RST_EN1 (Registers 16.5, 16.6) are kept here too: a
 //! peripheral whose bit is 1 is held in reset, for the peripherals named by the
 //! constants below; the other bits read back and do nothing.
+//!
+//! PERIP_CLK_EN0 and PERIP_CLK_EN1 (Registers 16.3, 16.4) read back what was written and
+//! stop no clock. ESP-IDF's start-up after a software reset holds in reset every
+//! peripheral whose clock they show off, so their resets matter.
 
 pub(crate) const BASE: u32 = 0x600C_0000;
 const CPU_PER_CONF: u32 = 0x08;
 const SYSCLK_CONF: u32 = 0x58;
+const PERIP_CLK_EN0: u32 = 0x10;
+const PERIP_CLK_EN1: u32 = 0x14;
 pub(crate) const PERIP_RST_EN0: u32 = 0x18;
 pub(crate) const PERIP_RST_EN1: u32 = 0x1C;
 /// A peripheral's reset bit: in PERIP_RST_EN0 or 1, and which.
@@ -33,6 +39,11 @@ pub(crate) const DMA_RST: ResetBit = (1, 1 << 6);
 /// the temperature sensor.
 const PERIP_RST_EN1_RESET: u32 = 0x1FE;
 const PERIP_RST_EN1_BITS: u32 = 0x5FE;
+/// The clocks on from reset: the timers, SPI0 and 1, both UARTs, the watchdog, SPI2, both
+/// timer groups, the eFuses, SPI3 and the DMAs, the USB, the UARTs' memory, the SAR ADCs
+/// with their arbiter, the system timer and SPI4 (the defaults of ESP-IDF v5.5's
+/// system_reg.h); of the second register, none.
+const PERIP_CLK_EN_RESET: [u32; 2] = [0xF9C1_E06F, 0];
 
 /// The registers' resets: CPUPERIOD_SEL 0, PLL_FREQ_SEL 1 (480 MHz), WAIT_MODE_FORCE_ON
 /// 1; PRE_DIV_CNT 1, SOC_CLK_SEL 0 (XTAL_CLK), CLK_XTAL_FREQ 0 as the TRM shows it.
@@ -67,6 +78,7 @@ pub(crate) struct Clocks {
     cpu_per_conf: u32,
     sysclk_conf: u32,
     perip_rst: [u32; 2],
+    perip_clk: [u32; 2],
     /// Ticks a CPU cycle, as last applied.
     cycle: u64,
     /// Ticks an APB_CLK cycle, as last applied.
@@ -80,6 +92,7 @@ impl Clocks {
             cpu_per_conf: CPU_PER_CONF_RESET,
             sysclk_conf: SYSCLK_CONF_RESET,
             perip_rst: [0, PERIP_RST_EN1_RESET],
+            perip_clk: PERIP_CLK_EN_RESET,
             cycle: 2 * XTAL_TICKS,
             apb: 2 * XTAL_TICKS,
         }
@@ -93,16 +106,18 @@ impl Clocks {
             cpu_per_conf: CPU_PER_CONF_RESET,
             sysclk_conf: 0x000A_8401,
             perip_rst: [0, PERIP_RST_EN1_RESET],
+            perip_clk: PERIP_CLK_EN_RESET,
             cycle: 6,
             apb: PLL_APB_TICKS,
         }
     }
 
-    /// The clocks after a CPU reset and the bootloader; the peripherals' reset bits stay
-    /// as they were, as the peripherals do.
+    /// The clocks after a CPU reset and the bootloader; the peripherals' clock and reset
+    /// bits stay as they were, as the peripherals do.
     pub(crate) fn booted_again(&self) -> Self {
         Clocks {
             perip_rst: self.perip_rst,
+            perip_clk: self.perip_clk,
             ..Clocks::bootloader()
         }
     }
@@ -137,6 +152,8 @@ impl Clocks {
         match offset {
             CPU_PER_CONF => Some(self.cpu_per_conf),
             SYSCLK_CONF => Some(self.sysclk_conf),
+            PERIP_CLK_EN0 => Some(self.perip_clk[0]),
+            PERIP_CLK_EN1 => Some(self.perip_clk[1]),
             PERIP_RST_EN0 => Some(self.perip_rst[0]),
             PERIP_RST_EN1 => Some(self.perip_rst[1]),
             _ => None,
@@ -149,6 +166,10 @@ impl Clocks {
             CPU_PER_CONF => self.cpu_per_conf = value & CPU_PER_CONF_BITS,
             SYSCLK_CONF => {
                 self.sysclk_conf = self.sysclk_conf & READ_ONLY_BITS | value & SYSCLK_CONF_BITS;
+            }
+            PERIP_CLK_EN0 | PERIP_CLK_EN1 => {
+                self.perip_clk[(offset == PERIP_CLK_EN1) as usize] = value;
+                return false;
             }
             PERIP_RST_EN0 => {
                 self.perip_rst[0] = value;

@@ -41,7 +41,10 @@ fn main() -> ! {
     let slept = (Instant::now() - start).as_micros();
     led.toggle();
     low_power.clear_wakeup_deadline();
-    println!("timer {slept} {}", wakeup_cause().contains(WakeupSource::Timer));
+    println!(
+        "timer {slept} {}",
+        wakeup_cause().contains(WakeupSource::Timer)
+    );
 
     let mut button = Input::new(
         peripherals.GPIO6,
@@ -62,7 +65,10 @@ fn main() -> ! {
     led.toggle();
     uart.disable_wakeup();
     let pending = uart.read_ready();
-    println!("uart {} {pending}", wakeup_cause().contains(WakeupSource::Uart1));
+    println!(
+        "uart {} {pending}",
+        wakeup_cause().contains(WakeupSource::Uart1)
+    );
     println!("done");
     loop {
         unsafe { core::arch::asm!("wfi") };

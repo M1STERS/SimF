@@ -31,11 +31,11 @@
 //!   chip's [`Wiring`](simf_mcu::Wiring).
 //! - **The ROM**: SimF's own versions of the functions programs call; a call to one SimF
 //!   lacks stops the run, naming it.
-//! - **Wi-Fi**: Espressif's driver, a library in the program, is answered at its
-//!   functions, which SimF finds by name: its own model of what they do, not the radio's
-//!   hardware. Frames pass to and from the network outside
-//!   ([`Mcu::send_network`](simf_mcu::Mcu::send_network)); a function it does not answer
-//!   stops the run, naming it. No Bluetooth.
+//! - **Wi-Fi and Bluetooth LE**: Espressif's drivers, libraries in the program, are answered
+//!   at their functions, which SimF finds by name: its own model of what they do
+//!   ([`simf_radio`]), not the radio's hardware. What they send and hear passes through
+//!   [`Mcu::send_network`](simf_mcu::Mcu::send_network); a function it does not answer
+//!   stops the run, naming it.
 //! - **Peripherals** ([`Options`]): the CPU's clock registers, SYSTIMER's counters and
 //!   alarms, USB-Serial-JTAG output ([`Serial`]), UART0 and UART1 both ways, the LED
 //!   PWM, the RMT, the ADCs' one-shot conversions, I2C as master and slave, SPI2, the
@@ -60,8 +60,8 @@ mod firmware;
 pub mod map;
 mod memory;
 mod peripherals;
-mod radio;
 mod rom;
+mod rom_idf;
 mod soc;
 
 pub use chip::{Boot, EN, Esp32c3, GPIOS, INPUTS, PINS, TICK_HZ, VDD_INPUT, core_config};

@@ -1035,6 +1035,8 @@ same name beside it.
   gives the reason a real chip gives.
 - **The flash**: `Preferences` keep what they are given over a restart. Every run starts from the
   program's own flash, so nothing is kept from one run to the next.
+- **Wi-Fi, ESP-NOW and Bluetooth**, with a simulated network and phone: see
+  [Wi-Fi and Bluetooth](radio.md).
 - **EN and BOOT**: EN low restarts the chip; if GPIO0 is then low, BOOT held, it waits for an upload
   as the real one does, and a warning says so. (`ESP.restart()` does not look at GPIO0.) A supply under 2.43 V restarts it, if the program has
   the brown-out detector on, as Arduino's does.
@@ -1044,8 +1046,6 @@ same name beside it.
 A program that uses one of these goes on where it can. It gets a warning in Messages, once, except
 for those the last three points name:
 
-- **Wi-Fi and Bluetooth.** The run stops where the program first uses the radio. The ESP32-C3 has a
-  simulated Wi-Fi ([below](#the-esp32-c3)).
 - **The two analog outputs** (`dacWrite`): the pin drives nothing.
 - **Touch pads**: `touchRead` always gives 2000, a pad that nobody touches.
 - **The pulse counter, I2S, the motor PWM (MCPWM), CAN (TWAI), the SD host, Ethernet**, I2C as a
@@ -1088,7 +1088,7 @@ download mode). `en` tied to `vdd` starts the chip at power-up. esp-hal's own
 examples run on it as they are written: fourteen of them, built from esp-hal's release
 tag with the published crates, work in circuits. What works:
 
-- **Its firmware is Rust**, built with esp-hal 1.2 and cargo, as for a board:
+- **Its firmware is Rust**, built with esp-hal 1.2 and cargo, or an Arduino sketch (below). In Rust, as for a board:
   `tests/firmware/esp32c3/` is such a project (`rust-toolchain.toml`, the target
   `riscv32imc-unknown-none-elf`, a `.cargo/config.toml` with esp-hal's linker scripts).
   `firmware` is the project's folder, relative to the netlist's file, and `bin` the
@@ -1169,16 +1169,19 @@ tag with the published crates, work in circuits. What works:
   and a carrier that starts high with its level. Carrier removal is not modeled (a
   program that enables it is warned), nor is SYSTEM's RMT clock gate.
 - **The ADCs** (TRM chapter 34): one-shot conversions of ADC1 on GPIO0 to GPIO4 (channels
-  0–4) and of ADC2 on GPIO5 (its channel 0), so esp-hal's `read_oneshot` and its basic and line calibrations work. A
+  0–4) and of ADC2 on GPIO5 (its channel 0), so esp-hal's `read_oneshot` and its calibrations (basic, line and curve) work. A
   conversion starts on ONETIME_START and lasts 25 cycles of its SAR clock (the APB or
   the 240 MHz source, divided by APB_SARADC_CLKM's integer and fraction and by
   SAR_CLK_DIV: an assumption, as the TRM gives no figure); the voltage is taken against
-  GND at its end, and the code is round(V·k·4095 / 1.1 V), clipped to 0–4095, with k = 1,
-  0.75, 0.5 and 0.25 at 0, 2.5, 6 and 11 dB: an ideal converter on the TRM's 0–1.1 V,
-  0–1.5 V, 0–2.2 V and 0–4.4 V ranges, with no offset or noise. Its DONE interrupt and
-  source work. The calibration switches read 0 V (ENCAL_GND) and 1.1 V (ENCAL_REF), so a
-  blank eFuse's calibrations come out exact: the basic offset is 0 and the line's
-  reference 1100 mV; each ADC has its own switches. The timer-driven DMA mode, the
+  GND at its end. The code is the one that Espressif's calibration formula for this chip
+  (ESP-IDF v5.5.5, `adc_cali_curve_fitting.c`) turns back into that voltage. So `analogReadMilliVolts`
+  and esp-hal's `AdcCalCurve` give the pin's voltage, and the codes end at 4095 at 0.81, 1.11,
+  1.52 and 2.73 V for 0, 2.5, 6 and 11 dB: **3.3 V and 2.8 V read the same**, as on a board. There is no
+  noise, and the eFuse is a nominal chip's: a real one's codes differ a little from chip to
+  chip, which its own calibration corrects. The TRM's formula (§34.2.3.2), an ideal one, would go
+  to 4.4 V. The DONE interrupt and
+  source work. The calibration switches read 0 V (ENCAL_GND) and 1.1 V (ENCAL_REF); each ADC has
+  its own. The timer-driven DMA mode, the
   filters, the thresholds and the temperature sensor are not modeled, and a channel with
   no pad reads 0 V: a program that uses them is warned (channel 15, which esp-hal reads
   under ENCAL_GND, is not). SYSTEM's reset bit resets it.
@@ -1363,33 +1366,16 @@ tag with the published crates, work in circuits. What works:
   example, **ESP32-C3 DevKit: blink, button and Serial**, runs an embassy program that
   blinks an LED on IO4, counts on UART0 and prints `button` when BOOT is pressed.
 
-- **Wi-Fi programs run**, built with esp-radio 1.0.0-beta.1 (`tests/firmware/esp32c3-wifi/`
-  has four, and the start page's example **a web page over Wi-Fi** is one). SimF does not model the radio's hardware, which Espressif does not
-  document: when the program calls one of the driver's functions (`esp_wifi_start`…),
-  SimF does what its documentation says instead of running Espressif's code. The program
-  can be an access point, a station, or both; its own network stack runs as on a board.
-  - **In a live run** SimF gives each chip a network of its own
-    ([A chip's page](gui-live.md#a-chips-page)). SimF joins the chip's access point as one
-    device, and is the router of a network the chip joins. It lends addresses by DHCP. Two
-    chips of a circuit do not reach each other.
-  - **There is no internet**: a name is not found, an address outside is answered "network
-    unreachable" (ICMP), and Messages says so once for each (the first 20). Nor does the chip reach
-    this computer or its network.
-  - **In a batch run** (`simf run`, Run for…) nothing joins the chip and nothing answers it.
-    A Rust program can (`Simulator::send_network` and `TransientRun::take_network`).
-  - **A station** finds one network: with the name the program looks for, taking any
-    password, unless the Network tab names one. Its signal is always −50 dBm.
-  - **Times are assumed**, as the documentation gives none: 200 µs for each frame
-    whatever its length, 50 ms to join a network, 100 ms for a scan.
-  - **It was not compared with a board.** What it does comes from ESP-IDF v5.5.1's Wi-Fi
-    guide and Espressif's header. That a program works here does not prove that it works
-    on a board, where the radio has range, noise and its own faults.
-  - A driver's function SimF does not answer (ESP-NOW, the sniffer, enterprise networks,
-    a scan that blocks…) stops the run, naming it. So does another version of the driver,
-    and Bluetooth.
-  - SimF finds the driver by its functions' names: do not `strip` the program.
+- **Wi-Fi and Bluetooth LE programs run**: Rust programs built with esp-radio 1.0.0-beta.1
+  (`tests/firmware/esp32c3-wifi/` has four), and Arduino sketches. [Wi-Fi and Bluetooth](radio.md)
+  says what they can do and what is different on a board.
+- **Arduino sketches run**, as on [the ESP32](#the-esp32): `firmware` names the sketch, and SimF compiles
+  it with Espressif's core for `board`, `esp32:esp32:esp32c3` at first. The first build takes a
+  minute or two. The core sends `Serial` to UART0 for this board. `firmware` may also be the
+  `.merged.bin` of a build, with the `.elf` of the same name beside it. `analogReadMilliVolts` gives the
+  pin's voltage, and `analogRead` 0 to 4095 for 0 to 2.73 V at the attenuation Arduino sets.
 
-Not modeled yet: Bluetooth LE, deep sleep, the flash's traffic on GPIO12–17 and the crystal (the clocks are ideal).
+Not modeled yet: deep sleep, the flash's traffic on GPIO12–17 and the crystal (the clocks are ideal).
 Outside a netlist it runs from Rust (`simf_esp32c3::Esp32c3`), or with the
 example `cargo run --release -p simf-esp32c3 --example run -- <program.elf> [ms]
 [nousb]`, which prints what the program sent on each port and the warnings.

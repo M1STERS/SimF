@@ -10,6 +10,7 @@ authors.workspace = true
 [dependencies]
 simf-core.workspace = true
 simf-mcu.workspace = true
+simf-radio.workspace = true
 # Its ELF reader.
 simf-riscv.workspace = true
 simf-xtensa.workspace = true

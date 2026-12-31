@@ -1,6 +1,6 @@
 //! SAR ADC1's one-time sampling by APB_SARADC (TRM v1.4 chapter 34): the code of a
-//! GPIO0–4 voltage at each attenuation, Vdata = 1100 mV / k · code / 4095 with k
-//! exactly 100, 75, 50 and 25 % (Q2), rounded and clipped to 12 bits; ADC1_DONE 25
+//! GPIO0–4 voltage at each attenuation, the one Espressif's calibration (ESP-IDF v5.5.5,
+//! `components/esp_adc/adc_cali_curve_fitting.c`) gives the voltage back for; ADC1_DONE 25
 //! SAR_CLK cycles after ONETIME_START, the input sampled then (an assumption); the
 //! calibration switches ENCAL_GND (0 V, Q3) and ENCAL_REF (1100 mV) of the analog
 //! register esp-hal reaches through `rom_i2c_writeReg`; ADC2 the same on GPIO5, warned
@@ -50,11 +50,76 @@ const ADC_SOURCE: u32 = 43;
 /// SAR_CLK = that / SAR_CLK_DIV (4): 384 ticks; a conversion of 25 is 9600 ticks.
 const CONVERSION: Ticks = 25 * 4 * 4 * 24;
 
-/// The attenuations' k (Q2).
-const K: [f64; 4] = [1.0, 0.75, 0.5, 0.25];
+/// `curve_fitting_coefficients.c`: the coefficients, what each is divided by, and the signs.
+type Fitting = &'static [(u64, u64, i64)];
+const E16: u64 = 10_000_000_000_000_000;
+const FITTING: [Fitting; 4] = [
+    &[
+        (225_966_470_500_043, E16 / 10, -1),
+        (7_265_418_501_948, E16, -1),
+        (109_410_402_681, E16, 1),
+    ],
+    &[
+        (4_229_623_392_600_516, E16, 1),
+        (731_527_490_903, E16, -1),
+        (88_166_562_521, E16, 1),
+    ],
+    &[
+        (1_017_859_239_236_435, E16 / 10, -1),
+        (97_159_265_299_153, E16, -1),
+        (149_794_028_038, E16, 1),
+    ],
+    &[
+        (14_912_262_772_850_453, E16, -1),
+        (228_549_975_564_099, E16, -1),
+        (356_391_935_717, E16, 1),
+        (179_964_582, E16, -1),
+        (42_046, E16, 1),
+    ],
+];
 
+/// The straight line of a chip whose calibration fields are 0: code 2000 at 400, 550, 750
+/// and 1370 mV (`esp_efuse_rtc_calib.c`), in millivolts.
+fn line(code: u32, atten: usize) -> f64 {
+    f64::from(code) * [400.0, 550.0, 750.0, 1370.0][atten] / 2000.0
+}
+
+/// What `adc_cali_raw_to_voltage` gives for `code`, with its integers: millivolts.
+fn idf_millivolts(code: u32, atten: usize) -> i64 {
+    let gain = 65536 * [400, 550, 750, 1370][atten] / 2000;
+    let v = u64::from(code) * gain / 65536;
+    if v == 0 {
+        return 0;
+    }
+    let mut power = 1;
+    let mut error = 0;
+    for &(coefficient, scale, sign) in FITTING[atten] {
+        error += (power * coefficient / scale) as i64 * sign;
+        power *= v;
+    }
+    v as i64 - error
+}
+
+/// The code whose voltage, by the same polynomial without its rounding, is nearest.
 fn code(volts: f64, atten: usize) -> u32 {
-    (volts * K[atten] * 4095.0 / 1.1).round().clamp(0.0, 4095.0) as u32
+    let away = |c: u32| {
+        let v = line(c, atten);
+        let error: f64 = FITTING[atten]
+            .iter()
+            .enumerate()
+            .map(|(n, &(k, scale, sign))| k as f64 / scale as f64 * sign as f64 * v.powi(n as i32))
+            .sum();
+        // (Espressif corrects nothing under 1 mV.)
+        let given = if v < 1.0 {
+            v * (1.0 - error)
+        } else {
+            v - error
+        };
+        (given - volts * 1000.0).abs()
+    };
+    (0..4096)
+        .min_by(|&a, &b| away(a).total_cmp(&away(b)))
+        .unwrap()
 }
 
 /// A part of a program of [`run`].
@@ -213,7 +278,32 @@ fn the_registers_reset_as_the_trm_says() {
 }
 
 #[test]
-fn a_conversion_gives_the_trm_formulas_code_at_each_attenuation() {
+fn espressifs_calibration_gives_the_voltage_back() {
+    // The datasheet's effective ranges (v2.5, Table 5-6); its integers lose up to 1 mV a
+    // term, and a code is up to 0.7 mV wide.
+    for (atten, end) in [(0, 0.75), (1, 1.05), (2, 1.3), (3, 2.5)] {
+        for k in 0..=5 {
+            let v = end * f64::from(k) / 5.0;
+            let r = alone(&convert(2, atten), [0.0, 0.0, v, 0.0, 0.0, 0.0]);
+            let given = idf_millivolts(r.reads[1].1, atten as usize) as f64;
+            let most = [2.0, 2.0, 2.0, 4.0][atten as usize];
+            assert!(
+                (given - v * 1000.0).abs() <= most,
+                "{v} V at {atten}: {given} mV"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_chips_fuses_say_it_was_calibrated() {
+    // RD_SYS_PART1_DATA4, whose bits 1:0 are BLK_VERSION_MAJOR (block 2's bits 128-129).
+    let r = alone(&[Part::Read(0x6000_886C)], [0.0; 6]);
+    assert_eq!(r.reads[0].1, 1);
+}
+
+#[test]
+fn a_conversion_gives_the_calibrations_code_at_each_attenuation() {
     for atten in 0..4 {
         for v in [0.0, 0.05, 0.5, 0.9, 1.05, 2.0, 3.3] {
             let r = alone(&convert(2, atten), [0.0, 0.0, v, 0.0, 0.0, 0.0]);

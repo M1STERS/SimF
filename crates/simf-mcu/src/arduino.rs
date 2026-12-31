@@ -28,9 +28,10 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::host::background;
+use crate::progress::{Building, Progress, Watched};
 use serde_json::Value;
 
 mod flags;
@@ -59,6 +60,9 @@ const VARIABLE: &str = "SIMF_ARDUINO_CLI";
 /// (at its prototype step, ctags, with "exit status 1" and no message), whatever their
 /// folders; and a library must not change under a compile that reads it.
 static RUNNING: Mutex<()> = Mutex::new(());
+
+/// How often a compile's build folder is looked at, for its progress.
+const LOOKS: Duration = Duration::from_millis(250);
 
 /// The variable that names SimF's cache folder.
 const CACHE_VARIABLE: &str = "SIMF_CACHE_DIR";
@@ -418,6 +422,22 @@ pub trait Runner: fmt::Debug + Send + Sync {
         self.run(program, args)
     }
 
+    /// The same with the variables `vars`, telling `told` the pieces of its errors as they
+    /// come: its lines, and what it draws over a line (cargo's progress). A stand-in may
+    /// leave this to [`Runner::run_in`].
+    fn run_in_told(
+        &self,
+        folder: &Path,
+        unset: &[&str],
+        program: &Path,
+        args: &[OsString],
+        vars: &[(&str, &str)],
+        told: &mut dyn FnMut(&str),
+    ) -> io::Result<Ran> {
+        let _ = (vars, told);
+        self.run_in(folder, unset, program, args)
+    }
+
     /// Runs `program` with `args`, telling `told` each line of its standard output as it
     /// comes, and ends it when `stop` is set. A stand-in may leave this to [`Runner::run`].
     fn run_told(
@@ -429,6 +449,21 @@ pub trait Runner: fmt::Debug + Send + Sync {
     ) -> io::Result<Ran> {
         let _ = (told, stop);
         self.run(program, args)
+    }
+
+    /// The same with the variables `vars`, telling the lines of its errors too, for a
+    /// program that tells there how far it is (rustup's installer). A stand-in may leave
+    /// this to [`Runner::run_told`].
+    fn run_with(
+        &self,
+        program: &Path,
+        args: &[OsString],
+        vars: &[(&str, OsString)],
+        told: &mut dyn FnMut(&str),
+        stop: &AtomicBool,
+    ) -> io::Result<Ran> {
+        let _ = vars;
+        self.run_told(program, args, told, stop)
     }
 }
 
@@ -459,11 +494,72 @@ impl Runner for Processes {
         for name in unset {
             command.env_remove(name);
         }
+        command.envs(crate::cargo::environment(program));
         let output = background(&mut command, 0).output()?;
         Ok(Ran {
             success: output.status.success(),
             stdout: output.stdout,
             stderr: output.stderr,
+        })
+    }
+
+    fn run_in_told(
+        &self,
+        folder: &Path,
+        unset: &[&str],
+        program: &Path,
+        args: &[OsString],
+        vars: &[(&str, &str)],
+        told: &mut dyn FnMut(&str),
+    ) -> io::Result<Ran> {
+        let mut command = Command::new(program);
+        command.args(args).current_dir(folder);
+        for name in unset {
+            command.env_remove(name);
+        }
+        command.envs(crate::cargo::environment(program));
+        command.envs(vars.iter().copied());
+        let mut child = background(&mut command, 0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let (Some(mut out), Some(err)) = (child.stdout.take(), child.stderr.take()) else {
+            return Err(io::Error::other("it has no output"));
+        };
+        // Both are read at once: a full one would stop the program.
+        let output = std::thread::spawn(move || {
+            let mut said = Vec::new();
+            out.read_to_end(&mut said).map(|_| said)
+        });
+        let mut err = BufReader::new(err);
+        let mut stderr = Vec::new();
+        let mut from = 0;
+        loop {
+            let piece = err.fill_buf()?;
+            if piece.is_empty() {
+                break;
+            }
+            let read = piece.len();
+            stderr.extend_from_slice(piece);
+            err.consume(read);
+            while let Some(end) = stderr[from..]
+                .iter()
+                .position(|b| matches!(b, b'\r' | b'\n'))
+            {
+                told(&String::from_utf8_lossy(&stderr[from..from + end]));
+                from += end + 1;
+            }
+        }
+        // (cargo ends a piece with the next one's `\r`: the last has none.)
+        told(&String::from_utf8_lossy(&stderr[from..]));
+        let stdout = output
+            .join()
+            .map_err(|_| io::Error::other("its output could not be read"))??;
+        Ok(Ran {
+            success: child.wait()?.success(),
+            stdout,
+            stderr,
         })
     }
 
@@ -474,18 +570,31 @@ impl Runner for Processes {
         told: &mut dyn FnMut(&str),
         stop: &AtomicBool,
     ) -> io::Result<Ran> {
-        run_told(program, args, told, stop)
+        run_told(program, args, &[], told, stop)
+    }
+
+    fn run_with(
+        &self,
+        program: &Path,
+        args: &[OsString],
+        vars: &[(&str, OsString)],
+        told: &mut dyn FnMut(&str),
+        stop: &AtomicBool,
+    ) -> io::Result<Ran> {
+        run_told(program, args, vars, told, stop)
     }
 }
 
-/// See [`Runner::run_told`].
+/// See [`Runner::run_told`]; with `vars`, see [`Runner::run_with`].
 fn run_told(
     program: &Path,
     args: &[OsString],
+    vars: &[(&str, OsString)],
     told: &mut dyn FnMut(&str),
     stop: &AtomicBool,
 ) -> io::Result<Ran> {
     let mut command = Command::new(program);
+    command.envs(vars.iter().map(|(name, value)| (name, value)));
     let mut child = background(&mut command, 0)
         .args(args)
         .stdin(Stdio::null())
@@ -496,18 +605,28 @@ fn run_told(
         return Err(io::Error::other("it has no output"));
     };
     let (line, lines) = channel();
+    let errors = (!vars.is_empty()).then(|| line.clone());
     std::thread::spawn(move || {
         let mut out = BufReader::new(out);
         let mut part = Vec::new();
         while out.read_until(b'\n', &mut part).is_ok_and(|n| n > 0) {
-            if line.send(std::mem::take(&mut part)).is_err() {
+            if line.send((std::mem::take(&mut part), true)).is_err() {
                 return;
             }
         }
     });
     let errors = std::thread::spawn(move || {
         let mut said = Vec::new();
-        let _ = err.read_to_end(&mut said);
+        let Some(tell) = errors else {
+            let _ = err.read_to_end(&mut said);
+            return said;
+        };
+        let mut err = BufReader::new(err);
+        let mut part = Vec::new();
+        while err.read_until(b'\n', &mut part).is_ok_and(|n| n > 0) {
+            said.extend(&part);
+            let _ = tell.send((std::mem::take(&mut part), false));
+        }
         said
     });
     let mut stdout = Vec::new();
@@ -518,9 +637,11 @@ fn run_told(
             return Err(io::Error::new(io::ErrorKind::Interrupted, "stopped"));
         }
         match lines.recv_timeout(Duration::from_millis(50)) {
-            Ok(line) => {
+            Ok((line, is_output)) => {
                 told(String::from_utf8_lossy(&line).trim());
-                stdout.extend(line);
+                if is_output {
+                    stdout.extend(line);
+                }
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
@@ -545,6 +666,8 @@ pub struct Settings {
     pub lookup: Option<Lookup>,
     /// How to run it; None: [`Processes`].
     pub runner: Option<Arc<dyn Runner>>,
+    /// Where a compile tells how far it is.
+    pub progress: Progress,
 }
 
 impl Settings {
@@ -669,6 +792,7 @@ pub struct Compiler {
     cache: PathBuf,
     runner: Arc<dyn Runner>,
     version: OnceLock<Option<String>>,
+    progress: Progress,
 }
 
 impl Compiler {
@@ -684,7 +808,10 @@ impl Compiler {
             .runner
             .clone()
             .unwrap_or_else(|| Arc::new(Processes));
-        Ok(Self::with(cli, cache, runner))
+        Ok(Self {
+            progress: settings.progress.clone(),
+            ..Self::with(cli, cache, runner)
+        })
     }
 
     /// `cli`, building in `cache`, run by `runner`.
@@ -697,6 +824,7 @@ impl Compiler {
             cache,
             runner,
             version: OnceLock::new(),
+            progress: Progress::default(),
         }
     }
 
@@ -749,6 +877,27 @@ impl Compiler {
         args
     }
 
+    /// Runs arduino-cli with `args`, which build in `folder`, telling `building` how far it
+    /// is.
+    fn run_watched(
+        &self,
+        args: &[OsString],
+        folder: &Path,
+        building: &Building<'_>,
+    ) -> Result<Ran, CompileError> {
+        std::thread::scope(|scope| {
+            let mut watched = Watched::new(folder);
+            // Dropped when arduino-cli ends (or panics), which ends the watching.
+            let (_running, over) = channel::<()>();
+            scope.spawn(move || {
+                while over.recv_timeout(LOOKS) == Err(RecvTimeoutError::Timeout) {
+                    building.done(watched.done(Instant::now()));
+                }
+            });
+            self.run(args)
+        })
+    }
+
     /// Runs arduino-cli with `args`.
     fn run(&self, args: &[OsString]) -> Result<Ran, CompileError> {
         let ran = self.runner.run(&self.cli.program, args);
@@ -764,8 +913,9 @@ impl Compiler {
         let prepared = prepare(source, &self.cache, board)?;
         let args = self.arguments(&prepared, board, &prepared.build, &[]);
         let ran = {
+            let building = self.progress.begin(source);
             let _one_at_a_time = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
-            self.run(&args)
+            self.run_watched(&args, &prepared.build, &building)
         }?;
         let stdout = String::from_utf8_lossy(&ran.stdout);
         let unreadable = || {

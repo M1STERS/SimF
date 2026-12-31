@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use serde_json::json;
 use simf_netlist::arduino::Runner;
-use simf_netlist::cargo::UNSET;
+use simf_netlist::cargo::{UNSET, environment};
 
 use super::lsp::{Link, Reads, Setup, uri};
 
@@ -79,6 +79,7 @@ pub fn setup(program: PathBuf, folder: &Path) -> Setup {
             for name in UNSET {
                 command.env_remove(name);
             }
+            command.envs(environment(&program));
             Link::start(command)
         }),
         root: Some(root),

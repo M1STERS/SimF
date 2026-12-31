@@ -37,10 +37,13 @@ fn main() -> ! {
         let mut rtc = Rtc::new(peripherals.RTC_TIMER);
         let enabled = Instant::now();
         rtc.rwdt.enable();
-        rtc.rwdt.set_timeout(RwdtStage::Stage0, Duration::from_millis(20));
-        rtc.rwdt.set_timeout(RwdtStage::Stage1, Duration::from_millis(30));
+        rtc.rwdt
+            .set_timeout(RwdtStage::Stage0, Duration::from_millis(20));
+        rtc.rwdt
+            .set_timeout(RwdtStage::Stage1, Duration::from_millis(30));
         rtc.rwdt.listen();
-        rtc.rwdt.set_stage_action(RwdtStage::Stage1, RwdtStageAction::ResetCore);
+        rtc.rwdt
+            .set_stage_action(RwdtStage::Stage1, RwdtStageAction::ResetCore);
         while !rtc.rwdt.is_interrupt_set() {}
         println!("interrupt at {} us", enabled.elapsed().as_micros());
         rtc.rwdt.clear_interrupt();

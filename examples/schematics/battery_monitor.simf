@@ -1,0 +1,138 @@
+format = 1
+title = "ESP32-C3 DevKit: a battery monitor by Bluetooth"
+
+[simulation]
+command = ".tran 0 2"
+
+[[part]]
+name = "XDevKit1"
+component = "esp32c3_devkit"
+at = [0, 0]
+parameters = { firmware = "battery_monitor" }
+
+[[part]]
+name = "R1"
+element = "R"
+at = [-24, -6]
+value = "5.6k"
+
+[[part]]
+name = "XPOT"
+component = "potentiometer"
+at = [-24, -2]
+parameters = { position = "0.7", r = "10k" }
+
+[[part]]
+name = "R2"
+element = "R"
+at = [-24, 2]
+value = "27k"
+
+[[part]]
+name = "R3"
+element = "R"
+at = [-13, 0]
+value = "100k"
+
+[[part]]
+name = "R4"
+element = "R"
+at = [-13, 4]
+value = "100k"
+
+[[part]]
+name = "R5"
+element = "R"
+at = [22, 7]
+rotation = 270
+value = "330"
+
+[[part]]
+name = "XLED"
+component = "led"
+at = [29, 7]
+rotation = 270
+
+[[part]]
+name = "R6"
+element = "R"
+at = [22, 12]
+rotation = 270
+value = "330"
+
+[[part]]
+name = "XLOW"
+component = "led"
+at = [29, 12]
+rotation = 270
+
+[[wire]]
+from = [26, 7]
+to = [29, 7]
+
+[[wire]]
+from = [26, 12]
+to = [29, 12]
+
+[[label]]
+name = "half"
+at = [0, 2]
+
+[[label]]
+name = "v5"
+at = [0, 7]
+
+[[label]]
+name = "low"
+at = [12, 6]
+
+[[label]]
+name = "on"
+at = [12, 7]
+
+[[label]]
+name = "v5"
+at = [-24, -6]
+
+[[label]]
+name = "top"
+at = [-24, -2]
+
+[[label]]
+name = "cell"
+at = [-22, 0]
+
+[[label]]
+name = "bottom"
+at = [-24, 2]
+
+[[label]]
+name = "cell"
+at = [-13, 0]
+
+[[label]]
+name = "half"
+at = [-13, 4]
+
+[[label]]
+name = "on"
+at = [22, 7]
+
+[[label]]
+name = "low"
+at = [22, 12]
+
+[[ground]]
+at = [0, 8]
+
+[[ground]]
+at = [-24, 6]
+
+[[ground]]
+at = [-13, 8]
+
+[[ground]]
+at = [33, 7]
+
+[[ground]]
+at = [33, 12]

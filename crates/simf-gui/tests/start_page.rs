@@ -85,14 +85,20 @@ fn every_example_opens_as_a_copy_whose_netlist_is_the_command_line_s() {
             "level_meter.simf",
             "traffic_lights.simf",
             "weather_display.simf",
-            "light_ring.simf",
-            "remote_lamp.simf",
             "parking_sensor.simf",
-            "motor_servo.simf",
-            "joystick_stepper.simf",
             "bubble_level.simf",
             "c3_devkit_blink.simf",
+            "smart_room.simf",
+            "thermostat.simf",
+            "robot_car.simf",
+            "console.simf",
+            "camera.simf",
+            "light_ring.simf",
+            "remote_lamp.simf",
+            "motor_servo.simf",
+            "joystick_stepper.simf",
             "c3_web.simf",
+            "battery_monitor.simf",
             "rc_filter.simf",
             "divider_pot.simf",
             "uno_pot_led.simf",
@@ -152,6 +158,7 @@ fn every_example_opens_as_a_copy_whose_netlist_is_the_command_line_s() {
     let web = ["src/dhcp.rs", "src/index.html", "src/main.rs"];
     whole_project("c3_devkit_blink.simf", "c3_blink", &blink);
     whole_project("c3_web.simf", "c3_web", &web);
+    whole_project("battery_monitor.simf", "battery_monitor", &blink);
 }
 
 /// Example `file` brings all that the repository's project `folder` holds: `sources`, and
@@ -585,8 +592,8 @@ fn an_example_s_question_keeps_what_is_in_the_folder() {
     let mut h = start(&dir.join("recent.toml"));
     let mine = EXAMPLES[2].files[0].1.replace("Arduino Uno: ", "Mine: ");
     std::fs::write(dir.join("traffic_lights.simf"), &mine).unwrap();
-    std::fs::create_dir_all(dir.join("light_ring")).unwrap();
-    std::fs::write(dir.join("light_ring/light_ring.ino"), "// mine").unwrap();
+    std::fs::create_dir_all(dir.join("parking_sensor")).unwrap();
+    std::fs::write(dir.join("parking_sensor/parking_sensor.ino"), "// mine").unwrap();
 
     h.get_by_label(EXAMPLES[4].name).click();
     h.run();
@@ -594,7 +601,7 @@ fn an_example_s_question_keeps_what_is_in_the_folder() {
     h.run();
     h.get_by_label("Save and open").click();
     h.run();
-    h.get_by_label_contains("light_ring/light_ring.ino is already in");
+    h.get_by_label_contains("parking_sensor/parking_sensor.ino is already in");
     assert_eq!(h.state().example_folder(), Some(dir.as_path()));
     h.get_by_label("Cancel").click();
     h.run();

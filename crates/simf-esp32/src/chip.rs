@@ -4,11 +4,13 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use simf_core::{NetworkInput, NetworkOutput};
+use simf_mcu::esp::{Image, Part};
 use simf_mcu::{Change, Drive, Mcu, SerialEvent};
 use simf_xtensa::{Config, Cpu, DecodeCache, Exit, FETCH_PROHIBITED, Look, WaitingLoop};
 
 use crate::error::Esp32Error;
-use crate::firmware::{self, Firmware, LoadError, Part};
+use crate::firmware::{self, Firmware, LoadError};
 use crate::map;
 use crate::peripherals::gpio::Gpio;
 use crate::peripherals::{ANALOG, Peripherals};
@@ -145,6 +147,17 @@ enum State {
     Downloading,
 }
 
+/// Something the circuit, or a network outside it, does to the chip.
+#[derive(Debug, Clone)]
+enum Coming {
+    Level(usize, bool),
+    Network(NetworkInput),
+}
+
+/// The chip's address, unless [`Esp32::set_mac`] gives another: a locally administered one
+/// of ours.
+pub const MAC: [u8; 6] = [0x02, 0x53, 0x69, 0x6d, 0x32, 0x00];
+
 /// An ESP32 running a program.
 #[derive(Debug, Clone)]
 pub struct Esp32 {
@@ -176,7 +189,13 @@ pub struct Esp32 {
     cache: Arc<Mutex<DecodeCache>>,
     state: State,
     /// The circuit's inputs still to come, in time order.
-    coming: VecDeque<(Ticks, usize, bool)>,
+    coming: VecDeque<(Ticks, Coming)>,
+    /// The radio's libraries, if the program has them, and the functions called and not
+    /// answered yet, by the stack pointer of the stub each goes on in.
+    pub(crate) driver: Option<Box<simf_radio::Driver>>,
+    pub(crate) radio_calls: BTreeMap<u32, u32>,
+    /// Its own address, as its eFuses have it.
+    pub(crate) mac: [u8; 6],
     /// EN's and VDD's levels, and since when EN is low enough to count for a reset.
     en: bool,
     vdd: bool,
@@ -198,7 +217,8 @@ impl Esp32 {
     /// gives others.
     pub fn new(firmware: &Firmware) -> Result<Self, LoadError> {
         let flash = Arc::clone(&firmware.flash);
-        let (soc, cpus) = start(flash, POWER_ON, 1, None)?;
+        let (mut soc, cpus) = start(flash, POWER_ON, 1, MAC, None)?;
+        soc.radio = Arc::clone(&firmware.radio);
         let cycle = soc.peripherals.cpu_cycle();
         let mut chip = Esp32 {
             cpus,
@@ -218,6 +238,9 @@ impl Esp32 {
             cache: Arc::default(),
             state: State::Running,
             coming: VecDeque::new(),
+            driver: crate::radio::of(&firmware.radio),
+            radio_calls: BTreeMap::new(),
+            mac: MAC,
             en: true,
             vdd: true,
             en_low: None,
@@ -226,20 +249,16 @@ impl Esp32 {
             changes: Vec::new(),
             fresh: true,
         };
-        for (function, radio) in [
-            ("esp_wifi_start", "Wi-Fi"),
-            ("esp_bt_controller_enable", "Bluetooth"),
-        ] {
-            if firmware.has(function) {
-                chip.soc.peripherals.tell(format!(
-                    "the program has Espressif's {radio} driver, and SimF does not model the \
-                     ESP32's radio: the run stops where the program first uses it"
-                ));
-            }
-        }
         chip.show(0);
         chip.changes.clear();
         Ok(chip)
+    }
+
+    /// Its own address, as Espressif writes one in each chip's eFuses: its Wi-Fi station's.
+    /// The next ones are its access point's and its Bluetooth's. Before it runs.
+    pub fn set_mac(&mut self, mac: [u8; 6]) {
+        self.mac = mac;
+        self.soc.peripherals.efuses(mac);
     }
 
     /// On its own, the voltages the ADCs read at a tick, in [`ANALOG_PADS`]' order.
@@ -388,6 +407,7 @@ impl Esp32 {
     /// Holds the chip in reset from `now`, to restart by `reason`.
     fn hold(&mut self, now: Ticks, reason: u8, why: &str) {
         self.state = State::Held(reason);
+        self.radio_off(now);
         self.times = [now; 2];
         self.runs = [true, false];
         self.turn = None;
@@ -430,7 +450,7 @@ impl Esp32 {
         );
         let told = std::mem::take(&mut old.told);
         let flash = Arc::clone(&self.soc.flash);
-        let started = start(flash, reason, level, kept.then_some(&self.soc));
+        let started = start(flash, reason, level, self.mac, kept.then_some(&self.soc));
         let (mut soc, cpus) = match started {
             Ok(s) => s,
             Err(e) => {
@@ -450,7 +470,9 @@ impl Esp32 {
         soc.peripherals.warnings = warnings;
         soc.peripherals.events = events;
         soc.peripherals.told = told;
+        soc.radio = Arc::clone(&self.soc.radio);
         self.soc = soc;
+        self.radio_off(now);
         self.cpus = cpus;
         self.times = [now; 2];
         self.loops = Default::default();
@@ -535,9 +557,12 @@ impl Esp32 {
         // (What a register's write made already due is due now: the time only goes on.)
         let at = at.max(self.soc.peripherals.now);
         self.soc.set_now(at);
-        while let Some((_, input, high)) = self.coming.front().copied().filter(|c| c.0 <= at) {
-            self.coming.pop_front();
-            self.input(at, input, high);
+        while self.coming.front().is_some_and(|c| c.0 <= at) {
+            match self.coming.pop_front() {
+                Some((_, Coming::Level(input, high))) => self.input(at, input, high),
+                Some((_, Coming::Network(input))) => self.hear(input, at),
+                None => {}
+            }
         }
         if self.en_low.is_some_and(|t| t + T_RST <= at) {
             self.en_low = None;
@@ -839,19 +864,25 @@ impl Esp32 {
             Exit::Stop(e) => return Err(e),
             Exit::Hook | Exit::NoCode => {
                 let pc = cpu.pc();
-                if map::ROM.contains(pc) {
+                let radio = self.at_radio(core);
+                if radio || map::ROM.contains(pc) {
                     // It reaches peripherals too: in its turn.
                     if self.times[core] > now || resumed {
                         return Ok(true);
                     }
                     self.soc.set_now(now);
-                    let cycles = rom::call(self, core)?;
+                    let cycles = if radio {
+                        self.radio_call(core, now)?
+                    } else {
+                        rom::call(self, core)?
+                    };
                     // What it did is at the call's start, whatever it then waits for.
                     self.settle(now);
                     let cycle = self.cycle;
                     self.cpus[core].pass(cycles);
                     self.times[core] += cycles * cycle;
                 } else {
+                    let cpu = &mut self.cpus[core];
                     // (A cycle, so that the time goes on where the vector has no code
                     // either.)
                     cpu.raise(FETCH_PROHIBITED, Some(pc));
@@ -917,9 +948,10 @@ fn start(
     flash: Arc<Vec<u8>>,
     reason: u8,
     level: u64,
+    mac: [u8; 6],
     kept: Option<&Soc>,
 ) -> Result<(Soc, [Cpu; 2]), LoadError> {
-    let mut soc = Soc::new(flash, Peripherals::new(reason, level));
+    let mut soc = Soc::new(flash, Peripherals::new(reason, level, mac));
     if let Some(old) = kept {
         soc.outlive(old);
     }
@@ -1014,9 +1046,25 @@ impl Mcu for Esp32 {
     }
 
     fn set_input(&mut self, input: usize, high: bool, at: Ticks) {
-        self.coming.retain(|c| (c.0, c.1) != (at, input));
+        self.coming
+            .retain(|c| c.0 != at || !matches!(c.1, Coming::Level(n, _) if n == input));
         let k = self.coming.partition_point(|c| c.0 <= at);
-        self.coming.insert(k, (at, input, high));
+        self.coming.insert(k, (at, Coming::Level(input, high)));
+    }
+
+    /// Wi-Fi or Bluetooth, if the program has a driver of theirs.
+    fn takes_network(&self) -> Result<(), String> {
+        self.has_radio()
+    }
+
+    fn send_network(&mut self, input: &NetworkInput, at: Ticks) {
+        let k = self.coming.partition_point(|c| c.0 <= at);
+        self.coming.insert(k, (at, Coming::Network(input.clone())));
+    }
+
+    fn take_network(&mut self, out: &mut Vec<(Ticks, NetworkOutput)>) {
+        let now = self.now();
+        self.network_output(now, out);
     }
 
     fn take_changes(&mut self, out: &mut Vec<Change>) {
@@ -1069,7 +1117,7 @@ fn caller(soc: &mut Soc, sp: u32) {
 /// windows by the MMU. Its entry.
 fn load(soc: &mut Soc) -> Result<u32, LoadError> {
     let flash = Arc::clone(&soc.flash);
-    let (entry, parts) = firmware::program(&flash)?;
+    let Image { entry, parts } = firmware::program(&flash)?;
     for Part { address, at, size } in parts {
         if map::DROM.contains(address) || map::IROM.contains(address) {
             let first = FlashMap::index(address);

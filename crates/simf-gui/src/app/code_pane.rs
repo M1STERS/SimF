@@ -123,6 +123,8 @@ struct NewFile {
 #[derive(Debug)]
 struct NewProgram {
     part: ItemId,
+    /// What the part's programs may be, and the one chosen.
+    kinds: &'static [Kind],
     kind: Kind,
     name: String,
     error: Option<String>,
@@ -651,7 +653,7 @@ impl SimfApp {
         if self.document.path().is_none() && !self.save() {
             return;
         }
-        let Some(kind) = self
+        let kinds = self
             .document
             .schematic()
             .part(part)
@@ -659,8 +661,8 @@ impl SimfApp {
                 PartKind::Component(c) => self.catalog.component(c).ok(),
                 PartKind::Element(_) => None,
             })
-            .and_then(|def| Kind::of(&def))
-        else {
+            .map_or(&[][..], |def| Kind::of(&def));
+        let Some(&kind) = kinds.first() else {
             return;
         };
         let folder = self.document.folder();
@@ -670,6 +672,7 @@ impl SimfApp {
             .unwrap_or_default();
         self.code.making = Some(NewProgram {
             part,
+            kinds,
             kind,
             name,
             error: None,
@@ -693,6 +696,16 @@ impl SimfApp {
             ui.set_width(420.0);
             ui.heading(format!("New program for {part}"));
             ui.add_space(4.0);
+            if making.kinds.len() > 1 {
+                ui.horizontal(|ui| {
+                    for kind in making.kinds {
+                        let choice = ui.radio_value(&mut making.kind, *kind, kind.name());
+                        // The keyboard goes back to the name.
+                        making.drawn &= !choice.clicked();
+                    }
+                });
+                ui.add_space(4.0);
+            }
             ui.label(making.kind.about());
             ui.add_space(4.0);
             ui.label(RichText::new("Name").strong());

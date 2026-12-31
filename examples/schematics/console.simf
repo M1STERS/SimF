@@ -1,0 +1,138 @@
+format = 1
+title = "ESP32 DevKit V1: a console by Bluetooth"
+
+[simulation]
+command = ".tran 0 2"
+
+[[part]]
+name = "XESP"
+component = "esp32_devkit_v1"
+at = [0, 0]
+parameters = { firmware = "console/console.ino" }
+
+[[part]]
+name = "XPOT"
+component = "potentiometer"
+at = [-16, 1]
+parameters = { position = "0.5", r = "10k" }
+
+[[part]]
+name = "R1"
+element = "R"
+at = [22, 1]
+rotation = 270
+value = "220"
+
+[[part]]
+name = "R2"
+element = "R"
+at = [22, 5]
+rotation = 270
+value = "100"
+
+[[part]]
+name = "R3"
+element = "R"
+at = [22, 9]
+rotation = 270
+value = "100"
+
+[[part]]
+name = "XRGB"
+component = "rgb_led"
+at = [34, 5]
+
+[[part]]
+name = "R4"
+element = "R"
+at = [-16, 10]
+value = "150"
+
+[[part]]
+name = "XBUZZER"
+component = "buzzer_passive"
+at = [-16, 14]
+
+[[label]]
+name = "knob"
+at = [0, 3]
+
+[[label]]
+name = "buzz"
+at = [0, 5]
+
+[[label]]
+name = "red"
+at = [0, 7]
+
+[[label]]
+name = "green"
+at = [0, 8]
+
+[[label]]
+name = "blue"
+at = [0, 9]
+
+[[label]]
+name = "v33"
+at = [12, 14]
+
+[[label]]
+name = "v33"
+at = [-16, 1]
+
+[[label]]
+name = "knob"
+at = [-14, 3]
+
+[[label]]
+name = "red"
+at = [22, 1]
+
+[[label]]
+name = "ra"
+at = [26, 1]
+
+[[label]]
+name = "green"
+at = [22, 5]
+
+[[label]]
+name = "ga"
+at = [26, 5]
+
+[[label]]
+name = "blue"
+at = [22, 9]
+
+[[label]]
+name = "ba"
+at = [26, 9]
+
+[[label]]
+name = "ra"
+at = [34, 5]
+
+[[label]]
+name = "ga"
+at = [34, 6]
+
+[[label]]
+name = "ba"
+at = [34, 7]
+
+[[label]]
+name = "buzz"
+at = [-16, 10]
+
+[[ground]]
+at = [0, 13]
+
+[[ground]]
+at = [-16, 5]
+
+[[ground]]
+at = [41, 6]
+
+[[ground]]
+at = [-16, 18]

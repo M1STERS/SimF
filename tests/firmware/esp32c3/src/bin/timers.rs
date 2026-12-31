@@ -12,14 +12,12 @@ use core::cell::RefCell;
 use critical_section::Mutex;
 use esp_backtrace as _;
 use esp_hal::{
-    Blocking,
-    handler,
+    Blocking, handler,
     interrupt::Priority,
     main,
     time::Duration,
     timer::{
-        OneShotTimer,
-        PeriodicTimer,
+        OneShotTimer, PeriodicTimer,
         systimer::{SystemTimer, Unit},
         timg::TimerGroup,
     },
@@ -52,13 +50,25 @@ fn recorded() -> usize {
 #[handler(priority = Priority::Priority1)]
 fn oneshot() {
     record();
-    critical_section::with(|cs| ONESHOT.borrow_ref_mut(cs).as_mut().unwrap().clear_interrupt());
+    critical_section::with(|cs| {
+        ONESHOT
+            .borrow_ref_mut(cs)
+            .as_mut()
+            .unwrap()
+            .clear_interrupt()
+    });
 }
 
 #[handler(priority = Priority::Priority1)]
 fn periodic() {
     record();
-    critical_section::with(|cs| PERIODIC.borrow_ref_mut(cs).as_mut().unwrap().clear_interrupt());
+    critical_section::with(|cs| {
+        PERIODIC
+            .borrow_ref_mut(cs)
+            .as_mut()
+            .unwrap()
+            .clear_interrupt()
+    });
 }
 
 fn wait_for(n: usize) {

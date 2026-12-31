@@ -8,6 +8,7 @@ use std::time::Duration;
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers, RichText};
 use simf_components::ComponentDef;
 use simf_core::{AnalysisKind, SolverKind};
+use simf_netlist::progress::Progress as BuildProgress;
 use simf_netlist::{ParseOptions, RunSettings, Simulation, check_parameters};
 use simf_schematic::{
     Catalog, Document, Element, Generated, ItemId, PartKind, Point, Problem, Reading, Schematic,
@@ -46,8 +47,11 @@ mod models_pane;
 mod network_pane;
 mod page_panel;
 mod parts_pane;
+mod phone_pane;
 mod probes;
 mod rebuild;
+mod report_pane;
+mod rust_pane;
 mod scope;
 mod scope_panel;
 mod screens;
@@ -246,6 +250,8 @@ pub struct SimfApp {
     updates: updates_pane::UpdatesPane,
     /// Help › Set up Arduino boards…
     setup: setup_pane::SetupPane,
+    rust_setup: rust_pane::RustPane,
+    report: report_pane::ReportPane,
     /// The window may close: the question was answered.
     may_close: bool,
     /// Whether SimF's look (colours, fonts) has been put on the window yet.
@@ -291,6 +297,8 @@ pub struct SimfApp {
     serial: serial_pane::SerialPane,
     /// The Network tab.
     network: network_pane::NetworkPane,
+    /// The Phone tab.
+    phone_pane: phone_pane::PhonePane,
     /// The page's panel.
     page: page_panel::PagePanel,
     /// Whether the parts list and the property pane were beside the sheet when it was drawn
@@ -388,6 +396,8 @@ impl SimfApp {
             example_asked: None,
             updates: updates_pane::UpdatesPane::default(),
             setup: setup_pane::SetupPane::default(),
+            rust_setup: rust_pane::RustPane::default(),
+            report: report_pane::ReportPane::default(),
             may_close: false,
             themed: false,
             title: String::new(),
@@ -400,6 +410,7 @@ impl SimfApp {
             live_clock: None,
             serial: serial_pane::SerialPane::default(),
             network: network_pane::NetworkPane::default(),
+            phone_pane: phone_pane::PhonePane::default(),
             page: page_panel::PagePanel::default(),
             panels_shown: true,
             parts_drawn: true,
@@ -676,6 +687,7 @@ impl SimfApp {
         self.probe_pending = None;
         self.serial.forget();
         self.network = network_pane::NetworkPane::default();
+        self.phone_pane = phone_pane::PhonePane::default();
         self.page.next_document();
         self.after_typing = None;
         self.view_before = None;
@@ -1181,9 +1193,30 @@ impl SimfApp {
         }
     }
 
+    /// How arduino-cli and cargo are run for a build that tells `progress` how far it is.
+    fn builders(
+        &self,
+        progress: &BuildProgress,
+    ) -> (
+        simf_netlist::arduino::Settings,
+        simf_netlist::cargo::Settings,
+    ) {
+        (
+            simf_netlist::arduino::Settings {
+                progress: progress.clone(),
+                ..self.arduino.clone()
+            },
+            simf_netlist::cargo::Settings {
+                progress: progress.clone(),
+                ..self.cargo.clone()
+            },
+        )
+    }
+
     /// What a run of the netlist open as text reads, and its name for the viewer.
     fn text_request(&mut self) -> Option<(Request, String)> {
         let settings = self.settings();
+        let (firmware, cargo) = self.builders(&BuildProgress::default());
         let text = self.text.as_mut()?;
         text.mark = None;
         let source = text
@@ -1196,8 +1229,8 @@ impl SimfApp {
             dir: text.folder(),
             options: ParseOptions {
                 libraries: self.libraries.clone(),
-                firmware: self.arduino.clone(),
-                cargo: self.cargo.clone(),
+                firmware,
+                cargo,
                 ..ParseOptions::default()
             },
             settings,
@@ -1294,13 +1327,14 @@ impl SimfApp {
             .chain(probed)
             .collect();
         let pin_currents = pin_currents.into_iter().collect();
+        let (firmware, cargo) = self.builders(&BuildProgress::default());
         let request = Request {
             text: generated.text.clone(),
             dir: self.document.folder(),
             options: ParseOptions {
                 libraries: self.libraries.clone(),
-                firmware: self.arduino.clone(),
-                cargo: self.cargo.clone(),
+                firmware,
+                cargo,
                 pin_currents,
                 ..ParseOptions::default()
             },
@@ -2518,6 +2552,8 @@ impl SimfApp {
             && self.example_asked.is_none()
             && !self.updates_open(&ctx)
             && !self.setup_open()
+            && !self.rust_setup_open()
+            && !self.report_open()
         {
             self.shortcuts(&ctx);
         }
@@ -2535,7 +2571,12 @@ impl SimfApp {
         self.poll_libraries(&ctx);
         self.poll_assist(&ctx);
         // Wakes the window to look at the firmware files even while nothing happens.
-        ctx.request_repaint_after(rebuild::EVERY);
+        let building = self.is_building();
+        ctx.request_repaint_after(if building {
+            Duration::from_millis(200)
+        } else {
+            rebuild::EVERY
+        });
         egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
         self.help_page(&ctx);
         self.kicad_dialogs(&ctx);
@@ -2543,6 +2584,8 @@ impl SimfApp {
         self.example_dialog(&ctx);
         self.updates_dialog(&ctx);
         self.setup_dialog(&ctx);
+        self.rust_setup_dialog(&ctx);
+        self.report_dialog(&ctx);
         if self.start && !self.waves_only {
             self.appearance_panel(ui);
             egui::CentralPanel::default().show(ui, |ui| self.start_page(ui));

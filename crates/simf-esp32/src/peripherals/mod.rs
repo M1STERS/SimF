@@ -1,7 +1,6 @@
 //! The peripherals, by their registers (TRM v5.9).
 
 mod adc;
-mod flash;
 pub(crate) mod gpio;
 mod i2c;
 mod ledc;
@@ -19,12 +18,12 @@ use simf_mcu::Drive;
 use crate::chip::{TICK_HZ, Ticks};
 use crate::memory::Paged;
 pub(crate) use adc::{ANALOG, Adc};
-pub(crate) use flash::Flash;
 use gpio::Signals;
 pub(crate) use gpio::{Gpio, mux_offset};
 use i2c::I2c;
 pub(crate) use ledc::Ledc;
 use rmt::Rmt;
+pub(crate) use simf_mcu::esp::flash::Flash;
 use spi::Spi;
 pub(crate) use timg::Timg;
 pub(crate) use uart::Uart;
@@ -71,6 +70,7 @@ const UNMODELED: [(u32, &str); 9] = [
 
 /// The interrupt sources' numbers (TRM Table 4.3-1).
 pub(crate) mod source {
+    pub const WIFI_MAC: u32 = 0;
     pub const TG0_T0_LEVEL: u32 = 14;
     pub const TG1_T0_LEVEL: u32 = 18;
     pub const GPIO: u32 = 22;
@@ -109,6 +109,8 @@ pub(crate) struct Peripherals {
     pub(crate) gpio: Unit<Gpio>,
     pub(crate) ledc: Unit<Ledc>,
     pub(crate) adc: Adc,
+    /// Wi-Fi's interrupt and Bluetooth's: whether each is asked for, or from when.
+    radio: [(bool, Option<Ticks>); 2],
     /// What to warn of, each once a run, and what happened.
     pub(crate) warnings: Vec<(Ticks, String)>,
     pub(crate) told: Arc<BTreeSet<String>>,
@@ -143,7 +145,7 @@ const INTERNAL: u32 = 1 << 6 | 1 << 7 | 1 << 11 | 1 << 15 | 1 << 16 | 1 << 29;
 
 impl Peripherals {
     /// After a reset by `reason`, with the pads at `level` in the circuit.
-    pub(crate) fn new(reason: u8, level: u64) -> Self {
+    pub(crate) fn new(reason: u8, level: u64, mac: [u8; 6]) -> Self {
         let mut p = Peripherals {
             now: 0,
             kept: Arc::new(Paged::new(0x8_0000)),
@@ -152,10 +154,11 @@ impl Peripherals {
             i2c: Default::default(),
             spi: Default::default(),
             rmt: Unit::default(),
-            flash: Flash::default(),
+            flash: Flash::new(&simf_mcu::esp::flash::ESP32),
             gpio: Unit::new(Gpio::new(level)),
             ledc: Unit::new(Ledc::new()),
             adc: Adc::default(),
+            radio: [(false, None); 2],
             warnings: Vec::new(),
             told: Arc::default(),
             events: Vec::new(),
@@ -199,7 +202,7 @@ impl Peripherals {
             p.set(DPORT + 0x104 + 4 * k, 16);
             p.set(DPORT + 0x218 + 4 * k, 16);
         }
-        p.efuses();
+        p.efuses(mac);
         p.gpio.latch_strap();
         p
     }
@@ -213,11 +216,10 @@ impl Peripherals {
         self.gpio.strap = old.gpio.strap;
     }
 
-    /// The eFuses of a chip of revision v3.1 in the ESP32-D0WD-V3's package, with a MAC
-    /// address of ours (a locally administered one) and an ADC reference of 1100 mV.
-    fn efuses(&mut self) {
-        let mac = [0x02u8, 0x53, 0x69, 0x6d, 0x46, 0x01];
-        let crc = crate::rom::crc8(&mac);
+    /// The eFuses of a chip of revision v3.1 in the ESP32-D0WD-V3's package, with this MAC
+    /// address and an ADC reference of 1100 mV.
+    pub(crate) fn efuses(&mut self, mac: [u8; 6]) {
+        let crc = simf_mcu::esp::crc8(&mac);
         let low = u32::from_be_bytes([mac[2], mac[3], mac[4], mac[5]]);
         let high = u32::from(crc) << 16 | u32::from(mac[0]) << 8 | u32::from(mac[1]);
         self.set(EFUSE + 0x04, low);
@@ -581,6 +583,8 @@ impl Peripherals {
             status |= u128::from(self.spi[k].requests()) << (source::SPI2 + k as u32);
             status |= u128::from(self.i2c[k].requests()) << (source::I2C0 + k as u32);
         }
+        status |= u128::from(self.radio[0].0) << source::WIFI_MAC;
+        status |= u128::from(self.radio[1].0) << simf_radio::RWBLE[0];
         status |= u128::from(self.gpio.requests(core)) << source::GPIO;
         status |= u128::from(self.ledc.requests()) << source::LEDC;
         for k in 0..4 {
@@ -666,6 +670,9 @@ impl Peripherals {
     pub(crate) fn next_event(&self) -> Option<Ticks> {
         let now = self.now;
         let mut first = self.ledc.next(now).min(self.rmt.next(now));
+        for (_, next) in self.radio {
+            first = first.min(next.unwrap_or(Ticks::MAX));
+        }
         for t in &self.timg {
             first = first.min(t.next(now));
         }
@@ -679,6 +686,18 @@ impl Peripherals {
             first = first.min(s.next(now));
         }
         (first < Ticks::MAX).then_some(first)
+    }
+
+    /// The radio asks for each of its interrupts from `next` on (now, if that is past), or
+    /// does not.
+    pub(crate) fn set_radio(&mut self, next: [Option<Ticks>; 2]) {
+        self.radio = next.map(|next| {
+            let asks = next.is_some_and(|t| t <= self.now);
+            (asks, next.filter(|_| !asks))
+        });
+        // (Not a register, but what [`look`](Self::look) sees of it changes as with one.)
+        self.written = true;
+        self.dirty = true;
     }
 
     /// Keeps each peripheral's next event, so that [`next_event`](Self::next_event) need not
@@ -724,6 +743,10 @@ impl Peripherals {
             if s.acts(now) {
                 s.advance(now);
             }
+        }
+        if self.radio.iter().any(|(_, t)| t.is_some_and(|t| t <= now)) {
+            // (One that asks already goes on.)
+            self.set_radio(self.radio.map(|(asks, t)| t.or(asks.then_some(now))));
         }
         for n in 0..2 {
             if self.i2c[n].acts(now) {

@@ -6,7 +6,7 @@
 //! | What | Against | Tolerance |
 //! | --- | --- | --- |
 //! | The page's button lights the LED | the current by the values the circuit is made of | 0.5 % |
-//! | Three knob positions, as the page shows them | the converter's formula (TRM v1.4, chapter 34) | exact |
+//! | Three knob positions, as the page shows them | the inverse of Espressif's calibration | exact |
 //! | 100 presses, one after another | the count on the page and the LED at the end | none lost |
 //!
 //! The Network tab's buttons are clicked by their names. The page's own script does not run
@@ -59,9 +59,26 @@ fn i_on() -> f64 {
     0.5 * (lo + hi)
 }
 
-/// The code of the wiper at `p`: at 11 dB, Vdata = 1100 mV / 25 % · code / 4095.
+/// The code of the wiper at `p`, with its fraction: where Espressif's calibration at 11 dB gives
+/// the wiper's voltage (ESP-IDF v5.5.5, `components/esp_adc/esp32c3/curve_fitting_coefficients.c`:
+/// the line v = 1370 mV · code / 2000 less a polynomial of v).
 fn code(p: f64) -> f64 {
-    SUPPLY * p * 0.25 * 4095.0 / 1.1
+    let millivolts = |code: f64| {
+        let v = code * 1370.0 / 2000.0;
+        v + 1.4912262772850453 + 0.0228549975564099 * v - 3.56391935717e-5 * v.powi(2)
+            + 1.79964582e-8 * v.powi(3)
+            - 4.2046e-12 * v.powi(4)
+    };
+    let (mut lo, mut hi) = (0.0, 4095.0);
+    for _ in 0..100 {
+        let middle = 0.5 * (lo + hi);
+        if millivolts(middle) < 1e3 * SUPPLY * p {
+            lo = middle
+        } else {
+            hi = middle
+        }
+    }
+    0.5 * (lo + hi)
 }
 
 type Window<'a> = Harness<'a, SimfApp>;

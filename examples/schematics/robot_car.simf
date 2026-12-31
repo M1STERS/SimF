@@ -1,0 +1,233 @@
+format = 1
+title = "ESP32 DevKit V1: a robot car driven by Bluetooth"
+
+[simulation]
+command = ".tran 0 2"
+
+[[part]]
+name = "XESP"
+component = "esp32_devkit_v1"
+at = [0, 0]
+parameters = { firmware = "robot_car/robot_car.ino" }
+
+[[part]]
+name = "XDRIVER"
+component = "l298n_module"
+at = [26, 1]
+
+[[part]]
+name = "XLEFT"
+component = "dc_motor"
+at = [48, 0]
+
+[[part]]
+name = "XRIGHT"
+component = "dc_motor"
+at = [60, 0]
+
+[[part]]
+name = "V1"
+element = "V"
+at = [-18, -1]
+value = "7.4"
+
+[[part]]
+name = "XSONAR"
+component = "hc_sr04"
+at = [26, 19]
+parameters = { distance = "120" }
+
+[[part]]
+name = "R1"
+element = "R"
+at = [44, 17]
+value = "10k"
+
+[[part]]
+name = "R2"
+element = "R"
+at = [44, 21]
+value = "20k"
+
+[[part]]
+name = "R3"
+element = "R"
+at = [-18, 9]
+value = "220"
+
+[[part]]
+name = "XLED"
+component = "led"
+at = [-18, 13]
+
+[[part]]
+name = "R4"
+element = "R"
+at = [56, 16]
+value = "150"
+
+[[part]]
+name = "XHORN"
+component = "buzzer_passive"
+at = [56, 20]
+
+[[label]]
+name = "ena"
+at = [0, 7]
+
+[[label]]
+name = "in1"
+at = [0, 8]
+
+[[label]]
+name = "in2"
+at = [0, 9]
+
+[[label]]
+name = "in3"
+at = [0, 10]
+
+[[label]]
+name = "in4"
+at = [0, 6]
+
+[[label]]
+name = "enb"
+at = [0, 5]
+
+[[label]]
+name = "lights"
+at = [12, 0]
+
+[[label]]
+name = "horn"
+at = [12, 5]
+
+[[label]]
+name = "echo"
+at = [12, 6]
+
+[[label]]
+name = "trig"
+at = [12, 7]
+
+[[label]]
+name = "v5"
+at = [0, 14]
+
+[[label]]
+name = "ena"
+at = [26, 1]
+
+[[label]]
+name = "in1"
+at = [26, 2]
+
+[[label]]
+name = "in2"
+at = [26, 3]
+
+[[label]]
+name = "in3"
+at = [26, 4]
+
+[[label]]
+name = "in4"
+at = [26, 5]
+
+[[label]]
+name = "enb"
+at = [26, 6]
+
+[[label]]
+name = "battery"
+at = [26, 8]
+
+[[label]]
+name = "l1"
+at = [38, 1]
+
+[[label]]
+name = "l2"
+at = [38, 3]
+
+[[label]]
+name = "r1"
+at = [38, 7]
+
+[[label]]
+name = "r2"
+at = [38, 9]
+
+[[label]]
+name = "l1"
+at = [48, 0]
+
+[[label]]
+name = "l2"
+at = [48, 6]
+
+[[label]]
+name = "r1"
+at = [60, 0]
+
+[[label]]
+name = "r2"
+at = [60, 6]
+
+[[label]]
+name = "battery"
+at = [-18, -1]
+
+[[label]]
+name = "v5"
+at = [26, 19]
+
+[[label]]
+name = "trig"
+at = [26, 20]
+
+[[label]]
+name = "echo5"
+at = [26, 21]
+
+[[label]]
+name = "echo5"
+at = [44, 17]
+
+[[label]]
+name = "echo"
+at = [44, 21]
+
+[[label]]
+name = "lights"
+at = [-18, 9]
+
+[[label]]
+name = "lamp"
+at = [-18, 13]
+
+[[label]]
+name = "horn"
+at = [56, 16]
+
+[[ground]]
+at = [0, 13]
+
+[[ground]]
+at = [26, 9]
+
+[[ground]]
+at = [-18, 3]
+
+[[ground]]
+at = [26, 22]
+
+[[ground]]
+at = [44, 25]
+
+[[ground]]
+at = [-18, 17]
+
+[[ground]]
+at = [56, 24]

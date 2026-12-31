@@ -19,6 +19,8 @@
 
   simf-parts (chips with logic of their own; on simf-core, used by simf-netlist)
   simf-expr (expressions)   simf-io (.raw, .simr, CSV)
+  simf-radio (Espressif's radio driver, a Bluetooth controller, SimF's phone; on simf-core, used by
+    simf-esp32, simf-esp32c3 and simf-gui)
   simf-net (the network a chip's Wi-Fi meets; on simf-core, used by simf-gui)
   simf-models (vendors' models the user downloads; on simf-netlist, used by both programs)
   simf-kicad (KiCad's schematics; on simf-schematic, used by both programs)
@@ -63,6 +65,9 @@
 - **simf-esp32**: the ESP32: two of those cores, its memory map and flash image, the ROM functions
   programs call, run in Rust, its peripherals, and the chip behind `simf-mcu`'s trait (see
   [The ESP32](#the-esp32)).
+- **simf-radio**: Espressif's radio driver answered at its functions, a Bluetooth controller, and SimF's
+  phone; on simf-core, used by simf-esp32, simf-esp32c3 and simf-gui (see
+  [The radio](#the-radio)).
 - **simf-net**: the network a chip's Wi-Fi meets, in memory only: it opens no socket (see
   [A chip's network and its page](#a-chips-network-and-its-page)).
 - **simf-models**: the models of component vendors, which SimF does not ship: where to get
@@ -752,7 +757,7 @@ only the next:
 
 ```text
  program ── driver's functions ── simf-net ── gateway ── browser
-            (simf-esp32c3)        (memory)    (127.0.0.1)
+            (simf-radio)          (memory)    (127.0.0.1)
 ```
 
 - **`simf-net`** takes what the chip did (`Network::hear`, of `NetworkOutput`) and gives what
@@ -772,9 +777,12 @@ only the next:
   asks and dropped with the run. The worker polls it (its sockets never block), so there is no
   thread for it. It reads the head of each request (RFC 9112) and refuses
   one that is not HTTP/1 or whose `Host` is not `127.0.0.1` or `localhost`, which stops DNS
-  rebinding, or whose `Origin` is another site; only then does it connect to the chip. It changes nothing it carries. At most 16
+  rebinding, or whose `Origin` is another site; only then does it connect to the chip. It changes two things of what it carries. An answer says `Connection: close`, so that the
+  browser asks for each page on a connection of its own, whose answer the gateway looks at. And once a program has
+  redirected the browser to the chip's own address (`Location`), the gateway puts its own there and asks for the
+  chip by its address (`Host` and `Origin`) from then on. At most 16
   connections, 16 KiB each way; one that asks for nothing for 10 s is closed.
-- **The window** (`app/network_pane.rs`): the parts with an ESP32-C3 and their settings
+- **The window** (`app/network_pane.rs`): the parts with an ESP32 or an ESP32-C3 and their settings
   (`run/page.rs`). Passwords stay in memory: `Debug` hides them, and they are not saved.
 - **The web view** (`web_view.rs`, Windows): wry's WebView2, a child of the window, above all
   that egui draws. `app/page_panel.rs` keeps a place for it, in a panel over the sheet, and
@@ -784,6 +792,33 @@ only the next:
 
 `simf-gui/tests/network.rs` fetches pages with the operating system's own TCP, and
 `tests/web_exit_check.rs` is the phase's exit check.
+
+### The radio
+
+`simf-radio` answers Espressif's Wi-Fi and Bluetooth libraries, which a program carries compiled, at the
+functions the program calls. The user's side is in [Wi-Fi and Bluetooth](radio.md).
+
+- **The driver** (`driver.rs`) finds the libraries' functions by name in the ELF. The chip's crate stops its
+  core at each one, the driver does what the function's documentation says, and `Next` tells the chip what
+  to do then: return a value, call a function of the program, or wait. Programs come with one of two tables of
+  functions: esp-radio's (version 9), whose callbacks run in the interrupt, and ESP-IDF's (version 8,
+  Arduino's), whose callbacks run in a task of the driver, because ESP-IDF's event loop may not be called from
+  an interrupt. `wifi.rs` is what Wi-Fi's and ESP-NOW's functions do; `driver/vhci.rs` is Bluetooth's half.
+- **The Bluetooth controller** (`bluetooth.rs`) takes HCI packets, as the Core Specification 5.0 writes them. The
+  host above it is the program's own: Bluedroid, NimBLE or trouble-host.
+- **The air**: what a chip sends that another could hear is a `NetworkOutput::Air`. The engine gives it to every
+  other radio of the circuit as a `NetworkInput::Air` 100 µs after it was sent (`ON_THE_AIR`, assumed), in a
+  batch run too; the solver stops at the time it is sent, so its steps do not delay it. The engine also hands it
+  out through `take_network`, where a live run's phone hears it.
+- **The phone** (`phone/`) is a host of its own over another copy of the controller. `Phone::hear` and
+  `Phone::poll` are its ears and its voice, `Phone::act` its user's finger, and `Phone::view` what its screen shows.
+  A live run has one, near all its chips, and `app/phone_pane.rs` draws it. It wakes when a program first turns
+  Bluetooth on.
+
+The controller's fixed answers were recorded from a real ESP32 and are compared byte by byte
+(`simf-netlist/tests/radio/bluetooth.rs`). Packets are checked against the Specification's own examples and
+layouts. Three hosts that are not SimF's run whole over the controller in the tests.
+`simf-gui/tests/radio.rs` works each new radio example through the window: its page, the phone, the knobs and the displays.
 
 ## Themes
 
@@ -3005,7 +3040,9 @@ EN, the supply and the brown-out detector, and it is placed in netlists (10d2).
   circuit's (`sample_from_circuit`, as netlists do). In a circuit the chip asks for
   the sample: `Mcu::sample_needed` gives the done tick, `run` and `next_step` stop
   there, and the system answers with `set_sample`, the six pads' voltages against
-  GND (`wiring`'s `analog` nodes), before the DONE event can fire. The calibration
+  GND (`wiring`'s `analog` nodes), before the DONE event can fire. `code` finds the
+  code by halving, as the inverse of ESP-IDF's calibration polynomial (`millivolts`), and the eFuse
+  says that the chip is a calibrated one (`efuse.rs`). The calibration
   switches come from the analog register the ROM's `rom_i2c_writeReg` stored.
 - **The I2C controller** (`i2c/mod.rs`, `0x6001_3000`, ch. 28) keeps the registers and the
   FIFOs, and hands its events to the master (`master.rs`) or, with MS_MODE clear, to the
@@ -3047,40 +3084,22 @@ EN, the supply and the brown-out detector, and it is placed in netlists (10d2).
   at the last chip reset (`RtcCntl::power_up`; `keep_timer` carries it across a system
   reset).
 
-- **Wi-Fi** (Phase 16b). A program that uses Wi-Fi carries Espressif's driver as compiled
-  functions, which drive registers no document describes. SimF answers the driver at its
-  functions instead, as it does the ROM's: its own model of what they do, written from
-  ESP-IDF v5.5.1's Wi-Fi guide and Espressif's header, with none of Espressif's code. No
-  board was used, so this is not evidence of what a board does.
-  - `driver.rs` finds the driver's functions in the ELF by name (`functions`: only if it
-    has `esp_wifi_init_internal` or `btdm_controller_init`; an address that also has a
-    name of the program's own, `__esp_…`, is left alone) and puts `c.ebreak` at each in
-    the program's memory, which ends the fast path there; `Esp32c3::step` looks the
-    address up and runs `answer`. A program without the driver pays one test a step,
-    outside the fast path. A function SimF does not answer stops the run by name
-    (`Esp32c3Error::DriverFunction`), and so does a table of functions of another version
-    (`DriverVersion`).
-  - **Calls into the program** (`leave`, `go_on`): the driver reports through functions
-    the program gave it (`_event_post`, `_malloc`, the receive callbacks). SimF sets the
-    arguments and the return address to an address of its own in the ROM's region, keeps
-    128 bytes of the stack, and goes on when the core arrives there. Calls under way are
-    told apart by the stack pointer, since a task may be switched inside one.
-  - **The interrupt** is source 0 (WIFI_MAC), high while the driver has something to hand
-    over. Events and received frames are handed over there; those of starting and
-    stopping an interface, inside the call, which esp-radio relies on.
-  - `radio.rs` is the state: the interfaces, the station's network
-    (`Esp32c3::set_wifi_network`, or `NetworkInput::Around` in a run; by default one of any name that takes any password), the
-    devices on the access point, the frames. It depends only on the calls and the inputs
-    up to a time, whenever it is brought up to date (`settle`), so that a run in other
-    pieces gives the same. Assumed: 200 cycles a call, 200 µs a frame, 50 ms to join,
-    100 ms a scan, 32 buffers each way (the header's default). A reset turns it off; a
-    frame that has not left by then is lost.
-  - **Tests**: `tests/wifi.rs` calls the functions one by one (return values, events and
-    reasons against the guide and the header); `driver.rs`'s own compare the structures
-    and numbers it uses with `tests/wifi_layouts.txt`, printed by the firmware program
-    `layouts` from Espressif's header; `simf-netlist`'s `tests/esp32c3_wifi.rs` runs real esp-radio
-    programs (ARP by RFC 826, UDP by RFC 768), and in a circuit with and without running
-    ahead.
+- **Wi-Fi and Bluetooth** (Phases 16b and 23): `simf-radio` answers Espressif's driver at its functions
+  (see [The radio](#the-radio)); the chip's crate brings the core to them.
+  - `driver.rs` puts `c.ebreak` at each of the driver's functions in the program's memory, which ends the
+    fast path there; `Esp32c3::step` looks the address up. A program without the driver pays one test a
+    step, outside the fast path. An address that also has a name of the program's own (`__esp_…`) is left
+    alone. A function SimF does not answer stops the run by name (`Esp32c3Error::DriverFunction`), and so
+    does a table of functions of another version (`DriverVersion`).
+  - **Calls into the program**: SimF sets the arguments and the return address to an address of its own in
+    the ROM's region, and goes on when the core arrives there. Calls under way are told apart by the stack
+    pointer, since a task may be switched inside one.
+  - **The interrupts** are sources 0 (WIFI_MAC) and Bluetooth's, high while the driver has something to hand
+    over.
+  - What the radio does depends only on the calls and the inputs up to a time, so that a run in other
+    pieces gives the same. A reset turns it off; a frame that has not left by then is lost.
+  - **Tests**: `tests/wifi.rs` calls the functions one by one (return values, events and reasons against
+    ESP-IDF's guide and header).
 
 ### The Xtensa core
 

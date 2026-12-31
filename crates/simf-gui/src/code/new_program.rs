@@ -1,6 +1,6 @@
 //! A new program for a board, made beside the schematic: an empty sketch for an
-//! ATmega328P, an ATmega2560 or an ESP32, a small Rust project for an ESP32-C3 (from the example's files, with the
-//! crates it pins).
+//! ATmega328P, an ATmega2560, an ESP32 or an ESP32-C3, or a small Rust project for an ESP32-C3
+//! (from the example's files, with the crates it pins).
 
 use std::io::ErrorKind;
 use std::path::Path;
@@ -56,13 +56,21 @@ macro_rules! example {
 const EXAMPLE: &str = "name = \"c3_blink\"\n";
 
 impl Kind {
-    /// What the programs of the chip in `def` are; `None` without a chip, or with
-    /// several.
-    pub fn of(def: &ComponentDef) -> Option<Self> {
+    /// What the programs of the chip in `def` may be, the one offered first at the head;
+    /// none without a chip, or with several.
+    pub fn of(def: &ComponentDef) -> &'static [Self] {
         match def.mcus().as_slice() {
-            [(_, "esp32c3")] => Some(Self::Cargo),
-            [(_, "atmega328p" | "atmega328p_tqfp" | "atmega2560" | "esp32")] => Some(Self::Sketch),
-            _ => None,
+            [(_, "esp32c3")] => &[Self::Cargo, Self::Sketch],
+            [(_, "atmega328p" | "atmega328p_tqfp" | "atmega2560" | "esp32")] => &[Self::Sketch],
+            _ => &[],
+        }
+    }
+
+    /// Its name, where there is a choice.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Sketch => "Arduino sketch",
+            Self::Cargo => "Rust project",
         }
     }
 
@@ -302,20 +310,20 @@ mod tests {
     #[test]
     fn the_chip_says_what_its_programs_are() {
         let library = Library::new(Vec::new());
-        for (component, kind) in [
-            ("arduino_uno", Some(Kind::Sketch)),
-            ("arduino_nano", Some(Kind::Sketch)),
-            ("arduino_mega", Some(Kind::Sketch)),
-            ("atmega2560", Some(Kind::Sketch)),
-            ("atmega328p", Some(Kind::Sketch)),
-            ("esp32", Some(Kind::Sketch)),
-            ("esp32_devkit_v1", Some(Kind::Sketch)),
-            ("esp32c3", Some(Kind::Cargo)),
-            ("esp32c3_devkit", Some(Kind::Cargo)),
-            ("led", None),
+        for (component, kinds) in [
+            ("arduino_uno", &[Kind::Sketch][..]),
+            ("arduino_nano", &[Kind::Sketch][..]),
+            ("arduino_mega", &[Kind::Sketch][..]),
+            ("atmega2560", &[Kind::Sketch][..]),
+            ("atmega328p", &[Kind::Sketch][..]),
+            ("esp32", &[Kind::Sketch][..]),
+            ("esp32_devkit_v1", &[Kind::Sketch][..]),
+            ("esp32c3", &[Kind::Cargo, Kind::Sketch]),
+            ("esp32c3_devkit", &[Kind::Cargo, Kind::Sketch]),
+            ("led", &[]),
         ] {
             let def = library.load(component).unwrap().unwrap();
-            assert_eq!(Kind::of(&def), kind, "{component}");
+            assert_eq!(Kind::of(&def), kinds, "{component}");
         }
     }
 

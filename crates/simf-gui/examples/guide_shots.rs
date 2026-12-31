@@ -1,4 +1,5 @@
-//! The pictures of the README, of the beginner's guide (`docs/src/gui.md`) and of the Code tab's page, drawn offscreen with the
+//! The pictures of the README, of the beginner's guide (`docs/src/gui.md`) and of the pages of the
+//! Code tab, the appearance and the radio, drawn offscreen with the
 //! window's own renderer (no screen capture), so that they can be made again after any
 //! change to the look:
 //!
@@ -10,19 +11,26 @@
 //! those pictures. The Serial monitor's picture
 //! and the boards' build a sketch: they need arduino-cli (and, for the ESP32's, its core), as the window does; the ESP32-C3's builds a
 //! Cargo project: it needs cargo and the Rust target `riscv32imc-unknown-none-elf`; the
-//! Code tab's needs arduino-cli and clangd.
+//! Code tab's needs arduino-cli and clangd. The smart room's and the phone's build
+//! sketches for the ESP32. The smart room's shows its board's page too, drawn by a browser without
+//! a window: Microsoft Edge on Windows; elsewhere `SIMF_BROWSER` must name a Chromium.
 
+use std::io::{Read, Write};
+use std::net::TcpStream;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use eframe::egui::{Event, Key, Modifiers, Vec2};
+use eframe::egui::{Event, IconData, Key, Modifiers, Vec2};
+use eframe::icon_data::{IconDataExt, from_png_bytes};
 use egui_kittest::Harness;
 use simf_gui::appearance::Appearance;
 use simf_gui::examples::EXAMPLES;
 use simf_gui::recent::RecentFiles;
 use simf_gui::run::{ManualClock, State};
 use simf_gui::{Drawer, Servers, SimfApp};
+use simf_radio::phone::Action;
 use simf_schematic::Document;
 
 /// The window's size in the pictures, in pixels.
@@ -152,6 +160,12 @@ fn main() {
         if wanted(name) {
             board(&out, &work.join(name), name, file);
         }
+    }
+    if wanted("smart-room") {
+        smart_room(&out, &work.join("room"));
+    }
+    if wanted("phone-tab") {
+        phone_tab(&out, &work.join("car"));
     }
     if wanted("code-tab") {
         code_tab(&out, &work.join("code"));
@@ -407,6 +421,186 @@ fn devkit(out: &Path, folder: &Path) {
     h.state_mut().show_drawer(Drawer::Serial);
     h.key_press(eframe::egui::Key::F);
     save(&mut h, &out.join("esp32c3-devkit.png"));
+}
+
+/// The example `file` copied into `folder` and opened, with the clock of its live run.
+fn example(
+    folder: &Path,
+    file: &str,
+    height: f32,
+) -> (Harness<'static, SimfApp>, Arc<ManualClock>) {
+    let example = EXAMPLES
+        .iter()
+        .find(|e| e.file() == file)
+        .expect("an example");
+    let path = example.copy_to(folder).expect("copied");
+    let clock = Arc::new(ManualClock::new());
+    let mut app = SimfApp::from_path(&path, Vec::new()).expect("opened");
+    app.set_live_clock(clock.clone());
+    (sized(app, Vec2::new(SIZE.x, height)), clock)
+}
+
+/// Plays on until `ok` holds, 50 ms at a time.
+fn play_until(
+    h: &mut Harness<'_, SimfApp>,
+    clock: &ManualClock,
+    what: &str,
+    ok: impl Fn(&SimfApp) -> bool,
+) {
+    let begin = h.state().live_status().map_or(0.0, |s| s.time);
+    while !ok(h.state()) {
+        let now = h.state().live_status().map_or(0.0, |s| s.time);
+        assert!(now < begin + 20.0, "never: {what}");
+        play_to(h, clock, now + 0.05);
+    }
+}
+
+/// The smart room dark and hot, looking after itself, and beside it its page in a browser, both
+/// at the same moment of the run.
+fn smart_room(out: &Path, folder: &Path) {
+    let (mut h, clock) = example(folder, "smart_room.simf", 1060.0);
+    play_to(&mut h, &clock, 0.5);
+    play_until(&mut h, &clock, "the page", |app| {
+        app.serial_output("XESP").contains("page is at")
+    });
+    h.state_mut().show_drawer(Drawer::Network);
+    h.state_mut().open_page("XESP").expect("the page");
+    until(&mut h, "the port", |app| app.page_address("XESP").is_some());
+    let address = h.state().page_address("XESP").expect("the port");
+    // As the page asks when somebody works it.
+    let host = address
+        .trim_start_matches("http://")
+        .trim_end_matches('/')
+        .to_owned();
+    let asked = std::thread::spawn(move || {
+        let mut stream = TcpStream::connect(&host).expect("the port");
+        let ask = "POST /set?automatic=1&level=80";
+        write!(
+            stream,
+            "{ask} HTTP/1.1\r\nHost: {host}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        )
+        .expect("asked");
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).expect("answered");
+        assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    });
+    play_while(&mut h, &clock, || !asked.is_finished());
+    asked.join().expect("asked");
+    // An evening in 40 seconds: it gets dark, and hot.
+    let begin = h.state().live_status().map_or(0.0, |s| s.time);
+    for k in 1..=20 {
+        let part = f64::from(k) / 20.0;
+        let app = h.state_mut();
+        app.set_live_value("XLDR", "lux", 100.0 * 0.1_f64.powf(part))
+            .expect("the light");
+        app.set_live_value("XAIR", "temperature", 24.0 + 5.0 * part * part)
+            .expect("the temperature");
+        play_to(&mut h, &clock, begin + 2.0 * f64::from(k));
+    }
+    // One more measurement, with these.
+    play_to(&mut h, &clock, begin + 42.0);
+    let shot = folder.join("page.png");
+    let edge = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe";
+    let browser = std::env::var_os("SIMF_BROWSER").unwrap_or_else(|| edge.into());
+    let mut browser = Command::new(browser)
+        .args(["--headless", "--disable-gpu", "--no-first-run"])
+        .args([
+            "--hide-scrollbars",
+            "--blink-settings=preferredColorScheme=0",
+        ])
+        .args(["--window-size=500,1060", "--virtual-time-budget=3000"])
+        .arg(format!(
+            "--user-data-dir={}",
+            folder.join("browser").display()
+        ))
+        .arg(format!("--screenshot={}", shot.display()))
+        .arg(&address)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("a browser (see SIMF_BROWSER above)");
+    let start = Instant::now();
+    play_while(&mut h, &clock, || {
+        if start.elapsed() > Duration::from_secs(60) {
+            let _ = browser.kill();
+            panic!("never: its page");
+        }
+        browser.try_wait().expect("the browser").is_none()
+    });
+    let page = std::fs::read(&shot).expect("the page's picture");
+    let page = from_png_bytes(&page).expect("the page's picture");
+    h.key_press(Key::F);
+    h.run_steps(4);
+    let window = h.render().expect("rendered");
+    let window = IconData {
+        width: window.width(),
+        height: window.height(),
+        rgba: window.into_raw(),
+    };
+    let path = out.join("smart-room.png");
+    let both = beside(&window, &page).to_png_bytes().expect("a picture");
+    std::fs::write(&path, both).expect("saved");
+    println!("{}", path.display());
+}
+
+/// Plays on, a little at a time, as long as `busy` says so.
+fn play_while(h: &mut Harness<'_, SimfApp>, clock: &ManualClock, mut busy: impl FnMut() -> bool) {
+    while busy() {
+        let now = h.state().live_status().map_or(0.0, |s| s.time);
+        play_to(h, clock, now + 0.05);
+    }
+}
+
+/// Two pictures of the same height as one, `right` beside `left`.
+fn beside(left: &IconData, right: &IconData) -> IconData {
+    assert_eq!(left.height, right.height, "the pictures' heights");
+    let row = |picture: &IconData| 4 * picture.width as usize;
+    let rows = left.rgba.chunks(row(left));
+    let rows = rows.zip(right.rgba.chunks(row(right)));
+    IconData {
+        width: left.width + right.width,
+        height: left.height,
+        rgba: rows.flat_map(|(l, r)| [l, r].concat()).collect(),
+    }
+}
+
+/// The robot car driving, with SimF's phone connected to it.
+fn phone_tab(out: &Path, folder: &Path) {
+    let (mut h, clock) = example(folder, "robot_car.simf", 1040.0);
+    play_to(&mut h, &clock, 0.5);
+    play_until(&mut h, &clock, "the phone", |app| app.phone().is_some());
+    let app = h.state_mut();
+    app.show_drawer(Drawer::Phone);
+    app.phone_act(Action::Look(true));
+    let car = |app: &SimfApp| {
+        let found = app.phone()?.found;
+        let car = found
+            .iter()
+            .find(|f| f.name.as_deref() == Some("SimF car"))?;
+        Some(car.address)
+    };
+    play_until(&mut h, &clock, "the car", |app| car(app).is_some());
+    let address = car(h.state()).expect("the car");
+    h.state_mut().phone_act(Action::Connect(address));
+    // The number of its value `name`.
+    let value = |app: &SimfApp, name: &str| {
+        let services = app.phone()?.connected?.services;
+        let mut all = services.iter().flat_map(|s| &s.characteristics);
+        let named = all.find(|c| c.description.as_deref() == Some(name))?;
+        Some(named.handle)
+    };
+    play_until(&mut h, &clock, "the values", |app| {
+        value(app, "Distance").is_some()
+    });
+    for (name, word) in [("Drive", "forward 60"), ("Lights", "on")] {
+        let at = value(h.state(), name).expect("a value");
+        h.state_mut().phone_act(Action::Write(at, word.into()));
+    }
+    let now = h.state().live_status().map_or(0.0, |s| s.time);
+    play_to(&mut h, &clock, now + 1.0);
+    h.key_press(Key::F);
+    save(&mut h, &out.join("phone-tab.png"));
 }
 
 /// The example `file`, a board running its sketch, with its Serial monitor.

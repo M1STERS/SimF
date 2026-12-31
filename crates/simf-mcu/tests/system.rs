@@ -2504,6 +2504,34 @@ fn what_it_does_on_the_network_is_given_once_when_the_solver_reaches_it() {
 }
 
 #[test]
+fn what_it_sends_to_other_radios_has_a_time_point_of_its_own() {
+    // A packet at tick 40, with no pin that changes: the solver, which could step to 1000,
+    // is asked to stop there, so that the others hear it in time.
+    for speculation in [Speculation::default_for(2), Speculation::Off] {
+        let program = vec![Op::Wait(20), Op::Call, Op::Wait(2000)];
+        let mut system = running_by_hand(program, speculation);
+        // (In step with the solver, it asks for a time point at each operation.)
+        let mut now = 0.0;
+        let sent = loop {
+            system.look_ahead(1000.0 * TICK).unwrap();
+            let next = system.next_look().filter(|&at| at > now);
+            now = next.expect("a time point").min(1000.0 * TICK);
+            system.advance(now).unwrap();
+            let sent = network_of(&mut system);
+            if !sent.is_empty() {
+                break sent;
+            }
+        };
+        assert!(
+            (now - 40.0 * TICK).abs() < 0.5 * TICK,
+            "{speculation:?}: {now}"
+        );
+        assert_eq!(sent.len(), 1);
+        assert!((sent[0].0 - now).abs() < 0.5 * TICK);
+    }
+}
+
+#[test]
 fn events_and_the_network_keep_their_own_counts_over_a_rollback() {
     // One of a kind at tick 8, given; none of the other. A snapshot after it, and back to
     // it by an input at 31: the one at 40 is a second, neither lost nor given twice.

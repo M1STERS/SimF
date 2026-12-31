@@ -67,12 +67,23 @@ struct Tapes {
     pieces: VecDeque<Arc<Tape>>,
     /// By column of the run: the signal in the pieces.
     order: Vec<usize>,
-    /// How many numbers they hold.
+    /// How many numbers each piece held when it was last counted, and all of them together.
+    sizes: VecDeque<usize>,
     stored: usize,
+    /// The piece to count next.
+    next: usize,
+    /// How many were counted since a test last looked.
+    #[cfg(test)]
+    counted: usize,
 }
 
-/// How many numbers a live run's pieces hold at most: 128 MB.
+/// How many numbers a live run's pieces hold at most: about 128 MB. (A piece that came to hold more
+/// is noticed when it is counted again, see [`COUNTED`].)
 const TAPES: usize = 1 << 24;
+
+/// How many of the pieces are counted again when one comes. Counting one looks at every waveform
+/// it was played from: all of them at once took the window up to a tenth of a second.
+const COUNTED: usize = 16;
 
 /// The most points a [`Run::close_up`] has.
 const CLOSE_UP: usize = 1 << 18;
@@ -98,14 +109,33 @@ impl Tapes {
                 ..Self::default()
             };
         }
-        self.stored += tape.stored();
+        // What a piece holds may be more than when it came: a waveform it shared with the engine
+        // or with an older piece is its own now. So all are counted again, a few at a time.
+        for _ in 0..COUNTED.min(self.pieces.len()) {
+            self.next %= self.pieces.len();
+            let size = self.count(&self.pieces[self.next].clone());
+            self.stored = self.stored - self.sizes[self.next] + size;
+            self.sizes[self.next] = size;
+            self.next += 1;
+        }
+        let size = self.count(&tape);
+        self.stored += size;
+        self.sizes.push_back(size);
         self.pieces.push_back(Arc::new(tape));
         while self.stored > most && self.pieces.len() > 1 {
-            // (What a piece holds may be less than when it came: a waveform it shared with the
-            // engine is its own now.)
             self.pieces.pop_front();
-            self.stored = self.pieces.iter().map(|piece| piece.stored()).sum();
+            self.stored -= self.sizes.pop_front().unwrap_or(0);
+            self.next = self.next.saturating_sub(1);
         }
+    }
+
+    /// How many numbers `piece` holds now.
+    fn count(&mut self, piece: &Tape) -> usize {
+        #[cfg(test)]
+        {
+            self.counted += 1;
+        }
+        piece.stored()
     }
 
     /// The pieces with the points over `a ≤ x ≤ b` and the one on each side, if they are all
@@ -1059,6 +1089,53 @@ mod tests {
         // Never below what a table can be thinned to, and never without end.
         assert_eq!(most(100, 100, &[70, 70]), Some(4 * BLOCK));
         assert_eq!(most(100, 100, &[60, 60]), None);
+    }
+
+    #[test]
+    fn a_new_piece_has_only_a_few_of_the_others_counted() {
+        use simf_core::{AnalysisKind, Signal, SignalKind};
+        // A piece of `n` points of one signal: 2 n numbers.
+        let piece = |n: usize| -> Tape {
+            let mut time = Signal::new("time", SignalKind::Time);
+            time.values = (0..n).map(|k| k as f64).collect();
+            let mut v = Signal::new("V(a)", SignalKind::Voltage);
+            v.values = (0..n).map(|k| k as f64).collect();
+            let data = Dataset {
+                analysis: AnalysisKind::Transient,
+                axis: Some(time),
+                signals: vec![v],
+                events: Vec::new(),
+            };
+            Recording::from_dataset(&data).unwrap().into()
+        };
+        let mut tapes = Tapes::default();
+        for _ in 0..500 {
+            tapes.push(piece(10), vec![0], 10_000);
+        }
+        assert_eq!((tapes.pieces.len(), tapes.stored), (500, 10_000));
+        // One as large as 300 of them: the oldest 300 go, and the window does not wait for all
+        // the others to be counted 300 times. (Only what `count` counts is seen here: nothing else
+        // may ask a piece for its size while the window waits.)
+        tapes.counted = 0;
+        tapes.push(piece(3000), vec![0], 10_000);
+        assert_eq!((tapes.pieces.len(), tapes.stored), (201, 10_000));
+        assert!(tapes.counted <= COUNTED + 1, "{} counted", tapes.counted);
+        // A size that is no longer right is found within one round.
+        tapes.sizes[150] = 1;
+        tapes.stored -= 19;
+        for _ in 0..201_usize.div_ceil(COUNTED) {
+            tapes.push(piece(1), vec![0], 20_000);
+        }
+        // Also while each new piece makes an old one go: none is passed over.
+        let most = tapes.stored;
+        tapes.sizes.iter_mut().for_each(|size| *size -= 1);
+        tapes.stored -= tapes.sizes.len();
+        for _ in 0..tapes.pieces.len().div_ceil(COUNTED) {
+            tapes.push(piece(10), vec![0], most);
+        }
+        let sizes: Vec<usize> = tapes.pieces.iter().map(|p| p.stored()).collect();
+        assert_eq!(tapes.sizes, sizes);
+        assert_eq!(tapes.stored, sizes.iter().sum::<usize>());
     }
 
     #[test]

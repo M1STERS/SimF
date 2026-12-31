@@ -109,8 +109,15 @@ fn c3(netlist: &Netlist) -> (simf_esp32c3::Options, PathBuf) {
         .expect("a chip");
     match &**spec {
         McuSpec::Esp32c3 {
-            firmware, options, ..
-        } => (*options, firmware.elf().to_path_buf()),
+            firmware,
+            options,
+            mac,
+            ..
+        } => {
+            let mac = mac.unwrap_or(options.mac);
+            let options = simf_esp32c3::Options { mac, ..*options };
+            (options, firmware.elf().to_path_buf())
+        }
         other => panic!("not a C3: {other:?}"),
     }
 }
@@ -846,14 +853,15 @@ fn mean_over(ds: &simf_core::Dataset, name: &str, t0: f64, t1: f64) -> f64 {
 }
 
 #[test]
-fn a_c3s_adc_reads_raw_and_calibrated_codes_as_the_trm_formula_gives() {
+fn a_c3s_adc_reads_raw_and_calibrated_codes_as_its_factory_calibration_gives() {
     if built().is_none() {
         return;
     }
-    // At 11 dB (k = 25 %): 1.0 V is 1.0 · 0.25 · 4095 / 1.1 = 930.7 → 931; 0.6 V is
-    // 558.4 → 558, the basic calibration's offset 0 (ENCAL_GND reads 0 V). The line
-    // calibration's reference reads 1100 mV as 1024, so its gain is 1100/1024 mV a
-    // code: 0.6 V → ⌊558 · 70400 / 65536⌋ = 599 mV.
+    // At 11 dB, by ESP-IDF v5.5.5's curve fitting for code 2000 at 1370 mV: v = 0.685 mV a
+    // code, and v + 1.4912 + 0.022855 v − 3.5639e-5 v² + 1.7996e-8 v³ − 4.2046e-12 v⁴ mV is
+    // the voltage. 1.0 V: v = 997.4 → code 1456; 0.6 V: v = 594.6 → code 868, which the
+    // basic calibration leaves as it is, and the line calibration gives without the
+    // polynomial: ⌊868 · 44892 / 65536⌋ = 594 mV.
     let project = project().display().to_string();
     let main = format!(
         "* adc\nV1 vdd 0 3.3\nVA gpio0 0 1.0\nVB gpio1 0 0.6\nVC gpio4 0 0.6\n{}.tran 0 10m\n.end\n",
@@ -862,7 +870,7 @@ fn a_c3s_adc_reads_raw_and_calibrated_codes_as_the_trm_formula_gives() {
     let netlist = parse_in("adc", &[], &main).unwrap_or_else(|e| panic!("{e}"));
     let ds = dataset(&netlist);
     assert!(
-        printed(&ds).ends_with("raw 931 basic 558 line 599\n".repeat(3).as_str()),
+        printed(&ds).ends_with("raw 1456 basic 868 line 594\n".repeat(3).as_str()),
         "{:?}",
         printed(&ds)
     );

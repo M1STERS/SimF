@@ -114,6 +114,9 @@ const GPIO_SOURCE: u32 = 16;
 /// USB_SERIAL_JTAG_CONF0_REG's offset (Register 30.2).
 const USB_CONF0: u32 = 0x18;
 
+/// The PMS registers (Table 3.3-3).
+const PMS: u32 = 0x600C_1000;
+
 /// ASSIST_DEBUG_CORE_0_DEBUG_MODE_REG (Register 17.31): 0, no debugger.
 const DEBUG_MODE: u32 = 0x600C_E098;
 
@@ -158,6 +161,9 @@ pub(crate) struct Peripherals {
     unmodeled: BTreeMap<u32, u32>,
     /// The registers warned of.
     warned: BTreeSet<u32>,
+    /// The program was made with ESP-IDF, which sets registers of every module: only the
+    /// modules a sketch would miss are warned of, each once.
+    idf: bool,
     /// The warnings of the models given, so that each is given once.
     told: BTreeSet<String>,
     pub(crate) warnings: Vec<(Ticks, String)>,
@@ -194,8 +200,21 @@ pub(crate) fn keeps_quiet(address: u32, stored: Option<Width>) -> bool {
     }
 }
 
+/// The modules SimF does not model that a sketch uses for something of its own: UHCI0, TWAI,
+/// I2S, AES, SHA, RSA, the digital signature and HMAC.
+const MISSED: [u32; 8] = [
+    0x6001_4000,
+    0x6002_B000,
+    0x6002_D000,
+    0x6003_A000,
+    0x6003_B000,
+    0x6003_C000,
+    0x6003_D000,
+    0x6003_E000,
+];
+
 /// Bits of `width` at the byte offset `shift` of a word.
-fn part(word: u32, address: u32, width: Width) -> u32 {
+pub(crate) fn part(word: u32, address: u32, width: Width) -> u32 {
     let shift = 8 * (address & 3);
     let mask = match width {
         Width::Byte => 0xff,
@@ -205,7 +224,7 @@ fn part(word: u32, address: u32, width: Width) -> u32 {
     word >> shift & mask
 }
 
-fn merge(word: u32, address: u32, width: Width, value: u32) -> u32 {
+pub(crate) fn merge(word: u32, address: u32, width: Width, value: u32) -> u32 {
     let shift = 8 * (address & 3);
     let mask: u32 = match width {
         Width::Byte => 0xff,
@@ -233,7 +252,8 @@ struct Timers {
     adc: adc::Adc,
     usb: usb::UsbSerialJtag,
     /// The Wi-Fi driver's interrupt: whether its line is high, and when it next rises.
-    radio: (bool, Option<Ticks>),
+    /// Wi-Fi's and Bluetooth's: whether it asks for its interrupt, or from when.
+    radio: [(bool, Option<Ticks>); 2],
     /// EN and VDD, which lie outside the chip: kept at every reset.
     power: power::Power,
     /// A peripheral's output signal changed in the last [`Timers::fire`].
@@ -263,7 +283,8 @@ impl Timers {
     /// The sources' levels they drive, by source number.
     fn levels(&self, now: Ticks) -> u64 {
         let group = |n: usize| u64::from(self.timg[n].int_st() & 3) << TIMG_T0_SOURCE[n];
-        u64::from(self.radio.0)
+        u64::from(self.radio[0].0)
+            | u64::from(self.radio[1].0) << simf_radio::RWBLE[1]
             | u64::from(self.systimer.int_st()) << SYSTIMER_SOURCE
             | group(0)
             | group(1)
@@ -302,7 +323,8 @@ impl Timers {
             self.spi2.next_event(),
             self.gdma.next_event(),
             self.usb.next_event().filter(|_| !self.asleep),
-            self.radio.1,
+            self.radio[0].1,
+            self.radio[1].1,
             self.power
                 .next_event()
                 .filter(|_| self.rtc.brown_out_enabled()),
@@ -318,8 +340,10 @@ impl Timers {
     /// Without the memory the GDMA does nothing: its event stays the next.
     fn fire(&mut self, at: Ticks, sram: Option<&mut Paged>) -> Option<Reset> {
         self.systimer.fire(at);
-        if self.radio.1.is_some_and(|t| t <= at) {
-            self.radio = (true, None);
+        for radio in &mut self.radio {
+            if radio.1.is_some_and(|t| t <= at) {
+                *radio = (true, None);
+            }
         }
         self.gpio.fire(at);
         for n in 0..2 {
@@ -549,6 +573,7 @@ impl Peripherals {
         }
         Peripherals {
             unmodeled: BTreeMap::new(),
+            idf: false,
             warned: BTreeSet::new(),
             told: BTreeSet::new(),
             warnings: Vec::new(),
@@ -569,7 +594,7 @@ impl Peripherals {
                 gdma: gdma::Gdma::reset(apb),
                 adc: adc::Adc::reset(apb, adc::Inputs::Zero),
                 usb: usb::UsbSerialJtag::new(options.usb, now),
-                radio: (false, None),
+                radio: [(false, None); 2],
                 power: power::Power::default(),
                 outputs_changed: false,
                 serial: Default::default(),
@@ -595,6 +620,15 @@ impl Peripherals {
     pub(crate) fn reset(&mut self, now: Ticks, reset: Reset, options: &Options, boot: Boot) {
         match reset.level() {
             Level::Cpu => {
+                if self.idf {
+                    // (An ESP-IDF program starts with interrupts let in, and routes none
+                    // before it is ready: boards restart so, from which SimF takes that the
+                    // ROM or the bootloader clears the controller. No document says it.)
+                    self.intmtx = intmtx::Matrix::for_idf();
+                    // So too the locks of the memory's protection (PMS), which such a
+                    // program must find open.
+                    self.unmodeled.retain(|word, _| word & !0xfff != PMS);
+                }
                 if boot == Boot::Bootloader {
                     self.clocks = self.clocks.booted_again();
                     let apb = self.clocks.apb();
@@ -649,6 +683,9 @@ impl Peripherals {
                     fresh.timers.power.detector_off(now);
                 }
                 fresh.pins_dirty = true;
+                if self.idf {
+                    fresh.set_idf();
+                }
                 if level == Level::Core {
                     // RTC_CNTL's registers SimF does not model keep what they held.
                     fresh.unmodeled = std::mem::take(&mut self.unmodeled);
@@ -1055,19 +1092,24 @@ impl Peripherals {
         self.next_event = self.timers.next_event();
     }
 
-    /// The Wi-Fi driver's interrupt from `now` on: high from `next`, low before.
-    pub(crate) fn set_radio(&mut self, now: Ticks, next: Option<Ticks>) {
-        self.timers.radio = match next {
+    /// The chip's own address, from its eFuses.
+    pub(crate) fn mac(&self) -> [u8; 6] {
+        self.efuse.mac()
+    }
+
+    /// The radio's interrupts from `now` on: each high from `next`, low before.
+    pub(crate) fn set_radio(&mut self, now: Ticks, next: [Option<Ticks>; 2]) {
+        self.timers.radio = next.map(|next| match next {
             Some(t) if t <= now => (true, None),
             _ => (false, next),
-        };
+        });
         self.refresh(now);
     }
 
-    /// The Wi-Fi driver's interrupt rises at `at` too, if it is not high by then.
-    pub(crate) fn expect_radio(&mut self, at: Ticks) {
-        if let (false, next) = self.timers.radio {
-            self.timers.radio.1 = Some(next.map_or(at, |t| t.min(at)));
+    /// Interrupt `which` of the radio's rises at `at` too, if it is not high by then.
+    pub(crate) fn expect_radio(&mut self, which: usize, at: Ticks) {
+        if let (false, next) = self.timers.radio[which] {
+            self.timers.radio[which].1 = Some(next.map_or(at, |t| t.min(at)));
             self.next_event = self.timers.next_event();
         }
     }
@@ -1343,9 +1385,24 @@ impl Peripherals {
         }
     }
 
+    /// The program is one made with ESP-IDF, as an Arduino sketch is.
+    pub(crate) fn set_idf(&mut self) {
+        self.idf = true;
+        self.intmtx = intmtx::Matrix::for_idf();
+    }
+
     /// Reads (`write` None) or writes an unmodeled register, warning the first time.
     fn unmodeled(&mut self, now: Ticks, word: u32, write: Option<u32>) -> u32 {
-        if self.warned.insert(word) {
+        if self.idf {
+            let module = word & !0xfff;
+            if MISSED.contains(&module) && self.warned.insert(module) {
+                let name = map::peripheral(module).unwrap_or("a peripheral");
+                self.warnings.push((
+                    now,
+                    format!("the program uses {name}, which SimF does not model"),
+                ));
+            }
+        } else if self.warned.insert(word) {
             let what = match map::peripheral(word) {
                 Some(name) => format!("{name} at 0x{word:08x}, which SimF does not model"),
                 None => format!("the reserved peripheral address 0x{word:08x}"),

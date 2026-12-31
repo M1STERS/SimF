@@ -24,6 +24,7 @@ thiserror.workspace = true
 
 [dev-dependencies]
 simf-net.workspace = true
+simf-radio.workspace = true
 
 [lints]
 workspace = true

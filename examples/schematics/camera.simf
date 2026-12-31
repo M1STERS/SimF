@@ -1,0 +1,243 @@
+format = 1
+title = "Two ESP32: a camera turned by remote control (ESP-NOW)"
+
+[simulation]
+command = ".tran 0 2"
+
+[[part]]
+name = "XREMOTE"
+component = "esp32_devkit_v1"
+at = [0, 0]
+parameters = { firmware = "camera_remote/camera_remote.ino" }
+
+[[part]]
+name = "XSTICK"
+component = "joystick"
+at = [-22, 0]
+
+[[part]]
+name = "R1"
+element = "R"
+at = [-22, 11]
+rotation = 270
+value = "220"
+
+[[part]]
+name = "XLINK"
+component = "led"
+at = [-15, 11]
+rotation = 270
+
+[[part]]
+name = "XSCREEN"
+component = "oled_128x64"
+at = [20, -1]
+
+[[part]]
+name = "XHEAD"
+component = "esp32_devkit_v1"
+at = [0, 26]
+parameters = { firmware = "camera_head/camera_head.ino" }
+
+[[part]]
+name = "XPAN"
+component = "sg90"
+at = [-18, 28]
+
+[[part]]
+name = "XTILT"
+component = "sg90"
+at = [-18, 36]
+
+[[part]]
+name = "R2"
+element = "R"
+at = [20, 26]
+rotation = 270
+value = "220"
+
+[[part]]
+name = "XLED"
+component = "led"
+at = [27, 26]
+rotation = 270
+
+[[part]]
+name = "XSONAR"
+component = "hc_sr04"
+at = [20, 33]
+parameters = { distance = "80" }
+
+[[part]]
+name = "R3"
+element = "R"
+at = [38, 31]
+value = "10k"
+
+[[part]]
+name = "R4"
+element = "R"
+at = [38, 35]
+value = "20k"
+
+[[wire]]
+from = [-18, 11]
+to = [-15, 11]
+
+[[wire]]
+from = [24, 26]
+to = [27, 26]
+
+[[label]]
+name = "x"
+at = [0, 3]
+
+[[label]]
+name = "y"
+at = [0, 4]
+
+[[label]]
+name = "press"
+at = [0, 9]
+
+[[label]]
+name = "link"
+at = [0, 8]
+
+[[label]]
+name = "scl"
+at = [12, 1]
+
+[[label]]
+name = "sda"
+at = [12, 4]
+
+[[label]]
+name = "v33"
+at = [12, 14]
+
+[[label]]
+name = "v33"
+at = [-22, 1]
+
+[[label]]
+name = "x"
+at = [-22, 2]
+
+[[label]]
+name = "y"
+at = [-22, 3]
+
+[[label]]
+name = "press"
+at = [-22, 4]
+
+[[label]]
+name = "link"
+at = [-22, 11]
+
+[[label]]
+name = "v33"
+at = [20, 0]
+
+[[label]]
+name = "scl"
+at = [20, 1]
+
+[[label]]
+name = "sda"
+at = [20, 2]
+
+[[label]]
+name = "pan"
+at = [0, 33]
+
+[[label]]
+name = "tilt"
+at = [0, 34]
+
+[[label]]
+name = "v5"
+at = [0, 40]
+
+[[label]]
+name = "lamp"
+at = [12, 26]
+
+[[label]]
+name = "echo"
+at = [12, 32]
+
+[[label]]
+name = "trig"
+at = [12, 33]
+
+[[label]]
+name = "pan"
+at = [-18, 29]
+
+[[label]]
+name = "v5"
+at = [-18, 30]
+
+[[label]]
+name = "tilt"
+at = [-18, 37]
+
+[[label]]
+name = "v5"
+at = [-18, 38]
+
+[[label]]
+name = "lamp"
+at = [20, 26]
+
+[[label]]
+name = "v5"
+at = [20, 33]
+
+[[label]]
+name = "trig"
+at = [20, 34]
+
+[[label]]
+name = "echo5"
+at = [20, 35]
+
+[[label]]
+name = "echo5"
+at = [38, 31]
+
+[[label]]
+name = "echo"
+at = [38, 35]
+
+[[ground]]
+at = [0, 13]
+
+[[ground]]
+at = [-22, 0]
+
+[[ground]]
+at = [-11, 11]
+
+[[ground]]
+at = [20, -1]
+
+[[ground]]
+at = [0, 39]
+
+[[ground]]
+at = [-18, 31]
+
+[[ground]]
+at = [-18, 39]
+
+[[ground]]
+at = [31, 26]
+
+[[ground]]
+at = [20, 36]
+
+[[ground]]
+at = [38, 39]

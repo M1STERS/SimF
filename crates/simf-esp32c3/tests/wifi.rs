@@ -69,7 +69,7 @@ const STA: u32 = 1;
 const AP: u32 = 2;
 const WPA2: u32 = 3;
 
-const NAMES: [&str; 28] = [
+const NAMES: [&str; 29] = [
     "esp_wifi_init_internal",
     "esp_wifi_deinit_internal",
     "esp_wifi_set_mode",
@@ -78,6 +78,7 @@ const NAMES: [&str; 28] = [
     "esp_wifi_stop",
     "esp_wifi_set_config",
     "esp_wifi_get_config",
+    "esp_wifi_get_mac",
     "esp_wifi_connect_internal",
     "esp_wifi_disconnect_internal",
     "esp_wifi_scan_start",
@@ -98,7 +99,7 @@ const NAMES: [&str; 28] = [
     "esp_supplicant_init",
     // Not answered.
     "esp_wifi_80211_tx",
-    "btdm_controller_init",
+    "btdm_dispatch_work_to_controller",
 ];
 
 fn function(name: &str) -> u32 {
@@ -330,6 +331,8 @@ impl Program {
     fn heard_at(&mut self) -> Vec<(Ticks, NetworkOutput)> {
         let mut out = Vec::new();
         self.chip.take_network(&mut out);
+        // (What it tells the circuit's other radios, `simf-radio`'s tests read.)
+        out.retain(|(_, what)| !matches!(what, NetworkOutput::Air(_)));
         out
     }
 
@@ -439,6 +442,31 @@ fn the_mode_and_the_settings_read_back_and_bad_ones_are_refused() {
     assert_eq!(p.ap("here", "eight...", WPA2, 4), OK);
     p.ok("esp_wifi_get_channel", &[ARG, ARG + 4]);
     assert_eq!(p.read(ARG, 1), [6], "the access point's");
+}
+
+#[test]
+fn an_access_point_that_no_program_named_has_the_name_of_its_address() {
+    // What a real board answers (an ESP32-D0WD-V3 with the Arduino core 3): "ESP_" and the
+    // last three bytes of the access point's address in capitals, their count, channel 1,
+    // open, shown, and a beacon each 100 units (wifi_ap_config_t's fields).
+    let mut p = Program::ready(AP);
+    p.ok("esp_wifi_get_mac", &[1, ARG]);
+    let mac = p.read(ARG, 6);
+    let name = format!("ESP_{:02X}{:02X}{:02X}", mac[3], mac[4], mac[5]);
+    p.ok("esp_wifi_get_config", &[1, ARG]);
+    let config = p.read(ARG, 184);
+    assert_eq!(config[..11], [name.as_bytes(), &[0]].concat());
+    assert_eq!(config[32..96], [0; 64], "no password");
+    assert_eq!(config[96..98], [10, 1], "its length and channel");
+    assert_eq!(config[100..105], [0; 5], "open and shown");
+    assert_eq!(config[105], 10, "devices");
+    assert_eq!(config[106..108], 100_u16.to_le_bytes());
+
+    // A program's own stays.
+    assert_eq!(p.ap("here", "eight...", WPA2, 4), OK);
+    p.ok("esp_wifi_init_internal", &[INIT]);
+    p.ok("esp_wifi_get_config", &[1, ARG + 256]);
+    assert_eq!(p.read(ARG + 256, 5), *b"here\0");
 }
 
 #[test]
@@ -828,7 +856,7 @@ fn a_stop_or_a_reset_in_the_middle_of_a_frame_loses_it() {
 fn a_program_without_the_driver_or_without_symbols_has_no_network() {
     let chip = Esp32c3::new(&firmware(vec![symbol("main", IRAM)]), Boot::Bare).unwrap();
     let why = chip.takes_network().unwrap_err();
-    assert!(why.contains("no Wi-Fi driver"), "{why}");
+    assert!(why.contains("no Wi-Fi or Bluetooth driver"), "{why}");
 
     let mut chip = Esp32c3::new(&firmware(vec![]), Boot::Bare).unwrap();
     let why = chip.takes_network().unwrap_err();
@@ -849,9 +877,12 @@ fn what_simf_does_not_answer_stops_the_run_by_name() {
         .unwrap_err();
     assert!(e.to_string().contains("`esp_wifi_80211_tx`"), "{e}");
     let e = p
-        .try_call(function("btdm_controller_init"), &[0; 4])
+        .try_call(function("btdm_dispatch_work_to_controller"), &[0; 4])
         .unwrap_err();
-    assert!(e.to_string().contains("Bluetooth"), "{e}");
+    assert!(
+        e.to_string().contains("`btdm_dispatch_work_to_controller`"),
+        "{e}"
+    );
 
     // Another version's table may have its functions elsewhere.
     for (at, value) in [(TABLE, 8u32), (TABLE + 4 * 119, 0)] {

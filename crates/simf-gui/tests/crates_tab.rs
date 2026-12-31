@@ -161,7 +161,9 @@ fn crates_of(test: &str, manifest: &[u8]) -> (Window, Arc<Stand>, PathBuf) {
     });
     app.set_cargo(Settings {
         cargo: Some(dir.join("cargo-here")),
+        lookup: None,
         runner: Some(stand.clone()),
+        ..Default::default()
     });
     let mut h = Harness::builder()
         .with_size(Vec2::new(1366.0, 768.0))

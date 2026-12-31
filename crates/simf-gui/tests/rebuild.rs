@@ -1,15 +1,18 @@
 //! Rebuild on save: a firmware file that changes restarts a live run from 0 s, built
 //! anew; while nothing runs, source code is built in the background and reported.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use eframe::egui::Vec2;
 use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
 use simf_gui::SimfApp;
 use simf_gui::run::{ManualClock, State};
-use simf_netlist::arduino::Lookup;
+use simf_netlist::arduino::{Lookup, Ran, Runner, Settings};
 use simf_schematic::Document;
 
 fn repository() -> PathBuf {
@@ -326,4 +329,99 @@ fn a_saved_sketch_while_idle_is_built_in_the_background() {
         "{:?}",
         h.state().problems()
     );
+}
+
+/// An arduino-cli that waits to be let go on: at 1, with the sketch's libraries found and
+/// one of the two compiled; at 2 it fails.
+#[derive(Debug, Default)]
+struct Slow(AtomicU8);
+
+impl Runner for Slow {
+    fn run(&self, _: &Path, args: &[OsString]) -> std::io::Result<Ran> {
+        let wait = |at| {
+            while self.0.load(Ordering::Relaxed) < at {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let at = args.iter().position(|a| a == "--build-path").unwrap();
+        let build = Path::new(&args[at + 1]);
+        wait(1);
+        for file in [
+            "sketch/blink.ino.cpp.o",
+            "libraries/A/a.cpp.d",
+            "libraries/A/b.cpp.d",
+            "libraries/A/a.cpp.o",
+        ] {
+            let file = build.join(file);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "").unwrap();
+        }
+        wait(2);
+        Err(std::io::Error::other("let go"))
+    }
+}
+
+#[test]
+fn a_build_shows_how_far_it_is() {
+    let dir = folder("progress", "blink/blink.ino");
+    std::fs::create_dir_all(dir.join("blink")).unwrap();
+    let sketch = dir.join("blink/blink.ino");
+    std::fs::write(&sketch, "void setup() {}\nvoid loop() {}\n").unwrap();
+    std::fs::write(dir.join("arduino-cli.exe"), "").unwrap();
+    let (mut h, _clock) = window(&dir);
+    let runner = Arc::new(Slow::default());
+    h.state_mut().set_arduino(Settings {
+        cli: Some(dir.join("arduino-cli.exe")),
+        cache: Some(dir.join("cache")),
+        runner: Some(runner.clone()),
+        ..Settings::default()
+    });
+    let shown = |h: &mut Harness<'_, SimfApp>, text: &str| {
+        let start = Instant::now();
+        while h.query_by_label(text).is_none() {
+            assert!(start.elapsed() < Duration::from_secs(30), "never: {text}");
+            std::thread::sleep(Duration::from_millis(5));
+            h.step();
+        }
+    };
+    // A live run: its toolbar's bar. The sketch's 55 s of 106 are over, and half of the
+    // libraries' 23.
+    h.state_mut().play();
+    h.step();
+    assert!(h.query_by_label_contains("%").is_none());
+    runner.0.store(1, Ordering::Relaxed);
+    shown(&mut h, "Building blink… 62 %");
+    runner.0.store(2, Ordering::Relaxed);
+    until(&mut h, "the run ends", |app| !app.is_live());
+    assert!(h.query_by_label_contains("62 %").is_none());
+
+    // A build in the background: the status line.
+    std::fs::remove_dir_all(dir.join("cache")).unwrap();
+    runner.0.store(1, Ordering::Relaxed);
+    save(&sketch, b"void setup() {}\nvoid loop() { }\n");
+    h.state_mut().check_firmware();
+    assert_eq!(h.state().status(), Some("blink.ino changed: building…"));
+    until(&mut h, "it says how far it is", |app| {
+        app.status() == Some("blink.ino changed: building… 62 %")
+    });
+    runner.0.store(2, Ordering::Relaxed);
+    until(&mut h, "the build ends", |app| !app.is_building());
+    assert!(h.state().status().unwrap().starts_with("Error: "));
+
+    // A run of another analysis than the live one: its own bar.
+    std::fs::remove_dir_all(dir.join("cache")).unwrap();
+    runner.0.store(1, Ordering::Relaxed);
+    h.state_mut().run();
+    let start = Instant::now();
+    while h
+        .query_by_label_contains("Building blink… 62 %, ")
+        .is_none()
+    {
+        assert!(start.elapsed() < Duration::from_secs(30), "never");
+        std::thread::sleep(Duration::from_millis(5));
+        h.step();
+    }
+    runner.0.store(2, Ordering::Relaxed);
+    h.state_mut().wait_for_run();
+    std::fs::remove_dir_all(&dir).unwrap();
 }

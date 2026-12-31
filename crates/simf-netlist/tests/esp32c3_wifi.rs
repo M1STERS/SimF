@@ -11,6 +11,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+use simf_core::Air;
 use simf_core::elements::{Resistor, VoltageSource};
 use simf_core::waveform::SourceValue;
 use simf_core::{
@@ -108,7 +109,7 @@ fn the_layouts_simf_is_checked_with_are_those_of_espressifs_header() {
         return;
     };
     bench.run_until("done", 100);
-    let expected = include_str!("../../simf-esp32c3/tests/wifi_layouts.txt").replace('\r', "");
+    let expected = include_str!("../../simf-radio/tests/wifi_layouts.txt").replace('\r', "");
     assert_eq!(bench.printed, expected);
 }
 
@@ -190,7 +191,13 @@ fn a_real_access_point_takes_a_device_answers_arp_and_echoes_udp() {
         name: "simf-ap".into(),
         password: true,
     };
-    assert_eq!(bench.heard(), [up]);
+    // It tells the parts of a circuit too, the other boards among them.
+    let heard = bench.heard();
+    assert_eq!(heard[0], up);
+    assert!(
+        matches!(&heard[1..], [NetworkOutput::Air(Air::AccessPoint { name, .. })] if name == b"simf-ap"),
+        "{heard:?}"
+    );
     let own = own_address(&bench.printed);
     assert_ne!(
         own, CHIP,
@@ -333,8 +340,8 @@ fn the_network_is_the_same_in_other_pieces_and_without_the_fast_path() {
     let Some((printed, network)) = visited(1, true) else {
         return;
     };
-    // Off, up, refused, joined, and two answers.
-    assert_eq!(network.len(), 6, "{network:?}");
+    // Off, up (told to SimF's network and to other boards), refused, joined, two answers.
+    assert_eq!(network.len(), 7, "{network:?}");
     for (pieces, fast) in [(40, true), (3, true), (1, false)] {
         let (p, n) = visited(pieces, fast).unwrap();
         assert!(p.starts_with(&printed) || printed.starts_with(&p));
@@ -409,7 +416,7 @@ fn in_a_circuit_the_network_is_the_same_with_and_without_running_ahead() {
         return;
     };
     let without = in_a_circuit(&elf, Speculation::Off);
-    assert_eq!(without.len(), 6, "{without:?}");
+    assert_eq!(without.len(), 7, "{without:?}");
     assert!(without.iter().all(|e| e.part == "U1"));
     let refused = |e: &NetworkEvent| matches!(e.what, NetworkOutput::Refused { .. });
     let refusals: Vec<f64> = without

@@ -36,7 +36,7 @@ fn every_example_is_written_as_simf_writes_it() {
         let catalog = Catalog::for_folder(&examples(), &[]);
         generate(&schematic, &catalog, &name).unwrap_or_else(|e| panic!("{name}: {e:?}"));
     }
-    assert_eq!(count, 21);
+    assert_eq!(count, 27);
 }
 
 #[test]

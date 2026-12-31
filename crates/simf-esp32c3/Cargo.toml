@@ -10,6 +10,7 @@ authors.workspace = true
 [dependencies]
 simf-core.workspace = true
 simf-mcu.workspace = true
+simf-radio.workspace = true
 simf-riscv.workspace = true
 
 [dev-dependencies]

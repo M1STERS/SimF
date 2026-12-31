@@ -609,11 +609,23 @@ impl SimfApp {
         {
             self.set_up_boards();
         }
+        if item(ui, idle, "Set up Rust for the ESP32-C3…", "")
+            .on_hover_text("Downloads what builds its Rust programs, as a copy of SimF's own")
+            .clicked()
+        {
+            self.set_up_rust();
+        }
         if item(ui, true, "Check for updates…", "")
             .on_hover_text("Whether there is a newer SimF, and what changed in it")
             .clicked()
         {
             self.check_for_updates();
+        }
+        if item(ui, true, "Report a bug…", "")
+            .on_hover_text("Opens a new report on GitHub, in your browser")
+            .clicked()
+        {
+            self.report_a_bug();
         }
         if item(ui, true, "About SimF", "").clicked() {
             self.help = Some(HelpPage::About);

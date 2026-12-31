@@ -30,7 +30,11 @@ fn main() -> ! {
     let delay = Delay::new();
 
     let strength = |s| OutputConfig::default().with_drive_strength(s);
-    let mut out = Output::new(peripherals.GPIO6, Level::High, strength(DriveStrength::_5mA));
+    let mut out = Output::new(
+        peripherals.GPIO6,
+        Level::High,
+        strength(DriveStrength::_5mA),
+    );
     println!("strength 5mA");
     delay.delay_millis(1);
     for (s, name) in [

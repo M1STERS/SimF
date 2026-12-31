@@ -9,13 +9,13 @@ use simf_riscv::{
 };
 
 use crate::csrs::Csrs;
-use crate::driver::Driver;
+use crate::driver;
 use crate::error::Esp32c3Error;
-use crate::firmware::{Firmware, LoadError};
+use crate::firmware::{FLASH_BYTES, Firmware, LoadError};
 use crate::map;
 use crate::peripherals::{Level, Options, Peripherals, Reset, SERIAL_LINES, Serial, adc};
-use crate::rom;
-use crate::soc::Soc;
+use crate::soc::{Soc, WholeFlash};
+use crate::{rom, rom_idf};
 
 /// Ticks a second: one tick is a period of the 480 MHz PLL, so that 160, 80, 40, 20 and
 /// 16 MHz are whole numbers of ticks (3, 6, 12, 24, 30).
@@ -100,6 +100,9 @@ const BOOTLOADER_PMP: [(u32, u8); 15] = [
 /// esp32c3.rom.ld).
 const G_USB_PRINT: u32 = 0x3FCD_FFD0;
 const G_UART_PRINT: u32 = 0x3FCD_FFD1;
+/// The ROM's stack, which the bootloader starts a program on (ESP-IDF's `soc.h`,
+/// SOC_ROM_STACK_START).
+const STACK: u32 = 0x3FCD_E710;
 /// mstatus.MIE.
 const MSTATUS_MIE: u32 = 1 << 3;
 /// mtvec after a reset: base 0, MODE 1 (vectored, the only mode the C3 has); see
@@ -183,6 +186,8 @@ pub struct Esp32c3 {
     /// The ROM's CPU ticks a microsecond (`ets_update_cpu_frequency`), which
     /// `ets_delay_us` counts.
     pub(crate) rom_ticks_per_us: u32,
+    /// What else the ROM's functions keep.
+    pub(crate) rom: rom_idf::State,
     firmware: Arc<Firmware>,
     boot: Boot,
     options: Options,
@@ -200,7 +205,9 @@ pub struct Esp32c3 {
     /// start (one that came during an instruction acts at its end).
     pub(crate) checked: Ticks,
     /// The radio's driver, if the program has it.
-    pub(crate) driver: Option<Box<Driver>>,
+    pub(crate) driver: Option<Box<simf_radio::Driver>>,
+    /// Where the driver's functions under way return, by the stack each left the program.
+    pub(crate) driver_returns: std::collections::BTreeMap<u32, u32>,
     /// Whether [`Mcu::run`] uses the fast path ([`crate::fast`]), and how many
     /// instructions ran there.
     pub(crate) fast: bool,
@@ -246,16 +253,25 @@ impl Esp32c3 {
             // Interrupts enabled, as the ROM and the bootloader leave them; the controller's sources start disabled.
             hart.set_csr(csr::MSTATUS, MSTATUS_MIE);
         }
+        if firmware.whole.is_some() {
+            hart.set_x(2, STACK);
+        }
         // The clocks as the boot leaves them: from reset, XTAL_CLK / 2, 20 MHz (TRM v1.4
         // §6.2.4.1: "By default, the CPU clock is sourced from XTAL_CLK with a divider
         // of 2, i.e. the CPU clock is 20 MHz"); after the bootloader, 80 MHz.
         let mut peripherals = Peripherals::new(&options, boot);
+        if firmware.whole.is_some() {
+            peripherals.set_idf();
+        }
         let drives = peripherals.drives(0, 0, 0);
         peripherals.set_reset_levels(&drives);
         let cycle = peripherals.clocks.cycle();
         let mut sram = firmware.sram.clone();
         if boot == Boot::Bootloader {
             set_print_flags(&mut sram);
+            if firmware.whole.is_some() {
+                rom_idf::prepare(&mut sram, FLASH_BYTES as u32);
+            }
         }
         let cpu_mhz = TICK_HZ / cycle / 1_000_000;
         let soc = Soc {
@@ -263,6 +279,10 @@ impl Esp32c3 {
             rtc: firmware.rtc.clone(),
             irom: Arc::clone(&firmware.irom),
             drom: Arc::clone(&firmware.drom),
+            whole: firmware
+                .whole
+                .as_ref()
+                .map(|w| Box::new(WholeFlash::new(w))),
             peripherals,
             csrs: start_csrs(boot),
             pc: hart.pc(),
@@ -275,6 +295,7 @@ impl Esp32c3 {
             now: 0,
             cycle,
             rom_ticks_per_us: cpu_mhz as u32,
+            rom: Default::default(),
             firmware: Arc::new(firmware.clone()),
             boot,
             options,
@@ -283,7 +304,8 @@ impl Esp32c3 {
             mode: None,
             held: Some(Reset::CHIP),
             checked: 0,
-            driver: Driver::new(&firmware.driver),
+            driver: driver::of(&firmware.driver),
+            driver_returns: Default::default(),
             fast: true,
             fast_instructions: 0,
         })
@@ -400,6 +422,12 @@ impl Esp32c3 {
             self.hart.set_csr(csr::MSTATUS, MSTATUS_MIE);
             set_print_flags(&mut self.soc.sram);
         }
+        if let (Some(flash), Some(whole)) = (&mut self.soc.whole, &self.firmware.whole) {
+            flash.map(whole);
+            self.hart.set_x(2, STACK);
+            rom_idf::prepare(&mut self.soc.sram, FLASH_BYTES as u32);
+        }
+        self.rom = Default::default();
         self.cycle = self.soc.peripherals.clocks.cycle();
         self.rom_ticks_per_us = (TICK_HZ / self.cycle / 1_000_000) as u32;
         self.soc.csrs = start_csrs(boot);
@@ -449,6 +477,13 @@ impl Esp32c3 {
             let at = address.wrapping_add(k as u32);
             assert!(self.soc.poke(at, *b), "0x{at:08x} is not RAM");
         }
+    }
+
+    /// Reads a word through the data bus now, as a debugger would, with the read's effects;
+    /// `None` where the bus gives none.
+    pub fn load_word(&mut self, address: u32) -> Option<u32> {
+        self.soc.now = self.now;
+        self.soc.load(address, simf_riscv::Width::Word).ok()
     }
 
     /// Writes a word through the data bus now, as a debugger would: to RAM, or to a
@@ -924,7 +959,7 @@ impl Mcu for Esp32c3 {
 
     /// Wi-Fi, if the program has its driver.
     fn takes_network(&self) -> Result<(), String> {
-        self.has_wifi()
+        self.has_radio()
     }
 
     fn send_network(&mut self, input: &NetworkInput, at: Ticks) {

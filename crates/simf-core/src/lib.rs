@@ -89,7 +89,9 @@ pub use error::SimError;
 pub use events::{Condition, Event, Formula, Rule};
 pub use fourier::{Fourier, FourierTable, Harmonic};
 pub use integration::{Integration, IntegrationMethod, StateHistory};
-pub use network::{NetworkInput, NetworkOutput, Side};
+pub use network::{
+    Air, BluetoothAddress, BluetoothAir, BluetoothKind, NetworkInput, NetworkOutput, Pairing, Side,
+};
 pub use noise::{NoiseSources, total_noise};
 pub use num_complex::Complex64;
 pub use options::SimOptions;

@@ -45,7 +45,10 @@ fn main() -> ! {
     Delay::new().delay_millis(2);
     let mut four = [0x11, 0x22, 0x33, 0x44];
     spi.transfer(&mut four).unwrap();
-    println!("mode {} got {:02x} {:02x} {:02x} {:02x}", n, four[0], four[1], four[2], four[3]);
+    println!(
+        "mode {} got {:02x} {:02x} {:02x} {:02x}",
+        n, four[0], four[1], four[2], four[3]
+    );
     let mut two = [0x55, 0x66];
     spi.transfer(&mut two).unwrap();
     println!("got {:02x} {:02x}", two[0], two[1]);

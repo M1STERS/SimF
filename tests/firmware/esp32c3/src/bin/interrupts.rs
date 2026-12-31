@@ -23,12 +23,9 @@ use esp_println::println;
 
 esp_bootloader_esp_idf::esp_app_desc!();
 
-static SW1: Mutex<RefCell<Option<SoftwareInterrupt<'static, 1>>>> =
-    Mutex::new(RefCell::new(None));
-static SW2: Mutex<RefCell<Option<SoftwareInterrupt<'static, 2>>>> =
-    Mutex::new(RefCell::new(None));
-static SW3: Mutex<RefCell<Option<SoftwareInterrupt<'static, 3>>>> =
-    Mutex::new(RefCell::new(None));
+static SW1: Mutex<RefCell<Option<SoftwareInterrupt<'static, 1>>>> = Mutex::new(RefCell::new(None));
+static SW2: Mutex<RefCell<Option<SoftwareInterrupt<'static, 2>>>> = Mutex::new(RefCell::new(None));
+static SW3: Mutex<RefCell<Option<SoftwareInterrupt<'static, 3>>>> = Mutex::new(RefCell::new(None));
 static ALARM: Mutex<RefCell<Option<OneShotTimer<'static, esp_hal::Blocking>>>> =
     Mutex::new(RefCell::new(None));
 static ALARMS: Mutex<RefCell<u32>> = Mutex::new(RefCell::new(0));

@@ -58,34 +58,9 @@ pub const EXAMPLES: &[Example] = &[
         ],
     },
     Example {
-        name: "Arduino Uno: ring of lights",
-        description: "16 lights of any colour: turn the encoder for the speed, press it for the next show.",
-        files: files!["light_ring.simf", "light_ring/light_ring.ino",],
-    },
-    Example {
-        name: "Arduino Uno: lamp with a remote control",
-        description: "Press the remote's keys: an infrared receiver changes the lamp's colour.",
-        files: files!["remote_lamp.simf", "remote_lamp/remote_lamp.ino",],
-    },
-    Example {
         name: "Arduino Uno: parking sensor",
         description: "Bring the wall nearer to the ultrasonic sensor: it beeps faster and shows the distance.",
         files: files!["parking_sensor.simf", "parking_sensor/parking_sensor.ino",],
-    },
-    Example {
-        name: "Arduino Uno: motor and servo",
-        description: "A knob sets a motor's speed and direction, through an L298N module, and \
-                      points an SG90 servo.",
-        files: files!["motor_servo.simf", "motor_servo/motor_servo.ino",],
-    },
-    Example {
-        name: "Arduino Uno: joystick and stepper",
-        description: "A joystick turns a stepper motor through an A4988 driver, and its button \
-                      takes it back.",
-        files: files![
-            "joystick_stepper.simf",
-            "joystick_stepper/joystick_stepper.ino",
-        ],
     },
     Example {
         name: "ESP32: spirit level",
@@ -107,6 +82,76 @@ pub const EXAMPLES: &[Example] = &[
         ],
     },
     Example {
+        name: "ESP32: a smart room on a web page",
+        description: "The board serves a page with styles, scripts and a graph: colour the lights, move the blind, or let it follow the light and the heat.",
+        files: files![
+            "smart_room.simf",
+            "smart_room/smart_room.ino",
+            "smart_room/page.h",
+            "smart_room/style.h",
+            "smart_room/script.h",
+        ],
+    },
+    Example {
+        name: "ESP32-C3 DevKit: thermostat",
+        description: "Set the temperature with the buttons or on its web page: a relay switches the heater, a display shows it, and the flash remembers it.",
+        files: files![
+            "thermostat.simf",
+            "thermostat/thermostat.ino",
+            "thermostat/page.h",
+            "thermostat/style.h",
+            "thermostat/script.h",
+            "thermostat/screen.h",
+        ],
+    },
+    Example {
+        name: "ESP32: a car driven by Bluetooth",
+        description: "Drive two motors from the Phone tab, with lights and a horn: it stops by itself before a wall.",
+        files: files!["robot_car.simf", "robot_car/robot_car.ino",],
+    },
+    Example {
+        name: "ESP32: a console by Bluetooth",
+        description: "Write help in the Phone tab: commands for a colour lamp, tunes, a timer and the knob.",
+        files: files!["console.simf", "console/console.ino",],
+    },
+    Example {
+        name: "Two ESP32: a camera head and its remote",
+        description: "A joystick on one board points the two servos of the other, with no wire between them: the distance comes back to its display.",
+        files: files![
+            "camera.simf",
+            "camera_remote/camera_remote.ino",
+            "camera_remote/messages.h",
+            "camera_remote/screen.h",
+            "camera_head/camera_head.ino",
+            "camera_head/messages.h",
+        ],
+    },
+    Example {
+        name: "Arduino Uno: ring of lights",
+        description: "16 lights of any colour: turn the encoder for the speed, press it for the next show.",
+        files: files!["light_ring.simf", "light_ring/light_ring.ino",],
+    },
+    Example {
+        name: "Arduino Uno: lamp with a remote control",
+        description: "Press the remote's keys: an infrared receiver changes the lamp's colour.",
+        files: files!["remote_lamp.simf", "remote_lamp/remote_lamp.ino",],
+    },
+    Example {
+        name: "Arduino Uno: motor and servo",
+        description: "A knob sets a motor's speed and direction, through an L298N module, and \
+                      points an SG90 servo.",
+        files: files!["motor_servo.simf", "motor_servo/motor_servo.ino",],
+    },
+    Example {
+        name: "Arduino Uno: joystick and stepper",
+        description: "A joystick turns a stepper motor through an A4988 driver, and its button \
+                      takes it back.",
+        files: files![
+            "joystick_stepper.simf",
+            "joystick_stepper/joystick_stepper.ino",
+        ],
+    },
+    Example {
         name: "ESP32-C3 DevKit: a web page over Wi-Fi",
         description: "A Rust program makes a Wi-Fi network and serves a page with a button for \
                       the LED and the knob's reading: open it in your browser (cargo builds \
@@ -121,6 +166,19 @@ pub const EXAMPLES: &[Example] = &[
             "c3_web/src/main.rs",
             "c3_web/src/dhcp.rs",
             "c3_web/src/index.html",
+        ],
+    },
+    Example {
+        name: "ESP32-C3 DevKit: battery monitor by Bluetooth",
+        description: "A Rust program measures a lithium cell, tells the phone its voltage and level, and warns when it is low (cargo builds it).",
+        files: files![
+            "battery_monitor.simf",
+            "battery_monitor/Cargo.toml",
+            "battery_monitor/Cargo.lock",
+            "battery_monitor/.cargo/config.toml",
+            "battery_monitor/rust-toolchain.toml",
+            "battery_monitor/.gitignore",
+            "battery_monitor/src/main.rs",
         ],
     },
     Example {

@@ -1,20 +1,64 @@
-//! SPI1, the controller the program reaches its flash with, and the flash on it: a 4 MB
-//! NOR flash. A command is done at once.
+//! SPI1, the controller a program reaches its flash with, and the flash on it: a 4 MB NOR
+//! flash. A command is done at once.
 
 use std::sync::Arc;
 
 /// The JEDEC identifier: 4 MB (the last byte is the size's logarithm).
-pub(crate) const ID: [u8; 3] = [0xef, 0x40, 0x16];
+pub const ID: [u8; 3] = [0xef, 0x40, 0x16];
 
+/// Where a chip's SPI1 has its registers, in words; CMD and SPI_ADDR are its first two.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Layout {
+    user: usize,
+    user2: usize,
+    mosi_dlen: usize,
+    miso_dlen: usize,
+    rd_status: usize,
+    w0: usize,
+    /// How far up its register the address of a command described in SPI_USER starts.
+    shift: u32,
+    /// The register that says the state machine is idle, 0.
+    idle: usize,
+}
+
+/// The ESP32's (TRM v5.3, chapter 7).
+pub const ESP32: Layout = Layout {
+    user: 7,
+    user2: 9,
+    mosi_dlen: 10,
+    miso_dlen: 11,
+    rd_status: 4,
+    w0: 32,
+    shift: 8,
+    idle: 62,
+};
+
+/// The ESP32-C3's, which its TRM leaves out: ESP-IDF v5.5's `spi_mem_reg.h` and
+/// `spimem_flash_ll.h` have it.
+pub const ESP32C3: Layout = Layout {
+    user: 6,
+    user2: 8,
+    mosi_dlen: 9,
+    miso_dlen: 10,
+    rd_status: 11,
+    w0: 22,
+    shift: 0,
+    idle: 21,
+};
+
+/// A controller and its flash.
 #[derive(Debug, Clone)]
-pub(crate) struct Flash {
+pub struct Flash {
+    layout: &'static Layout,
     registers: [u32; 64],
     status: u16,
 }
 
-impl Default for Flash {
-    fn default() -> Self {
+impl Flash {
+    /// The flash of a chip with this controller.
+    pub fn new(layout: &'static Layout) -> Self {
         Flash {
+            layout,
             registers: [0; 64],
             // Quad enable set.
             status: 0x0200,
@@ -27,24 +71,19 @@ const WEL: u16 = 1 << 1;
 
 const CMD: usize = 0;
 const ADDR: usize = 1;
-const RD_STATUS: usize = 4;
-const USER: usize = 7;
-const USER2: usize = 9;
-const MOSI_DLEN: usize = 10;
-const MISO_DLEN: usize = 11;
-const W0: usize = 32;
 
 impl Flash {
-    pub(crate) fn load(&self, offset: u32) -> u32 {
+    /// A register's value.
+    pub fn load(&self, offset: u32) -> u32 {
         match offset / 4 {
             0 => 0,
-            // EXT2: the state machine is idle.
-            62 => 0,
+            k if k as usize == self.layout.idle => 0,
             k => self.registers.get(k as usize).copied().unwrap_or(0),
         }
     }
 
-    pub(crate) fn store(&mut self, offset: u32, value: u32, flash: &mut Arc<Vec<u8>>) {
+    /// Writes a register: CMD's bits do commands to `flash`, the contents.
+    pub fn store(&mut self, offset: u32, value: u32, flash: &mut Arc<Vec<u8>>) {
         if offset / 4 == CMD as u32 {
             self.command(value, flash);
         } else if let Some(r) = self.registers.get_mut(offset as usize / 4) {
@@ -53,7 +92,7 @@ impl Flash {
     }
 
     fn data(&self, count: usize) -> Vec<u8> {
-        let words = &self.registers[W0..W0 + 16];
+        let words = &self.registers[self.layout.w0..self.layout.w0 + 16];
         let bytes = words.iter().flat_map(|w| w.to_le_bytes());
         bytes.take(count).collect()
     }
@@ -62,7 +101,7 @@ impl Flash {
         for (k, part) in bytes.chunks(4).take(16).enumerate() {
             let mut word = [0; 4];
             word[..part.len()].copy_from_slice(part);
-            self.registers[W0 + k] = u32::from_le_bytes(word);
+            self.registers[self.layout.w0 + k] = u32::from_le_bytes(word);
         }
     }
 
@@ -104,7 +143,7 @@ impl Flash {
             self.status &= !WEL;
         } else if bit(27) {
             // RDSR.
-            self.registers[RD_STATUS] = u32::from(self.status) & 0xff;
+            self.registers[self.layout.rd_status] = u32::from(self.status) & 0xff;
         } else if bit(25) {
             // PP: the count is in the address's high byte.
             let data = self.data((address >> 24) as usize);
@@ -134,16 +173,16 @@ impl Flash {
 
     /// A command the program describes in SPI_USER's registers.
     fn user(&mut self, flash: &mut Arc<Vec<u8>>) {
-        let user = self.registers[USER];
+        let user = self.registers[self.layout.user];
         let command = if user >> 31 != 0 {
-            self.registers[USER2] as u8
+            self.registers[self.layout.user2] as u8
         } else {
             0
         };
         // The address goes out from the register's highest bit: 24 bits, then in the reads of
         // two and four lines the mode's (which this flash ignores).
         let at = if user & 1 << 30 != 0 {
-            (self.registers[ADDR] >> 8) as usize
+            (self.registers[ADDR] >> self.layout.shift & 0x00ff_ffff) as usize
         } else {
             0
         };
@@ -156,7 +195,7 @@ impl Flash {
         }
         // (W0 to W15 hold 64 bytes, whatever the length asked for.)
         let bytes = |register: usize| (self.registers[register] as usize / 8 + 1).min(64);
-        let (answers, sends) = (bytes(MISO_DLEN), bytes(MOSI_DLEN));
+        let (answers, sends) = (bytes(self.layout.miso_dlen), bytes(self.layout.mosi_dlen));
         match command {
             0x03 | 0x0b | 0x3b | 0x6b | 0xbb | 0xeb => self.read(flash, at, answers),
             0x9f => self.answer(&ID),
@@ -197,7 +236,7 @@ impl Flash {
 
 impl Flash {
     /// The identifier as the ROM keeps it.
-    pub(crate) fn id() -> u32 {
+    pub fn id() -> u32 {
         u32::from(ID[0]) << 16 | u32::from(ID[1]) << 8 | u32::from(ID[2])
     }
 }

@@ -1,4 +1,4 @@
-//! The Network tab of the bottom drawer: for each part of the schematic with an ESP32-C3,
+//! The Network tab of the bottom drawer: for each part of the schematic with an ESP32,
 //! how its Wi-Fi stands in the live run, and its page, opened in the system's browser.
 //!
 //! The chip's port and address are saved with the part; the names and passwords typed here
@@ -111,7 +111,7 @@ fn size(bytes: u64) -> String {
 }
 
 impl SimfApp {
-    /// The schematic's parts with an ESP32-C3 (of a part with several, the first), in
+    /// The schematic's parts with an ESP32 or an ESP32-C3 (of a part with several, the first), in
     /// schematic order. None for a netlist open as text.
     fn stations(&self) -> Vec<Station> {
         if self.text.is_some() {
@@ -123,9 +123,10 @@ impl SimfApp {
                 return None;
             };
             let def = self.catalog.component(name).ok()?;
-            let line = chip_lines(&def)
-                .into_iter()
-                .find(|l| l.line == simf_esp32c3::SERIAL_LINES[0])?;
+            let line = chip_lines(&def).into_iter().find(|l| {
+                [simf_esp32::SERIAL_LINES[0], simf_esp32c3::SERIAL_LINES[0]]
+                    .contains(&l.line.as_str())
+            })?;
             Some(Station {
                 id: part.id,
                 part: part.name.clone(),

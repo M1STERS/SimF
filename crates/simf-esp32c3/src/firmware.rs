@@ -7,6 +7,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use simf_mcu::esp::Image;
 use simf_riscv::{Elf, ElfError};
 
 use crate::driver;
@@ -58,6 +59,16 @@ pub(crate) struct Flash {
     pub(crate) bytes: Vec<u8>,
 }
 
+/// The flash of the ESP32-C3-MINI-1 modules: 4 MB (module datasheet, §1.1).
+pub const FLASH_BYTES: usize = 4 << 20;
+
+/// The whole flash of a program made with ESP-IDF, and what the bootloader finds in it.
+#[derive(Debug, Clone)]
+pub(crate) struct Whole {
+    pub(crate) flash: Arc<Vec<u8>>,
+    pub(crate) image: Image,
+}
+
 /// A program, ready to load: shared by every chip that runs it.
 #[derive(Debug, Clone)]
 pub struct Firmware {
@@ -68,9 +79,10 @@ pub struct Firmware {
     pub(crate) rtc: Paged,
     pub(crate) irom: Arc<Flash>,
     pub(crate) drom: Arc<Flash>,
+    pub(crate) whole: Option<Whole>,
     rom_names: Arc<BTreeMap<u32, String>>,
     /// The radio driver's functions, by address (see [`crate::driver`]).
-    pub(crate) driver: Arc<BTreeMap<u32, String>>,
+    pub(crate) driver: Arc<simf_radio::Functions>,
     symbols: bool,
     app_descriptor: bool,
     /// The bytes the segments load into RAM: in RTC FAST memory (or SRAM1), by offset
@@ -96,6 +108,59 @@ impl Firmware {
             e
         })?;
         firmware.path = Some(path.to_path_buf());
+        Ok(firmware)
+    }
+
+    /// Reads a program made with ESP-IDF, as an Arduino sketch is: the whole flash from
+    /// `flash` (a merged `.bin`, from address 0 on), and its ELF, whose names SimF finds the
+    /// radio's libraries by.
+    pub fn read_flash(flash: &Path, elf: &Path) -> Result<Firmware, LoadError> {
+        let with_path = |reason: String| LoadError {
+            path: Some(flash.to_path_buf()),
+            reason,
+        };
+        let bytes = std::fs::read(flash).map_err(|e| with_path(e.to_string()))?;
+        let mut firmware = Firmware::from_flash(bytes, &Elf::read(elf)?).map_err(|mut e| {
+            e.path = Some(flash.to_path_buf());
+            e
+        })?;
+        firmware.path = Some(flash.to_path_buf());
+        Ok(firmware)
+    }
+
+    /// A program made with ESP-IDF: the flash's contents, from address 0 on (shorter than
+    /// the flash: the rest is erased), and its ELF.
+    pub fn from_flash(mut flash: Vec<u8>, elf: &Elf) -> Result<Firmware, LoadError> {
+        if flash.len() > FLASH_BYTES {
+            return Err(LoadError::new(format!(
+                "a flash image of {} bytes; the chip's flash is of {FLASH_BYTES}",
+                flash.len()
+            )));
+        }
+        flash.resize(FLASH_BYTES, 0xff);
+        // esp_chip_id_t: the ESP32-C3 is 5.
+        let image = Image::find(&flash, 5, "ESP32-C3").map_err(LoadError::new)?;
+        let mut firmware = Firmware::from_elf(elf)?;
+        if image.entry != firmware.entry {
+            return Err(LoadError::new(
+                "the flash image and the ELF are of different programs".into(),
+            ));
+        }
+        for at in firmware.driver.addresses() {
+            for part in &image.parts {
+                let offset = at.wrapping_sub(part.address) as usize;
+                if offset < part.size
+                    && let Some(first) = flash.get_mut(part.at + offset..part.at + offset + 2)
+                {
+                    first.copy_from_slice(&driver::STOP);
+                }
+            }
+        }
+        firmware.app_descriptor = true;
+        firmware.whole = Some(Whole {
+            flash: Arc::new(flash),
+            image,
+        });
         Ok(firmware)
     }
 
@@ -189,7 +254,7 @@ impl Firmware {
             }
         }
         let driver = driver::functions(elf);
-        for &at in driver.keys() {
+        for at in driver.addresses() {
             if let Some(o) = map::SRAM1_IBUS.offset(at) {
                 sram.write(o, &driver::STOP);
             } else if let Some(o) = map::IROM.offset(at) {
@@ -206,6 +271,7 @@ impl Firmware {
             rtc,
             irom: Arc::new(irom),
             drom: Arc::new(drom),
+            whole: None,
             rom_names: Arc::new(rom_names),
             driver: Arc::new(driver),
             symbols: !elf.symbols.is_empty(),

@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use simf_mcu::arduino::{Ran, Runner};
 use simf_mcu::cargo::{self, BuildError, Builder, Program};
+use simf_mcu::progress::Progress;
 
 fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir()
@@ -476,4 +477,174 @@ fn a_real_process_runs_in_the_folder_without_the_variables_named() {
         out.lines().any(|l| l.starts_with("CARGO_PKG_NAME=")),
         "{out}"
     );
+}
+
+/// A folder with SimF's own copy of Rust.
+fn own_copy(dir: &Path) -> PathBuf {
+    let own = dir.join("own");
+    touch(&cargo::own_program(&own));
+    std::fs::create_dir_all(own.join("rustup")).unwrap();
+    own
+}
+
+#[test]
+fn simfs_own_copy_is_the_last_place() {
+    let dir = scratch("own");
+    let own = own_copy(&dir);
+    let on_path = dir.join("bin");
+    let lookup = cargo::Lookup {
+        folders: vec![dir.join("empty"), on_path.clone()],
+        own: Some(own.clone()),
+        ..cargo::Lookup::default()
+    };
+    assert_eq!(lookup.find().unwrap(), cargo::own_program(&own));
+    touch(&on_path.join(cargo::PROGRAM));
+    assert_eq!(lookup.find().unwrap(), on_path.join(cargo::PROGRAM));
+    // Where it goes.
+    if cfg!(windows) {
+        let found = cargo::own_folder(vars(&[("LOCALAPPDATA", &dir)]));
+        assert_eq!(found, Some(dir.join("SimF").join("rust")));
+    }
+}
+
+/// Rustup's book ("Installing multiple instances"): RUSTUP_HOME and CARGO_HOME say where an
+/// installation is. Another Rust gets none of these.
+#[test]
+fn only_a_copy_of_its_own_runs_with_its_own_folders() {
+    let dir = scratch("variables");
+    let own = own_copy(&dir);
+    let set = cargo::environment(&cargo::own_program(&own));
+    let value = |name: &str| set.iter().find(|(n, _)| *n == name).map(|(_, v)| v.clone());
+    assert_eq!(value("RUSTUP_HOME"), Some(own.join("rustup").into()));
+    assert_eq!(value("CARGO_HOME"), Some(own.join("cargo").into()));
+    let linker = "CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_LINKER";
+    assert_eq!(value(linker), Some("rust-lld".into()));
+    // What it starts, such as a tool of one of its toolchains.
+    let tool = own.join("rustup/toolchains/any/bin/rust-analyzer.exe");
+    assert_eq!(cargo::environment(&tool), set);
+    let home = dir.join(".cargo").join("bin").join(cargo::PROGRAM);
+    touch(&home);
+    assert_eq!(cargo::environment(&home), []);
+}
+
+/// The user's Rust may lack Microsoft's linker, or the target: then SimF's own copy builds.
+#[test]
+fn what_the_users_rust_lacks_the_tools_for_is_built_by_simfs_own() {
+    #[derive(Debug)]
+    struct Two(PathBuf, &'static str, Mutex<Vec<PathBuf>>);
+    impl Runner for Two {
+        fn run(&self, program: &Path, _: &[OsString]) -> std::io::Result<Ran> {
+            self.2.lock().unwrap().push(program.to_path_buf());
+            let own = program == self.0;
+            let built = artifact("hello", "bin", Some("/t/hello"));
+            Ok(Ran {
+                success: own,
+                stdout: if own { built.into() } else { Vec::new() },
+                stderr: self.1.into(),
+            })
+        }
+    }
+    let dir = project("lacks");
+    let own = own_copy(&dir);
+    let mine = dir.join("bin").join(cargo::PROGRAM);
+    touch(&mine);
+    let build = |said: &'static str, own_folder: Option<&Path>| {
+        let runner = Arc::new(Two(cargo::own_program(&own), said, Mutex::default()));
+        let settings = cargo::Settings {
+            lookup: Some(cargo::Lookup {
+                folders: vec![dir.join("bin")],
+                own: own_folder.map(Path::to_path_buf),
+                ..cargo::Lookup::default()
+            }),
+            runner: Some(runner.clone()),
+            ..cargo::Settings::default()
+        };
+        let built = settings.builder().unwrap().build(&dir);
+        let ran = runner.2.lock().unwrap().clone();
+        (built, ran)
+    };
+    // As rustc says it.
+    let no_linker = "error: linker `link.exe` not found\n  |\n  = note: program not found\n";
+    let no_target = "error[E0463]: can't find crate for `core`\n  = note: the \
+                     `riscv32imc-unknown-none-elf` target may not be installed\n";
+    for said in [no_linker, no_target] {
+        let (built, ran) = build(said, Some(&own));
+        assert_eq!(built.unwrap()[0].name, "hello");
+        assert_eq!(ran, [mine.clone(), cargo::own_program(&own)]);
+        // Without it, the error says what is missing, and the window knows it.
+        let (built, ran) = build(said, None);
+        assert!(cargo::missing(&built.unwrap_err().to_string()), "{said}");
+        assert_eq!(ran, std::slice::from_ref(&mine));
+    }
+    // A mistake in the program is no reason to build it twice.
+    let (built, ran) = build("error: expected `;`", Some(&own));
+    let error = built.unwrap_err().to_string();
+    assert!(error.contains("expected `;`") && !cargo::missing(&error));
+    assert_eq!(ran, [mine]);
+    assert!(cargo::missing(&BuildError::NotFound.to_string()));
+}
+
+/// cargo's error output, drawn as cargo 1.96 draws it with its progress always shown.
+#[derive(Debug)]
+struct Drawn {
+    progress: Progress,
+    told: Mutex<Vec<Option<u32>>>,
+}
+
+impl Runner for Drawn {
+    fn run(&self, _: &Path, _: &[OsString]) -> std::io::Result<Ran> {
+        panic!("cargo is run in its project's folder");
+    }
+
+    fn run_in_told(
+        &self,
+        _: &Path,
+        _: &[&str],
+        _: &Path,
+        _: &[OsString],
+        vars: &[(&str, &str)],
+        told: &mut dyn FnMut(&str),
+    ) -> std::io::Result<Ran> {
+        assert!(vars.contains(&("CARGO_TERM_PROGRESS_WHEN", "always")));
+        let stderr = "   Compiling a v1.0.0\n    Building [>    ] 1/8: b\r    \
+                      Building [===> ] 6/8: hello\rerror: expected `;`\n";
+        for piece in stderr.split(['\r', '\n']) {
+            told(piece);
+            let step = self.progress.now().unwrap();
+            assert_eq!(step.name, "drawn");
+            self.told.lock().unwrap().push(step.percent());
+        }
+        Ok(Ran {
+            success: false,
+            stdout: Vec::new(),
+            stderr: stderr.into(),
+        })
+    }
+}
+
+#[test]
+fn a_build_tells_cargos_count_and_its_errors_have_none_of_it() {
+    let dir = project("told").join("drawn");
+    touch(&dir.join("Cargo.toml"));
+    let program = dir.join("cargo-here");
+    touch(&program);
+    let progress = Progress::default();
+    let runner = Arc::new(Drawn {
+        progress: progress.clone(),
+        told: Mutex::new(Vec::new()),
+    });
+    let settings = cargo::Settings {
+        cargo: Some(program),
+        runner: Some(runner.clone()),
+        progress: progress.clone(),
+        ..cargo::Settings::default()
+    };
+    let error = settings.builder().unwrap().build(&dir).unwrap_err();
+    let BuildError::Failed { details, .. } = &error else {
+        panic!("{error}");
+    };
+    assert_eq!(details, "   Compiling a v1.0.0\nerror: expected `;`");
+    let told = runner.told.lock().unwrap().clone();
+    assert_eq!(told, [None, Some(12), Some(75), Some(75), Some(75)]);
+    assert_eq!(progress.now(), None, "it is over");
 }

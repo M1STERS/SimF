@@ -368,11 +368,12 @@ A microcontroller of a model SimF has, which runs its program in the circuit (se
 `esp32c3`:
 
 - its pins are `gpio0` to `gpio21`, `en` (CHIP_EN), `vdd` and `gnd`;
-- its parameters are `firmware` (text, required: an ELF file or a Cargo project's
-  folder), `bin` (text: the Cargo project's program, which may be left out when the
+- its parameters are `firmware` (text, required: an ELF file, a Cargo project's
+  folder, an Arduino sketch, or a `.merged.bin` with its `.elf` beside it), `board` (text: the board a
+  sketch is compiled for), `bin` (text: the Cargo project's program, which may be left out when the
   project has one), `usb` (a number, 1 if not given: a USB host on the USB-Serial-JTAG,
-  or 0 for none) and `mac` (text, the MAC address in eFuse, six bytes in hexadecimal;
-  `02:00:00:00:00:01` if not given).
+  or 0 for none) and `mac` (text, the MAC address in eFuse, six bytes in hexadecimal; if not
+  given, SimF gives each chip of the circuit its own, from `02:00:00:00:00:01`).
 
 `connect` gives a pin of the model a node of this component; a pin it leaves out
 connects to the pin or internal node of the same name. `parameters` gives the model's
@@ -1406,15 +1407,16 @@ measuring itself. What the chip shares with the ATmega328P is checked on that ch
 [mac=02:00:00:00:00:01]`
 
 Espressif's ESP32-C3, a RISC-V chip, running the program `firmware`: an ELF file (with
-ESP-IDF's app descriptor, which esp-hal's `esp_app_desc!()` puts in), or a Cargo
+ESP-IDF's app descriptor, which esp-hal's `esp_app_desc!()` puts in), a Cargo
 project's folder, which SimF builds with cargo (`cargo build --release`) and whose
-program `bin` it runs. Its pins are by name, not in the package's order, and its supply
+program `bin` it runs, or an Arduino sketch, which SimF compiles with arduino-cli for `board`. Its pins are by name, not in the package's order, and its supply
 pins are one, `vdd`. One `[[mcu]]` of the model `esp32c3`, whose pins have the
 component's names. The chip starts as ESP-IDF's bootloader leaves it, the time of the
 ROM and the bootloader not counted, once EN and VDD are both up (VDD above 2.7 V);
 running, EN low for 50 µs resets it, and a drop of VDD below 2.7 V resets it as
 RTC_CNTL_BROWN_OUT_REG says. `usb=1` connects a USB host to its USB-Serial-JTAG, as a DevKit plugged into a
-PC; `mac` is the MAC address in its eFuse. Its symbol is a labeled box (EN, GPIO0–GPIO10
+PC; `mac` is the MAC address in its eFuse. Its Wi-Fi and Bluetooth LE meet
+[a simulated network and phone](radio.md). Its symbol is a labeled box (EN, GPIO0–GPIO10
 and GND down the left, VDD, GPIO18–GPIO21 and GPIO11–GPIO17 down the right), each pin's
 label with its main role (`GPIO9 BOOT`, `GPIO20 RX`, `GPIO12 flash`); its
 `[serial]` types into UART0's RX (GPIO20) through 1 kΩ at 3.3 V and 115200 Bd while nothing else
@@ -2087,7 +2089,8 @@ Checked: writes, reads, every address, the acknowledge, and the pins' levels und
 
 `X1 vcc trig echo gnd hc_sr04 [distance=50] [sound=343]`
 
-A high of 10 µs or more on `trig` makes it send its click; 200 µs after it ends, `echo` goes high
+A high of 10 µs on `trig` makes it send its click (9 are enough, an assumption: a sketch's
+`delayMicroseconds(10)` may last that little on an ESP32); 200 µs after it ends, `echo` goes high
 for the time sound takes to the object and back: 58.3 µs for each centimetre. `distance`, from 2
 to 450 cm, is live: a knob moves the object. Beyond 400 cm it hears nothing, and `echo` lasts
 38 ms. The object is flat and straight ahead, with no noise, no angle and no

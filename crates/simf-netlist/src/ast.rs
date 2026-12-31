@@ -555,6 +555,8 @@ pub enum McuSpec {
         firmware: Esp32c3Firmware,
         /// What is around it: a USB host or none, its MAC address.
         options: simf_esp32c3::Options,
+        /// Its MAC address, as `mac=` gives it; without one, SimF gives each chip its own.
+        mac: Option<[u8; 6]>,
         /// The node of each GPIO, GPIO0 to GPIO21.
         gpio: Vec<String>,
         /// The node of EN (CHIP_EN).
@@ -569,6 +571,8 @@ pub enum McuSpec {
     Esp32 {
         /// Its program.
         firmware: Esp32Firmware,
+        /// Its MAC address, as `mac=` gives it; without one, SimF gives each chip its own.
+        mac: Option<[u8; 6]>,
         /// The node of each GPIO, in the order of `simf_esp32::PADS`.
         gpio: Vec<String>,
         /// The node of EN (CHIP_PU).
@@ -637,38 +641,44 @@ impl McuSpec {
         match self {
             McuSpec::Avr { firmware, .. } => Some((firmware.path(), firmware.build()?)),
             McuSpec::Esp32 { firmware, .. } => Some((firmware.path(), firmware.build()?)),
-            McuSpec::Esp32c3 { .. } => None,
+            McuSpec::Esp32c3 { firmware, .. } => Some((firmware.path(), firmware.build()?)),
         }
     }
 }
 
-/// An ESP32-C3's program: an ELF file, or a program of a Cargo project that cargo built.
+/// An ESP32-C3's program: an ELF file, a program of a Cargo project that cargo built, a
+/// file with the whole flash, or an Arduino sketch compiled.
 #[derive(Clone)]
 pub struct Esp32c3Firmware {
     path: std::path::PathBuf,
     bin: Option<String>,
     elf: std::path::PathBuf,
     program: Arc<simf_esp32c3::Firmware>,
+    build: Option<Arc<simf_mcu::arduino::Build>>,
 }
 
 impl Esp32c3Firmware {
     /// The program `program`, read from `elf`; `path` is what the netlist names (the ELF,
-    /// or the Cargo project's folder), and `bin` the project's program, if built.
+    /// the Cargo project's folder, the flash image or the sketch), `bin` the project's
+    /// program, if cargo built it, and `build` how the sketch was compiled.
     pub(crate) fn new(
         path: std::path::PathBuf,
         bin: Option<String>,
         elf: std::path::PathBuf,
         program: Arc<simf_esp32c3::Firmware>,
+        build: Option<Arc<simf_mcu::arduino::Build>>,
     ) -> Self {
         Self {
             path,
             bin,
             elf,
             program,
+            build,
         }
     }
 
-    /// What the netlist names: the ELF file, or the Cargo project's folder.
+    /// What the netlist names: the ELF file, the Cargo project's folder, the flash image or
+    /// the sketch.
     pub fn path(&self) -> &std::path::Path {
         &self.path
     }
@@ -687,12 +697,18 @@ impl Esp32c3Firmware {
     pub fn program(&self) -> &simf_esp32c3::Firmware {
         &self.program
     }
+
+    /// How it was compiled, if from an Arduino sketch.
+    pub fn build(&self) -> Option<&simf_mcu::arduino::Build> {
+        self.build.as_deref()
+    }
 }
 
 impl PartialEq for Esp32c3Firmware {
     /// The same files: a file read again holds what it held.
     fn eq(&self, other: &Self) -> bool {
-        (&self.path, &self.bin, &self.elf) == (&other.path, &other.bin, &other.elf)
+        (&self.path, &self.bin, &self.elf, &self.build)
+            == (&other.path, &other.bin, &other.elf, &other.build)
     }
 }
 

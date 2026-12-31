@@ -43,11 +43,12 @@ const DATE_VALUE: u32 = 0x0200_7210;
 /// The controller's fixed latency, in CPU cycles (§1.5.3.1).
 pub(crate) const LATENCY_CYCLES: Ticks = 4;
 
-/// The sources SimF drives: the Wi-Fi driver's (0, WIFI_MAC), the pads (16), SPI2 (19), UART0 and UART1 (21, 22), the LEDC
+/// The sources SimF drives: the Wi-Fi driver's (0, WIFI_MAC), Bluetooth's (8, RWBLE), the pads (16), SPI2 (19), UART0 and UART1 (21, 22), the LEDC
 /// (23), the USB-Serial-JTAG (26), RTC_CNTL (27), the RMT (28), I2C (29), the timer groups'
 /// timers and watchdogs (32–35), SYSTIMER's three alarms (37–39), the ADCs (43), the GDMA's
 /// channels (44–46) and SYSTEM's FROM_CPU_INTR0–3 (50–53).
 pub(crate) const DRIVEN: u64 = 1
+    | 1 << 8
     | 1 << 16
     | 1 << 19
     | 7 << 21
@@ -154,6 +155,17 @@ impl Default for Matrix {
 }
 
 impl Matrix {
+    /// From reset, for a program made with ESP-IDF: its start-up routes the sources of the
+    /// faults it guards against (two of the cache's, 36 and 61, the debug assistant's and
+    /// the memory protection's), which come only from a program that does something wrong.
+    /// The program did not ask for them, so SimF does not warn of them.
+    pub(crate) fn for_idf() -> Matrix {
+        Matrix {
+            warned: 1 << 36 | 1 << 54 | 0b111 << 56 | 1 << 61,
+            ..Matrix::default()
+        }
+    }
+
     pub(crate) fn read(&self, offset: u32) -> Option<u32> {
         Some(match offset {
             o if o < 4 * SOURCES as u32 => u32::from(self.map[(o / 4) as usize]),

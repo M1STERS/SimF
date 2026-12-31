@@ -1,0 +1,15 @@
+[package]
+name = "simf-radio"
+description = "SimF's radio of Espressif's chips: the Wi-Fi driver and the Bluetooth controller, answered at the functions programs call"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+simf-core.workspace = true
+simf-mcu.workspace = true
+
+[lints]
+workspace = true

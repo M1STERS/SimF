@@ -1,6 +1,7 @@
 //! The computer SimF runs on: where a portable SimF keeps its files, and how other programs are
 //! started.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -42,6 +43,20 @@ pub fn background(command: &mut Command, flags: u32) -> &mut Command {
     #[cfg(not(windows))]
     let _ = flags;
     command
+}
+
+/// The folder for SimF's own copy of the program `name`: in a portable SimF's folder, else
+/// `%LOCALAPPDATA%\SimF\<name>`, from the environment's variables as `var` gives them. None
+/// on a system for which SimF gets none.
+pub(crate) fn own_folder(name: &str, var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    if !cfg!(windows) {
+        return None;
+    }
+    if let Some(folder) = portable_folder() {
+        return Some(folder.join(name));
+    }
+    let local = var("LOCALAPPDATA").filter(|v| !v.is_empty())?;
+    Some(PathBuf::from(local).join("SimF").join(name))
 }
 
 #[cfg(test)]

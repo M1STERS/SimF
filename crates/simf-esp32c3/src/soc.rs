@@ -4,14 +4,109 @@
 use std::sync::Arc;
 
 use simf_mcu::Ticks;
+use simf_mcu::esp::flash;
 use simf_riscv::{Bus, Fault, Width};
 
 use crate::csrs::{CPU_GPIO_IN, CPU_GPIO_OEN, CPU_GPIO_OUT, Csrs};
 use crate::error::Esp32c3Error;
-use crate::firmware::Flash;
+use crate::firmware::{Flash, Whole};
 use crate::map;
 use crate::memory::Paged;
-use crate::peripherals::{Peripherals, keeps_quiet};
+use crate::peripherals::{Peripherals, keeps_quiet, merge};
+
+/// The size of a page the flash cache's MMU maps.
+const PAGE: u32 = 0x1_0000;
+/// The MMU table's entries that are not mapped (ESP-IDF's `ext_mem_defs.h`,
+/// SOC_MMU_INVALID).
+const INVALID: u32 = 1 << 8;
+/// The table, which the TRM leaves out: 128 entries, the same for both buses (ESP-IDF's
+/// `reg_base.h`, DR_REG_MMU_TABLE).
+const MMU: map::Region = map::Region {
+    start: 0x600C_5000,
+    end: 0x600C_5200,
+};
+/// SPI1's registers.
+const SPI1: map::Region = map::Region {
+    start: 0x6000_2000,
+    end: 0x6000_2100,
+};
+
+/// The flash of a program that reaches all of it, not its own image alone: its contents,
+/// the cache's view of them and the controller that changes them.
+#[derive(Debug, Clone)]
+pub(crate) struct WholeFlash {
+    pub(crate) bytes: Arc<Vec<u8>>,
+    entries: [u32; 128],
+    controller: flash::Flash,
+}
+
+impl WholeFlash {
+    /// As the bootloader leaves it: the program's parts mapped.
+    pub(crate) fn new(whole: &Whole) -> Self {
+        let mut flash = WholeFlash {
+            bytes: Arc::clone(&whole.flash),
+            entries: [INVALID; 128],
+            controller: flash::Flash::new(&flash::ESP32C3),
+        };
+        flash.map(whole);
+        flash
+    }
+
+    /// The bootloader maps the program again after a reset: the contents stay.
+    pub(crate) fn map(&mut self, whole: &Whole) {
+        self.entries = [INVALID; 128];
+        self.controller = flash::Flash::new(&flash::ESP32C3);
+        for part in &whole.image.parts {
+            let window = map::IROM.contains(part.address) || map::DROM.contains(part.address);
+            if !window || part.size == 0 {
+                continue;
+            }
+            let first = part.address / PAGE;
+            for page in first..=(part.address + part.size as u32 - 1) / PAGE {
+                let entry = part.at as u32 / PAGE + page - first;
+                self.entries[(page & 127) as usize] = entry;
+            }
+        }
+    }
+
+    /// `N` bytes at an offset in a window, if they are mapped.
+    #[inline]
+    fn read<const N: usize>(&self, offset: u32) -> Option<[u8; N]> {
+        let entry = self.entries[((offset / PAGE) & 127) as usize];
+        if entry & INVALID != 0 {
+            return None;
+        }
+        let at = (entry * PAGE + offset % PAGE) as usize;
+        self.bytes.get(at..at + N)?.try_into().ok()
+    }
+
+    fn load(&self, offset: u32, width: Width) -> Option<u32> {
+        Some(match width {
+            Width::Byte => self.read::<1>(offset)?[0].into(),
+            Width::Half => u16::from_le_bytes(self.read(offset)?).into(),
+            Width::Word => u32::from_le_bytes(self.read(offset)?),
+        })
+    }
+
+    /// A register of the MMU's or of SPI1's, which take words only.
+    fn register(&self, address: u32) -> Option<u32> {
+        if let Some(o) = MMU.offset(address) {
+            return Some(self.entries[(o / 4) as usize]);
+        }
+        Some(self.controller.load(SPI1.offset(address)? & !3))
+    }
+
+    fn set_register(&mut self, address: u32, value: u32) -> bool {
+        if let Some(o) = MMU.offset(address) {
+            self.entries[(o / 4) as usize] = value & 0x1ff;
+        } else if let Some(o) = SPI1.offset(address) {
+            self.controller.store(o & !3, value, &mut self.bytes);
+        } else {
+            return false;
+        }
+        true
+    }
+}
 
 #[derive(Debug, Clone)]
 pub(crate) struct Soc {
@@ -20,6 +115,8 @@ pub(crate) struct Soc {
     pub(crate) rtc: Paged,
     pub(crate) irom: Arc<Flash>,
     pub(crate) drom: Arc<Flash>,
+    /// In place of those two, for a program made with ESP-IDF.
+    pub(crate) whole: Option<Box<WholeFlash>>,
     pub(crate) peripherals: Peripherals,
     pub(crate) csrs: Csrs,
     /// The instruction running, for errors.
@@ -35,7 +132,7 @@ pub(crate) struct Soc {
 type Result<T> = std::result::Result<T, Fault<Box<Esp32c3Error>>>;
 
 /// A load from flash-mapped memory: beyond the image nothing is mapped (an access fault).
-fn flash(flash: &Flash, offset: u32, width: Width) -> Result<u32> {
+fn image(flash: &Flash, offset: u32, width: Width) -> Result<u32> {
     let o = offset as usize;
     let n = width.bytes() as usize;
     let bytes = flash.bytes.get(o..o + n).ok_or(Fault::Access)?;
@@ -78,6 +175,10 @@ impl Soc {
         if let Some(o) = map::RTC_FAST.offset(address) {
             return Some(self.rtc.byte(o));
         }
+        if let Some(whole) = &self.whole {
+            let window = map::IROM.offset(address).or(map::DROM.offset(address))?;
+            return whole.read::<1>(window).map(|b| b[0]);
+        }
         let image = |f: &Flash, o: u32| f.bytes.get(o as usize).copied();
         if let Some(o) = map::IROM.offset(address) {
             return image(&self.irom, o);
@@ -86,6 +187,14 @@ impl Soc {
             return image(&self.drom, o);
         }
         None
+    }
+
+    /// A load from a flash window.
+    fn window(&self, flash: &Flash, offset: u32, width: Width) -> Result<u32> {
+        match &self.whole {
+            Some(whole) => whole.load(offset, width).ok_or(Fault::Access),
+            None => image(flash, offset, width),
+        }
     }
 
     /// Writes a byte of RAM (SRAM1 on either bus, RTC FAST memory) without side effects;
@@ -141,7 +250,7 @@ impl Bus for Soc {
             return Ok(self.rtc.load(o, Width::Half) as u16);
         }
         if let Some(o) = map::IROM.offset(address) {
-            return flash(&self.irom, o, Width::Half).map(|v| v as u16);
+            return self.window(&self.irom, o, Width::Half).map(|v| v as u16);
         }
         // The data bus cannot fetch; SRAM0 is the cache; the ROM's code is SimF's own
         // functions, run before the core fetches; the rest is reserved.
@@ -150,6 +259,9 @@ impl Bus for Soc {
 
     fn code(&self, address: u32) -> Option<u32> {
         if let Some(o) = map::IROM.offset(address) {
+            if let Some(whole) = &self.whole {
+                return whole.read(o).map(u32::from_le_bytes);
+            }
             let o = o as usize;
             let bytes = self.irom.bytes.get(o..o + 4)?;
             return Some(u32::from_le_bytes(bytes.try_into().ok()?));
@@ -174,16 +286,24 @@ impl Bus for Soc {
             return Ok(self.rtc.load(o, width));
         }
         if let Some(o) = map::DROM.offset(address) {
-            return flash(&self.drom, o, width);
+            return self.window(&self.drom, o, width);
         }
         if let Some(o) = map::IROM.offset(address) {
             self.word_only(address, width, false)?;
-            return flash(&self.irom, o, width);
+            return self.window(&self.irom, o, width);
+        }
+        if self.whole.is_some()
+            && let Some(v) = crate::rom_idf::data(address & !3)
+        {
+            return Ok(crate::peripherals::part(v, address, width));
         }
         if map::ROM_IBUS.contains(address) || map::ROM1_DBUS.contains(address) {
             return Err(self.rom_data(address));
         }
         if map::PERIPHERALS.contains(address) {
+            if let Some(v) = self.whole.as_ref().and_then(|w| w.register(address)) {
+                return Ok(crate::peripherals::part(v, address, width));
+            }
             self.touched |= !keeps_quiet(address, None);
             return Ok(self.peripherals.load(self.now, address, width));
         }
@@ -205,6 +325,12 @@ impl Bus for Soc {
             return Ok(());
         }
         if map::PERIPHERALS.contains(address) {
+            if let Some(whole) = &mut self.whole
+                && let Some(old) = whole.register(address)
+            {
+                whole.set_register(address, merge(old, address, width, value));
+                return Ok(());
+            }
             self.touched |= !keeps_quiet(address, Some(width));
             self.peripherals.store(self.now, address, width, value);
             return Ok(());

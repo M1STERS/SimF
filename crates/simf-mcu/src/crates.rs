@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::arduino::{Processes, Ran, Runner};
-use crate::cargo::{self, BuildError, Settings, UNSET};
+use crate::cargo::{BuildError, Settings, UNSET};
 
 /// A crate a search found.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -57,7 +57,7 @@ pub struct Crates {
 impl Crates {
     /// The cargo that `settings` find, for the project in `folder`.
     pub fn new(settings: &Settings, folder: &Path) -> Result<Self, BuildError> {
-        let program = cargo::find(settings.cargo.clone(), |name| std::env::var_os(name))?;
+        let program = settings.find()?;
         let runner = settings.runner.clone();
         let runner = runner.unwrap_or_else(|| Arc::new(Processes));
         Ok(Self::with(program, folder.to_path_buf(), runner))

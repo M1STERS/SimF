@@ -1328,10 +1328,11 @@ impl<M: Mcu> Subsystem for McuSystem<M> {
             .mcu
             .sample_needed()
             .filter(|&s| self.sampled_to().is_none_or(|last| s > last));
-        let at = match (stop, sample) {
-            (Some(a), Some(s)) => Some(a.min(s)),
-            (a, s) => a.or(s),
-        };
+        // What it says to the other radios of the circuit leaves at its own time.
+        let mut pending = self.told_network.pending.iter();
+        let air = pending.find(|(_, _, what)| matches!(what, NetworkOutput::Air(_)));
+        let all = [stop, sample, air.map(|&(_, at, _)| at)];
+        let at = all.into_iter().flatten().min();
         at.map(|at| self.seconds(at))
     }
 

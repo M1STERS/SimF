@@ -1244,3 +1244,15 @@ fn a_new_program_of_a_c3_is_a_rust_project() {
     assert!(shown(&h).contains("async fn main"));
     h.get_by_label("Cargo.toml");
 }
+
+#[test]
+fn a_new_program_of_a_c3_may_be_a_sketch() {
+    let dir = project("new-c3-sketch");
+    let mut h = selected(&dir);
+    click(&mut h, "New…");
+    click(&mut h, "Arduino sketch");
+    text(&mut h, "radio");
+    click(&mut h, "Create and edit");
+    assert_eq!(firmware(&h), "radio/radio.ino");
+    assert_eq!(shown(&h), "void setup() {\n\n}\n\nvoid loop() {\n\n}\n");
+}

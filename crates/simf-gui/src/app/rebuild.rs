@@ -10,6 +10,7 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant, SystemTime};
 
 use simf_netlist::arduino::{Compiler, Used, is_source};
+use simf_netlist::progress::Progress;
 use simf_schematic::{Catalog, ItemId, PartKind, Schematic};
 
 use super::SimfApp;
@@ -202,6 +203,8 @@ pub(super) struct Watch {
     pub(super) last: Option<Instant>,
     /// A background build going on: its report.
     build: Option<Receiver<Report>>,
+    /// What the status line said when it began, and says now, and how far it is.
+    saying: Option<(String, String, Progress)>,
     /// A build has started, or was going on, since the files were last looked at: a
     /// `Cargo.lock` that changed is the one it wrote.
     built: bool,
@@ -321,8 +324,8 @@ impl SimfApp {
             format!("{name} changed: building…")
         };
         let (send, receive) = channel();
-        let arduino = self.arduino.clone();
-        let cargo = self.cargo.clone();
+        let progress = Progress::default();
+        let (arduino, cargo) = self.builders(&progress);
         std::thread::spawn(move || {
             // arduino-cli only when a sketch is built: a Rust project needs none.
             let mut compiler = None;
@@ -376,6 +379,7 @@ impl SimfApp {
         // The last build's errors go: this build lists its own.
         self.problems.clear();
         self.problems_revision = None;
+        self.watch.saying = Some((status.clone(), status.clone(), progress));
         self.status = Some(status);
     }
 
@@ -430,6 +434,17 @@ impl SimfApp {
                     }
                 }
             }
+        }
+        if self.watch.build.is_none() {
+            self.watch.saying = None;
+        }
+        // How far the build is, unless the status line says something else by now.
+        if let Some((began, shown, progress)) = &mut self.watch.saying
+            && self.status.as_ref() == Some(shown)
+            && let Some(percent) = progress.now().and_then(|step| step.percent())
+        {
+            *shown = format!("{began} {percent} %");
+            self.status = Some(shown.clone());
         }
         if self.watch.last.is_none_or(|t| t.elapsed() >= EVERY) {
             self.check_code();

@@ -29,6 +29,8 @@ const FUN_WPD: u32 = 1 << 7;
 const FUN_WPU: u32 = 1 << 8;
 const FUN_IE: u32 = 1 << 9;
 const FILTER_EN: u32 = 1 << 15;
+/// SLP_SEL and the MCU_* fields: the pad in sleep.
+const SLEEP: u32 = 0x7F;
 /// The register's 16 bits.
 const BITS: u32 = 0xFFFF;
 
@@ -119,7 +121,8 @@ impl IoMux {
         }
     }
 
-    /// A write; the pad it was to, if it was to one.
+    /// A write; the pad it was to, if it was to one and changed more than how the pad is
+    /// in sleep (the MCU_* fields), which ESP-IDF's start-up sets on every pad.
     pub(crate) fn write(&mut self, offset: u32, value: u32) -> Option<usize> {
         match offset {
             PIN_CTRL => {
@@ -128,8 +131,9 @@ impl IoMux {
             }
             o => {
                 let n = pad(o)?;
-                self.gpio[n] = value & BITS;
-                Some(n)
+                let old = std::mem::replace(&mut self.gpio[n], value & BITS);
+                let changed = (old ^ value) & BITS;
+                (changed & !SLEEP != 0).then_some(n)
             }
         }
     }

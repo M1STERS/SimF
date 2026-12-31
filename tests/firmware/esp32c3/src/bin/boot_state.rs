@@ -105,7 +105,9 @@ fn print_state(when: &str) {
     println!("g_usb_print=0x{:02x}", byte(0x3FCD_FFD0));
     println!("g_uart_print=0x{:02x}", byte(0x3FCD_FFD1));
     println!("syscall_table_ptr=0x{:08x}", word(0x3FCD_FFE0));
-    println!("ets_get_cpu_frequency={}", unsafe { ets_get_cpu_frequency() });
+    println!("ets_get_cpu_frequency={}", unsafe {
+        ets_get_cpu_frequency()
+    });
     for (name, address) in REGISTERS {
         println!("{name}=0x{:08x}", word(*address));
     }

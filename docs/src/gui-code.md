@@ -14,8 +14,9 @@ Place an Arduino board, an ATmega328P, an ATmega2560, an ESP32 or an ESP32-C3 on
 schematic (one with no file yet is saved first), and opens it in the Code tab:
 
 - for an Arduino board, an ESP32 board or their chips alone, an empty sketch, `blink/blink.ino`;
-- for an ESP32-C3, a small Cargo project (esp-hal on embassy), `blink`, with its
-  crates' versions pinned. Its first build downloads them once.
+- for an ESP32-C3, what you choose: a small Rust project (esp-hal on embassy), `blink`, with its
+  crates' versions pinned, or an empty Arduino sketch. The Rust project's first build downloads its
+  crates once.
 
 It never writes over a file or folder that is there. Undo takes the program from the part
 again; its files stay on the disk.

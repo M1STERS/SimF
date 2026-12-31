@@ -76,6 +76,11 @@ pub enum Esp32c3Error {
         /// The version.
         found: Option<u32>,
     },
+    /// The Bluetooth controller's table of functions is of a version SimF does not know.
+    BluetoothVersion {
+        /// The version.
+        found: u32,
+    },
     /// A jump into the ROM by a program whose ELF has no symbols: SimF finds the ROM's
     /// functions by address, but the radio's driver by name.
     NoSymbols {
@@ -124,33 +129,36 @@ impl fmt::Display for Esp32c3Error {
                 "the instruction at 0x{pc:08x} read the ROM at 0x{address:08x}, whose contents \
                  SimF does not have"
             ),
-            Esp32c3Error::DriverFunction { pc, name }
-                if name.starts_with("btdm_") || name.starts_with("API_vhci") =>
-            {
-                write!(
-                    f,
-                    "the program called `{name}` (0x{pc:08x}) of the Bluetooth controller, \
-                     which SimF does not model: only Wi-Fi"
-                )
-            }
             Esp32c3Error::DriverFunction { pc, name } => write!(
                 f,
-                "the program called `{name}` (0x{pc:08x}) of the Wi-Fi driver, which SimF \
-                 does not answer: it models access points and stations, not every function"
+                "the program called `{name}` (0x{pc:08x}) of Espressif's radio \
+                 libraries, which SimF does not answer: it models what programs commonly use of \
+                 Wi-Fi, ESP-NOW and Bluetooth LE, not every function"
             ),
             Esp32c3Error::DriverVersion { found } => {
                 f.write_str("SimF does not know the program's version of the Wi-Fi driver")?;
                 match found {
-                    Some(9) => {
-                        f.write_str(" (its table of functions does not end as version 9's)")?;
-                    }
+                    Some(version @ (8 | 9)) => write!(
+                        f,
+                        " (its table of functions says {version}, but is of another kind of \
+                         program's or not laid out so)"
+                    )?,
                     Some(version) => {
                         write!(f, " (its table of functions is version {version})")?;
                     }
                     None => {}
                 }
-                f.write_str(": it knows version 9, that of esp-radio 1.0.0-beta.1")
+                f.write_str(
+                    ": it knows version 9, that of esp-radio 1.0.0-beta.1, and version 8, that of \
+                     Espressif's core for Arduino 3.3 (ESP-IDF v5.5)",
+                )
             }
+            Esp32c3Error::BluetoothVersion { found } => write!(
+                f,
+                "SimF does not know the program's version of the Bluetooth controller (its \
+                 table of functions is version 0x{found:x}): it knows that of esp-radio \
+                 1.0.0-beta.1 and of Espressif's core for Arduino 3.3 (ESP-IDF v5.5)"
+            ),
             Esp32c3Error::NoSymbols { pc } => write!(
                 f,
                 "the program jumped into the ROM at 0x{pc:08x}, where SimF has no function. \

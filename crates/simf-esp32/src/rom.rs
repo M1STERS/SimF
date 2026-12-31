@@ -8,6 +8,7 @@
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
+use simf_mcu::esp;
 use simf_xtensa::Cpu;
 
 use crate::chip::{Esp32, TICK_HZ};
@@ -417,33 +418,29 @@ const FUNCTIONS: &[(&str, u32, Function)] = &[
     // (crc, bytes, length)
     ("crc32_le", 0x4005_cfec, |c| {
         let bytes = c.read(c.arg(1), c.arg(2))?;
-        let v = crc32(c.arg(0), &bytes);
+        let v = esp::crc32(c.arg(0), &bytes);
         c.give(v)?;
         Ok(CALL + 4 * bytes.len() as u64)
     }),
     ("esp_crc8", 0x4005_d144, |c| {
         let bytes = c.read(c.arg(0), c.arg(1))?;
-        c.give(crc8(&bytes).into())
+        c.give(esp::crc8(&bytes).into())
     }),
     ("MD5Init", 0x4005_da7c, |c| {
-        let mut state = Vec::new();
-        for word in [0x6745_2301u32, 0xefcd_ab89, 0x98ba_dcfe, 0x1032_5476, 0, 0] {
-            state.extend(word.to_le_bytes());
-        }
-        c.write(c.arg(0), &state)?;
+        c.write(c.arg(0), &esp::Md5::default().bytes()[..24])?;
         c.done()
     }),
     ("MD5Update", 0x4005_da9c, |c| {
         let bytes = c.read(c.arg(1), c.arg(2))?;
         let context = c.arg(0);
-        let mut md5 = Md5::from(&c.read(context, 88)?);
+        let mut md5 = c.md5(context)?;
         md5.update(&bytes);
         c.write(context, &md5.bytes())?;
         Ok(CALL + 12 * bytes.len() as u64)
     }),
     // (digest, context)
     ("MD5Final", 0x4005_db1c, |c| {
-        let mut md5 = Md5::from(&c.read(c.arg(1), 88)?);
+        let mut md5 = c.md5(c.arg(1))?;
         let digest = md5.finish();
         c.write(c.arg(0), &digest)?;
         c.done()
@@ -623,6 +620,11 @@ impl Call<'_> {
             .collect()
     }
 
+    fn md5(&self, context: u32) -> Result<esp::Md5, Box<Esp32Error>> {
+        let bytes = self.read(context, 88)?;
+        Ok(esp::Md5::from_bytes(&std::array::from_fn(|k| bytes[k])))
+    }
+
     fn write(&mut self, to: u32, bytes: &[u8]) -> Result<(), Box<Esp32Error>> {
         for (k, b) in bytes.iter().enumerate() {
             let address = to.wrapping_add(k as u32);
@@ -655,91 +657,9 @@ impl Call<'_> {
         Ok(CALL + bytes.len() as u64 * CALL + (now - start).div_ceil(self.cycle))
     }
 
-    /// `ets_printf`'s text: %d, %i, %u, %x, %X, %p, %c, %s and %%, with a width, 0 and -.
     fn formatted(&self) -> Result<Vec<u8>, Box<Esp32Error>> {
-        let string = |mut at: u32, most: usize| {
-            let mut out = Vec::new();
-            while out.len() < most {
-                match self.chip.soc.peek(at) {
-                    Some(0) => break,
-                    Some(b) => out.push(b),
-                    None => return Err(Box::new(Esp32Error::RomArgument { address: at })),
-                }
-                at = at.wrapping_add(1);
-            }
-            Ok(out)
-        };
-        let format = string(self.arg(0), 4096)?;
-        let mut out = Vec::new();
-        let mut next = 1;
-        let mut chars = format.into_iter().peekable();
-        while let Some(c) = chars.next() {
-            if c != b'%' {
-                out.push(c);
-                continue;
-            }
-            let (mut left, mut zero, mut width, mut wide) = (false, false, 0usize, 0);
-            let mut precision: Option<usize> = None;
-            let done = loop {
-                let Some(c) = chars.next() else { break None };
-                match c {
-                    b'-' => left = true,
-                    b'0' if width == 0 && precision.is_none() => zero = true,
-                    b'0'..=b'9' => {
-                        let digit = usize::from(c - b'0');
-                        match &mut precision {
-                            // (No line is longer; a program that crashes may ask for more.)
-                            Some(p) => *p = (*p * 10 + digit).min(4096),
-                            None => width = (width * 10 + digit).min(4096),
-                        }
-                    }
-                    b'.' => precision = Some(0),
-                    b'l' => wide += 1,
-                    b'h' | b'z' | b'+' | b' ' | b'#' => {}
-                    _ => break Some(c),
-                }
-            };
-            let mut take = || {
-                if wide > 1 {
-                    // A 64-bit argument starts at an even register.
-                    next += next % 2;
-                    next += 2;
-                    self.wide(next - 2)
-                } else {
-                    next += 1;
-                    self.arg(next - 1).into()
-                }
-            };
-            let text = match done {
-                Some(b'd' | b'i') => {
-                    let v = take();
-                    let v = if wide > 1 {
-                        v as i64
-                    } else {
-                        i64::from(v as i32)
-                    };
-                    v.to_string().into_bytes()
-                }
-                Some(b'u') => take().to_string().into_bytes(),
-                Some(b'x') => format!("{:x}", take()).into_bytes(),
-                Some(b'X') => format!("{:X}", take()).into_bytes(),
-                Some(b'p') => format!("0x{:x}", take()).into_bytes(),
-                Some(b'c') => vec![take() as u8],
-                Some(b's') => string(take() as u32, precision.unwrap_or(4096))?,
-                Some(b'%') => vec![b'%'],
-                Some(other) => vec![b'%', other],
-                None => Vec::new(),
-            };
-            let pad = width.saturating_sub(text.len());
-            if left {
-                out.extend(text);
-                out.extend(std::iter::repeat_n(b' ', pad));
-            } else {
-                out.extend(std::iter::repeat_n(if zero { b'0' } else { b' ' }, pad));
-                out.extend(text);
-            }
-        }
-        Ok(out)
+        esp::printf(|k| self.arg(k), |at| self.chip.soc.peek(at))
+            .map_err(|address| Box::new(Esp32Error::RomArgument { address }))
     }
 }
 
@@ -907,7 +827,14 @@ pub(crate) fn data(address: u32) -> Option<u32> {
     // `__ctype_ptr__` points to `_ctype_`, newlib's table of the C locale: a byte for EOF,
     // then one a character.
     const CTYPE: u32 = 0x3ff9_6354;
+    // `_data_start_btdm_rom` points to the first values of the Bluetooth controller's
+    // variables, 0x1830 bytes (`_data_start_btdm` to `_data_end_btdm`) the program copies.
+    // Only the controller's closed functions use them, which SimF answers itself (see
+    // [`simf_radio`]): zeros, and at an address of SimF's.
+    const CONTROLLER: u32 = 0x4000_d800;
     match address {
+        0x4000_d4f4 => Some(CONTROLLER),
+        CONTROLLER..0x4000_f030 => Some(0),
         0x3ff9_6350 => Some(CTYPE),
         CTYPE..0x3ff9_6458 => {
             let byte = |k: u32| match (address - CTYPE + k).checked_sub(1) {
@@ -951,109 +878,4 @@ fn ctype(c: u8) -> u8 {
         v |= 128;
     }
     v
-}
-
-/// The CRC-8 of the eFuses' MAC address: polynomial 0x31, its bits reversed.
-pub(crate) fn crc8(bytes: &[u8]) -> u8 {
-    bytes.iter().fold(0, |crc, b| {
-        (0..8).fold(
-            crc ^ b,
-            |c, _| if c & 1 != 0 { c >> 1 ^ 0x8c } else { c >> 1 },
-        )
-    })
-}
-
-/// The ROM's `crc32_le`: the usual reflected CRC-32, inverted before and after.
-pub(crate) fn crc32(crc: u32, bytes: &[u8]) -> u32 {
-    !bytes.iter().fold(!crc, |crc, b| {
-        (0..8).fold(crc ^ u32::from(*b), |c, _| {
-            if c & 1 != 0 {
-                c >> 1 ^ 0xedb8_8320
-            } else {
-                c >> 1
-            }
-        })
-    })
-}
-
-/// MD5 (RFC 1321), its state as the ROM's MD5Context holds it: the digest so far, the
-/// count of bits, the block being filled.
-struct Md5 {
-    state: [u32; 4],
-    bits: u64,
-    block: [u8; 64],
-}
-
-impl Md5 {
-    fn from(bytes: &[u8]) -> Self {
-        let word = |k: usize| u32::from_le_bytes(std::array::from_fn(|n| bytes[4 * k + n]));
-        Md5 {
-            state: std::array::from_fn(word),
-            bits: u64::from(word(4)) | u64::from(word(5)) << 32,
-            block: std::array::from_fn(|k| bytes[24 + k]),
-        }
-    }
-
-    fn bytes(&self) -> Vec<u8> {
-        let mut out: Vec<u8> = self.state.iter().flat_map(|w| w.to_le_bytes()).collect();
-        out.extend(self.bits.to_le_bytes());
-        out.extend(self.block);
-        out
-    }
-
-    fn update(&mut self, bytes: &[u8]) {
-        for &b in bytes {
-            let at = (self.bits / 8 % 64) as usize;
-            self.block[at] = b;
-            self.bits = self.bits.wrapping_add(8);
-            if at == 63 {
-                self.compress();
-            }
-        }
-    }
-
-    fn finish(&mut self) -> [u8; 16] {
-        let bits = self.bits;
-        self.update(&[0x80]);
-        while self.bits / 8 % 64 != 56 {
-            self.update(&[0]);
-        }
-        self.update(&bits.to_le_bytes());
-        let mut out = [0; 16];
-        for (part, w) in out.chunks_mut(4).zip(self.state) {
-            part.copy_from_slice(&w.to_le_bytes());
-        }
-        out
-    }
-
-    fn compress(&mut self) {
-        const SHIFTS: [[u32; 4]; 4] = [
-            [7, 12, 17, 22],
-            [5, 9, 14, 20],
-            [4, 11, 16, 23],
-            [6, 10, 15, 21],
-        ];
-        let m: [u32; 16] = std::array::from_fn(|k| {
-            u32::from_le_bytes(std::array::from_fn(|n| self.block[4 * k + n]))
-        });
-        let [mut a, mut b, mut c, mut d] = self.state;
-        for k in 0..64usize {
-            let (f, g) = match k / 16 {
-                0 => (b & c | !b & d, k),
-                1 => (d & b | !d & c, (5 * k + 1) % 16),
-                2 => (b ^ c ^ d, (3 * k + 5) % 16),
-                _ => (c ^ (b | !d), 7 * k % 16),
-            };
-            // floor(2^32 · |sin(k + 1)|).
-            let constant = ((k as f64 + 1.0).sin().abs() * 4_294_967_296.0) as u32;
-            let sum = a.wrapping_add(f).wrapping_add(constant).wrapping_add(m[g]);
-            a = d;
-            d = c;
-            c = b;
-            b = b.wrapping_add(sum.rotate_left(SHIFTS[k / 16][k % 4]));
-        }
-        for (s, v) in self.state.iter_mut().zip([a, b, c, d]) {
-            *s = s.wrapping_add(v);
-        }
-    }
 }

@@ -16,6 +16,7 @@ use simf_mcu::arduino::{
     ArduinoCli, Compiler, Lookup, Missing, Origin, PROGRAM, Platforms, Processes, Ran, Runner,
     Settings, cache_folder, missing, prepare,
 };
+use simf_mcu::progress::{Progress, Step};
 
 /// A fresh, empty folder for test `name`.
 fn scratch(name: &str) -> PathBuf {
@@ -979,4 +980,69 @@ fn a_process_tells_its_lines_and_is_stopped() {
     let ended = run(long, &mut told, &stop).unwrap_err();
     assert_eq!(ended.kind(), std::io::ErrorKind::Interrupted);
     assert!(start.elapsed() < std::time::Duration::from_secs(20));
+}
+
+/// Leaves the files of a compile half done in the build folder, then waits to see how far
+/// the compile is told to be.
+#[derive(Debug)]
+struct Halfway {
+    progress: Progress,
+    told: Mutex<Option<Step>>,
+}
+
+impl Runner for Halfway {
+    fn run(&self, _: &Path, args: &[OsString]) -> std::io::Result<Ran> {
+        let at = args.iter().position(|a| a == "--build-path").unwrap();
+        let build = Path::new(&args[at + 1]);
+        // Before anything is known, its name is.
+        assert_eq!(self.progress.now().unwrap().name, "blink");
+        for file in [
+            "sketch/blink.ino.cpp.merged",
+            "libraries.cache",
+            "sketch/blink.ino.cpp.o",
+            "libraries/A/a.cpp.d",
+            "libraries/A/b.cpp.d",
+            "libraries/A/a.cpp.o",
+        ] {
+            write(&build.join(file), "");
+        }
+        let start = std::time::Instant::now();
+        while start.elapsed() < std::time::Duration::from_secs(20) {
+            let now = self.progress.now();
+            if now.as_ref().is_some_and(|s| s.percent() > Some(50)) {
+                *self.told.lock().unwrap() = now;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        Err(std::io::Error::other("stopped halfway"))
+    }
+}
+
+#[test]
+fn a_compile_tells_how_far_it_is_while_it_runs() {
+    let dir = scratch("progress");
+    let program = dir.join("arduino-cli.exe");
+    write(&program, "");
+    write(&dir.join("blink/blink.ino"), "");
+    let progress = Progress::default();
+    let runner = Arc::new(Halfway {
+        progress: progress.clone(),
+        told: Mutex::new(None),
+    });
+    let settings = Settings {
+        cli: Some(program),
+        cache: Some(dir.join("cache")),
+        runner: Some(runner.clone()),
+        progress: progress.clone(),
+        ..Settings::default()
+    };
+    let compiler = Compiler::new(&settings).unwrap();
+    compiler
+        .compile(&dir.join("blink/blink.ino"), "arduino:avr:uno")
+        .unwrap_err();
+    // The sketch is compiled (55 of 106 s) and one of its two library files (23 s more).
+    let told = runner.told.lock().unwrap().clone().expect("told");
+    assert_eq!((told.name.as_str(), told.percent()), ("blink", Some(62)));
+    assert_eq!(progress.now(), None, "it is over");
 }

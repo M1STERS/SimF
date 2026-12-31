@@ -151,6 +151,8 @@ pub(crate) struct Soc {
     /// While a core runs: up to when it may reach the peripherals without waiting for its
     /// turn, as nothing else happens before.
     pub(crate) turns: Turns,
+    /// The radio's libraries in the program, at which the cores stop.
+    pub(crate) radio: Arc<simf_radio::Functions>,
 }
 
 /// See [`Soc::turns`].
@@ -201,6 +203,7 @@ impl Soc {
             core: 0,
             armed: false,
             turns: Turns::default(),
+            radio: Arc::default(),
         }
     }
 
@@ -474,6 +477,10 @@ impl Bus for Soc {
         true
     }
 
+    fn hooked(&self, address: u32) -> bool {
+        crate::radio::hooked(&self.radio, address)
+    }
+
     fn after(&mut self) -> bool {
         self.armed = false;
         self.wants_a_look()
@@ -492,7 +499,7 @@ impl Bus for Soc {
         if let Some(o) = map::RTC_FAST_I.offset(address) {
             return self.rtc_fast.code(o);
         }
-        crate::rom::code(address)
+        crate::rom::code(address).or_else(|| crate::radio::code(address))
     }
 
     #[inline(always)]
@@ -581,7 +588,7 @@ mod tests {
     fn soc() -> Soc {
         // Each page of the flash is full of its own number.
         let flash = (0..4 * PAGE).map(|k| (k / PAGE) as u8 + 1).collect();
-        let mut soc = Soc::new(Arc::new(flash), Peripherals::new(1, 0));
+        let mut soc = Soc::new(Arc::new(flash), Peripherals::new(1, 0, [2, 0, 0, 0, 0, 0]));
         soc.armed = true;
         for core in 0..2 {
             soc.map_page(core, FlashMap::index(IROM), 1);

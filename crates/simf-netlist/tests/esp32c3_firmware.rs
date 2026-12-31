@@ -205,8 +205,9 @@ fn a_rom_function_simf_does_not_have_is_named() {
     let error = run_on_simf(&elf, 20, true).unwrap_err();
     assert!(error.contains("\"Init!\\n\""), "{error}");
     assert!(
-        error
-            .contains("the program called the ROM function `ets_efuse_get_spiconfig` (0x4000071c)"),
+        error.contains(
+            "the program called the ROM function `ets_efuse_get_uart_print_control` (0x40000728)"
+        ),
         "{error}"
     );
 }

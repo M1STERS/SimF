@@ -98,6 +98,7 @@ fn parse_with(
             cache: Some(dir.join("cache")),
             lookup: Some(lookup),
             runner,
+            ..Default::default()
         },
         live: Vec::new(),
         pin_currents: Vec::new(),
